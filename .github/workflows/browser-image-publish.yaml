@@ -7,15 +7,19 @@ name: Browser Image Publish
 on:
   push:
     branches: [main]
-    # Recipe inputs: the Docker context, build workflow and shared build/probe helper.
-    # The hash module computes the label. This publisher defines the main-only handover.
-    # .github/scripts/check-image-trigger-paths.sh holds this list to every file the build reads.
+    # Recipe inputs include the preparation command, its imported pins package and its module.
+    # The key comes from ci-tools.yaml; the package lock is already in the Docker context.
+    # check-image-trigger-paths.sh holds this list to every file the build reads.
     paths:
       - .github/docker/**
       - .github/workflows/browser-image.yaml
       - .github/workflows/browser-image-publish.yaml
       - .github/scripts/ci_images.py
       - .github/scripts/browser-image.sh
+      - .github/ci-tools.yaml
+      - tools/go.mod
+      - tools/bazelci/cmd/browser-inputs/**
+      - tools/bazelci/pins/*.go
 
 permissions: {}
 

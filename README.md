@@ -149,6 +149,11 @@ so each resolves the same version of every module it shares with another. Its `r
 (`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
 documentation site are Bun workspaces of the root `package.json`.
 
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
+
 The Linux model-tool installer needs Bash 4.2 or later, GNU coreutils, curl, tar, jq,
 `flock` from util-linux, which locks each install destination, and Python 3 with PyYAML.
 Its native Bazel targets take `flock` from a pinned Ubuntu package instead.
@@ -174,7 +179,6 @@ gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
-bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
@@ -235,8 +239,8 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
-`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
+`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time

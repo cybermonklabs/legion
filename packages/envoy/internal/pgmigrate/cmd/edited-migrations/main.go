@@ -8,6 +8,7 @@
 // the base's file is or names. A base file whose version the head has no file for is refused.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
+//	./edited-migrations --no-base
 //
 // The base is the commit the change is merged onto. CI supplies the one CI_BASE_SHA recorded by
 // .github/scripts/edited-migrations-base.sh in the shard plan, including main under the whole merge
@@ -16,6 +17,13 @@
 // exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
 // or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
+//
+// --no-base is a run with no base: the no-base fact of a local plan with none, which the check
+// target passes where its configuration gives it CI_COMPARISON_KIND=none in place of CI_BASE_SHA.
+// With no base no migration can be compared and none is invented: it loads this tree's set of each
+// store, as a comparison does, prints that the store has no base to compare with and exits 0, or
+// 2 where a set does not load. --no-base beside --base, given even empty, exits 2, and so does a
+// blank --base without --no-base.
 package main
 
 import (
@@ -48,11 +56,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("edited-migrations", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "the commit the change is merged onto")
+	noBase := flags.Bool("no-base", false, "a run with no base: load this tree's sets and compare none")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>")
+	baseGiven := false
+	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
+	if flags.NArg() != 0 || (*noBase && baseGiven) || (!*noBase && strings.TrimSpace(*base) == "") {
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> | --no-base")
 		return 2
 	}
 	root, err := git("rev-parse", "--show-toplevel")
@@ -61,6 +72,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	repository := strings.TrimSpace(string(root))
+	if *noBase {
+		for _, store := range stores {
+			head, err := pgmigrate.Load(os.DirFS(repository), store.dir)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: %s: load this tree's %s: %v\n", store.name, store.dir, err)
+				return 2
+			}
+			fmt.Fprintf(stdout, "edited-migrations: %s: NO BASE: this run has no base (--no-base), so none of this tree's %d migrations is compared\n", store.name, len(head))
+		}
+		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
+		return 0
+	}
 	failed := false
 	for _, store := range stores {
 		check, err := checkStore(repository, *base, store.name, store.dir, store.former)

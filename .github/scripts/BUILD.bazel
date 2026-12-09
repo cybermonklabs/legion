@@ -36,7 +36,27 @@ _WORKFLOW_CHECK_MODULES = [
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
+    "//:github_workflows",
+    "//bazel:cache-fill.sh",
+    "//bazel:bazel_patterns.py",
 ]
+
+# The shipped-version comparator reads the execution owners themselves.
+filegroup(
+    name = "reads_bazel_goversions",
+    srcs = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/agent-secrets-client-targets.json",
+        "//:.github/envoy-infra-targets.json",
+        "//:.github/go-release-targets.json",
+        "//:.github/legion-release-stamps.json",
+        "//:.github/workflows/release-envoy-listener.yaml",
+        "//:.github/workflows/worker-image.yaml",
+        "//tools/bazelci/cmd/release-go:source",
+    ],
+    visibility = ["//tools/bazelci/cmd/bazel-goversions:__pkg__"],
+)
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
@@ -58,7 +78,7 @@ harness_test(
 
 # Job test: the release scripts. The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-# installs from are inputs too, and go-release-notices.sh runs over the three target lists.
+# installs from are inputs too. The license checker refusal cases run the release/image helper.
 harness_test(
     name = "release_push_test",
     timeout = "long",
@@ -66,14 +86,11 @@ harness_test(
     data = [
         "ci-tools.sh",
         "gh-read.sh",
-        "go-release-notices.sh",
-        "release-build-legion.sh",
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
-        "//:.github/agent-secrets-client-targets.json",
+        "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
-        "//:.github/envoy-infra-targets.json",
         "//:.github/go-release-targets.json",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -216,7 +233,8 @@ harness_test(
 
 # Job test: the CI image check. Its package case reads this repository's image list and
 # holds its built row to ci_images.recipe_sha256: the Dockerfile path, context, workflow
-# and shared build/probe helper.
+# and shared build/probe helper, plus the preparation command's sources, module and key row.
+# Candidate lifecycle cases run the real preparer on local fixture bytes, not the image's archives.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -229,9 +247,16 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
+    tools = ["browser_inputs_binary"],
 )
 
 # Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
@@ -246,8 +271,14 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
 )
 
@@ -288,19 +319,26 @@ harness_test(
     ],
 )
 
-# Job test: the real model installer, its verified Conftest preparation and release pairing.
+# Job test: the real model installer, its verified Conftest preparation and release pairing, and
+# the manifest gate's Bazel pin rule over fixture trees of its own.
 harness_test(
     name = "check_ci_tools_test",
     src = "check-ci-tools.test.sh",
     data = [
+        "check-ci-tools.sh",
         "ci-tools.sh",
+        "ci-tools-inputs.sh",
+        "repo-paths.sh",
         "test-lib.sh",
+        "//:.github/ci-tools.schema.json",
         "//.github/actions/install-model-tools:all_files",
+        "//rules/conftest/ci-tools:all_files",
         "//rules/conftest/quint-pairing:policy",
     ],
     tools = [
         "conftest",
         "flock",
+        "jv",
     ],
 )
 
@@ -506,7 +544,6 @@ harness_test(
     data = [
         "check-biome-tree.sh",
         "test-lib.sh",
-        "//:bun_frozen_install_inputs",
     ],
     tags = ["no-sandbox"],
     tools = [
@@ -532,6 +569,8 @@ harness_test(
         "testdata/browser-report/report_test.go",
         ":browser_report_go_srcs",
         "//:go_work",
+        "//packages/dispatch:e2e/package_fields",
+        "//packages/dispatch:package_fields",
         "//tools/bazelci:browser_report_fixtures",
     ],
     tags = ["no-sandbox"],
@@ -553,6 +592,17 @@ harness_test(
     ],
 )
 
+# Job test: check-shellcheck.sh with a base and with the no-base fact of a local plan, over
+# fixture repositories with a stand-in ShellCheck.
+harness_test(
+    name = "check_shellcheck_test",
+    src = "check-shellcheck.test.sh",
+    data = [
+        "check-shellcheck.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the release credential check.
 harness_test(
     name = "check_release_credentials_test",
@@ -561,6 +611,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "workflow_conditions.py",
         "//:.github/workflows/browser-image-publish.yaml",
     ],
 )
@@ -696,18 +747,25 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
     ],
 )
 
 # Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# The harness does not read the shared table. The table is an input so that a change to the
+# shared decision contract also runs these act-level compatibility checks.
 harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
         "cancel-started-act.sh",
+        "cancel-started-act-workflow-test-lib.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/merge-group-removed.yaml",
     ],
 )
 
@@ -823,16 +881,6 @@ harness_test(
     src = "dispatch-browser-shard-record.test.sh",
     data = [
         "dispatch-browser-shard-record.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the race memory sampler.
-harness_test(
-    name = "race_memory_test",
-    src = "race_memory.test.sh",
-    data = [
-        "race_memory.py",
         "test-lib.sh",
     ],
 )
@@ -1028,6 +1076,7 @@ harness_test(
         "release-build-legion.sh",
         "release-push.sh",
         "test-lib.sh",
+        "//:.github/legion-release-stamps.json",
     ],
     tags = ["no-sandbox"],
     tools = ["go"],
@@ -1321,13 +1370,20 @@ harness_test(
 # "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its
 # fixture stay, and no file commits a number": against CI_BASE_SHA, which the lint-base
 # configuration passes, so its key follows the base. It diffs the base's tree with HEAD's, which
-# any file can be part of, and fetches the base from origin where the checkout lacks it.
+# any file can be part of, and fetches the base from origin where the checkout lacks it. In a
+# plan with no base the configuration passes CI_COMPARISON_KIND=none in place of CI_BASE_SHA, and
+# the command hands the script no base: its header says what it checks then. The command reads
+# both variables itself, since checkout.sh refuses a ${NAME} argument whose variable is unset.
 step_test(
     name = "check_daemon_api_contract",
     command = [
-        "env",
-        "DAEMON_API_CONTRACT_BASE=$${CI_BASE_SHA}",
-        ".github/scripts/check-daemon-api-contract.sh",
+        "bash",
+        "-c",
+        "if [ \"$${CI_COMPARISON_KIND-}\" != none ]; then " +
+        "[ -n \"$${CI_BASE_SHA+set}\" ] || { echo 'check_daemon_api_contract: CI_BASE_SHA is not set; " +
+        "the lint-base configuration passes it with --test_env=CI_BASE_SHA, or CI_COMPARISON_KIND=none in a plan with no base' >&2; exit 2; }; " +
+        "export DAEMON_API_CONTRACT_BASE=\"$$CI_BASE_SHA\"; fi; " +
+        "exec .github/scripts/check-daemon-api-contract.sh",
     ],
     data = ["//:tree"],
     tags = [
@@ -1411,10 +1467,12 @@ step_test(
 # which the target inherits, so the event is in this target's key and in no other's, and on a pull
 # request from the diff from the checked-out commit's first parent, the base, which it fetches
 # through fetch-depth-if-shallow.sh; the lint-base configuration passes CI_BASE_SHA, so the key
-# follows that base. go run ./cmd/dispatch-modules runs that check, prove and patterns, and
-# golangci-lint runs with .golangci-boundaries.yml over the patterns. The target records each of
-# those commands' statuses and fails at its end when any failed; the version read, the build and
-# the mode script fail it at once.
+# follows that base. In a plan with no base the configuration passes CI_COMPARISON_KIND=none in
+# its place, and the mode script chooses check, reading no event and fetching nothing; prove,
+# patterns and the lint run as ever. go run ./cmd/dispatch-modules runs that check, prove and
+# patterns, and golangci-lint runs with .golangci-boundaries.yml over the patterns. The target
+# records each of those commands' statuses and fails at its end when any failed; the version
+# read, the build and the mode script fail it at once.
 # Its data is the list of what the target reads, with a comment on each entry whose name does not
 # say why, and the ci.md section above says why it reads them. prove runs golangci-lint over two
 # scratch trees before the lint itself, so the target takes the long timeout.
@@ -1511,67 +1569,6 @@ harness_test(
     tools = ["go"],
 )
 
-# The release commands go-release-notices.sh loops over: their Go closures, declared without
-# compiling binaries Bazel never runs.
-go_srcs(
-    name = "go_release_notices_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/infra/cmd/envoy-infra",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
-    ],
-)
-
-# "Check every Go release archive's third-party notices can be written and the cross-built commands
-# compile": go-release-notices.sh writes every notice into this lint target's undeclared outputs.
-# The declared go_licenses tool builds the host checker from tools/go.mod and go.sum once in
-# Bazel's dependency graph, rather than rebuilding it inside the test. go-third-party-notices.sh
-# copies the LICENSE of internal/natschart, and each NOTICE file beside it, into the notices of
-# pulumi-resource-envoy-infra, which links that package. The host go compiles release commands
-# from the build cache setup-bazel moves in from main's go-notices entry on every lint run
-# (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry),
-# and fetches from the proxy any module the job's module cache lacks. The published eternal
-# target and lint configuration's 2,200 s bound remain temporarily; they are not a timing fix
-# (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
-step_test(
-    name = "go_release_notices",
-    timeout = "eternal",
-    command = [
-        "bash",
-        "-c",
-        "mkdir -p \"$$TEST_UNDECLARED_OUTPUTS_DIR/notices\" && " +
-        ".github/scripts/go-release-notices.sh \"$$TEST_UNDECLARED_OUTPUTS_DIR/notices\"",
-    ],
-    data = [
-        "check-private-names.sh",
-        "go-release-notices.sh",
-        "release-build-legion.sh",
-        "release-push.sh",
-        ":go_release_notices_go_srcs",
-        "//:.github/agent-secrets-client-targets.json",
-        "//:.github/changelog-packages",
-        "//:.github/envoy-infra-targets.json",
-        "//:.github/go-release-targets.json",
-        "//:.github/private-names.toml",
-        "//:.github/workflows/private-names.yaml",
-        "//:go_work",
-        "//packages/envoy/infra/internal/natschart:all_files",
-        "//scripts:go-third-party-notices.sh",
-    ],
-    tags = [
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = [
-        "go",
-        "go_licenses",
-    ],
-)
-
 # "Check every tracked path has a quality class": git reads each tracked path's class off the root
 # .gitattributes (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate).
 step_test(
@@ -1601,12 +1598,21 @@ step_test(
 # "Check every shell file the change adds or edits with ShellCheck at error severity":
 # check-shellcheck.sh against CI_BASE_SHA, which the lint-base configuration passes, so its key
 # follows the base, with the pinned ShellCheck first on its PATH. It fetches the base from origin
-# where the checkout lacks it.
+# where the checkout lacks it. In a plan with no base the configuration passes
+# CI_COMPARISON_KIND=none in place of CI_BASE_SHA, and the command passes the script no base: it
+# reports an INCOMPLETE result naming the missing base, never a pass, and writes the same line as
+# its incomplete marker into the test's annotations (TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR), which
+# bazel-shards run reads to rank the run incomplete. The command reads both variables itself, since
+# checkout.sh refuses a ${NAME} argument whose variable is unset.
 step_test(
     name = "shellcheck_check",
     command = [
-        ".github/scripts/check-shellcheck.sh",
-        "$${CI_BASE_SHA}",
+        "bash",
+        "-c",
+        "if [ \"$${CI_COMPARISON_KIND-}\" = none ]; then exec .github/scripts/check-shellcheck.sh; fi; " +
+        "[ -n \"$${CI_BASE_SHA+set}\" ] || { echo 'shellcheck_check: CI_BASE_SHA is not set; " +
+        "the lint-base configuration passes it with --test_env=CI_BASE_SHA, or CI_COMPARISON_KIND=none in a plan with no base' >&2; exit 2; }; " +
+        "exec .github/scripts/check-shellcheck.sh \"$$CI_BASE_SHA\"",
     ],
     data = ["//:tree"],
     tags = [
@@ -1668,7 +1674,8 @@ harness_test(
 # The package read runs in the checkout so Git can read the commit rule 10 compares with.
 # arm64-base alone forwards CI_BASE_SHA into the test key. The script's keyed fetch of that
 # base's merge base with main keeps that commit's recipe and inventory available here; it
-# chooses no event-local base.
+# chooses no event-local base. In a plan with no base arm64-base passes CI_COMPARISON_KIND=none
+# in place of CI_BASE_SHA, and the script runs no helper and gives rule 10 no recipe base.
 # All current reads remain declared rather than widening unrelated targets to //:tree.
 step_test(
     name = "check_ci_images_package",
@@ -1686,8 +1693,14 @@ step_test(
         "fetch-depth-if-shallow.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
     tags = [
         "no-sandbox",
@@ -1802,13 +1815,12 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
@@ -1841,6 +1853,7 @@ exports_files(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-workflow-files.sh",
+        "ci-bazel-jobs.test.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
         "ci-ok-report.sh",
@@ -1869,7 +1882,6 @@ exports_files(
         "gh-read.test.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",
-        "go-release-notices.sh",
         "go_build_tags.py",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
@@ -1904,6 +1916,7 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
         "//tests/models:__pkg__",
+        "//tools/bazelci/cmd/bazel-tags:__pkg__",
         "//tools/citoolsproof:__pkg__",
         "//tools/moves/registry:__pkg__",
     ],

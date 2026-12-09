@@ -151,7 +151,7 @@ func prepareJSEnv(t *testing.T, repo, base string) run.Env {
 		Repo: repo, HeadRoot: repo, BaseRoot: baseRoot,
 		Base: base, Head: testgit.Git(t, repo, "rev-parse", "HEAD"),
 		Temp: t.TempDir(), Cache: integrationCache(t),
-		ConfigSource: func(name string) (string, bool, error) {
+		ConfigSource: func(_ context.Context, name string) (string, bool, error) {
 			if p := filepath.Join(baseRoot, name); prepareJSFileExists(p) {
 				return p, false, nil
 			}

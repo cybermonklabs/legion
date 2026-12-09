@@ -25,6 +25,7 @@ _LANE_DATA = glob(
         ".tsbuild/**",
         "blob-report/**",
         "e2e/playwright-report/**",
+        "e2e/package.json",
         "e2e/test-results/**",
         "web/dist/**",
     ],
@@ -116,11 +117,12 @@ bun_test(
 # tsconfig.json as tsc does; catalog-inventory.test.ts reads the root manifest's catalog and the
 # dependency fields of the root's and every workspace's manifest, all install fields
 # (//:bun_workspace_fields).
+# visual-guard.ts reads the OpenAPI document, assembled before the contracts build.
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
     srcs = glob(["e2e/**/*.test.ts"]),
-    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -318,11 +320,9 @@ bun_script_test(
     data = _BUILD_DATA,
 )
 
-# What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the docs site's build runs the build in the checkout with
-# the job's own bun and node_modules, and //packages/envoy/scripts:dispatch_head_build runs it in
-# its copy of this tree, so they name these files (and //:bun_frozen_install_inputs) and not the
-# target, whose data would fetch @bun and install @bun_deps.
+# The web app's source inputs, without the runner's toolchain or installation. Docs reuses
+# @bun_deps through bun_checkout and reads this package's build:web script whole. The Dispatch
+# release producer instead supplies bun_frozen_install_inputs for its real installation.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
@@ -397,12 +397,14 @@ filegroup(
 filegroup(
     name = "e2e_data",
     testonly = True,
-    srcs = [
-        ":all_files",
+    # Keep the suite's sources, but resolve its nested workspace through projected fields.
+    srcs = glob(
+        ["**"],
+        exclude = ["e2e/package.json"],
+    ) + [
         ":build_inputs",
         ":e2e_binaries",
         ":e2e_dashboard",
-        "//:bun_frozen_install_inputs",
         "//.github/scripts:dispatch-browser-target.sh",
         "//:go_work",
         "//packages/contracts:api_documents",
@@ -559,11 +561,11 @@ step_test(
 # build and a served build serves its leg. The first-rollout leg holds that build to the commit of
 # its pin file (DISPATCH_E2E_FIRST_ROLLOUT_COMMIT, e2e/first-rollout.ts). Each places this tree's
 # binaries, dashboard and contracts' dist through .github/scripts/dispatch-browser-target.sh, as
-# the browser legs do. The unit runs the two at once in one checkout, and a Playwright run empties
-# its output directory when it starts, which would delete the other run's trace files mid-row: so
-# each writes under its own test outputs (--output). Each holds the Chromium the pinned
-# @playwright/test names (PLAYWRIGHT_BROWSERS_PATH), the pinned Bun and @bun_deps' install
-# (bazel/tools/defs.bzl).
+# the browser legs do. Its configuration runs the two sequentially with --local_test_jobs=1. A
+# Playwright run empties its output directory when it starts, so a shared directory would let the
+# second run delete the first run's artifacts: each writes under its own test outputs (--output).
+# Each holds the Chromium the pinned @playwright/test names (PLAYWRIGHT_BROWSERS_PATH), the pinned
+# Bun and @bun_deps' install (bazel/tools/defs.bzl).
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
@@ -646,7 +648,34 @@ step_test(
     tools = _E2E_RUNNER_TOOLS,
 )
 
-# The visual leg (the full lane): the dashboard against its baselines, the stack on the runner and
+# The fast ask-card suite uses the same prebuilt stack as the embedder suite.
+# Its reports live in this target's undeclared outputs, not the shared checkout.
+step_test(
+    name = "e2e_ask_card",
+    timeout = "moderate",
+    command = ["../../.github/scripts/dispatch-browser-target.sh"] + _E2E_PLACE + [
+        "bun",
+        "run",
+        "e2e:ask-card:run",
+        "--",
+        "--reporter=list,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts",
+        "--output",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/test-results",
+    ],
+    data = [
+        ":e2e-bin/dispatch",
+        ":e2e_dashboard",
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = _E2E_RUNNER_TOOLS,
+)
+
+# The visual leg: the dashboard against its baselines, the stack on the runner and
 # Playwright in the pinned Playwright image (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",
@@ -819,4 +848,15 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# File the Dispatch census script's test imports (//scripts/dispatch):
+# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
+# scripts/shell-quote.ts.
+# keep
+exports_files(
+    [
+        "scripts/shell-quote.ts",
+    ],
+    visibility = ["//scripts/dispatch:__pkg__"],
 )

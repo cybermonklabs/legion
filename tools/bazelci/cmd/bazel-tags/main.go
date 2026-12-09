@@ -7,22 +7,21 @@
 // A required target belongs to a full configuration of .github/ci/configurations.json.
 // The inventory includes every merge-group configuration, including suites held back on PRs.
 // A file compiles in a required target in one of two ways:
-//   - Bazel compiles it as a source of a go_library, go_test, go_binary or go_source.
-//     cquery supplies configured edges, platforms, tags and transitions. A go_srcs ends the walk
-//     because it holds sources without compiling them. Manual targets count only where the
-//     configuration names them, or a requested target depends on them.
-//   - The target's own command compiles it with the host go: a cross build, a go vet, a build
-//     with more tags, which hostgo.json beside this file lists; `go list -deps` of each entry's
-//     packages under its platform and tag sets says which files that is, and the Darwin vets'
-//     sets are the lines .github/scripts/go_build_tags.py prints, as the targets read them.
+//   - Bazel compiles it as a source of a go_library, go_test or go_binary.
+//     cquery supplies configured edges, platforms, tags and transitions. go_srcs,
+//     go_srcs_for_platform and standalone go_source providers compile nothing. Embedded sources
+//     are credited to their real compiler. Manual targets count only where the configuration
+//     names them, or a requested target depends on them.
+//   - A required test actually runs a host-Go compiler. Its configured execution constructor
+//     supplies the command, preparation and owning Go test; a build-only holder earns no nested
+//     execution credit. Native CGO defaults must resolve or give identical repository file sets.
 //
 // Usage, from the root of the checkout:
 //
-//	bazel-tags [-root <checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-configurations <file>] [-workflow <file>] [-hostgo <file>]
+//	bazel-tags [-root <checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-configurations <file>] [-workflow <file>]
 //
-// -without leaves out a target's hostgo.json entries, so a run can show the files only that
-// target compiles (without the three go_vet_darwin targets, a file only a Darwin vet compiles is
-// printed). -list writes every file, tab-separated: its path, its constraint
+// -without leaves out a target's host-Go commands, so a run can show the files only that
+// target compiles. -list writes every file, tab-separated: its path, its constraint
 // (`-` for none), and the configuration name, target and compile context, or NONE.
 // -configurations overrides .github/ci/configurations.json under -root.
 // -workflow overrides .github/workflows/ci.yaml under -root, whose shard timeout bounds the
@@ -31,11 +30,11 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"go/build"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,9 +52,7 @@ type sources struct {
 	modules        func() ([]string, error)
 	configurations func() (*configurations.File, error)
 	cquery         func(startupFlags, flags []string, expr string) (*cqueryOutput, error)
-	tagSets        func(module, goos, goarch string) ([][]string, error)
-	goList         func(e hostGoEntry, goos, goarch string, tags []string) ([]string, error)
-	hostGo         []hostGoEntry
+	hostFiles      func(h hostCompile) ([]string, string, error)
 }
 
 // goContext is what decides whether a compile takes a file: the platform, cgo, tags and race.
@@ -104,9 +101,8 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 	flags := flag.NewFlagSet("bazel-tags", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	root := flags.String("root", ".", "the root of the checkout")
-	hostGoFile := flags.String("hostgo", "", "the required targets that compile Go with the host go (default: tools/bazelci/cmd/bazel-tags/hostgo.json under -root)")
 	var without []string
-	flags.Func("without", "a target whose hostgo.json entries the run leaves out (repeatable, or comma-separated)", func(value string) error {
+	flags.Func("without", "a target whose host-Go commands the run leaves out (repeatable, or comma-separated)", func(value string) error {
 		for _, item := range strings.Split(value, ",") {
 			if item = strings.TrimSpace(item); item != "" {
 				without = append(without, item)
@@ -137,16 +133,6 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 	}
 	defer os.RemoveAll(scratch)
 	src = src.withDefaults(absRoot, scratch, *bazel, *configurationsPath, *workflowPath)
-	if src.hostGo == nil {
-		file := *hostGoFile
-		if file == "" {
-			file = filepath.Join(absRoot, "tools", "bazelci", "cmd", "bazel-tags", "hostgo.json")
-		}
-		if src.hostGo, err = readHostGo(file); err != nil {
-			fmt.Fprintf(stderr, "bazel-tags: %v\n", err)
-			return 2
-		}
-	}
 	inv, err := inventory(absRoot, src, without, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-tags: %v\n", err)
@@ -189,14 +175,9 @@ func (s sources) withDefaults(root, scratch, bazel, configurationsPath, workflow
 			return runCquery(bazel, root, scratch, startupFlags, flags, expr)
 		}
 	}
-	if s.tagSets == nil {
-		s.tagSets = func(module, goos, goarch string) ([][]string, error) {
-			return scriptTagSets(root, module, goos, goarch)
-		}
-	}
-	if s.goList == nil {
-		s.goList = func(e hostGoEntry, goos, goarch string, tags []string) ([]string, error) {
-			return goListFiles(root, e, goos, goarch, tags)
+	if s.hostFiles == nil {
+		s.hostFiles = func(h hostCompile) ([]string, string, error) {
+			return hostFiles(root, h)
 		}
 	}
 	return s
@@ -266,8 +247,7 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 	if err != nil {
 		return result, err
 	}
-	// The runs whose top targets hold each label, for the host go entries.
-	holders := map[string][]configurationRun{}
+	var host []hostCompile
 	matched := map[string]bool{}
 	match := func(file string, ctx goContext) (bool, error) {
 		if !known[file] {
@@ -297,13 +277,15 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 		if err := top.keepRequired(run.Configuration); err != nil {
 			return result, err
 		}
-		for _, label := range top.topLabels() {
-			holders[label] = append(holders[label], run)
-		}
 		closure, err := src.cquery(run.StartupFlags, flags, run.closureExpression())
 		if err != nil {
 			return result, err
 		}
+		commands, err := configuredHostCompiles(run, top, closure)
+		if err != nil {
+			return result, err
+		}
+		host = append(host, commands...)
 		err = compiledByBazel(run, top, closure, match, func(file, target string, ctx goContext) {
 			cover(file, coverage{Configuration: run.Name, Target: target, Config: ctx.String() + " (" + flagText + ")"})
 		})
@@ -312,76 +294,81 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 		}
 	}
 
-	entries, err := leaveOut(src.hostGo, without)
+	commands, err := leaveOut(host, without)
 	if err != nil {
 		return result, err
 	}
-	// The go commands run so far, by module, packages, platform, cgo, tags, race and tests: a later
-	// identical command lists the same files, each of which the first run covered already.
+	// Sort deterministically by platform, target and configuration name so -list and progress
+	// stay reproducible across runs.
+	slices.SortStableFunc(commands, func(a, b hostCompile) int {
+		if c := strings.Compare(a.Run.GOOS+"/"+a.Run.GOARCH, b.Run.GOOS+"/"+b.Run.GOARCH); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Target, b.Target); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Run.Name, b.Run.Name)
+	})
+	// Deduplicate only on full compile/selection/variant identity, never on a narrow tag/platform
+	// subset that would collapse distinct server variants, overlays, workspaces or test filters.
+	type dedupeKey struct {
+		Target      string
+		GOOS        string
+		GOARCH      string
+		Tag         string
+		Flags       []string
+		Args        []string
+		Config      buildConfig
+		Environment []string
+		Command     hostCommand
+	}
 	listedBefore := map[string]bool{}
-	for _, e := range entries {
-		held := holders[e.Target]
-		if len(held) == 0 {
-			return result, fmt.Errorf("hostgo.json names %s, which no required configuration requests", e.Target)
+	for _, h := range commands {
+		if h.Run.Command != "test" {
+			fmt.Fprintf(progress, "bazel-tags: %s/%s is build-only; no nested execution credit\n", h.Run.Name, h.Target)
+			continue
 		}
-		platforms := map[[2]string]string{}
-		for _, run := range held {
-			goos, goarch := e.GOOS, e.GOARCH
-			if goos == "" {
-				goos = run.GOOS
-			}
-			if goarch == "" {
-				goarch = run.GOARCH
-			}
-			if _, ok := platforms[[2]string{goos, goarch}]; !ok {
-				platforms[[2]string{goos, goarch}] = run.Name
-			}
+		identity, err := json.Marshal(dedupeKey{
+			Target:      h.Target,
+			GOOS:        h.Run.GOOS,
+			GOARCH:      h.Run.GOARCH,
+			Tag:         h.Run.Tag,
+			Flags:       h.Run.Flags,
+			Args:        h.Args,
+			Config:      h.Config,
+			Environment: h.Environment,
+			Command:     h.Command,
+		})
+		if err != nil {
+			return result, err
 		}
-		// Sort platforms so progress and the configuration credited by -list stay deterministic.
-		for _, platform := range slices.SortedFunc(maps.Keys(platforms), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
-			configuration := platforms[platform]
-			goos, goarch := platform[0], platform[1]
-			sets := e.Tags
-			if e.TagsFrom != "" {
-				if sets, err = src.tagSets(e.Module, goos, goarch); err != nil {
-					return result, err
-				}
+		key := string(identity)
+		if listedBefore[key] {
+			continue
+		}
+		listedBefore[key] = true
+		listed, context, err := src.hostFiles(h)
+		if err != nil {
+			return result, fmt.Errorf("%s: %s: %w", h.Run.Name, h.Target, err)
+		}
+		fmt.Fprintf(progress, "bazel-tags: %s, %s\n", h.Target, context)
+		for _, abs := range listed {
+			rel, err := filepath.Rel(root, abs)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
 			}
-			for _, tags := range sets {
-				fmt.Fprintf(progress, "bazel-tags: %s, host go %s/%s -tags=%s\n", e.Target, goos, goarch, strings.Join(tags, ","))
-				key := strings.Join([]string{e.Module, strings.Join(e.Packages, " "), goos, goarch, e.Cgo, strings.Join(tags, ","), fmt.Sprint(e.Race), fmt.Sprint(e.Tests)}, "\x00")
-				if listedBefore[key] {
-					continue
-				}
-				listedBefore[key] = true
-				listed, err := src.goList(e, goos, goarch, tags)
-				if err != nil {
-					return result, err
-				}
-				config := fmt.Sprintf("host go %s %s/%s -tags=%s", strings.Join(e.Packages, " "), goos, goarch, strings.Join(tags, ","))
-				if e.Race {
-					config += " -race"
-				}
-				for _, abs := range listed {
-					rel, err := filepath.Rel(root, abs)
-					if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-						continue
-					}
-					cover(filepath.ToSlash(rel), coverage{Configuration: configuration, Target: e.Target, Config: config})
-				}
-			}
+			cover(filepath.ToSlash(rel), coverage{Configuration: h.Run.Name, Target: h.Target, Config: context})
 		}
 	}
 	return result, nil
 }
 
-// leaveOut is the entries less those of each named target; a name no entry has is refused, so a
-// mistyped -without cannot leave nothing out and pass.
-func leaveOut(entries []hostGoEntry, without []string) ([]hostGoEntry, error) {
+// leaveOut refuses an unknown target, so a misspelled control cannot leave nothing out and pass.
+func leaveOut(commands []hostCompile, without []string) ([]hostCompile, error) {
 	for _, target := range without {
-		if !slices.ContainsFunc(entries, func(e hostGoEntry) bool { return e.Target == target }) {
-			return nil, fmt.Errorf("-without %s: hostgo.json has no entry of that target", target)
+		if !slices.ContainsFunc(commands, func(h hostCompile) bool { return h.Run.Command == "test" && h.Target == target }) {
+			return nil, fmt.Errorf("-without %s: no configured host-Go command of that target", target)
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(entries), func(e hostGoEntry) bool { return slices.Contains(without, e.Target) }), nil
+	return slices.DeleteFunc(slices.Clone(commands), func(h hostCompile) bool { return slices.Contains(without, h.Target) }), nil
 }

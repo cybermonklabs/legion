@@ -897,7 +897,7 @@ func wfObjects(objects ...wfObject) func(Inventory, string) []wfObject {
 	return func(Inventory, string) []wfObject { return objects }
 }
 
-// wfBazelObjects reads setup-bazel's wrapper, seeded native binary and optional diff tool.
+// wfBazelObjects reads setup-bazel's wrapper and seeded native binary.
 // Running the wrapper's --version also proves it uses the seeded cache without a server.
 func wfBazelObjects(_ Inventory, machine string) []wfObject {
 	suffix := ""
@@ -915,7 +915,6 @@ func wfBazelObjects(_ Inventory, machine string) []wfObject {
 				answer := wfVersionOf(r.t, "bazel"+suffix, "bazel", []string{"--version"})
 				return CheckVersion(wfPayloadRow(r.t, r.tree(), "bazel"+suffix).Version, answer.Status, answer.Stdout)
 			}},
-		{Row: "bazel-diff" + suffix, Caller: ".github/actions/setup-bazel", Path: wfOnPath("bazel-diff"), Exec: true, Version: []string{"--version"}},
 	}
 }
 

@@ -36,10 +36,21 @@ checkout() {
   echo '<!doctype html>' > "$root/bazel-out/dashboard/web/index.html"
   echo '{"name": "@legion/contracts"}' > "$root/packages/contracts/package.json"
   echo 'export const a = 1;' > "$root/packages/contracts/src/a.ts"
+  mkdir -p "$root/packages/contracts/schemas/dispatch-openapi" \
+    "$root/packages/contracts/schemas/dispatch-openapi-v2" "$root/packages/contracts/scripts"
+  echo '{}' > "$root/packages/contracts/schemas/dispatch-openapi/metadata.json"
+  echo '{}' > "$root/packages/contracts/schemas/dispatch-openapi-v2/metadata.json"
+  echo '// generator' > "$root/packages/contracts/scripts/gen-api.ts"
+  echo '// entry reader' > "$root/packages/contracts/scripts/openapi-files.ts"
   # bun: records each call, and `bun run build:dispatch` writes the contracts' dist.
   cat > "$root/bin/bun" <<'SH'
 #!/usr/bin/env bash
 echo "$PWD $*" >> "$STAND_IN_CALLS"
+if [ "$*" = "packages/contracts/scripts/gen-api.ts" ]; then
+  [ "${STAND_IN_GEN_API_STATUS:-0}" = 0 ] || exit "$STAND_IN_GEN_API_STATUS"
+  echo '{}' > packages/contracts/schemas/dispatch-openapi.json
+  echo '{}' > packages/contracts/schemas/dispatch-openapi-v2.json
+fi
 if [ "$*" = "run build:dispatch" ]; then mkdir -p dist && echo built > dist/index.js; fi
 SH
   chmod +x "$root/bin/bun"
@@ -93,6 +104,8 @@ check "exports the server, the issuer and the broker's directory from there" \
   "$(contains "$(cat "$outputs/leg-env.txt")" "^server=$broker_dir/dispatch$")"
 check "places the dashboard in web/dist" "$(is "$(cat "$root/packages/dispatch/web/dist/index.html")" '<!doctype html>')"
 check "builds the contracts' dist once" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 1)"
+check "assembles the documents from the root before building contracts" \
+  "$(is "$(cat "$root/calls.txt")" "$root packages/contracts/scripts/gen-api.ts"$'\n'"$root/packages/contracts run build:dispatch")"
 check "gives the leg a HOME of the test's own" \
   "$(contains "$(cat "$outputs/leg-env.txt")" "^home=$root/test/tmp/home$")"
 leg_tmp=$(sed -n 's/^tmpdir=//p' "$outputs/leg-env.txt")
@@ -105,9 +118,35 @@ echo "case: a second leg on the same sources builds the contracts' dist no secon
 run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
 check "exits 0" "$(is "$status" 0)"
 check "the dist is built once" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 1)"
+check "the OpenAPI documents are assembled once" "$(is "$(grep -c 'packages/contracts/scripts/gen-api.ts' "$root/calls.txt")" 1)"
 echo 'export const b = 2;' > "$root/packages/contracts/src/b.ts"
 run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
 check "a changed source builds it again" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 2)"
+
+echo "case: each OpenAPI input invalidates the assembled documents"
+generations=1
+for input in schemas/dispatch-openapi/metadata.json schemas/dispatch-openapi-v2/metadata.json scripts/gen-api.ts scripts/openapi-files.ts; do
+  printf '\n' >> "$root/packages/contracts/$input"
+  run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
+  generations=$((generations + 1))
+  check "$input: exits 0" "$(is "$status" 0)"
+  check "$input: assembles again" "$(is "$(grep -c 'packages/contracts/scripts/gen-api.ts' "$root/calls.txt")" "$generations")"
+done
+
+echo "case: either missing output is assembled again with unchanged inputs"
+for document in dispatch-openapi.json dispatch-openapi-v2.json; do
+  rm "$root/packages/contracts/schemas/$document"
+  run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
+  generations=$((generations + 1))
+  check "$document: exits 0" "$(is "$status" 0)"
+  check "$document: assembles again" "$(is "$(grep -c 'packages/contracts/scripts/gen-api.ts' "$root/calls.txt")" "$generations")"
+done
+
+echo "case: failed OpenAPI assembly stops the leg"
+rm "$root/packages/contracts/schemas/dispatch-openapi.json" "$root/test/outputs/leg-env.txt"
+STAND_IN_GEN_API_STATUS=9 run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
+check "preserves the generator's failure" "$(is "$status" 9)"
+check "runs no leg" "$(is "$([ -e "$root/test/outputs/leg-env.txt" ] && echo ran || echo none)" none)"
 
 echo "case: a connection limit other than the store's count"
 root=$(checkout connections)

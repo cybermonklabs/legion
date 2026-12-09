@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Exercise the real model installer, its verified Conftest prerequisite and release pairing.
+# Exercise the real model installer, its verified Conftest prerequisite and release pairing, and
+# the manifest gate's Bazel pin rule over a fixture tree of its own.
 # Disposable local archives and warm model files keep every case off the network.
-# Requires Bash, GNU coreutils/find, jq, Conftest and the installer's prerequisites.
+# Requires Bash, GNU coreutils/find, jq, jv, Conftest and the installer's prerequisites.
 # Run from anywhere: bash .github/scripts/check-ci-tools.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -11,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-for tool in conftest jq find cp tar sha256sum; do
+for tool in conftest jv jq find cp tar sha256sum; do
   command -v "$tool" > /dev/null || { echo "FAIL: prepare $tool before running this harness" >&2; exit 1; }
 done
 model_tools=.github/actions/install-model-tools
@@ -314,4 +315,62 @@ for kind in prerequisites non-linux; do
   check "installer $kind creates no destination" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 done
 
-summary 'model installer and Conftest prerequisite'
+# The manifest gate (check-ci-tools.sh) over a fixture tree: the gate's own scripts, schema and
+# policies, a manifest of made-up rows, .bazelversion, and the other pins it requires. A Bazel
+# pin is both the bazel rows' version and .bazelversion, which setup-bazel holds equal before
+# installing anything.
+gate_row() {
+  printf '  - name: %s\n    version: %s\n    digest: %s\n    digest_of: the release binary, whole\n' "$1" "$2" "$TOOL"
+  printf '    primary_source: github-release\n    primary: https://github.com/example/%s/releases/download/%s/%s\n' "$3" "$2" "$4"
+  printf '    primary_digest: ""\n    primary_digest_of: ""\n    primary_member: ""\n    second_source: ghcr-mirror\n    max_time: 60\n'
+  printf '    mirror_from: https://github.com/example/%s/releases/download/%s/%s\n    mirror_member: ""\n\n' "$3" "$2" "$4"
+}
+gate_fixture() {
+  local root="$work/$1" name
+  mkdir -p "$root/.github/scripts" "$root/rules/conftest" "$root/packages/daemon/docker" \
+    "$root/packages/envoy/infra/internal/pulumitest"
+  for name in check-ci-tools.sh ci-tools.sh ci-tools-inputs.sh repo-paths.sh; do
+    ln -s "$script_dir/$name" "$root/.github/scripts/$name"
+  done
+  ln -s "$repo_root/.github/ci-tools.schema.json" "$root/.github/ci-tools.schema.json"
+  ln -s "$repo_root/rules/conftest/ci-tools" "$root/rules/conftest/ci-tools"
+  ln -s "$repo_root/rules/conftest/quint-pairing" "$root/rules/conftest/quint-pairing"
+  { printf 'registry: ghcr.io/example/fixture/ci\ntools:\n'
+    gate_row bazel 1.0.0 bazel bazel-1.0.0-linux-x86_64
+    gate_row bazel-aarch64 1.0.0 bazel bazel-1.0.0-linux-arm64; } > "$root/.github/ci-tools.yaml"
+  printf '1.0.0\n' > "$root/.bazelversion"
+  printf '1.0.0\n' > "$root/.bun-version"
+  printf 'FROM scratch\n' > "$root/packages/daemon/docker/worker.Dockerfile"
+  printf 'package pulumitest\n\nconst DockerPluginVersion = "1.0.0"\n' > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go"
+  printf '%s\n' "$root"
+}
+run_gate() {
+  status=0
+  out=$(bash "$1/.github/scripts/check-ci-tools.sh" 2>&1) || status=$?
+}
+
+echo 'case: the manifest gate holds the bazel rows to .bazelversion'
+root=$(gate_fixture gate-bazel-agrees)
+run_gate "$root"
+check 'bazel rows at the pinned version pass' "$(is "$status" 0)"
+check 'the gate counts both bazel rows' "$(holds "$out" '.github/ci-tools.yaml holds 2 row(s), each agreeing with the pin that installs it')"
+root=$(gate_fixture gate-bazel-empty-file)
+: > "$root/.bazelversion"
+run_gate "$root"
+check 'an empty .bazelversion fails' "$(is "$status" 1)"
+check 'an empty .bazelversion names the file and the row that carries its version' \
+  "$(holds "$out" '.bazelversion: this file pins no Bazel version, and the bazel row of .github/ci-tools.yaml carries the version it pins')"
+root=$(gate_fixture gate-bazel-version)
+printf '2.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check 'a bazel row at another version fails' "$(is "$status" 1)"
+check 'the mismatch names both values and setup-bazel refusing it' \
+  "$(holds "$out" "the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0. .github/actions/setup-bazel refuses that mismatch before installing anything")"
+root=$(gate_fixture gate-bazel-no-row)
+{ printf 'registry: ghcr.io/example/fixture/ci\ntools:\n'; gate_row crane 1.0.0 crane crane-linux-x86_64; } > "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check 'a .bazelversion with no bazel row fails' "$(is "$status" 1)"
+check 'the missing row names setup-bazel, which cannot install the pin' \
+  "$(holds "$out" '.bazelversion: this file pins Bazel 1.0.0 and .github/ci-tools.yaml holds no bazel row, so .github/actions/setup-bazel cannot install it')"
+
+summary "model installer, Conftest prerequisite and the manifest gate's Bazel pin"

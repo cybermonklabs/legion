@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"slices"
@@ -15,7 +16,7 @@ import (
 // base side's are the paths it modifies, deletes or renames from; each path's class is read at
 // its own side. `quality report` calls it for every tool before it installs anything, so a change
 // that selects no tool ends with nothing installed.
-func Select(t Tool, env Env, changes []gitx.Change) (base, head []string, whole bool, err error) {
+func Select(ctx context.Context, t Tool, env Env, changes []gitx.Change) (base, head []string, whole bool, err error) {
 	var basePaths, headPaths []string
 	for _, c := range changes {
 		switch c.Status {
@@ -34,10 +35,10 @@ func Select(t Tool, env Env, changes []gitx.Change) (base, head []string, whole 
 		}
 	}
 	classes := census.ClassesOf(t.Name())
-	if base, err = ofClasses(env, "base", basePaths, classes); err != nil {
+	if base, err = ofClasses(ctx, env, "base", basePaths, classes); err != nil {
 		return nil, nil, false, err
 	}
-	if head, err = ofClasses(env, "head", headPaths, classes); err != nil {
+	if head, err = ofClasses(ctx, env, "head", headPaths, classes); err != nil {
 		return nil, nil, false, err
 	}
 	for _, c := range changes {
@@ -54,8 +55,8 @@ func Select(t Tool, env Env, changes []gitx.Change) (base, head []string, whole 
 }
 
 // ofClasses is the paths whose class at side is one of classes, in their order.
-func ofClasses(env Env, side string, paths, classes []string) ([]string, error) {
-	got, err := env.Classes(side, paths)
+func ofClasses(ctx context.Context, env Env, side string, paths, classes []string) ([]string, error) {
+	got, err := env.Classes(ctx, side, paths)
 	if err != nil {
 		return nil, err
 	}

@@ -105,6 +105,7 @@ go_test(
     ],
     data = [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":graphcensus"],

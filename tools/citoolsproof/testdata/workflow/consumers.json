@@ -23,7 +23,6 @@
     {"entry": "omp", "machines": "named", "callers": [".github/actions/install-omp"]},
     {"entry": "bazelisk", "machines": "named", "callers": [".github/actions/setup-bazel"]},
     {"entry": "bazel", "machines": "named", "callers": [".github/actions/setup-bazel"]},
-    {"entry": "bazel-diff", "machines": "named", "callers": [".github/actions/setup-bazel"]},
     {"entry": "bazel-remote", "machines": "named", "callers": ["MODULE.bazel:ci_tool", ".github/actions/setup-bazel:remote-cache"]},
     {"entry": "no_second_source:gitleaks", "machines": ["x86_64"], "callers": [".github/scripts/release-push.sh"]}
   ]

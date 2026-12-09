@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "rename-only_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/cmd/rename-only",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "rename-only",
+    embed = [":rename-only_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "rename-only_test",
+    srcs = ["main_test.go"],
+    embed = [":rename-only_lib"],
+)

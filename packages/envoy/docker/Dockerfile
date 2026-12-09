@@ -89,7 +89,15 @@ RUN bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+
+# A native owner executable, built once without the checkout's module graph.
+FROM go-base AS release-go
+RUN --mount=type=bind,source=tools/bazelci/cmd/release-go/main.go,target=/tmp/release-go.go \
+    GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS= \
+    go build -trimpath -o /release-go /tmp/release-go.go
+
+FROM go-base AS build
 
 WORKDIR /src
 
@@ -124,8 +132,10 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
 # the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's
-# own GOARCH, which decide them) and of the npm packages the SPA inlines and the typeface it ships. Fails the build when a
-# module's or a package's license cannot be determined.
+# own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
+# and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
+# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
+# package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
@@ -133,7 +143,8 @@ RUN mkdir -p /out \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
-      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices
+      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
+      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
@@ -145,18 +156,16 @@ RUN mkdir -p /out \
 # connection names a build; anything else must be a full commit sha, so no placeholder is ever
 # reported as a commit.
 ARG LEGION_COMMIT=
-RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+RUN --mount=type=bind,from=release-go,source=/release-go,target=/usr/local/bin/release-go \
+    if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
+    && target="linux/$(go env GOARCH)" \
+    && RELEASE_GO_DIR=/src release-go build server-image "$target" listener /out/envoy-listener "$build" \
+    && RELEASE_GO_DIR=/src release-go build server-image "$target" dispatch /out/envoy-dispatch "-X main.buildCommit=${LEGION_COMMIT} $build" \
+    && RELEASE_GO_DIR=/src release-go build server-image "$target" cipherd /out/envoy-broker "-X main.buildCommit=${LEGION_COMMIT} $build" \
+    && RELEASE_GO_DIR=/src release-go build server-image "$target" cipher /out/agent-secrets "$build"
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.

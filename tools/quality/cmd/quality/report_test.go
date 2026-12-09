@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -622,5 +623,62 @@ func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
 	}
 	if len(roots) != 2 || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(strings.SplitN(r, " ", 2)[1]) }) {
 		t.Fatalf("the tool read the sides %q, want the base and the head each at an absolute root", roots)
+	}
+}
+
+func TestReportOutputFailureRemovesStaleConclusion(t *testing.T) {
+	for _, failure := range []string{"report.json", "summary.md", "step summary", "stdout"} {
+		t.Run(failure, func(t *testing.T) {
+			out := t.TempDir()
+			conclusion := filepath.Join(out, "conclusion")
+			if err := os.WriteFile(conclusion, []byte("success\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f := reportFlags{out: out}
+			var stdout io.Writer = &bytes.Buffer{}
+			switch failure {
+			case "report.json", "summary.md":
+				if err := os.Mkdir(filepath.Join(out, failure), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "step summary":
+				f.summary = t.TempDir()
+			case "stdout":
+				stdout = failingOutput{err: errors.New("stdout write failed")}
+			}
+			r := report.Report{Census: census.Census{Tracked: 1}}
+			if got := report.Conclusion(r); got != "success" {
+				t.Fatalf("control report concludes %s, want success", got)
+			}
+			if err := writeOutputs(out, f, r, stdout); err == nil {
+				t.Fatal("writeOutputs returned no error for a failed output")
+			}
+			if _, err := os.Stat(conclusion); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("conclusion remains after output failure: %v", err)
+			}
+		})
+	}
+}
+
+func TestReportOutputDirRemovesStaleConclusionBeforePlaceholder(t *testing.T) {
+	for _, failPlaceholder := range []bool{false, true} {
+		t.Run(fmt.Sprintf("placeholder failure %t", failPlaceholder), func(t *testing.T) {
+			out := t.TempDir()
+			conclusion := filepath.Join(out, "conclusion")
+			if err := os.WriteFile(conclusion, []byte("success\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if failPlaceholder {
+				if err := os.Mkdir(filepath.Join(out, "summary.md"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := outputDir(out); (err != nil) != failPlaceholder {
+				t.Fatalf("outputDir = %v, want placeholder failure %t", err, failPlaceholder)
+			}
+			if _, err := os.Stat(conclusion); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("outputDir left a stale conclusion: %v", err)
+			}
+		})
 	}
 }

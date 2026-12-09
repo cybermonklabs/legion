@@ -11,7 +11,9 @@
 # a plugin's released version or its newest tag's and refuses a released
 # version that is not X.Y.Z; for
 # `release-push.sh release`, which makes a GitHub release carry the run's
-# assets; for `release-push.sh release-section`, which writes one section into
+# assets; for `release-push.sh add-asset`, which puts one new asset on a
+# published release and never over an asset it holds; for
+# `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
 # nothing when the body already holds it; for `release-push.sh restart`, which
 # leaves a lost version's commit to a later unfinished run or starts a run for
@@ -27,9 +29,7 @@
 # directories with a checked build and refuses a bad one untouched; for
 # `release-push.sh handed`, which checks the version and the files a build job
 # hands a publish job and prints the release tag; for `release-push.sh
-# legion-targets`, with release.yaml's legion archive check and
-# go-release-notices.sh run over what it prints and refuses; for
-# go-release-notices.sh's one-argument run of all 28 build/notices operations in order and
+# legion-targets`, with release.yaml's legion archive check; for
 # the declared license checker's refusals; for
 # `release-push.sh no-credential`, the build job's tripwire; for
 # `release-push.sh leak-engine`, which prepares and probes the leak guard's
@@ -38,7 +38,8 @@
 # rule file; for
 # `release-push.sh fold-notes`, `fold-check` and `fold-orphans`, the changelog
 # fragments; and for
-# release.yaml's worker_image_release step, which reads the checked-out worker image inputs.
+# release.yaml's worker_image_release step, which reads the checked-out worker image inputs,
+# and its gate: it names a version only once the image's attestation verifies.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -66,6 +67,11 @@
 # The `release` cases run against a stub `gh` first on PATH, which answers the
 # GraphQL release lookup for a release that does not exist, is a draft or is
 # published, can fail an upload, an edit or a create, and logs every call it gets. The
+# `add-asset` cases drive that stub too: a draft and a missing release (the
+# REST tag route's 404) are refused after that read alone, a read that fails
+# otherwise is a failed lookup, and an asset name the release holds, refused
+# by gh's own read or by GitHub's already_exists, exits 3, with --clobber
+# passed to gh by none of them. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -77,11 +83,11 @@
 # of the script whose pinned key GitHub does not hold. Those, and a comparison
 # of the pinned keys with `gh api meta`, print a SKIP line and count nothing
 # when the network or a gh sign-in is missing.
-# The `release`, `release-section` and `push-tag` cases all reach a write the
+# The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the six guarded writes twice, with a stand-in that finds the
+# drives each of the seven guarded writes twice, with a stand-in that finds the
 # invented MagicDNS host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
@@ -925,8 +931,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # line, each argument in brackets, so an argument the script splits or joins
 # shows up as a different log line. The REST tag route (`gh api
 # repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
-# release (false, what its --jq prints) and a 404 otherwise, as GitHub serves a
-# published release alone there. The GraphQL release lookup (`gh api graphql
+# release ($GH_TEST_DRAFT, else false, what its --jq prints) and a 404
+# otherwise, as GitHub serves a published release alone there; with --jq
+# '.assets[].name' it prints the names in $GH_TEST_ASSETS, the assets the
+# published release holds, one a line; where $GH_TEST_FAIL is read it fails as
+# a 502. The GraphQL release lookup (`gh api graphql
 # ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
 # none (GitHub answers a release that does not exist with null), draft or
 # published (true or false), or odd (a value the lookup never prints), and is
@@ -935,7 +944,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # release's body as the case left it, for the release-section cases below, and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
-# when $GH_TEST_FAIL names it, and the file an
+# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
+# asset name taken since gh read the release (422, already_exists) where it is
+# upload-taken. An upload without --clobber of a file named as one of
+# $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
+# read of the release before it uploads anything. The file an
 # edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
 # edit would write. Any other call fails as unexpected, so a call the command
 # should not make shows up as an error. gh-read.sh's own read of the rate_limit
@@ -958,11 +971,16 @@ fi
 { printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
 case "$1 $2" in
   "api repos/example/repo/releases/tags/"*)
-    if [ "$GH_TEST_RELEASE" = published ]; then
-      echo false
-    else
+    if [ "${GH_TEST_FAIL:-}" = read ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    elif [ "$GH_TEST_RELEASE" != published ]; then
       echo "gh: Not Found (HTTP 404)" >&2
       exit 1
+    elif [[ " $* " == *" .assets[].name "* ]]; then
+      [ -z "${GH_TEST_ASSETS:-}" ] || printf '%s\n' "$GH_TEST_ASSETS"
+    else
+      echo "${GH_TEST_DRAFT:-false}"
     fi ;;
   "api graphql")
     if [[ " $* " != *" -f tag="* ]]; then
@@ -994,6 +1012,20 @@ case "$1 $2" in
     if [ "$GH_TEST_FAIL" = "$2" ]; then
       echo "HTTP 502: the test failed this $2" >&2
       exit 1
+    fi
+    if [ "$GH_TEST_FAIL" = "$2-taken" ]; then
+      echo "HTTP 422: Validation Failed (https://uploads.github.com/repos/example/repo/releases/1/assets)" >&2
+      echo "ReleaseAsset.name already exists" >&2
+      exit 1
+    fi
+    if [ "$2" = upload ] && [[ " $* " != *" --clobber "* ]]; then
+      for arg in "${@:4}"; do
+        [ "$arg" != --repo ] || break
+        if grep -qxF -- "${arg##*/}" <<< "${GH_TEST_ASSETS:-}"; then
+          echo "asset under the same name already exists: [${arg##*/}]" >&2
+          exit 1
+        fi
+      done
     fi
     while [ $# -gt 1 ]; do
       [ "$1" != --notes-file ] || cp "$2" "$GH_TEST_DIR/edited.md"
@@ -1081,6 +1113,75 @@ release_run none "" pkg-v1.0.1 "Pkg v1.0.1"
 check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 release_run none "" --draft pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "an unknown option: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+
+echo
+echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
+# The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
+# with the published release holding the assets $held_assets names and answering $draft_field for
+# draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
+# carry --clobber in.
+add_asset_calls=''
+add_asset_run() {
+  local state=$1 fail=$2
+  shift 2
+  : > "$work/calls"
+  : > "$work/rate-calls"
+  set +e
+  out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
+    GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
+    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+  rc=$?
+  set -e
+  calls=$(<"$work/calls")
+  add_asset_calls+=$calls$'\n'
+}
+printf '{"publish": {"allow": [], "deny": []}}\n' > "$work/grant.json"
+names_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq '.assets[].name')
+grant_upload=$(argv release upload pkg-v1.0.1 grant.json --repo example/repo)
+held_assets=$'SHA256SUMS\nlegion-envoy-amd64.tar.gz'
+add_asset_run published "" pkg-v1.0.1 grant.json
+check "published, lacking the name: exits 0" "$(is "$rc" 0)"
+check "published, lacking the name: reads the release through the tag route, then uploads without --clobber, and nothing else" \
+  "$(is "$calls" "$rest_view"$'\n'"$grant_upload")"
+check "published, lacking the name: says it put the asset there" "$(contains "$out" '^Put grant\.json on the published release pkg-v1\.0\.1$')"
+add_asset_run draft "" pkg-v1.0.1 grant.json
+check "a draft (the tag route's 404): exits 1, after the read alone, uploading and publishing nothing" "$(is "$rc|$calls" "1|$rest_view")"
+check "a draft: the error says it is no published release" \
+  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
+add_asset_run none "" pkg-v1.0.1 grant.json
+check "no release (the tag route's 404): exits 1, after the read alone, creating nothing" "$(is "$rc|$calls" "1|$rest_view")"
+check "no release: the error says it is no published release" \
+  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
+add_asset_run published read pkg-v1.0.1 grant.json
+check "a read that fails as a 502: exits 1, after the read alone" "$(is "$rc|$calls" "1|$rest_view")"
+check "a read that fails as a 502: gh's words, then a failed lookup, not a missing release" \
+  "$(is "$(contains "$out" '^gh: Server Error (HTTP 502)$')|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 failed, as gh says above, so nothing was put on it$")|$(contains "$out" 'is no published release')" 'true|true|false')"
+draft_field=true
+add_asset_run published "" pkg-v1.0.1 grant.json
+draft_field=''
+check "a tag route that answers draft true: exits 1, after the read alone, naming the answer" \
+  "$(is "$rc|$calls|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 answered true for draft, not false, so nothing was put on it$")" "1|$rest_view|true")"
+held_assets=$'SHA256SUMS\ngrant.json'
+add_asset_run published "" pkg-v1.0.1 grant.json
+check "an asset of that name, which gh's own read finds: exits 3, the upload refused and the release read again" \
+  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
+check "an asset of that name: says it was not replaced, for the caller to compare" \
+  "$(contains "$out" '^release-push\.sh add-asset: pkg-v1\.0\.1 holds an asset named grant\.json already, and it was not replaced; compare it with grant\.json$')"
+add_asset_run published upload-taken pkg-v1.0.1 grant.json
+check "an asset that took the name after gh's read, refused by GitHub (already_exists): exits 3, the release read again" \
+  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
+held_assets=SHA256SUMS
+add_asset_run published upload pkg-v1.0.1 grant.json
+check "an upload that fails otherwise (502), the name still free: exits 1, naming the failed upload" \
+  "$(is "$rc|$calls|$(contains "$out" '^::error::release-push\.sh add-asset: uploading grant\.json to the published release pkg-v1\.0\.1 failed, as gh says above$')" "1|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view|true")"
+check "an upload that fails otherwise: gh's own error is shown" "$(contains "$out" '^HTTP 502: the test failed this upload$')"
+held_assets=''
+add_asset_run published "" pkg-v1.0.1
+check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+add_asset_run published "" pkg-v1.0.1 grant.json other.json
+check "two assets: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+check "no add-asset case above passed --clobber to gh, and they did upload" \
+  "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
 
 echo
 echo "Case 11a: release-section writes one section into the release's body, replacing the one it holds"
@@ -1189,23 +1290,41 @@ echo "Case: release.yaml's worker_image_release names the image on the release f
 # checkout leaves it. That the job has the checkout is check-release-credentials.sh's rule 6, not
 # a text match here.
 workflow="$script_dir/../workflows/release.yaml"
-workflow_step_run() {
-  awk -v job="  $1:" -v name="      - name: $2" '
+# workflow_job <job>: the job's lines in $workflow, from its key to the next job's.
+workflow_job() {
+  awk -v job="  $1:" '
     $0 == job { in_job = 1; next }
-    in_job && /^  [A-Za-z_]+:/ { in_job = 0 }
-    in_job && $0 == name { step = 1; next }
+    in_job && /^  [A-Za-z_][A-Za-z0-9_-]*:/ { exit }
+    in_job { print }
+  ' "$workflow"
+}
+# workflow_step_run <job> <step name>: that step's `run: |` body, unindented. The job's lines come
+# in on a here-string, not a pipe: this awk exits at the body's end, and under pipefail the
+# writing side of a pipe it left could fail with SIGPIPE.
+workflow_step_run() {
+  awk -v name="      - name: $2" '
+    $0 == name { step = 1; next }
     step && /^      - / { exit }
     step && $0 == "        run: |" { body = 1; next }
     body && $0 != "" && $0 !~ /^          / { exit }
     body { sub(/^          /, ""); print }
-  ' "$workflow"
+  ' <<<"$(workflow_job "$1")"
 }
+printf '%s\n' 'jobs:' '  first:' '    steps:' '      - name: First step' '        run: |' '          echo first' \
+  '  second-job-2:' '    steps:' '      - name: Later step' '        run: |' '          echo later' \
+  > "$work/two-jobs.yaml"
+check "a job's lines end at the next job's key, a hyphen and a digit in its id" \
+  "$(is "$(workflow="$work/two-jobs.yaml" workflow_job first)" \
+    "$(printf '%s\n' '    steps:' '      - name: First step' '        run: |' '          echo first')")"
+check "  so a step of that next job is no step of this one" \
+  "$(is "$(workflow="$work/two-jobs.yaml" workflow_step_run first "Later step")" "")"
 name_step=$(workflow_step_run worker_image_release "Name the worker image on the legion release")
 check "that job's last step runs the checkout's release-push.sh release-section over the worker image reference" \
   "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\$RELEASE_TAG" .## Worker image. -')"
 ref='ghcr.io/example/repo/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111'
 printf 'Generated notes\n' > "$work/body.md"
-# run_name_step <dir>: that step's body in <dir>, under the shell GitHub runs a `run:` with and
+# run_name_step <dir>: that step's body in <dir>, under `bash -e`, the shell GitHub runs a `run:`
+# with where neither the step nor the workflow's or the job's `defaults.run.shell` names one, and
 # with the environment worker_image_release gives it, GITHUB_WORKSPACE being <dir> whatever the
 # environment this test runs in holds (a CI job sets its own); leaves rc, out (combined) and the
 # stub's call log in calls.
@@ -1215,7 +1334,7 @@ run_name_step() {
   set +e
   out=$(cd "$1" && env GITHUB_WORKSPACE="$1" GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" \
     GH_TEST_RELEASE=published GH_TEST_FAIL='' GH_TOKEN=token REF="$ref" RELEASE_TAG=legion-v1.2.3 \
-    PATH="$work/bin:$PATH" bash -e -o pipefail -c "$name_step" 2>&1)
+    PATH="$work/bin:$PATH" bash -e -c "$name_step" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -1235,6 +1354,166 @@ check "with the checkout: the step exits 0, viewing the body and editing it once
     "0|2|$(argv release view legion-v1.2.3 --repo example/repo --json body -q .body)|$(argv release edit legion-v1.2.3 --repo example/repo --notes-file)")"
 check "with the checkout: the body keeps its notes and gets the digest under ## Worker image" \
   "$(is "$(<"$work/edited.md")" "$(printf 'Generated notes\n\n## Worker image\n\n`%s`' "$ref")")"
+
+echo
+echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
+# worker_image_release names the worker image's version reference only once the digest
+# worker_image pushed has an attestation that verifies. Its verify step runs the consumers'
+# `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
+# refuses a digest with no attestation whatever result worker_image_attest reports, as when that
+# call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
+# that step could run past a failed verify.
+release_job=$(workflow_job worker_image_release)
+check "that job needs worker_image_attest" \
+  "$(contains "$release_job" '^    needs: \[\([A-Za-z_][A-Za-z0-9_-]*, \)*worker_image_attest\(, [A-Za-z_][A-Za-z0-9_-]*\)*]$')"
+# job_if <job>: sets cond to that job's if: in $workflow as YAML reads it, byte for byte. The `.`
+# printed after it keeps a block scalar's trailing newline through the command substitution:
+# that newline is the condition's own text, and GitHub reads a `${{ }}` with one after it as a
+# string, true whatever the expression says.
+job_if() {
+  cond=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""), end=".")
+' "$workflow" "$1")
+  cond=${cond%.}
+}
+# attest_gate <condition>: "held" where the condition has no || at its top level and
+# needs.worker_image_attest.result == 'success' is one of its top-level conjuncts, so it is false
+# whenever that call did not succeed; else why not. The split is workflow_conditions.py's,
+# the one check-release-credentials.sh reads an if: with.
+attest_gate() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import sys
+from workflow_conditions import ConditionError, top_level_conjuncts
+try:
+    conjuncts = top_level_conjuncts(sys.argv[1])
+except ConditionError as error:
+    print("invalid condition: " + str(error))
+    sys.exit(0)
+term = sys.argv[2]
+if conjuncts is None:
+    print("an || at its top level")
+elif term not in conjuncts:
+    print("no top-level conjunct " + term)
+else:
+    print("held")
+' "$1" "needs.worker_image_attest.result == 'success'"
+}
+job_if worker_image_release
+release_if=$cond
+check "its if: runs it only when worker_image_attest succeeded" "$(is "$(attest_gate "$release_if")" held)"
+check "  and an || after its last term, admitting a dispatch whatever that call's result, would not" \
+  "$(is "$(attest_gate "$release_if || github.event_name == 'workflow_dispatch'")" "an || at its top level")"
+first_term='always() &&'
+bypassed_term='always() || true &&'
+true_bypass=${release_if/"$first_term"/"$bypassed_term"}
+check "  nor an || true in an earlier term" \
+  "$(is "$([ "$true_bypass" != "$release_if" ] && attest_gate "$true_bypass")" "an || at its top level")"
+check "  nor worker_image_attest's success grouped with an || true" \
+  "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || true)")" \
+    "no top-level conjunct needs.worker_image_attest.result == 'success'")"
+check "  while an || inside parentheses, as publish's success-or-failure is, leaves it held" \
+  "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && needs.worker_image_attest.result == 'success'")" held)"
+check "  parentheses around the whole condition leave it held" \
+  "$(is "$(attest_gate "($release_if)")" held)"
+check "  and nested whole parentheses leave it held" \
+  "$(is "$(attest_gate "(($release_if))")" held)"
+check "  whole parentheses do not hide an || bypass" \
+  "$(is "$(attest_gate "((always() && needs.worker_image_attest.result == 'success') || true)")" "an || at its top level")"
+split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && needs.worker_image_attest.result == 'success' }}"
+one_expression="invalid condition: template text that is not exactly one complete \${{ }} expression with no text outside it"
+check "  separate template expressions are refused with the one-expression diagnostic, not a traceback" \
+  "$(is "$(attest_gate "$split_expressions" 2>&1)" "$one_expression")"
+check "  an unquoted \${{ in a condition written whole is refused with the one-expression diagnostic" \
+  "$(is "$(attest_gate "always() \${{ && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+check "  an unquoted }} is refused with the template-delimiter diagnostic" \
+  "$(is "$(attest_gate "always() }} && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+check "  an unquoted \${{ inside one \${{ }} is refused with the template-delimiter diagnostic" \
+  "$(is "$(attest_gate "\${{ always() \${{ && needs.worker_image_attest.result == 'success' }}")" "invalid condition: template delimiters outside a single-quoted literal")"
+for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
+  check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
+    "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
+done
+for literal in '||' '&&' '(' ')' ') && (' '}}'; do
+  check "  quoted $literal is literal text in a condition written whole too" \
+    "$(is "$(attest_gate "always() && '$literal' != '' && needs.worker_image_attest.result == 'success'")" held)"
+done
+# GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
+# condition written whole, and the whole becomes a string, true whatever it says, or no
+# expression at all.
+for template in "\${{" "\${{ true }}"; do
+  check "  but a quoted $template in a condition written whole is refused with the one-expression diagnostic" \
+    "$(is "$(attest_gate "always() && '$template' != '' && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+done
+# One ${{ }} is the expression only where it is the whole raw text: GitHub formats the expression
+# into a space or a newline outside it, and the string it makes is true whatever it says.
+wrapped_if="\${{ $release_if }}"
+check "  one \${{ }} around the whole condition leaves it held" "$(is "$(attest_gate "$wrapped_if")" held)"
+check "  a space before that \${{ is refused with the one-expression diagnostic" \
+  "$(is "$(attest_gate " $wrapped_if")" "$one_expression")"
+check "  and so is a space after its }}" \
+  "$(is "$(attest_gate "$wrapped_if ")" "$one_expression")"
+# block_if <indicator>: job_if of worker_image_release in a workflow whose if: is that one ${{ }},
+# written as a block scalar with <indicator>.
+block_if() {
+  local workflow="$work/block-if.yaml"
+  printf 'jobs:\n  worker_image_release:\n    if: %s\n      %s\n' "$1" "$wrapped_if" > "$workflow"
+  job_if worker_image_release
+}
+for indicator in '|' '>'; do
+  block_if "$indicator"
+  check "  that \${{ }} in a block scalar ($indicator) that keeps its trailing newline is refused with the one-expression diagnostic" \
+    "$(is "$(attest_gate "$cond")" "$one_expression")"
+done
+block_if '|-'
+check "  while the block scalar that strips its trailing newline (|-) leaves it held" "$(is "$(attest_gate "$cond")" held)"
+# step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
+step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
+verify_at=$(step_at "Verify the image's attestation")
+tag_at=$(step_at "Tag the worker image with the legion version")
+name_at=$(step_at "Name the worker image on the legion release")
+check "the verify step comes before the step that tags the image with the version and the one that names it on the release" \
+  "$([ -n "$verify_at" ] && [ -n "$tag_at" ] && [ -n "$name_at" ] && [ "$verify_at" -lt "$tag_at" ] && [ "$verify_at" -lt "$name_at" ] && echo true || echo false)"
+step_ifs=$(contains "$release_job" '^      [- ] if:')
+tolerated_errors=$(contains "$release_job" '^  *\(- \)\{0,1\}continue-on-error:')
+check "no step of that job carries an if:, and nothing in it a continue-on-error:, so a failed verify skips every step after it" \
+  "$(is "$step_ifs|$tolerated_errors" "false|false")"
+verify_step=$(workflow_step_run worker_image_release "Verify the image's attestation")
+mkdir -p "$work/verify-bin"
+cat > "$work/verify-bin/gh" <<'GH'
+#!/usr/bin/env bash
+{ printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
+[ "$1 $2" = "attestation verify" ] || { echo "unexpected gh call: $*" >&2; exit 3; }
+[ "$GH_TEST_VERIFY" = ok ] || { echo "Error: no attestations found for subject" >&2; exit 1; }
+GH
+chmod +x "$work/verify-bin/gh"
+verify_image=ghcr.io/example/repo-worker
+verify_digest=sha256:2222222222222222222222222222222222222222222222222222222222222222
+verify_sha=3333333333333333333333333333333333333333
+# run_verify_step <ok|refused>: that step's body, under `bash -e` as run_name_step runs one, and
+# with the environment worker_image_release and the runner give it; leaves rc, out (combined) and
+# calls.
+run_verify_step() {
+  : > "$work/calls"
+  set +e
+  out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
+    GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
+    DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -c "$verify_step" 2>&1)
+  rc=$?
+  set -e
+  calls=$(<"$work/calls")
+}
+run_verify_step ok
+check "an attestation that verifies: the step exits 0, having verified the digest worker_image pushed, once" \
+  "$(is "$rc|$(wc -l <<<"$calls")|$([[ $calls == "[attestation][verify][oci://$verify_image@$verify_digest]"* ]] && echo true || echo false)" "0|1|true")"
+for flag in "[--repo][example/repo]" "[--source-digest][$verify_sha]" \
+  "[--cert-identity][https://github.com/example/repo/.github/workflows/worker-image.yaml@refs/heads/main]" \
+  "[--source-ref][refs/heads/main]" "[--deny-self-hosted-runners]"; do
+  check "  against the consumers' policy: $flag" "$([[ $calls == *"$flag"* ]] && echo true || echo false)"
+done
+run_verify_step refused
+check "no attestation that verifies: the step fails, so the steps after it name no version" \
+  "$(is "$rc|$(contains "$out" 'no attestations found')" "1|true")"
 
 echo
 echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
@@ -1514,8 +1793,8 @@ push_pin "$pp/no-key" legion-envoy-v1.2.3 DEPLOY_KEY=
 refused "no DEPLOY_KEY" "DEPLOY_KEY"
 
 echo
-echo "Case: the leak guard refuses each of the six writes to GitHub, and lets a clean one through"
-# Each of the six writes runs this repository's own private-name rules over what it is about to
+echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
+# Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
 # MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
@@ -1573,6 +1852,14 @@ leak_refuse=''
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, a passing engine: uploaded" \
   "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
+leak_refuse=$leak_host
+add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
+  "$(is "$rc|$calls" "1|$rest_view")"
+leak_refuse=''
+add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+check "add-asset's upload, a passing engine: uploaded, without --clobber" \
+  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
 # An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
 # a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
 # failure, named by its position so the log carries no name of its own.
@@ -2140,9 +2427,10 @@ check "an argument: exits 1 printing nothing, with the usage" \
 
 echo
 echo "Case: release.yaml's legion archive check names the archives after legion-targets"
-# The step's own run: text, run as the publish job runs it: from a checkout of the run's commit,
-# with the archives the build job handed over in $RUNNER_TEMP/legion-assets. Each list is
-# committed, since the step checks the commit out again before it reads it.
+# The step's own run: text, run as the publish job runs it: under `bash -e`, as run_name_step says,
+# from a checkout of the run's commit, with the archives the build job handed over in
+# $RUNNER_TEMP/legion-assets. Each list is committed, since the step checks the commit out again
+# before it reads it.
 archive_step=$(workflow_step_run publish "\"legion: Check build's archives and write SHA256SUMS\"")
 check "the step reads the targets through the checkout's release-push.sh legion-targets" \
   "$(contains "$archive_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" legion-targets')"
@@ -2164,7 +2452,7 @@ archive_step_run() {
   : > "$pub/output"
   set +e
   out=$(cd "$pub/repo" && env GITHUB_WORKSPACE="$pub/repo" GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" \
-    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION=1.2.3 bash -e -o pipefail -c "$archive_step" 2>&1)
+    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION=1.2.3 bash -e -c "$archive_step" 2>&1)
   rc=$?
   set -e
   outputs=$(<"$pub/output")
@@ -2184,146 +2472,8 @@ check "no legion target: exits 1 with legion-targets' message, with no output" \
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$outputs" '1|true|')"
 
 echo
-echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
-# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them
-# on every pull request.)
-nf="$work/notices-empty"
-mkdir -p "$nf/.github/scripts"
-ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
-ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
-ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
-printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
-set +e
-out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
-rc=$?
-set -e
-check "an empty legion list: exits 1 with legion-targets' message, writing no notice" \
-  "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
-
-echo "Case: go-release-notices.sh refuses each failed target list read"
-# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
-# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
-mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
-cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
-#!/usr/bin/env bash
-printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
-printf 'notice\n' > "$1"
-NOTICES
-chmod +x "$nf/scripts/go-third-party-notices.sh"
-cat > "$nf/bin/go" <<'GO'
-#!/usr/bin/env bash
-printf 'go %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >> "$CALLS"
-if [ "$GOOS/$GOARCH" = "$FAIL_BUILD" ]; then exit 1; fi
-GO
-chmod +x "$nf/bin/go"
-printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
-printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
-cat > "$nf/bin/jq" <<'JQ'
-#!/usr/bin/env bash
-# Match the loop's read, not the separate legion-targets read of the same file.
-if [ "$#" = 3 ] && [ "$3" = "$FAIL_TARGETS" ]; then exit 42; fi
-exec "$REAL_JQ" "$@"
-JQ
-chmod +x "$nf/bin/jq"
-for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
-  set +e
-  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" \
-    CALLS=/dev/null PATH="$nf/bin:$PATH" \
-    "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
-  rc=$?
-  set -e
-  check "a failed $target_list read prints no notice summary (got $rc|$out)" \
-    "$(is "$rc|$out" '1|')"
-  check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
-done
-
-echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
-# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
-# line's by the loop's export.
-printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-# notices_build_run <name> [<variable>=<value>...]: runs the script over the fixture with
-# the variables, into the directory <name>; it leaves the exit status in rc, the standard output
-# in out, the stub calls in calls, the standard error in $nf/<name>.err, and the resolved
-# directory in nd.
-notices_build_run() {
-  local name=$1
-  shift
-  mkdir -p "$nf/$name"
-  nd=$(cd "$nf/$name" && pwd)
-  : > "$nf/$name.calls"
-  set +e
-  out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
-    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name" 2>"$nf/$name.err")
-  rc=$?
-  set -e
-  calls=$(<"$nf/$name.calls")
-}
-legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
-notices_build_run notices-build
-check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
-    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
-
-echo "Case: a failed legion build stops the script"
-notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
-check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
-  "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
-check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
-  "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
-check "linux/amd64's notices are written, darwin/arm64's are not" \
-  "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
-
-echo "Case: go-release-notices.sh runs all 28 operations with only an output directory"
-# Over the repository's own target lists, with the stub go and notices script above: all
-# 28 commands run in release order, and the line counts name every notice exactly once.
-# A command is its stub call, with the notices directory left out of a notices call's file.
-cp "$script_dir/../go-release-targets.json" "$script_dir/../agent-secrets-client-targets.json" \
-  "$script_dir/../envoy-infra-targets.json" "$nf/.github/"
-mkdir -p "$nf/packages/envoy/infra"
-cipher_build='-C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher'
-infra_build='-C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...'
-all_rows="go 0 linux amd64 $legion_build
-notices 0 linux amd64 legion-linux-amd64
-go 0 linux arm64 $legion_build
-notices 0 linux arm64 legion-linux-arm64
-go 0 darwin amd64 $legion_build
-notices 0 darwin amd64 legion-darwin-amd64
-go 0 darwin arm64 $legion_build
-notices 0 darwin arm64 legion-darwin-arm64
-notices 1 linux amd64 legion-envoy-amd64
-notices 0 linux amd64 agent-secrets-amd64
-notices 1 linux arm64 legion-envoy-arm64
-notices 0 linux arm64 agent-secrets-arm64
-go 0 darwin amd64 $cipher_build
-notices 0 darwin amd64 agent-secrets-darwin-amd64
-go 0 darwin arm64 $cipher_build
-notices 0 darwin arm64 agent-secrets-darwin-arm64
-go 0 linux amd64 $infra_build
-notices 0 linux amd64 pulumi-resource-envoy-infra-linux-amd64
-notices 0 linux amd64 envoy-infra-linux-amd64
-go 0 linux arm64 $infra_build
-notices 0 linux arm64 pulumi-resource-envoy-infra-linux-arm64
-notices 0 linux arm64 envoy-infra-linux-arm64
-go 0 darwin amd64 $infra_build
-notices 0 darwin amd64 pulumi-resource-envoy-infra-darwin-amd64
-notices 0 darwin amd64 envoy-infra-darwin-amd64
-go 0 darwin arm64 $infra_build
-notices 0 darwin arm64 pulumi-resource-envoy-infra-darwin-arm64
-notices 0 darwin arm64 envoy-infra-darwin-arm64"
-notices_build_run notices-all
-all_got=${calls//"$nd/"/}
-check "all: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "all: today's 28 commands, in today's order (calls: ${all_got//$'\n'/; })" "$(is "$all_got" "$all_rows")"
-check "the line counts name every notice and no other (got ${out//$'\n'/; })" \
-  "$(is "$(awk '$2 != "total" { sub(".*/", "", $2); print $2 }' <<<"$out" | sort)" \
-    "$(sed -n 's/^notices [^ ]* [^ ]* [^ ]* //p' <<<"$all_got" | sort)")"
-
 echo "Case: a declared Go license checker failure preserves the previous notices without rebuilding"
+nf="$work/license-checker"
 checker_root="$nf/checker-host"
 mkdir -p "$checker_root/bin" "$nf/checker-module" "$nf/checker-path"
 printf 'module example.com/checker\nrequire (\n\tgithub.com/google/go-licenses/v2 v2.0.1\n)\n' > "$nf/checker-module/go.mod"
@@ -3076,7 +3226,8 @@ echo "Case: release-envoy-listener.yaml's 'Determine latest' reads only buildx's
 # `failed to authorize: failed to fetch anonymous token: unexpected status from GET request to
 # <url>: 404 Not Found`, which the step's earlier `grep -Eqi 'manifest unknown|name unknown|not
 # found'` read as no image. The function is read out of the step's own `run:` text and run with a
-# stand-in docker.
+# stand-in docker, under `bash -e`: release-envoy-listener.yaml names no shell for the step, nor a
+# `defaults.run.shell`, so that is the shell GitHub runs it with.
 listener_workflow="$script_dir/../workflows/release-envoy-listener.yaml"
 latest_step=$(workflow="$listener_workflow" workflow_step_run release_publish "Determine latest")
 image_digest_fn=$(awk '/^image_digest\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { exit }' <<<"$latest_step")
@@ -3095,7 +3246,7 @@ chmod +x "$work/buildx-bin/docker"
 latest_read() {
   set +e
   out=$(PATH="$work/buildx-bin:$PATH" IMAGE=ghcr.io/example/repo/envoy BUILDX_ANSWER="$1" \
-    bash -e -o pipefail -c "$image_digest_fn"'
+    bash -e -c "$image_digest_fn"'
 if image_digest latest; then echo "found $IMAGE_DIGEST"; else echo "no latest image"; fi' 2>&1)
   rc=$?
   set -e
@@ -3111,4 +3262,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, push-pin and its leak guard, the leak guard over all six of the other writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read, legion build and all 28 operations, the declared license checker's refusals, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin and its leak guard, the leak guard over all seven of the other writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, the declared license checker's refusals, and the image read of release-envoy-listener.yaml's Determine latest step"

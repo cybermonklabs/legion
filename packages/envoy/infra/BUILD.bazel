@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_vet_darwin")  # keep
+load("//bazel/go:host.bzl", "go_vet")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -87,22 +88,20 @@ exports_files(
 # unit's race build of the same SDKs, the runner (4 CPUs, 16 GB) stops finishing actions. The tag
 # runs each alone, after the build and the other tests, in the unit's one Bazel step.
 # keep
-step_test(
+go_vet(
     name = "go_vet_live",
     timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "pulumilive,natslive",
-        "./...",
-    ],
     data = [
         ":tree",
         "//:go_work",
         "//packages/envoy:tree",
     ],
     directory = "packages/envoy/infra",
+    flags = [
+        "-tags",
+        "pulumilive,natslive",
+    ],
+    packages = ["./..."],
     tags = [
         "exclusive",
         "no-sandbox",

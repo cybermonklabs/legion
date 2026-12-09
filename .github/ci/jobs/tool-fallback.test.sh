@@ -120,7 +120,7 @@ uses --id head-pulumi --timeout "$bound" --env "CI_TOOLS_URL_BASE=$dead" --env "
 reading TestInstalledTool head-pulumi
 uses --id head-helm --timeout "$bound" .github/actions/install-helm
 reading TestInstalledTool head-helm
-uses --id head-bazel --timeout "$bound" .github/actions/setup-bazel job=tool-fallback bazel-diff=true restore-cache=false
+uses --id head-bazel --timeout "$bound" .github/actions/setup-bazel job=tool-fallback restore-cache=false
 reading TestInstalledTool head-bazel
 uses --id head-omp --timeout "$bound" .github/actions/install-omp
 reading TestInstalledTool head-omp

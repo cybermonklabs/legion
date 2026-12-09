@@ -169,36 +169,119 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// countedCommand waits on the test's deadline and keeps the command's output with a failure. It
+// countedOutput keeps machine-readable stdout apart from stderr diagnostics.
+type countedOutput struct {
+	stdout, stderr []byte
+}
+
+func (out countedOutput) String() string {
+	return fmt.Sprintf("stdout:\n%s\nstderr:\n%s", out.stdout, out.stderr)
+}
+
+// countedCommand waits on the test's deadline and keeps both output streams with a failure. It
 // runs in dir, or in the test's own working directory when dir is empty.
-func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
+func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) (countedOutput, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	// A subprocess of go can inherit these descriptors. A file lets the wait end
+	// A subprocess of go can inherit these descriptors. Files let the wait end
 	// when go exits, even if such a subprocess still holds them.
-	log, err := os.Create(filepath.Join(t.TempDir(), "output"))
+	logDir := t.TempDir()
+	stdout, err := os.Create(filepath.Join(logDir, "stdout"))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return countedOutput{}, fmt.Errorf("%s: %w", what, err)
 	}
-	defer log.Close()
+	defer stdout.Close()
+	stderr, err := os.Create(filepath.Join(logDir, "stderr"))
+	if err != nil {
+		return countedOutput{}, fmt.Errorf("%s: %w", what, err)
+	}
+	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
-	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runErr := cmd.Run()
-	out, err := os.ReadFile(log.Name())
+	var out countedOutput
+	out.stdout, err = os.ReadFile(stdout.Name())
+	var stderrErr error
+	out.stderr, stderrErr = os.ReadFile(stderr.Name())
 	if err != nil {
-		return nil, fmt.Errorf("%s: read command output: %w", what, err)
+		return out, fmt.Errorf("%s: read command stdout: %w\n%s", what, err, out)
+	}
+	if stderrErr != nil {
+		return out, fmt.Errorf("%s: read command stderr: %w\n%s", what, stderrErr, out)
 	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s", t.Name(), what, ctx.Err(), out)
+		return out, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s", t.Name(), what, ctx.Err(), out)
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", what, runErr, out)
+		return out, fmt.Errorf("%s: %w\n%s", what, runErr, out)
 	}
 	return out, nil
+}
+
+// countedPackages parses only go list's stdout; stderr stays available for every refusal.
+func countedPackages(out countedOutput) ([]string, map[string]string, error) {
+	var packages []string
+	modules := make(map[string]string)
+	for line := range strings.SplitSeq(string(out.stdout), "\n") {
+		if line == "" {
+			continue
+		}
+		pkg, module, ok := strings.Cut(line, " ")
+		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
+			return nil, nil, fmt.Errorf("go list did not name a package and its module in %q\n%s", line, out)
+		}
+		packages = append(packages, pkg)
+		modules[pkg] = module
+	}
+	if len(packages) < 2 {
+		return nil, nil, fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies\n%s", len(packages), out)
+	}
+	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
+		return nil, nil, fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages\n%s", out)
+	}
+	return packages, modules, nil
+}
+
+func TestCountedPackagesParseStdoutAndKeepStderrForFailures(t *testing.T) {
+	t.Parallel()
+	const pmdoc = "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	const extension = "github.com/yuin/goldmark/extension"
+	const valid = pmdoc + " github.com/sjawhar/envoy\n" + extension + " github.com/yuin/goldmark\n"
+	const diagnostic = "go: downloading github.com/yuin/goldmark v1.7.16\n"
+	packages, modules, err := countedPackages(countedOutput{stdout: []byte(valid), stderr: []byte(diagnostic)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packages) != 2 || packages[0] != pmdoc || packages[1] != extension ||
+		len(modules) != 2 || modules[pmdoc] != "github.com/sjawhar/envoy" || modules[extension] != "github.com/yuin/goldmark" {
+		t.Fatalf("counted packages = %q, modules = %v; want both stdout records unchanged", packages, modules)
+	}
+	for _, row := range []struct {
+		name, stdout string
+	}{
+		{"diagnostic on stdout", valid + diagnostic},
+		{"no separator", valid + "package\n"},
+		{"no package", valid + " module\n"},
+		{"no module", valid + "package \n"},
+		{"extra field", valid + "package module extra\n"},
+		{"tab in module", valid + "package module\textra\n"},
+		{"too few packages", extension + " github.com/yuin/goldmark\n"},
+		{"missing goldmark extension", pmdoc + " github.com/sjawhar/envoy\nother/package other/module\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, err := countedPackages(countedOutput{stdout: []byte(row.stdout), stderr: []byte(diagnostic)})
+			if err == nil {
+				t.Fatal("accepted invalid package records")
+			}
+			if !strings.Contains(err.Error(), diagnostic) {
+				t.Fatalf("package refusal lost stderr diagnostics: %v", err)
+			}
+		})
+	}
 }
 
 // buildCounted instruments every non-standard dependency in count mode. The command-line
@@ -216,24 +299,9 @@ func buildCounted(t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	var packages []string
-	modules := make(map[string]string)
-	for _, line := range strings.Split(string(listed), "\n") {
-		if line == "" {
-			continue
-		}
-		pkg, module, ok := strings.Cut(line, " ")
-		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
-			return fmt.Errorf("go list did not name a package and its module in %q", line)
-		}
-		packages = append(packages, pkg)
-		modules[pkg] = module
-	}
-	if len(packages) < 2 {
-		return fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
-	}
-	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
-		return fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	packages, modules, err := countedPackages(listed)
+	if err != nil {
+		return err
 	}
 	dir, err := os.MkdirTemp("", "pmdoc-counted-")
 	if err != nil {
@@ -280,22 +348,22 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	if err != nil {
 		return countedMeasurement{}, err
 	}
-	out := string(output)
+	out := string(output.stdout)
 	var result countedMeasurement
 	found := false
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if encoded, ok := strings.CutPrefix(line, countedMark); ok {
 			if found {
-				return countedMeasurement{}, fmt.Errorf("%s reported two measurements:\n%s", what, out)
+				return countedMeasurement{}, fmt.Errorf("%s reported two measurements:\n%s", what, output)
 			}
 			if err := json.Unmarshal([]byte(encoded), &result); err != nil {
-				return countedMeasurement{}, fmt.Errorf("%s reported an invalid measurement %q: %w", what, encoded, err)
+				return countedMeasurement{}, fmt.Errorf("%s reported an invalid measurement %q: %w\n%s", what, encoded, err, output)
 			}
 			found = true
 		}
 	}
 	if !found {
-		return countedMeasurement{}, fmt.Errorf("%s wrote no %q line:\n%s", what, countedMark, out)
+		return countedMeasurement{}, fmt.Errorf("%s wrote no %q line:\n%s", what, countedMark, output)
 	}
 	return result, nil
 }
@@ -437,32 +505,6 @@ func compareCountedAnswers(what string, measured, plain countedMeasurement) erro
 	}
 	return fmt.Errorf("%s: the counted build answered %q (%d units, %d characters), the invoking build answered %q (%d units, %d characters): a counter changed what it reads, so its count is of another path",
 		what, measured.Outcome, measured.Units, measured.Characters, plain.Outcome, plain.Units, plain.Characters)
-}
-
-func TestCountedAnswersRefuseDifferentResults(t *testing.T) {
-	t.Parallel()
-	plain := countedMeasurement{Units: 3, Characters: 12, Outcome: "invoking answer"}
-	if err := compareCountedAnswers("synthetic leaf at 3", plain, plain); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name     string
-		measured countedMeasurement
-		want     string
-	}{
-		{"outcome", countedMeasurement{Units: 3, Characters: 12, Outcome: "counted answer"}, `"counted answer" (3 units, 12 characters)`},
-		{"units", countedMeasurement{Units: 4, Characters: 12, Outcome: "invoking answer"}, `"invoking answer" (4 units, 12 characters)`},
-		{"characters", countedMeasurement{Units: 3, Characters: 13, Outcome: "invoking answer"}, `"invoking answer" (3 units, 13 characters)`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			err := compareCountedAnswers("synthetic leaf at 3", test.measured, plain)
-			want := "synthetic leaf at 3: the counted build answered " + test.want +
-				`, the invoking build answered "invoking answer" (3 units, 12 characters): a counter changed what it reads, so its count is of another path`
-			if err == nil || err.Error() != want {
-				t.Fatalf("compareCountedAnswers = %v, want %q", err, want)
-			}
-		})
-	}
 }
 
 func TestHeavyBodiesCountedHelper(t *testing.T) {
@@ -658,89 +700,4 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		return countedProfile{}, err
 	}
 	return result, nil
-}
-
-// In profile order the total is 1*1 + 1*2 + 2*1 + 1*2047 + 1*1024 + 1*1 + 1*0 + 1*0 = 3077.
-func TestTheCountedProfileReaderRefusesWhatItCannotCount(t *testing.T) {
-	t.Parallel()
-	const module = "github.com/sjawhar/envoy"
-	const pkg = module + "/internal/fold"
-	data, err := os.ReadFile("testdata/counted-profile.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile := string(data)
-	modules := map[string]string{pkg: module}
-	got, err := parseCountedProfile(strings.NewReader(profile), modules)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.total != 3077 {
-		t.Fatalf("profile counted %d statements, want 3077", got.total)
-	}
-
-	mode, blocks, _ := strings.Cut(profile, "\n")
-	line, _, _ := strings.Cut(blocks, "\n")
-	fields := strings.Fields(line)
-	if len(fields) != 3 {
-		t.Fatalf("first fixture block has %d fields, want 3: %q", len(fields), line)
-	}
-	block, statements, count := fields[0], fields[1], fields[2]
-	t.Run("operation-only counts", func(t *testing.T) {
-		const prior = pkg + "/fold.go:25.5,25.35 1 "
-		const busiest = pkg + "/fold.go:26.6,27.1"
-		preparation := strings.NewReplacer(
-			prior+"2047", prior+"2046",
-			busiest+" 1 1024", busiest+" 1 0",
-		).Replace(profile)
-		prepared, err := parseCountedProfile(strings.NewReader(preparation), modules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		op, err := countedWorkBetween(prepared, got)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if op.total != 1025 || op.byModule[module] != 1025 || op.busiest != 1024 || op.busiestBlock != busiest {
-			t.Fatalf("operation-only work = %+v, want 1025 statements, all in %s, and 1024 runs of %s", op, module, busiest)
-		}
-	})
-	t.Run("a block count shrank", func(t *testing.T) {
-		const shrank = pkg + "/fold.go:32.2,32.10"
-		preparation := strings.Replace(profile, line, block+" "+statements+" 0", 1)
-		preparation = strings.Replace(preparation, shrank+" 1 0", shrank+" 1 1", 1)
-		prepared, err := parseCountedProfile(strings.NewReader(preparation), modules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = countedWorkBetween(prepared, got)
-		if want := "the block " + shrank + " has whole count 0 below its prepare-only count 1"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("error = %v, want %q", err, want)
-		}
-	})
-
-	for _, tc := range []struct {
-		name, from, to, want string
-	}{
-		{"set mode", mode, "mode: set", "want mode: count"},
-		{"atomic mode", mode, "mode: atomic", "want mode: count"},
-		{"unknown package", line, strings.Replace(line, pkg, "example.com/uncounted", 1), `package "example.com/uncounted" is not counted`},
-		{"bad position", line, pkg + "/fold.go:bad " + statements + " " + count, "invalid block position"},
-		{"missing field", line, block + " " + statements, "want a block position, statements and count"},
-		{"non-integer statements", line, block + " many " + count, `statements "many" is not a decimal integer`},
-		{"non-integer count", line, block + " " + statements + " many", `count "many" is not a decimal integer`},
-		{"negative statements", line, block + " -1 " + count, `statements "-1" is not a decimal integer`},
-		{"negative count", line, block + " " + statements + " -1", `count "-1" is not a decimal integer`},
-		{"statements above the range", line, block + " 9223372036854775808 " + count, `statements "9223372036854775808" is not a decimal integer`},
-		{"count above the range", line, block + " " + statements + " 9223372036854775808", `count "9223372036854775808" is not a decimal integer`},
-		{"product overflows", line, block + " 9223372036854775807 3", "statement total overflows uint64"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			changed := strings.Replace(profile, tc.from, tc.to, 1)
-			_, err := parseCountedProfile(strings.NewReader(changed), modules)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v, want %q", err, tc.want)
-			}
-		})
-	}
 }

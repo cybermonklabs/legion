@@ -251,6 +251,9 @@ go_test(
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
+        # The CLI builds itself and lists its release dependencies in the checkout.
+        "//:go_work",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep

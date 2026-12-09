@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +26,7 @@ func bundleCold(t *testing.T, extra ...string) (results, cache string) {
 	shape := testdata("bazel", "cold")
 	dir := t.TempDir()
 	copyDir(t, filepath.Join(shape, "testlogs"), filepath.Join(dir, "testlogs"))
+	copyDir(t, filepath.Join(shape, "disk-cache"), filepath.Join(dir, "disk-cache"))
 	stream, err := bep.ReadFile(filepath.Join(shape, "bep.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +51,7 @@ func bundleCold(t *testing.T, extra ...string) (results, cache string) {
 	var out bytes.Buffer
 	status := execute(context.Background(), append([]string{
 		"bundle", "--bep", filepath.Join(dir, "bep.json"), "--exec-log", filepath.Join(shape, "execution-log.binpb.zst"),
-		"--disk-cache", filepath.Join(shape, "disk-cache"), "--results", results, "--cache", cache,
+		"--disk-cache", filepath.Join(dir, "disk-cache"), "--results", results, "--cache", cache,
 		"--repository", testRepo, "--head-sha", strings.Repeat("a", 40), "--run-id", "7", "--attempt", "1",
 		"--job", "shard-x64-0", "--invocation", "ci-0000", "--architecture", "x64", "--command", "test",
 	}, extra...), &out, &out)
@@ -171,6 +174,70 @@ func TestBundleTakesNoRunOrAttemptAVariableDoesNotHold(t *testing.T) {
 		}
 		if got := f.Lookup("attempt").DefValue; got != c.wantAttempt {
 			t.Errorf("GITHUB_RUN_ATTEMPT %q gives --attempt %s by default, want %s", c.attempt, got, c.wantAttempt)
+		}
+	}
+}
+
+func TestBundleCLIUsesTheDiskCachesCollectionRecord(t *testing.T) {
+	first := stageDeltaInvocation(t, artifacts, "executed", 7, "shard-example", "helpers-0000")
+	second := stageDeltaInvocation(t, artifacts, "served", 7, "shard-example", "driver-0000")
+	snapshot := deltaFiles(t, first.DiskCache)
+	for i, in := range []bep.BundleInput{first, second} {
+		out := t.TempDir()
+		var diagnostics bytes.Buffer
+		status := execute(context.Background(), []string{
+			"bundle", "--bep", in.BEP, "--exec-log", in.ExecLog, "--disk-cache", first.DiskCache,
+			"--results", filepath.Join(out, "results"), "--cache", filepath.Join(out, "cache"),
+			"--repository", testRepo, "--head-sha", strings.Repeat("a", 40), "--run-id", "7", "--attempt", "1",
+			"--event", "merge_group", "--ref", "refs/heads/gh-readonly-queue/main/example",
+			"--job", "shard-example", "--invocation", in.Origin.Invocation, "--architecture", "x64", "--command", "test",
+		}, &diagnostics, &diagnostics)
+		if status != 0 {
+			t.Fatalf("CLI collection %d exited %d:\n%s", i+1, status, diagnostics.String())
+		}
+		in.Results = filepath.Join(out, "results")
+		requireBundledReportsMatchSource(t, in)
+		if _, err := os.Stat(first.DiskCache + ".collected.json"); err != nil {
+			t.Fatal(err)
+		}
+		files := deltaFiles(t, filepath.Join(out, "cache", "bazel-new"))
+		want := snapshot
+		if i == 1 {
+			want = map[string]string{}
+		}
+		if !maps.Equal(files, want) {
+			t.Errorf("CLI collection %d payload differs from its complete expected path/byte population:\ngot %v\nwant %v", i+1, files, want)
+		}
+	}
+}
+
+func requireBundledReportsMatchSource(t *testing.T, in bep.BundleInput) {
+	t.Helper()
+	want, err := bep.ReadFile(in.BEP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := bep.ReadArtifact(in.Results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Manifest.Origin.BazelUUID != want.Started.UUID || !reflect.DeepEqual(a.Stream.TestResults, want.TestResults) {
+		t.Errorf("retained native results:\n%+v\nwant source invocation %s:\n%+v", a.Stream.TestResults, want.Started.UUID, want.TestResults)
+	}
+	for _, r := range want.TestResults {
+		for output, ref := range r.Outputs {
+			if ref.Kind != bep.FileURI {
+				t.Fatalf("source %s report %d is not the fixture's file URI: %+v", r.ID.Label, output, ref)
+			}
+			source := strings.TrimPrefix(ref.URI, "file://")
+			expected, err := os.ReadFile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := a.ReadReport(r, output)
+			if err != nil || !bytes.Equal(got, expected) {
+				t.Errorf("retained %s result %+v report %d differs from source %s: %v", r.ID.Label, r.ID, output, source, err)
+			}
 		}
 	}
 }

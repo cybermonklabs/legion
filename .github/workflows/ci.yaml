@@ -189,7 +189,7 @@ jobs:
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
             --workflow .github/workflows/ci.yaml \
-            --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
+            --shards-x64 5 --shards-arm64 4 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
             --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
@@ -256,13 +256,13 @@ jobs:
     # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -315,9 +315,9 @@ jobs:
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
-          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
+          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -433,7 +433,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -533,7 +535,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -578,11 +582,10 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The published one-target release-notices path remains in lint temporarily, with its existing
-    # 45-minute job limit. This is not acceptance of its cold time as the final timing fix.
+    # Native release actions run in dedicated shard build configurations, outside lint.
     # The quality report ends 3 minutes before this limit (its --job-timeout).
     # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -592,7 +595,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -605,10 +608,6 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          # Main's newest go-notices entry on every run, with no end condition: the build cache
-          # //.github/scripts:go_release_notices compiles from.
-          # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
-          go-notices: always
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -624,7 +623,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -646,7 +647,8 @@ jobs:
       # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
       # The first puts Bazel's own Bun on PATH, since the report runs a bare `bun`.
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
-      - name: Put the Bun Bazel fetched on PATH for the quality report
+      - id: quality-bun-path
+        name: Put the Bun Bazel fetched on PATH for the quality report
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: .github/scripts/quality-bun-path.sh
@@ -665,7 +667,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
-      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
+      - id: quality-upload
+        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -673,11 +676,11 @@ jobs:
           path: ${{ runner.temp }}/quality/report.json
           retention-days: 30
           if-no-files-found: error
-      # The report writes its conclusion beside summary.md; a report its step limit ended wrote
-      # none, and is posted as failure.
+      # A failed setup, build, execution or upload overrides any conclusion file. A report that
+      # never wrote its conclusion, including one its step limit ended, is posted as failure.
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - name: Post the quality-report check on the pull request's head
-        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.quality-build.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -686,8 +689,20 @@ jobs:
           SUMMARY_FILE: ${{ runner.temp }}/quality/summary.md
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXTERNAL_ID: quality-report:${{ github.run_id }}
+          BUN_OUTCOME: ${{ steps.quality-bun-path.outcome }}
+          BUILD_OUTCOME: ${{ steps.quality-build.outcome }}
+          REPORT_OUTCOME: ${{ steps.quality-report.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.quality-upload.outcome }}
         run: |
-          CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
+          if [ "$BUN_OUTCOME" != success ] || [ "$BUILD_OUTCOME" != success ] ||
+             [ "$REPORT_OUTCOME" != success ] || [ "$UPLOAD_OUTCOME" != success ]; then
+            CONCLUSION=failure
+            SUMMARY_FILE="$RUNNER_TEMP/quality-failure-summary.md"
+            printf 'The quality report did not complete successfully.\n\nBun setup: %s; build: %s; report: %s; artifact upload: %s.\n\nSee the lint job log for the failed step.\n' \
+              "$BUN_OUTCOME" "$BUILD_OUTCOME" "$REPORT_OUTCOME" "$UPLOAD_OUTCOME" > "$SUMMARY_FILE"
+          else
+            CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
+          fi
           case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
           CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
       - name: Stop the cache reader

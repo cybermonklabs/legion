@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:host.bzl", "host_go_commands")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -141,6 +142,7 @@ go_test(
         "service_login_test.go",
         "serving_start_test.go",
         "session_carry_test.go",
+        "session_handover_test.go",
         "session_reread_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
@@ -156,10 +158,14 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        ":host_builds",  # keep
+        "//packages/envoy/cmd/cipherd/builds/describe",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
-        # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file
-        # :commands_go_srcs leaves out since Gazelle reads its tag as false.
+        # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file no
+        # go_library compiles since Gazelle reads its tag as false; :commands_go_srcs holds it as a
+        # file of cmd/cipher's directory (bazel/go/srcs.bzl), and cmd/cipher's go_files hold it too.
         "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
@@ -176,6 +182,7 @@ go_test(
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cmd/cipherd/builds",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -323,4 +330,19 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/cipher",
     ],
+)
+
+# Tagged host builds use the constructors called by the real outage and refusal tests.
+# keep
+host_go_commands(
+    name = "host_builds",
+    command = {
+        "directory": "packages/envoy/cmd/cipherd",
+        "describe": [
+            "go",
+            "run",
+            "./builds/describe",
+        ],
+    },
+    holder = "cipherd_test",
 )

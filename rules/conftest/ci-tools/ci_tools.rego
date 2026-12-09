@@ -785,9 +785,12 @@ problems contains preparation(path,sprintf("%s: cannot parse required Dockerfile
 
 
 bazel_pin := py_strip(decoded_text[bazel_pin_path]) if bazel_applies
-problems contains {"at":[4,bazel_pin_path],"msg":sprintf("%s: this file pins Bazel %s and %s holds no bazel row, so bazelisk would download a Bazel no digest is held to",[bazel_pin_path,one_line(decoded_text[bazel_pin_path]),ci_tools])} if {
-	bazel_applies
-	is_string(object.get(decoded_text,bazel_pin_path,null))
+# setup-bazel needs both pins and refuses a mismatch before installing anything.
+problems contains {"at":[4,bazel_pin_path,"blank"],"msg":sprintf("%s: this file pins no Bazel version, and the bazel row of %s carries the version it pins",[bazel_pin_path,ci_tools])} if {
+	bazel_pin == ""
+}
+problems contains {"at":[4,bazel_pin_path],"msg":sprintf("%s: this file pins Bazel %s and %s holds no bazel row, so .github/actions/setup-bazel cannot install it: add the bazel row and its bazel-aarch64 row at that version",[bazel_pin_path,one_line(decoded_text[bazel_pin_path]),ci_tools])} if {
+	bazel_pin != ""
 	not "bazel" in readable_names
 }
 
@@ -867,8 +870,8 @@ problems contains row_pin_problem(i,msg) if {
 	name_of(i) == "bazel"
 	bazel_pin != ""
 	version_of(i) != bazel_pin
-	msg := sprintf("%s %s: the bazel row's version is %s and %s pins %s; bazelisk would download a Bazel no digest is held to. Move the bazel rows and the file together.",
-		[ci_tools,tool_key(i,"version"),version_of(i),bazel_pin_path,bazel_pin])
+	msg := sprintf("%s %s: the bazel row's version is %s and %s pins %s. .github/actions/setup-bazel refuses that mismatch before installing anything: move this row and the bazel-aarch64 row to %s, or the file to the row's version.",
+		[ci_tools,tool_key(i,"version"),version_of(i),bazel_pin_path,bazel_pin,bazel_pin])
 }
 
 problems contains row_pin_problem(i, msg) if {

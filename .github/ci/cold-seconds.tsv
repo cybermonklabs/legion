@@ -101,7 +101,6 @@ arm64	//.github/scripts:mirror_ci_tools_test	8.4	#6877 run 47738906071, job 1463
 arm64	//.github/scripts:postgres_service_settings_test	2.7	#6877 run 47738906071, job 146369378585: its row (line 1415) PASSED in 3.7 s, times arm64's ratio 0.720
 arm64	//.github/scripts:priority_conflicts_test	20.9	#6877 run 47738906071, job 146369378585: its row (line 1416) PASSED in 29 s, times arm64's ratio 0.720
 arm64	//.github/scripts:private_names_sweep_test	0.8	#6877 run 47738906071, job 146369378585: its row (line 1417) PASSED in 1.1 s, times arm64's ratio 0.720
-arm64	//.github/scripts:race_memory_test	8.0	#6877 run 47738906071, job 146369378585: its row (line 1418) PASSED in 11.1 s, times arm64's ratio 0.720
 arm64	//.github/scripts:release_build_legion_test	8.5	#6877 run 47738906071, job 146369378585: its row (line 1419) PASSED in 11.8 s, times arm64's ratio 0.720
 arm64	//.github/scripts:release_bump_test	0.3	#6877 run 47738906071, job 146369378585: its row (line 1420) PASSED in 0.4 s, times arm64's ratio 0.720
 arm64	//.github/scripts:release_push_fold_check	6.7	#6877 run 47738906071, job 146369379934: its row (line 791) PASSED in 9.3 s, times arm64's ratio 0.720
@@ -612,7 +611,6 @@ lint	//.github/scripts:check_zod_version	0.2	run 47736009707, job 146359454269: 
 lint	//.github/scripts:ci_bazel_jobs_test	101.1	run 47736009707, job 146359454269: its row (line 8452) FAILED in 174.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_check	7.1	run 47736009707, job 146359454269: its row (line 8437) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_test	11.4	run 47736009707, job 146359454269: its row (line 8454) FAILED in 19.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
-lint	//.github/scripts:go_release_notices	521.0	run 47736009707, job 146359454269: its row (line 8448) TIMEOUT in 900.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:gofmt_check	2.3	run 47736009707, job 146359454269: its row (line 8439) PASSED in 3.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:image_build_inputs_check	8.4	run 47736009707, job 146359454269: its row (line 8440) PASSED in 14.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:quality_class_check	0.3	run 47736009707, job 146359454269: its row (line 8441) PASSED in 0.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
@@ -810,7 +808,6 @@ x86-64-timeout-900	//packages/envoy/deploy/scripts:autodeploy_test	22.3	run 4773
 x86-64-timeout-900	//packages/envoy/deploy/scripts:up_dispatch_test	12.7	run 47736009707, job 146359454329: its row (line 9282) PASSED in 13.7 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
 x86-64-timeout-900	//packages/envoy/infra/scripts:operator_token_minters_test	78.2	run 47736009707, job 146359454329: its row (line 9289) PASSED in 84.3 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
 x86-64-timeout-900	//packages/envoy/loadtest:cluster_test	57.5	run 47736009707, job 146359454329: its row (line 9287) PASSED in 62 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
-x86-64-timeout-900	//packages/envoy/loadtest:common_test	16.8	run 47736009707, job 146359454329: its row (line 9283) PASSED in 18.1 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
 x86-64-timeout-900	//packages/envoy/loadtest:run_step_test	26.1	run 47736009707, job 146359454329: its row (line 9284) PASSED in 28.1 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
 x86-64-timeout-900	//packages/envoy/loadtest:sample_test	0.1	run 47736009707, job 146359454284: its row (line 2389) PASSED in 0.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
 x86-64-timeout-900	//packages/envoy/loadtest:vm_test	26.0	run 47736009707, job 146359454284: its row (line 2414) PASSED in 50.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)

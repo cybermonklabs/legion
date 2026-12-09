@@ -74,8 +74,10 @@ var (
 // reaches with the flags of tscFlags, or tscCompositeFlags for a composite program, after one
 // build of the programs the composite ones reference (tscSteps).
 type tsc struct {
-	mu      sync.Mutex
-	planned map[tscConfigRoot]map[string]tscConfig
+	mu        sync.Mutex
+	planned   map[tscConfigRoot]map[string]tscConfig
+	expected  map[tscConfigRoot][]string
+	selection run.Plan
 }
 
 // NewTsc returns the adapter of tsc.
@@ -97,8 +99,12 @@ func (*tsc) Configs() []string  { return nil }
 func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
 	t.mu.Lock()
 	t.planned = nil
+	t.expected = nil
+	t.selection = run.Plan{}
 	t.mu.Unlock()
 	planned := make(map[tscConfigRoot]map[string]tscConfig)
+	expected := make(map[tscConfigRoot][]string)
+	compiler := tscCompiler(env)
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
 		return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("the head's root bun.lock, which pins tsc: %v", err)}
@@ -113,11 +119,8 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		root  string
 		files []string
 	}{{"base", env.BaseRoot, base}, {"head", env.HeadRoot, head}} {
-		if !whole && len(side.files) == 0 {
-			continue
-		}
 		if side.root == "" {
-			if !whole {
+			if !whole && len(side.files) > 0 {
 				return run.Plan{}, &run.Unreadable{Reason: "no base worktree: tsc lists the base side's programs in it"}
 			}
 			continue
@@ -126,6 +129,7 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		if err != nil {
 			return run.Plan{}, err
 		}
+		expected[tscConfigRoot{compiler, side.root}] = programs
 		if whole {
 			units = tscUnion(units, programs)
 		}
@@ -138,7 +142,6 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		if err := PrepareJS(ctx, side.root); err != nil {
 			return run.Plan{}, err
 		}
-		compiler := tscCompiler(env)
 		configs, err := tscConfigs(ctx, compiler, side.root, programs)
 		if err != nil {
 			return run.Plan{}, err
@@ -156,13 +159,18 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		units = tscUnion(units, tscReferrers(configs, tscSelect(lists, real, side.files)))
 	}
 	slices.Sort(unread)
+	plan := run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}
 	t.mu.Lock()
 	t.planned = planned
+	t.expected = expected
+	t.selection = plan
+	t.selection.Units = slices.Clone(plan.Units)
+	t.selection.Unread = slices.Clone(plan.Unread)
 	t.mu.Unlock()
-	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
+	return plan, nil
 }
 
-// Run type-checks each program of the plan that exists on this side, in the side's root, with the
+// Run type-checks each program of the plan tracked on this side, in the side's root, with the
 // head's tsc, as tscSteps orders it: a clean of the programs' outputs, one build of what the
 // composite programs reference, each program's check, then the clean of what the build and the
 // checks wrote. The first clean deletes the outputs an earlier build left in the root, as a
@@ -177,11 +185,10 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 // Run's; the last clean's is Run's only where they returned none. A side that holds none of the
 // plan's programs, such as an empty base, reads nothing and installs nothing.
 func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
-	var programs []string
-	for _, p := range plan.Units {
-		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
-			programs = append(programs, p)
-		}
+	compiler := tscCompiler(env)
+	programs, err := t.programs(compiler, side.Root, plan)
+	if err != nil {
+		return run.Result{}, err
 	}
 	if len(programs) == 0 {
 		return run.Result{Version: plan.Pin}, nil
@@ -192,7 +199,6 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	if err := PrepareJS(ctx, side.Root); err != nil {
 		return run.Result{}, err
 	}
-	compiler := tscCompiler(env)
 	version, err := prepareJSToolVersion(ctx, side.Root, compiler)
 	if err != nil {
 		return run.Result{}, err
@@ -232,6 +238,44 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 		return run.Result{}, err
 	}
 	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(steps.Check), Findings: tscUnique(found)}, nil
+}
+
+// programs intersects the plan's units with the side's tracked programs from the same successful
+// Plan. A program absent in that commit is not input; one expected there must still be readable.
+// Membership survives a Run, while configurations are consumed before the first tree mutation.
+func (t *tsc) programs(compiler, root string, plan run.Plan) ([]string, error) {
+	key := tscConfigRoot{compiler, root}
+	t.mu.Lock()
+	tracked, ok := t.expected[key]
+	matches := ok && t.selection.Pin == plan.Pin && t.selection.Whole == plan.Whole &&
+		slices.Equal(t.selection.Units, plan.Units) && slices.Equal(t.selection.Unread, plan.Unread)
+	t.mu.Unlock()
+	if !matches {
+		return nil, &run.Unreadable{Reason: "tsc has no matching successful plan for " + root}
+	}
+	var programs []string
+	for _, program := range plan.Units {
+		if _, present := slices.BinarySearch(tracked, program); !present {
+			continue
+		}
+		filePath := filepath.Join(root, filepath.FromSlash(program))
+		info, err := os.Stat(filePath)
+		if err != nil {
+			return nil, &run.Unreadable{Reason: fmt.Sprintf("expected tsc program %s: %v", program, err)}
+		}
+		if !info.Mode().IsRegular() {
+			return nil, &run.Unreadable{Reason: "expected tsc program " + program + " is not a regular file"}
+		}
+		file, err := os.Open(filePath)
+		if err != nil {
+			return nil, &run.Unreadable{Reason: fmt.Sprintf("expected tsc program %s: %v", program, err)}
+		}
+		if err := file.Close(); err != nil {
+			return nil, &run.Unreadable{Reason: fmt.Sprintf("expected tsc program %s: %v", program, err)}
+		}
+		programs = append(programs, program)
+	}
+	return programs, nil
 }
 
 // tscDiagnostic is one diagnostic tsc printed, with the column its finding does not keep.

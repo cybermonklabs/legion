@@ -27,7 +27,7 @@ uses --id healthy-jj --timeout "$bound" .github/actions/install-jj
 reading TestHealthyJJ healthy-jj
 uses --id healthy-elan --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-elan
 reading TestInstalledTool healthy-elan
-uses --id healthy-bazel --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/setup-bazel job=tool-fallback-arm bazel-diff=true restore-cache=false
+uses --id healthy-bazel --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/setup-bazel job=tool-fallback-arm restore-cache=false
 reading TestInstalledTool healthy-bazel
 uses --id healthy-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=false
 reading TestModelAssignments healthy-models
@@ -61,7 +61,7 @@ uses --id fallback-elan --timeout "$bound" .github/actions/install-elan
 reading TestInstalledTool fallback-elan
 reading TestSourceRefusal fallback-elan
 reading TestFaultAssociation probe-bazel
-uses --id fallback-bazel --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm bazel-diff=true restore-cache=false
+uses --id fallback-bazel --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm restore-cache=false
 reading TestInstalledTool fallback-bazel
 reading TestSourceRefusal fallback-bazel
 

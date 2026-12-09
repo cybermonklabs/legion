@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "launcher",
@@ -134,7 +135,14 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
-    ],
+    ] + select({
+        # childstarts_test.go's startwalk loads this library only in a plain build.
+        "//bazel/go:race": [],
+        "//conditions:default": [
+            ":library_go_srcs",
+            "//:go_work",
+        ],
+    }),  # keep
     embed = [":launcher"],
     # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
     # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
@@ -216,6 +224,13 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
+)
+
+# startwalk's launcher.Run and launcher.RoleInit roots and their imported packages.
+# keep
+go_srcs(
+    name = "library_go_srcs",
+    deps = [":launcher"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

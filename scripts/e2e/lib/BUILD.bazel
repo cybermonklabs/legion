@@ -4,17 +4,19 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
 # bun_test_worker_tar). Eight workers. held-port.test.ts builds the listener and
-# envoy-session-states-restart.test.ts natsd with the Go SDK this target holds, first on PATH
-# (bazel/tools/defs.bzl). It reads the job's module and build caches and fetches what they lack
+# envoy-session-states-restart.test.ts builds natsd and loopbackhost with the Go SDK this target
+# holds, first on PATH (bazel/tools/defs.bzl). It reads the job's module and build caches and
+# fetches what they lack
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so the target runs outside the sandbox.
 # tar-pin-verdict.test.ts parses the tar row of .github/ci-tools.yaml (//:reads_scripts_e2e_lib);
 # claude-backend-choices.test.ts reads testnats.HubImage from nats.go. live-daemon-proof.sh here and
 # the drivers claude-backend-tmux.sh and dispatch-session-settings.sh source
 # packages/envoy/scripts/lib/nats-host.sh, which script-functions.ts reads as one of their libraries
-# (sourcedLibraries) wherever a test reads a driver's libraries. No test here builds its
-# loopbackhost: live-daemon-proof.test.ts and approved-version-news-runs.test.ts run
+# (sourcedLibraries) wherever a test reads a driver's libraries.
+# live-daemon-proof.test.ts and approved-version-news-runs.test.ts run
 # claim_nats_host behind a stand-in go that writes a stand-in loopbackhost, and
 # claude-backend-choices.test.ts stands in claim_nats_host itself.
+# dispatch-keyed-comment.test.ts reads the assembled OpenAPI document through route-answers.ts.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -25,6 +27,7 @@ bun_test(
             "worker-tar.test.ts",
         ],
     ),
+    before = GEN_API,
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
@@ -51,7 +54,7 @@ bun_test(
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
         "//packages/envoy:listener_go_srcs",
-        "//packages/envoy:natsd_go_srcs",
+        "//packages/envoy:nats_restart_go_srcs",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",

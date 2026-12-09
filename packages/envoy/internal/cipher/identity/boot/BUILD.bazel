@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/identity/boot",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
@@ -35,6 +36,7 @@ go_test(
         "stored_principals_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],

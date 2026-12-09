@@ -19,14 +19,15 @@ func ClaimDir() string {
 // processes, two script stacks that each start a server, from both taking one address. An address
 // whose claim names a process that no longer runs is free again, so a claim a killed script never
 // released costs nothing, and each Claim first removes every such claim in dir (sweep), so the
-// directory holds the live claims alone. Before it claims an address, Claim binds port 0 on it, so
-// an address that is not up fails here and names itself rather than at the server's start.
+// directory holds live claims and its persistent lock file. Before it claims an address, Claim
+// binds port 0 on it, so an address that is not up fails here rather than at the server's start.
 //
 // On every platform but Linux it is 127.0.0.1, the address LoopbackIP gives there, and nothing is
 // claimed: every server there shares it.
 //
-// Two processes that draw the same address at the same moment, both after its owner died, can
-// both take it; with 16,516,096 addresses to draw from, that is no case a script meets.
+// On Linux, allocation, PID publication, stale cleanup and Release hold one exclusive registry
+// lock, so no stale observation can remove a replacement claim and no live publisher can lose its
+// file.
 func Claim(dir string, owner int) (string, error) {
 	return ClaimFrom(dir, owner, LoopbackIP)
 }

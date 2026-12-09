@@ -26,6 +26,7 @@ go_test(
         "outcome_test.go",
     ],
     data = [
+        "//:go_work",  # keep
         "//packages/daemon:legion_go_srcs",  # keep
     ],
     embed = [":stream"],

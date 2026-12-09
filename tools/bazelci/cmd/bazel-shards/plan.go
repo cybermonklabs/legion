@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,20 +21,58 @@ import (
 
 // shardPlan is the file plan writes: the package doc says what each field is.
 type shardPlan struct {
-	Head              string             `json:"head"`
-	CIBaseSHA         string             `json:"ci_base_sha"`
-	RegistryMode      string             `json:"registry_mode"`
-	TwoBuildsPrevious *previousBuild     `json:"two_builds_previous,omitempty"`
-	DispatchAdmission *dispatchAdmission `json:"dispatch_admission,omitempty"`
-	QuerySeconds      float64            `json:"query_seconds"`
-	Shard             []entry            `json:"shard"`
-	Browser           []entry            `json:"browser"`
-	Lint              []entry            `json:"lint"`
+	Head string `json:"head"`
+	// CIBaseSHA is the base of a plan that has one; a local plan with no base leaves it out and
+	// holds Comparison instead.
+	CIBaseSHA string `json:"ci_base_sha,omitempty"`
+	// Comparison is {"kind":"none","commit":null} in a local plan with no base, and absent from a
+	// plan with one, so a plan with a base keeps the bytes the deployed readers read.
+	Comparison *comparison `json:"comparison,omitempty"`
+	// NoBaseConfigurations names, sorted, each configuration whose groups carry the no-base fact.
+	NoBaseConfigurations []string           `json:"no_base_configurations,omitempty"`
+	RegistryMode         string             `json:"registry_mode"`
+	TwoBuildsPrevious    *previousBuild     `json:"two_builds_previous,omitempty"`
+	DispatchAdmission    *dispatchAdmission `json:"dispatch_admission,omitempty"`
+	QuerySeconds         float64            `json:"query_seconds"`
+	Shard                []entry            `json:"shard"`
+	Browser              []entry            `json:"browser"`
+	Lint                 []entry            `json:"lint"`
 	// LabelCount is how many labels the plan holds, and Unlisted how many of them the cold-seconds
 	// file holds no row of; plan prints both, and the plan file holds neither.
 	LabelCount int `json:"-"`
 	Unlisted   int `json:"-"`
 }
+
+// comparison is what the base-reading checks compare with, in the shape the lint-inputs facts
+// give it: kind none with a null commit where there is no base, or kind commit with the whole
+// commit. plan writes kind none alone; a plan with a base names it as ci_base_sha.
+type comparison struct {
+	Kind   string  `json:"kind"`
+	Commit *string `json:"commit"`
+}
+
+// The kinds of a comparison.
+const (
+	comparisonNone   = "none"
+	comparisonCommit = "commit"
+)
+
+// baseFlag is the flag of a configuration whose tests read the base, and noBaseFlag the one a
+// local plan with no base gives its groups in its place: a fixed value, so the fact is in the
+// tests' environment and their keys whatever the job's environment holds.
+const (
+	baseFlag   = "--test_env=CI_BASE_SHA"
+	noBaseFlag = "--test_env=CI_COMPARISON_KIND=none"
+)
+
+// noComparison is the no-base fact: a comparison of kind none, with no commit.
+func noComparison() *comparison { return &comparison{Kind: comparisonNone} }
+
+// noBase says whether the plan is a local plan with no base.
+func (p *shardPlan) noBase() bool { return p.Comparison != nil && p.Comparison.Kind == comparisonNone }
+
+// readsBase says whether a configuration's tests read the base: it passes --test_env=CI_BASE_SHA.
+func readsBase(c configurations.Configuration) bool { return slices.Contains(c.Flags, baseFlag) }
 
 // previousBuild is the effective previous build of the two-build tests, from a dispatch override
 // or the two lines of packages/envoy/scripts/dispatch-previous-build-commit.txt.
@@ -84,8 +123,11 @@ type group struct {
 	Flags         []string `json:"flags"`
 	RunUnder      string   `json:"run_under,omitempty"`
 	GitReads      []string `json:"git_reads,omitempty"`
-	LabelsFile    string   `json:"labels_file"`
-	Count         int      `json:"count"`
+	// Comparison marks a group of a base-reading configuration in a plan with no base: the
+	// no-base fact, which its flags pass as --test_env=CI_COMPARISON_KIND=none.
+	Comparison *comparison `json:"comparison,omitempty"`
+	LabelsFile string      `json:"labels_file"`
+	Count      int         `json:"count"`
 	// Labels is the content of LabelsFile, which writePlan writes and readPlan reads.
 	Labels []string `json:"-"`
 }
@@ -96,10 +138,11 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
 	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	cold := flags.String("cold-seconds", "", "the cold seconds of each configuration's labels (.github/ci/cold-seconds.tsv), by which the shard labels are placed")
-	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
-	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
+	shardsX64 := flags.Int("shards-x64", 0, "the number of numbered x86-64 shard entries")
+	shardsArm64 := flags.Int("shards-arm64", 0, "the number of numbered arm64 shard entries")
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
+	noBase := flags.Bool("no-base", false, "a local plan with no base, refused with --base and with a nonempty --event-name: each base-reading configuration's groups pass the no-base fact, CI_COMPARISON_KIND=none, in place of CI_BASE_SHA")
 	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
 	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, a trusted large-PR approval includes them, neither requests a full_runs_only pattern set, full runs request every target, and a formal-models-deep workflow_dispatch requests none")
@@ -114,7 +157,16 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --workflow, --cold-seconds, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
 		return 2
 	}
-	if *base == "" {
+	baseGiven := false
+	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
+	switch {
+	case *noBase && baseGiven:
+		fmt.Fprintf(stderr, "bazel-shards plan: takes --base <commit> or --no-base, not both: a plan has its base or none\n%s", usage)
+		return 2
+	case *noBase && *eventName != "":
+		fmt.Fprintf(stderr, "bazel-shards plan: --no-base is a local plan's, with no --event-name, and a %s run keeps its base: it takes --base <commit>\n%s", *eventName, usage)
+		return 2
+	case !*noBase && *base == "":
 		fmt.Fprintf(stderr, "bazel-shards plan: takes the run's base as --base <commit>; the base helper must succeed before planning\n%s", usage)
 		return 2
 	}
@@ -154,6 +206,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		shards:       map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
 		cold:         costs,
 		base:         *base,
+		noBase:       *noBase,
 		registryMode: *registryMode,
 		previous:     *previous,
 		policy:       policy,
@@ -190,6 +243,7 @@ type planOptions struct {
 	shards       map[string]int // the shard entries of each architecture
 	cold         *coldSeconds   // the cost of each label, by which the shard labels are placed
 	base         string         // the commit --base names
+	noBase       bool           // --no-base: a local plan with no base, whose base-reading groups get the no-base fact
 	registryMode string
 	previous     string
 	policy       runPolicy
@@ -203,7 +257,10 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		return nil, err
 	}
 	p := &shardPlan{Head: head, RegistryMode: opts.registryMode, Shard: []entry{}, Browser: []entry{}, Lint: []entry{}}
-	if p.CIBaseSHA, err = baseCommit(opts.root, opts.base); err != nil {
+	if opts.noBase {
+		// No base is resolved or invented: the plan holds the no-base fact in its place.
+		p.Comparison = noComparison()
+	} else if p.CIBaseSHA, err = baseCommit(opts.root, opts.base); err != nil {
 		return nil, err
 	}
 	if opts.previous != "" {
@@ -284,8 +341,20 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		}
 		labelsOf[c.Name] = kept
 		flagsOf[c.Name] = slices.Clone(nonNil(c.Flags))
+		if opts.noBase && readsBase(c) {
+			// The configuration is planned as every other one is; its tests get the no-base fact,
+			// a fixed flag in its key, where they would read the base.
+			flags := flagsOf[c.Name]
+			for n := range flags {
+				if flags[n] == baseFlag {
+					flags[n] = noBaseFlag
+				}
+			}
+			p.NoBaseConfigurations = append(p.NoBaseConfigurations, c.Name)
+			fmt.Fprintf(log, "bazel-shards: %s reads the base, and this plan has none: its groups pass %s in place of %s\n", c.Name, noBaseFlag, baseFlag)
+		}
 		if c.Tag != "" {
-			filter, err := taggedFilter(opts.root, c.Tag, c.Patterns())
+			filter, err := configurations.TaggedFilter(opts.root, c.Tag, c.Patterns())
 			if err != nil {
 				return nil, fmt.Errorf("configuration %s: %v", c.Name, err)
 			}
@@ -294,6 +363,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		fmt.Fprintf(log, "bazel-shards: [%d/%d] %s: %d labels (%d manual left out), query %.1fs\n", i+1, len(file.Configurations), c.Name, len(kept), manual, took.Seconds())
 	}
 	p.QuerySeconds = total.Seconds()
+	slices.Sort(p.NoBaseConfigurations)
 	fmt.Fprintf(log, "bazel-shards: the queries took %.1fs\n", total.Seconds())
 
 	byName := map[string]configurations.Configuration{}
@@ -302,7 +372,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 	}
 	groupOf := func(name string, labels []string) group {
 		c := byName[name]
-		return group{
+		g := group{
 			Configuration: name,
 			Command:       c.Command,
 			StartupFlags:  slices.Clone(nonNil(c.StartupFlags)),
@@ -312,6 +382,12 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			Count:         len(labels),
 			Labels:        labels,
 		}
+		// Each group of a base-reading configuration carries the no-base fact, so it survives the
+		// configuration's split over shard entries.
+		if opts.noBase && readsBase(c) {
+			g.Comparison = noComparison()
+		}
+		return g
 	}
 
 	// Each label's cold seconds, and how many labels have no row of their own.
@@ -324,15 +400,42 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		return seconds
 	}
 
-	// The shards: each architecture's (configuration, label) items, longest first, each to the
-	// entry with the fewest cold seconds so far.
+	// Build each entry from configuration groups in a stable order.
+	shardEntry := func(name, arch string, byConfiguration map[string][]string, seconds float64) entry {
+		e := entry{Entry: name, Architecture: arch, RunsOn: runners[arch], ColdSeconds: seconds}
+		for _, c := range slices.Sorted(maps.Keys(byConfiguration)) {
+			labels := byConfiguration[c]
+			slices.Sort(labels)
+			e.Groups = append(e.Groups, groupOf(c, labels))
+			e.Restores = append(e.Restores, byName[c].Restores...)
+		}
+		slices.Sort(e.Restores)
+		e.Restores = slices.Compact(e.Restores)
+		return e
+	}
+
+	// Place ordinary shard labels over numbered entries, then keep each named entry's
+	// configurations whole, in the order of the entries' names.
 	for _, arch := range architectures {
 		var items []item
+		named := map[string]map[string][]string{}
+		namedSeconds := map[string]float64{}
 		for _, c := range file.Configurations {
-			if c.Job == "shard" && c.Architecture == arch {
-				for _, label := range labelsOf[c.Name] {
-					items = append(items, item{label: label, configuration: c.Name, seconds: costOf(c, label)})
+			if c.Job != "shard" || c.Architecture != arch || len(labelsOf[c.Name]) == 0 {
+				continue
+			}
+			if c.Entry != "" {
+				if named[c.Entry] == nil {
+					named[c.Entry] = map[string][]string{}
 				}
+				named[c.Entry][c.Name] = labelsOf[c.Name]
+				for _, label := range labelsOf[c.Name] {
+					namedSeconds[c.Entry] += costOf(c, label)
+				}
+				continue
+			}
+			for _, label := range labelsOf[c.Name] {
+				items = append(items, item{label: label, configuration: c.Name, seconds: costOf(c, label)})
 			}
 		}
 		if len(items) != 0 && opts.shards[arch] < 1 {
@@ -342,21 +445,16 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			if len(mine) == 0 {
 				continue
 			}
-			e := entry{Entry: fmt.Sprintf("%s-%d", arch, n+1), Architecture: arch, RunsOn: runners[arch]}
 			byConfiguration := map[string][]string{}
+			seconds := 0.0
 			for _, it := range mine {
 				byConfiguration[it.configuration] = append(byConfiguration[it.configuration], it.label)
-				e.ColdSeconds += it.seconds
+				seconds += it.seconds
 			}
-			for _, name := range sortedKeys(byConfiguration) {
-				labels := byConfiguration[name]
-				slices.Sort(labels)
-				e.Groups = append(e.Groups, groupOf(name, labels))
-				e.Restores = append(e.Restores, byName[name].Restores...)
-			}
-			slices.Sort(e.Restores)
-			e.Restores = slices.Compact(e.Restores)
-			p.Shard = append(p.Shard, e)
+			p.Shard = append(p.Shard, shardEntry(fmt.Sprintf("%s-%d", arch, n+1), arch, byConfiguration, seconds))
+		}
+		for _, name := range slices.Sorted(maps.Keys(named)) {
+			p.Shard = append(p.Shard, shardEntry(name, arch, named[name], namedSeconds[name]))
 		}
 	}
 
@@ -580,15 +678,6 @@ func writeSummary(path, cold string, p *shardPlan) error {
 	return f.Close()
 }
 
-func sortedKeys(m map[string][]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
 // entries is every entry of the plan: the shards, the browser jobs, lint.
 func (p *shardPlan) entries() []entry {
 	return append(append(slices.Clone(p.Shard), p.Browser...), p.Lint...)
@@ -636,7 +725,8 @@ func writePlan(out string, p *shardPlan) error {
 }
 
 // readPlan reads a plan and each group's label file, refusing a file that disagrees with its
-// group's count.
+// group's count and a plan whose comparison disagrees with itself (checkComparison), before a
+// command reads either.
 func readPlan(path string) (*shardPlan, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -650,6 +740,9 @@ func readPlan(path string) (*shardPlan, error) {
 	}
 	if !slices.Contains(registryModes, p.RegistryMode) {
 		return nil, fmt.Errorf("%s: registry_mode is %q, neither head nor merged-range", path, p.RegistryMode)
+	}
+	if err := p.checkComparison(); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	for _, list := range [][]entry{p.Shard, p.Browser, p.Lint} {
 		for i := range list {
@@ -667,6 +760,59 @@ func readPlan(path string) (*shardPlan, error) {
 		}
 	}
 	return &p, nil
+}
+
+// checkComparison refuses a plan whose comparison disagrees with itself. A plan with no
+// comparison has a base, as every plan written before the no-base mode has, and names it as a
+// whole commit in ci_base_sha; one of kind commit names that same commit. A plan of kind none
+// holds no base and no group that passes it (--test_env=CI_BASE_SHA), names in
+// no_base_configurations each configuration whose groups carry the no-base fact, and each of
+// those groups passes it as --test_env=CI_COMPARISON_KIND=none, which no other group passes.
+func (p *shardPlan) checkComparison() error {
+	switch {
+	case p.Comparison == nil:
+		if !fullCommit.MatchString(p.CIBaseSHA) {
+			return fmt.Errorf("ci_base_sha is %q, which is no whole commit, and the plan holds no comparison of kind none", p.CIBaseSHA)
+		}
+	case p.Comparison.Kind == comparisonNone:
+		if p.Comparison.Commit != nil || p.CIBaseSHA != "" {
+			return fmt.Errorf("its comparison of kind none comes with a commit or a ci_base_sha, and a plan with no base holds neither")
+		}
+	case p.Comparison.Kind == comparisonCommit:
+		if p.Comparison.Commit == nil || !fullCommit.MatchString(*p.Comparison.Commit) || *p.Comparison.Commit != p.CIBaseSHA {
+			return fmt.Errorf("its comparison of kind commit names no whole commit that is its ci_base_sha, %q", p.CIBaseSHA)
+		}
+	default:
+		return fmt.Errorf("its comparison is of kind %q, neither none nor commit", p.Comparison.Kind)
+	}
+	noBase := p.noBase()
+	var marked []string
+	for _, e := range p.entries() {
+		for _, g := range e.Groups {
+			if g.Comparison != nil {
+				if !noBase || g.Comparison.Kind != comparisonNone || g.Comparison.Commit != nil {
+					return fmt.Errorf("group %s of entry %s carries a comparison other than the no-base fact of a plan with no base", g.Configuration, e.Entry)
+				}
+				if !slices.Contains(g.Flags, noBaseFlag) {
+					return fmt.Errorf("group %s of entry %s carries the no-base fact, and its flags do not pass it as %s", g.Configuration, e.Entry, noBaseFlag)
+				}
+				marked = append(marked, g.Configuration)
+			}
+			for _, f := range g.Flags {
+				if strings.HasPrefix(f, "--test_env=CI_COMPARISON_KIND") && (f != noBaseFlag || g.Comparison == nil) {
+					return fmt.Errorf("group %s of entry %s passes %s, and only a group that carries the no-base fact passes %s", g.Configuration, e.Entry, f, noBaseFlag)
+				}
+				if noBase && f == baseFlag {
+					return fmt.Errorf("group %s of entry %s passes %s, and the plan has no base", g.Configuration, e.Entry, f)
+				}
+			}
+		}
+	}
+	slices.Sort(marked)
+	if marked = slices.Compact(marked); !slices.Equal(marked, p.NoBaseConfigurations) {
+		return fmt.Errorf("no_base_configurations is %q, and the groups that carry the no-base fact are of %q", p.NoBaseConfigurations, marked)
+	}
+	return nil
 }
 
 // admissionOf records the Dispatch compatibility suite: of each configuration, the tests of its
@@ -707,7 +853,7 @@ func admissionOf(file *configurations.File, root string, query func(string) ([]t
 		}
 		flags := slices.Clone(nonNil(c.Flags))
 		if c.Tag != "" {
-			filter, err := taggedFilter(root, c.Tag, c.Patterns())
+			filter, err := configurations.TaggedFilter(root, c.Tag, c.Patterns())
 			if err != nil {
 				return nil, err
 			}

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_test_srcs")  # keep
 
 go_library(
     name = "gcp",
@@ -141,12 +142,14 @@ go_test(
         "private_projects_test.go",
         "production_render_test.go",
         "secret_key_test.go",
+        "seed_mount_test.go",
         "sender_limit_test.go",
         "shell_test.go",
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
@@ -200,6 +203,16 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/structpb",
     ],
+)
+
+# What the quoted-path proof's host `go test -c -race ./gcp` reads beside this package's own files
+# (//packages/envoy/infra/scripts:quoted_path_control_test): the sources of every package the tests
+# import, and each Go file of those packages' directories (bazel/go/srcs.bzl).
+# keep
+go_test_srcs(
+    name = "test_go_srcs",
+    of = "gcp_test",
+    visibility = ["//packages/envoy/infra/scripts:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

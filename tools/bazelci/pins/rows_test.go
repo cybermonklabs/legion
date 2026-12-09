@@ -30,7 +30,7 @@ func TestRowsGolden(t *testing.T) {
 	parsed := ParseRows(string(rows))
 	for _, name := range slices.Sorted(maps.Keys(golden)) {
 		want := golden[name]
-		row, ok := rowNamed(parsed, name)
+		row, ok := RowNamed(parsed, name)
 		got := row.Fields
 		switch {
 		case want == nil && ok:

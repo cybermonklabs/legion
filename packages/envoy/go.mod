@@ -110,7 +110,6 @@ require (
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.31.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
@@ -156,11 +155,11 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.46.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
-	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
+	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
@@ -174,8 +173,9 @@ require (
 // release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
 // personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
 // request.
-// v1.55.1-legion.7 is the cut release/v1.55.1/2026-11-29.2. It holds every member of
-// v1.55.1-legion.6, which brings ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
+// v1.55.1-legion.8 is the cut release/v1.55.1/2026-12-02. It holds every member of
+// v1.55.1-legion.7, the cut release/v1.55.1/2026-11-29.2, and two more. Of v1.55.1-legion.7's:
+// v1.55.1-legion.6's, which bring ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
 // its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
 // PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
 // fix/persist-observer-never-waits-sami.11, at sjawhar/ygo v1.55.1-sami.14 whole: a commit never
@@ -186,6 +186,13 @@ require (
 // requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own
 // fix, so this module requires it too; a later gorilla makes ygo's closing handshake end on a
 // reset (the fork's RELEASE_NOTES.md).
+// The two more: rel/v1.55.1-xml-child-markers, with which an XML type's index calls start from
+// its search markers, so pmdoc's Update replaces blocks that stand apart in work in proportion to
+// the blocks, and YXmlFragment.EachChild; and rel/v1.55.1-live-document, on
+// rel/v1.55.1-apply-check, which gives Doc.View (a read under the document's read lock, a Clone
+// and an encoded state taken inside it), WithCommitNote and SetCommitNote (a note of each commit
+// under the write lock, on LoggedUpdate.Note), with which a resident room keys its read entry on
+// its fragment's generation (internal/dispatch/docs/resident_read.go), and Doc.Speculate.
 // A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
 // (stateFrameBytes), which the document sockets' bounds weigh
 // (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
@@ -194,7 +201,7 @@ require (
 // (closeHandshakeTimeout).
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.8
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

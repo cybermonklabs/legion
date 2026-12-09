@@ -4,7 +4,7 @@
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
 # upstream's digest, and every consumer names that one string. A row carrying `built:` where a
 # copied row carries `upstream:` is an image this repository builds rather than copies:
-# .github/workflows/browser-image-publish.yaml pushes it from main, this script copies nothing for it,
+# Each registered image's main-only publisher pushes it; this script copies nothing for it,
 # and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
 # holds it.
 #
@@ -60,14 +60,12 @@
 # installs it) under a login that may write the package.
 #
 # PIN-BUILT. `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` moves the `built:` row
-# of that Dockerfile, and every `<registry>@<its digest>` in the files under .github, onto the
-# image .github/workflows/browser-image-publish.yaml published from main for the recipe this tree
-# holds. It computes the recipe with .github/scripts/ci_images.py's recipe_sha256, reads the
-# digest of the tag recipe_tag gives it (`crane digest`), and refuses that image, changing no
-# file, unless its legion.browser-image.source-sha256 label carries that recipe (`crane config`)
-# and `gh attestation verify` finds an attestation of browser-image-publish.yaml on
-# refs/heads/main for its digest: any writer of the package can move a tag or write a label, and
-# only main's publisher can make that attestation. The repository is GITHUB_REPOSITORY, else the
+# of that Dockerfile, and every matching reference under .github and in .bazelrc, onto the
+# image its registered publisher built on main for the recipe this tree holds.
+# Browser publication exposes recipe_tag; the multi-platform publisher exposes its image-key-index
+# tag. Both are untrusted pointers: this command checks every registered platform's recipe label
+# and requires the build workflow's attestation on refs/heads/main before changing any file.
+# Only main's publisher can make that attestation. The repository is GITHUB_REPOSITORY, else the
 # one `gh repo view` names. It prints `changed <file>` for each file it rewrote. Run it from a
 # checkout of main once that workflow's run on the merge that changed the recipe is green, and
 # merge what it writes as its own pull request; .github/ci-images.yaml's header says the order.
@@ -95,7 +93,7 @@ fi
 
 # pin_built <Dockerfile>: the PIN-BUILT paragraph above.
 pin_built() {
-  local dockerfile=$1 plan registry recipe tag old_tag old_digest source_label digest config label repository identity verified
+  local dockerfile=$1 plan registry recipe tag old_tag old_digest source_label digest config label repository identity verified publisher platforms platform actual
   if ! command -v gh >/dev/null 2>&1; then
     echo "::error file=.github/scripts/mirror-ci-images.sh::gh is not on PATH, and pin-built verifies the image's attestation with it." >&2
     return 1
@@ -106,9 +104,12 @@ from pathlib import Path
 
 import yaml
 
-from ci_images import BUILD_WORKFLOW, SOURCE_LABEL, built_rows, recipe_sha256, recipe_tag
+from ci_images import BUILD_WORKFLOW, built_image, built_rows, recipe_sha256, recipe_tag
 
 dockerfile = os.environ["DOCKERFILE"]
+image = built_image(dockerfile)
+if image is None:
+    raise SystemExit(f"::error::{dockerfile} has no registered build recipe")
 if not Path(dockerfile).is_file():
     raise SystemExit(f"::error::{dockerfile} is not a file of this tree, so it has no recipe to pin")
 document = yaml.safe_load(open(".github/ci-images.yaml"))
@@ -118,32 +119,42 @@ if len(rows) != 1:
         f"::error file=.github/ci-images.yaml::{len(rows)} rows of this file are built from "
         f"{dockerfile}, and pin-built moves exactly one"
     )
-recipe = recipe_sha256(dockerfile, BUILD_WORKFLOW)
-print("\t".join((document["registry"], recipe, recipe_tag(dockerfile, recipe),
-                 rows[0]["tag"], rows[0]["digest"], SOURCE_LABEL)))
+recipe = recipe_sha256(dockerfile, image.workflow)
+browser = image.workflow == BUILD_WORKFLOW
+publisher = ".github/workflows/browser-image-publish.yaml" if browser else image.workflow
+tag = recipe_tag(dockerfile, recipe) if browser else f"{Path(dockerfile).stem}-index"
+print("\t".join((document["registry"], recipe, tag, rows[0]["tag"], rows[0]["digest"],
+                 image.label, publisher, " ".join(image.platforms))))
 PY
   )
-  IFS=$'\t' read -r registry recipe tag old_tag old_digest source_label <<<"$plan"
+  IFS=$'\t' read -r registry recipe tag old_tag old_digest source_label publisher platforms <<<"$plan"
   echo "recipe $recipe of $dockerfile"
   if ! digest=$(crane digest "$registry:$tag"); then
-    echo "::error::$registry:$tag names no image: .github/workflows/browser-image-publish.yaml has not published this recipe from main. Merge the change to the recipe, wait for that workflow's run on the merge to pass, and run pin-built from a checkout of main." >&2
+    echo "::error::$registry:$tag names no image: $publisher has not published this recipe from main. Merge the change to the recipe, wait for that workflow's run on the merge to pass, and run pin-built from a checkout of main." >&2
     return 1
   fi
-  if ! config=$(crane config --platform linux/amd64 "$registry@$digest"); then
-    echo "::error::crane could not read the config of $registry@$digest, the image $registry:$tag names, so its recipe label is unread." >&2
-    return 1
-  fi
-  label=$(jq -r --arg key "$source_label" '.config.Labels[$key] // ""' <<<"$config")
-  if [ "$label" != "$recipe" ]; then
-    echo "::error::$registry@$digest, the image $registry:$tag names, carries recipe ${label:-nothing} in its $source_label label, and this tree's recipe is $recipe, so it is not main's image of this recipe." >&2
-    return 1
-  fi
+  for platform in $platforms; do
+    if ! config=$(crane config --platform "$platform" "$registry@$digest"); then
+      echo "::error::crane could not read the $platform config of $registry@$digest, so its recipe label is unread." >&2
+      return 1
+    fi
+    actual=$(jq -r '.os + "/" + .architecture' <<<"$config")
+    if [ "$actual" != "$platform" ]; then
+      echo "::error::$registry@$digest returned platform $actual, not $platform." >&2
+      return 1
+    fi
+    label=$(jq -r --arg key "$source_label" '.config.Labels[$key] // ""' <<<"$config")
+    if [ "$label" != "$recipe" ]; then
+      echo "::error::$registry@$digest, the image $registry:$tag names, carries recipe ${label:-nothing} in its $source_label label for $platform, and this tree's recipe is $recipe, so it is not main's image of this recipe." >&2
+      return 1
+    fi
+  done
   repository=${GITHUB_REPOSITORY:-}
   if [ -z "$repository" ] && ! repository=$(gh repo view --json nameWithOwner --jq .nameWithOwner); then
     echo "::error::gh could not name this checkout's repository; set GITHUB_REPOSITORY to <owner>/<name>." >&2
     return 1
   fi
-  identity="https://github.com/$repository/.github/workflows/browser-image-publish.yaml@refs/heads/main"
+  identity="https://github.com/$repository/$publisher@refs/heads/main"
   if ! verified=$(gh attestation verify "oci://$registry@$digest" --repo "$repository" \
     --cert-identity "$identity" --source-ref refs/heads/main --deny-self-hosted-runners 2>&1); then
     echo "::error::$registry@$digest has no attestation that GitHub verifies as made by $identity, so nothing says main built it. gh said: $(tr '\n' ' ' <<<"$verified")" >&2
@@ -187,6 +198,11 @@ for directory, _, names in os.walk(".github"):
             continue
         if old_reference in content:
             changed[path] = content.replace(old_reference, new_reference)
+rc = Path(".bazelrc")
+if rc.is_file():
+    content = rc.read_text()
+    if old_reference in content:
+        changed[rc] = content.replace(old_reference, new_reference)
 for path, content in sorted(changed.items()):
     path.write_text(content)
     print(f"changed {path.as_posix()}")
@@ -230,7 +246,7 @@ for row in document["images"]:
         )
     kind, source = kind_and_source
     # A row this repository builds names a Dockerfile where a copied row names an upstream, and
-    # nothing here copies it: .github/workflows/browser-image-publish.yaml pushes it from main. That
+    # nothing here copies it: its registered main-only publisher pushes it. That
     # Dockerfile goes in the source column, so the line the loop below prints names the thing
     # that exists, and the kind column is what keeps the row away from `crane copy`.
     if kind == BUILT:
@@ -284,9 +300,8 @@ copied=0
 built=0
 while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   if [ "$kind" = "built" ]; then
-    # Main's browser-image-publish.yaml publishes this row's image. The copy path reads and
-    # writes no tag for it. `check-ci-images.sh package` reads whether the package holds it,
-    # as it does for every other row.
+    # The registered main-only publisher owns this image. The copy path reads and writes no tag
+    # for it. check-ci-images.sh package reads whether the package holds it, as for every row.
     echo "built  $registry:$tag $digest ($source)"
     built=$((built + 1))
     continue

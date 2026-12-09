@@ -5,13 +5,17 @@ go_library(
     srcs = [
         "configurations.go",
         "cquery.go",
+        "describe.go",
         "files.go",
         "hostgo.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-tags",
     visibility = ["//visibility:private"],
-    deps = ["//tools/bazelci/configurations"],
+    deps = [
+        "//tools/bazelci/configurations",
+        "//tools/bazelci/fetch",
+    ],
 )
 
 go_binary(
@@ -24,13 +28,22 @@ go_test(
     name = "bazel-tags_test",
     srcs = [
         "cli_test.go",
+        "hostgo_test.go",
         "inventory_test.go",
         "main_test.go",
+        "release_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//:.github/legion-release-stamps.json",  # keep
+        "//.github/scripts:release-build-legion.sh",  # keep
+        "//.github/scripts:release-push.sh",  # keep
+    ],
     embed = [":bazel-tags_lib"],
     # TestTagsCLI runs the real command, whose go work edit and go list run the go of the Go SDK the
     # target holds, first on its PATH (bazel/tools/defs.bzl).
     tools = ["go"],
-    deps = ["//tools/bazelci/configurations"],
+    deps = [
+        "//tools/bazelci/configurations",
+        "//tools/bazelci/fetch",
+    ],
 )

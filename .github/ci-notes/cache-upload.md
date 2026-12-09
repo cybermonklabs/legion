@@ -69,6 +69,12 @@ A run named for main at any other commit, such as a run of a tag named `main`, t
 A compare that GitHub answers 404, as for a commit that shares no history with main or that is gone, gives the same, since no new try changes that answer; a compare GitHub does not answer, or answers with another error, fails the upload, and the sweep's new try reads it again.
 A job of a run that takes the entries of test actions alone already keeps those alone in its cache artifact (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries), as its `GITHUB_EVENT_NAME` and `GITHUB_REF` say; the program reads nothing of that choice and applies the scope it reads to whatever the artifact holds.
 So in a run the program finds to take the entries of test actions alone, an artifact that holds a build action's entry still gives it no pass, and a run it finds to take every entry, such as a run of a tag named `main` at a commit of main's, takes what its artifact holds.
+Full-scope collectors avoid repeated physical copies without reducing that population: after a whole first copy they retain new or hash-changed AC files, new or size-changed CAS files, and each executed spawn's own entry and complete available closure.
+Their job-local `<disk cache>.collected.json` stays outside both artifacts and advances only after the payload completes.
+The program reads those artifacts unchanged: it still reads an executed spawn's entry from its own invocation payload, and its blobs and Trees from that payload or the bucket, never from a sibling invocation's unreferenced files.
+An absent closure blob behaves as it did in a whole copy: the bucket may supply it, else the entry is refused.
+Collector cache-output errors leave validated results and reports available for the earlier failure-record writes.
+None of these collection rules changes the program's scope, bounds, extraction checks or completion states.
 
 It writes bazel-remote's S3 names in its `uncompressed` mode, `ac/<2 hex>/<hash>` and `cas/<2 hex>/<hash>`, so a bazel-remote in that mode, pointed at the bucket, reads what it writes.
 Each object carries the metadata `legion-kind`, `legion-run` and `legion-attempt`, which `HeadObject` reads: with the object listing, which carries no metadata, that is the bucket's write log.
@@ -117,7 +123,13 @@ An upload that opens the bucket keeps its record, an empty one where it sent no 
 Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
 A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the request record, `s3-requests.jsonl`, that an older run's artifact holds at its root.
 The reader refuses truncated logs and files from different invocations.
-Without `--diff`, it prints target statuses and, with `--compare LIST`, compares the targets that were not served against the list.
+Without `--diff`, it prints one state per target, configuration and invocation UUID: `ran`, `failed`, `partial`, `served` (remote), `disk`, `local`, `action-free` or `missing`.
+For a test target it also prints each `TestResult`'s own state with its run, shard and retry attempt; `partial` means some of those results executed and others did not.
+It associates spawns through native configured result/output references, not a label or a guessed configuration hash.
+An unsuccessful or aborted configured completion is a failure, and an absent spawn is not proof of remote service.
+With `--compare LIST`, every result of each listed configured target must have observed execution, with a successful completion; local result hits, action-free completions and a partly executed population cannot satisfy a changed-target list.
+`ReadReport` checks the invocation UUID, artifact membership, full result identity and exact output reference before reading native or manifested bytes.
+The manifest remains schema 1 with the same required fields, readable by deployed consumers.
 
 For a same-head comparison, repeat `--diff BASE_DIR` for every job artifact or invocation directory of the baseline run.
 Give the current run's job artifacts or invocation directories as positional arguments:

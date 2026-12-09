@@ -6,6 +6,18 @@
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
+
+# The only successful repository compilation in this harness.  The inventory mode and the
+# refusal case use this same argv; the other successful builds compile temporary fixtures.
+repository_packages=(./internal/testnats/hooktest/skiponly/)
+if [ "${1:-}" = -list ] && [ "$#" -eq 1 ]; then
+  cd "$envoy" || exit 1
+  exec "$here/forced-order.sh" -list "${repository_packages[@]}"
+fi
+if [ "$#" -ne 0 ]; then
+  echo "usage: forced-order.test.sh [-list]" >&2
+  exit 2
+fi
 out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 failed=0
@@ -61,7 +73,7 @@ refused() {
 
 # A package whose forced-order tests all skip runs no forced-order test.
 refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
-  '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
+  '^ok[[:space:]]' "${repository_packages[@]}"
 # -drop names a hold point; a name that is none is refused before any line of nats-server is cut
 # and before the build, so a control never "fails" on a compile error.
 refused drop-not-a-point 'forced-order.sh: -drop stream: no hook of nats-server ' \
