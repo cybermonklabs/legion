@@ -99,7 +99,8 @@ or in **Inbox options** on a phone), changes all of that:
   no headings. A band is drawn only when it holds a row, and a snoozed ask is in **Later**
   whatever you group by.
 - **Show**: **Inbox**, the default, or **Dismissed**, the threads you took out of the Inbox by
-  answering, replying, or choosing **Dismiss**.
+  answering, approving, requesting changes on or declining an ask, or by choosing **Dismiss**.
+  A reply keeps its thread in the Inbox.
 - **Thread order**: whether a thread's replies read **Oldest first**, the default, or **Newest
   first**. This choice is yours everywhere: it sets the order of every thread in Dispatch, not
   only the ones in the Inbox.
@@ -291,10 +292,13 @@ The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
 
-Replying to a thread in your Inbox dismisses it for you, not for its other participants.
-An answer dismisses an ask's thread if somebody else had replied after you took part.
+Replying to a thread keeps it in your Inbox: its row stays where it is, drawn as read.
+An answer, an approval, a request for changes or a decline takes the ask and its thread out of
+your Inbox, and out of nobody else's.
+A new write by somebody else in a thread you took part in puts it back in your Inbox, unread, also
+the thread of an ask you answered.
 
-To remove a thread without replying, choose **Dismiss** on its row, in the reading column's
+To remove a thread, choose **Dismiss** on its row, in the reading column's
 header, or on the card.
 Press `e` to dismiss the current row.
 If you select several rows, the selection bar dismisses them together.
@@ -400,8 +404,11 @@ row.
 3. Add a note if you want. You can type context beside any option.
 4. Choose **Answer**, or press `Ctrl+Enter` (`⌘Enter` on a Mac). `Enter` alone starts a new line.
 
-The ask leaves the Inbox once your answer is saved. Its question, options, and your answer stay on
-the issue's Conversation tab.
+The ask leaves the Inbox once your answer is saved, and so does its thread. **Approve** and
+**Request changes**, on the card or on the document itself, and **Decline to answer** take the ask
+and its thread out the same way. A reply to the ask keeps its thread in the Inbox. A later write by
+somebody else in the thread puts the thread back, unread. The question, its options, and your
+answer stay on the issue's Conversation tab.
 
 If the agent edits the question while you are answering, the card loads the new wording, keeps your
 text, and clears your pick. Pick again so your answer matches the question you read. If someone

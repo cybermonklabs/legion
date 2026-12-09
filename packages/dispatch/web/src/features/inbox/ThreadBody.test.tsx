@@ -800,7 +800,10 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-test("an Agent reply waits through early removal on a phone and refreshes its conversation and Replies once", async () => {
+// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, so the reads
+// around the reply list the row, read: the row stays in the list, drawn read, and the reading view
+// stays on it, while the write refreshes its conversation and the Replies once.
+test("an Agent reply on a phone keeps its row, drawn read, and its reading view, and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
     innerWidth: number;
@@ -813,7 +816,7 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
     reply: { ...first.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
     thread_id: "message-2",
   });
-  let served = [first, next];
+  const served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
   spy("listAgents", [session]);
@@ -835,6 +838,8 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
   const { queryClient, unmount } = renderInbox();
   const invalidate = spyOn(queryClient, "invalidateQueries");
   const user = userEvent.setup();
+  const readingRow = () =>
+    screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]));
     const inboxThreadReads = () =>
@@ -842,37 +847,32 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
     expect(inboxThreadReads()).toBe(1);
     await user.click(shortRow("agent:message-1"));
     const view = within(await screen.findByTestId("inbox-reading-view"));
-    await user.click(await view.findByRole("textbox", { name: "Comment" }));
+    const box = await view.findByRole("textbox", { name: "Comment" });
+    await user.click(box);
     await user.paste("Another thought");
     const send = view.getByRole("button", { name: "Send" });
     await user.click(send);
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
-    served = [next];
+    // A live read while the reply is out still lists the row.
     await act(async () =>
       queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
     );
-    await waitFor(() => expect(rowIds()).toEqual(["agent:message-2"]));
-    expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
-      "data-inbox-reading-row",
-      "agent:message-1"
-    );
+    await waitFor(() => expect(inboxThreadReads()).toBe(2));
+    expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
+    expect(readingRow()).toBe("agent:message-1");
     expect(send).toHaveFocus();
     expect(send).toHaveAttribute("aria-disabled", "true");
-    expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     await act(async () =>
       sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
     );
 
-    await waitFor(() =>
-      expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
-        "data-inbox-reading-row",
-        "agent:message-2"
-      )
-    );
+    await waitFor(() => expect(inboxThreadReads()).toBe(3)); // The write's own read.
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(readingRow()).toBe("agent:message-1");
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
-    expect(rowIds()).toEqual(["agent:message-2"]);
+    expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
+    expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
     expect(getInbox).toHaveBeenCalledTimes(1);
-    expect(inboxThreadReads()).toBe(3); // Initial read, live read, and the write's own read.
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>

@@ -3,9 +3,10 @@
  * sends, what it takes off the page before the server answers, and what the page says when the
  * server refuses it.
  *
- * Reading a thread, including **Mark all read**, leaves it where it is. **Dismiss** takes it out
- * explicitly; an own answer or reply can dismiss it as part of that write. In the Dismissed view
- * the same **Dismiss** write with `restore` puts it back.
+ * Reading a thread, including **Mark all read**, and replying in it leave it where it is.
+ * **Dismiss** takes it out explicitly; an own answer, review or decline of an ask takes the ask's
+ * thread out as part of that write. In the Dismissed view the same **Dismiss** write with
+ * `restore` puts it back.
  *
  * One press is one `POST /api/v1/me/inbox/dismiss` (`inboxDismissRequest`), naming either the row
  * ids it changes with what the page drew in each of them - which is every press made over a

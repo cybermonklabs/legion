@@ -148,7 +148,7 @@ interface SendMark {
   settledAt: number | undefined;
 }
 
-/** The list rows a composer send on `thread` can remove: its row of each thread kind, its reply
+/** The list rows a composer send on `thread` is sent from: its row of each thread kind, its reply
  *  row and its agent row, by the id `rowId` gives each (`list-row.ts`). */
 function composerRows(thread: string): readonly string[] {
   return INBOX_THREAD_KINDS.map((kind) => `${kind}:${thread}`);
@@ -165,7 +165,8 @@ function askOfRow(id: string): string {
   return id.startsWith("reply:") ? id.slice("reply:".length) : id;
 }
 
-/** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. */
+/** Keeps the Inbox's own writes by the row they are sent from, which an answer or a decline takes
+ *  out of the Inbox and a reply keeps, even when their controls unmount. */
 export function useInboxOwnSend({
   inInbox,
   presented,

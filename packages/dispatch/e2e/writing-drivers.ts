@@ -545,12 +545,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(page, field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The reply removes the row. Open it in Dismissed, where its own reply box is empty.
-      await expect(inboxRow(page, replyRowId(world.comment))).toHaveCount(0);
-      await page.goto("/?show=dismissed");
-      await selectRow(page, replyRowId(world.comment));
-      await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toHaveValue("");
-      await page.goto("/");
+      // The box clears its draft once the reply lands, and the reply keeps the thread in the
+      // Inbox, with its row selected. The message's row is selected only then, so no send of this
+      // box is still out when the row it belongs to is left.
+      await expect(field).toHaveValue("");
+      await expect(inboxRow(page, replyRowId(world.comment))).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();

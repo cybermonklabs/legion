@@ -177,9 +177,9 @@ function useFetchRefusal(hash: string): boolean {
  * they have dismissed out of it, and the pointer hold over whichever is showing.
  *
  * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
- * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time. Scrolling near the end or pressing
- * **Show more** follows its cursor.
+ * answer, review or decline of its ask. Reading a thread, or replying in it, takes nothing away.
+ * The Dismissed read answers newest dismissal first, `INBOX_DISMISSED_PAGE` rows at a time.
+ * Scrolling near the end or pressing **Show more** follows its cursor.
  */
 export function useInboxThreadRows({
   asksOnly,

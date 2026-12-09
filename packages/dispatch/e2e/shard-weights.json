@@ -1706,8 +1706,9 @@
         "an Agents row send refused while the reader is on the Inbox is there on the return": 2.41
       },
       "inbox-answer-dismisses.e2e.ts": {
-        "an answer or a reply takes the thread out of the Inbox until somebody else writes": 10.99,
-        "the focus after an own Send goes to the column's own stop": 11.1
+        "an answer takes the thread out and a reply keeps it, until somebody else writes, at 1280 px": 10.99,
+        "an answer takes the thread out and a reply keeps it, until somebody else writes, at 390 px": 10.99,
+        "the focus after an own Answer goes to the column's own stop, and after an own reply stays on its Send": 11.1
       },
       "inbox-approval-message.e2e.ts": {
         "a reply typed in the approval pane and not sent is not read as a reply to a question that opened again": 2.45,
@@ -3863,11 +3864,11 @@
         "on a phone, tapping a reference follows it and never shows a card @phone @phone-only": 2.5
       },
       "inbox-answer-dismisses.e2e.ts": {
-        "a reply removed by a live read waits for its own response on a phone @phone @phone-only": 2.09
+        "a reply keeps its row and its reading view on a phone while its response is held @phone @phone-only": 2.09
       },
       "inbox-dismiss.e2e.ts": {
         "on a phone a refused Dismiss is visible below the selection bar @phone @phone-only": 2.69,
-        "on a phone a row is marked from its short row, a thread's reply takes it out and another's Dismiss in the reading view its row opens @phone @phone-only": 3.71,
+        "on a phone a row is marked from its short row, a thread's reply keeps it and another's Dismiss in the reading view its row opens @phone @phone-only": 3.71,
         "on a phone a thread is marked from its short row, and replied to and dismissed from the reading view its row opens @phone @phone-only": 3.31
       },
       "inbox-mark-all.e2e.ts": {
