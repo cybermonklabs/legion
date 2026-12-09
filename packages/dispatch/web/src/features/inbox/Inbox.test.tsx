@@ -4015,12 +4015,13 @@ async function fieldOptionNames(user: UserEvent, label: string): Promise<string[
 const COUNTED = /, \d+ rows?$/;
 
 // INFRA-3135, round 25's B2, by the architect's ruling of 2026-11-24 08:07Z: a count beside a
-// value is drawn only once the data it counts has answered. The Type list counted the thread kinds
-// over the rows read so far, so while the reader's thread read was out or refused it offered
-// "Reply, 0 rows" with two reply threads waiting. The questions' count is the Inbox's own read's,
-// which answered, so it stands throughout. Every other field counts asks and threads together, so
-// none of its values carries a count until the thread read has answered.
-test("the Type list draws no count for the thread kinds while the thread read is out or refused, nor does any other field, and the read's counts once it answers", async () => {
+// value is drawn only once the data it counts has answered. A thread row takes the type of the
+// item its thread starts from, so every Type value counts threads - an answered question's thread
+// is a Question - and while the reader's thread read is out or refused no Type value carries a
+// count, the asks' types included: "Question, 2 rows" would leave out the question threads still
+// to come. Every other field counts asks and threads together, so none of its values carries a
+// count until the thread read has answered either.
+test("no field draws a count while the thread read is out or refused, the Type list's ask types included, and the read's counts once it answers", async () => {
   const user = userEvent.setup();
   const asks = [
     issueAsk({ id: "ask-1", question: "First question?" }),
@@ -4055,10 +4056,11 @@ test("the Type list draws no count for the thread kinds while the thread read is
         );
         expect(rowIds()).toHaveLength(2);
         expect(await fieldOptionNames(user, "Type"), `thread read ${how}`).toEqual([
-          "Question, 2 rows",
-          "Decision, 0 rows",
-          "Approval, 0 rows",
-          "Reply",
+          "Question",
+          "Decision",
+          "Approval",
+          "Comment",
+          "Message",
           "Agent message",
         ]);
         for (const label of ["Priority", "Assignee"]) {
@@ -4073,7 +4075,7 @@ test("the Type list draws no count for the thread kinds while the thread read is
         unmount();
       }
     }
-    // The control: the same Inbox with its thread read answered counts both reply threads.
+    // The control: the same Inbox with its thread read answered counts both comment threads.
     listMyReplies.mockReset();
     listMyReplies.mockResolvedValue({
       as_of: "2026-10-12T00:00:00Z",
@@ -4089,7 +4091,8 @@ test("the Type list draws no count for the thread kinds while the thread read is
         "Question, 2 rows",
         "Decision, 0 rows",
         "Approval, 0 rows",
-        "Reply, 2 rows",
+        "Comment, 2 rows",
+        "Message, 0 rows",
         "Agent message, 0 rows",
       ]);
       for (const label of ["Priority", "Assignee"]) {
@@ -4112,10 +4115,9 @@ test("the Type list draws no count for the thread kinds while the thread read is
 
 // A count beside a value is drawn only once the read the listed rows come from has answered,
 // never as a 0 that stands for "not read yet". The Dismissed view's bar does not wait for its
-// thread read: while that read is out, and once it is refused, the Type list offers each thread
-// kind with no count; once it answers, it counts the threads it lists. The Dismissed view lists
-// no ask, whatever that read says, and the asks' own read answered before the bar was drawn,
-// so each ask kind keeps its count of 0 throughout.
+// thread read: while that read is out, and once it is refused, the Type list offers each type
+// with no count - an ask's thread there is a Question, a Decision or an Approval, so the asks'
+// types count threads too; once it answers, it counts the threads it lists.
 test.each(["out", "refused", "answered"] as const)(
   "the Dismissed view drops Blocked on you and counts the types with known counts when its read is %s",
   async (how) => {
@@ -4148,13 +4150,18 @@ test.each(["out", "refused", "answered"] as const)(
       if (how === "answered") {
         await waitFor(() => expect(rowIds()).toHaveLength(2));
       }
-      expect(await fieldOptionNames(user, "Type")).toEqual([
-        "Question, 0 rows",
-        "Decision, 0 rows",
-        "Approval, 0 rows",
-        how === "answered" ? "Reply, 2 rows" : "Reply",
-        how === "answered" ? "Agent message, 0 rows" : "Agent message",
-      ]);
+      expect(await fieldOptionNames(user, "Type")).toEqual(
+        how === "answered"
+          ? [
+              "Question, 0 rows",
+              "Decision, 0 rows",
+              "Approval, 0 rows",
+              "Comment, 2 rows",
+              "Message, 0 rows",
+              "Agent message, 0 rows",
+            ]
+          : ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]
+      );
     } finally {
       unmount();
       listMyReplies.mockRestore();
@@ -8372,7 +8379,7 @@ test("a view of thread rows whose thread read answers none says nothing needs th
   }
 });
 
-test("a view whose Type filter names only ask types says nothing needs the reader without waiting for the thread read", async () => {
+test("a view of Questions waits for the thread read, since an answered question's thread is a Question row", async () => {
   // An approval request, which a view of questions does not list.
   const rows = [approvalRow("ask-a", "CORE-1")];
   const asks = Promise.withResolvers<InboxRow[]>();
@@ -8382,12 +8389,17 @@ test("a view whose Type filter names only ask types says nothing needs the reade
   const { queryClient, unmount } = renderInbox("/?type=question");
 
   try {
-    // The thread read is out, and stays out to the end of the row.
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
-    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
-    expect(rowIds()).toEqual([]);
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+
+    // The thread of an answered question, beside a comment thread the view does not list.
+    await threads.land([
+      replyRow("q1", { ask_type: "question", kind: "ask" }),
+      replyRow("c1", { kind: "comment" }),
+    ]);
+    await waitFor(() => expect(rowIds()).toEqual(["reply:q1"]));
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
   } finally {
     unmount();
     threads.restore();
@@ -8506,17 +8518,19 @@ test("a view whose Priority filter admits none over Agent rows says nothing need
   }
 });
 
-test("a view whose Type filter names only ask types selects its first row beside the list without waiting for the thread read", async () => {
+test("a view whose Urgency filter leaves out none selects its first row beside the list without waiting for the thread read", async () => {
   const narrow = widenToReadingPane();
-  // A question, which a view of questions lists; it lists no thread row whatever the thread read
-  // answers, so the column has every row it will once the asks read has landed.
-  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  // A question of medium urgency, which a view of medium-urgency rows lists; a thread row has no
+  // urgency, so that view lists no thread row whatever the thread read answers, and the column has
+  // every row it will once the asks read has landed. A Type filter cannot say as much: an
+  // answered question's thread is a Question row.
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" })];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question");
+  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med");
 
   try {
     // The thread read is out, and stays out to the end of the row.
@@ -8533,21 +8547,21 @@ test("a view whose Type filter names only ask types selects its first row beside
   }
 });
 
-test("a view whose Priority filter leaves out none over Agent rows and questions selects the row its address names without waiting for the thread read", async () => {
+test("a view whose Urgency filter leaves out none over Agent rows and questions selects the row its address names without waiting for the thread read", async () => {
   const narrow = widenToReadingPane();
-  // Two P0 questions, which a view of P0 questions and Agent rows lists; an Agent row carries no
-  // priority, so that view lists no thread row whatever the thread read answers, and the column
-  // has every row it will once the asks read has landed.
+  // Two high-urgency questions, which a view of high-urgency questions and Agent rows lists; no
+  // thread row carries an urgency, so that view lists no thread row whatever the thread read
+  // answers, and the column has every row it will once the asks read has landed.
   const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 0 }),
-    inboxIssue("ask-b", "CORE-2", "Which rollout?", { priority: 0 }),
+    inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "high" }),
+    inboxIssue("ask-b", "CORE-2", "Which rollout?", { urgency: "high" }),
   ];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent,question&priority=P0&item=ask-b");
+  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b");
 
   try {
     // The thread read is out, and stays out to the end of the row.

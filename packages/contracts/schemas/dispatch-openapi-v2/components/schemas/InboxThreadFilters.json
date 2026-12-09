@@ -33,15 +33,6 @@
         "null"
       ]
     },
-    "type": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "urgency": {
       "items": {
         "type": "string"

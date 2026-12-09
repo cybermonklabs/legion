@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// POST /api/v1/me/inbox/read is the Inbox's Mark all read, and so is PATCH /api/v2/me/marks with
+// POST /api/v1/me/inbox/read is the Inbox's Mark all read, and so are POST
+// /api/v1/me/inbox/read-by-type, the same press under a Type filter, and PATCH /api/v2/me/marks with
 // set {read_through} (patchMarksByFilter): one request marks every thread the list route would
 // show the caller as unread, loaded on the page or not, narrowed as the list is narrowed and no
 // further than one read mark. A thread whose newest reply landed after read_through stays unread,
@@ -36,11 +37,11 @@ import (
 // myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
 // the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
 // null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
-// for every one) and the types ($8, null for every one) the request names. A thread's type is its
-// row's kind for a comment or a message thread and its ask's type for an ask's
-// (askThreadTypeOf, api/replies.go), the type the list draws the row as. It answers each thread's
-// id, the owner this transaction locks before it writes - its issue or its document - and the
-// row's own version (user_threads.version,
+// for every one) and the thread types ($8, null for every one) the request names: only the routes
+// by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
+// message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
+// list draws the row as. It answers each thread's id, the owner this transaction locks before it
+// writes - its issue or its document - and the row's own version (user_threads.version,
 // migration 20261105093500), which is what a filtered dismissal holds the row to, the server
 // standing in for the page there (inboxDismissMarkThreads, api/inbox_dismiss.go); the mark-all
 // answers it and ignores it, since one read serves both routes. The project whose event announces
@@ -227,17 +228,11 @@ const inboxReadNone = "none"
 // the two write routes over these rows read it off their body: the mark-all (inboxReadRequest) and
 // the dismiss route (inboxDismissRequest, api/inbox_dismiss.go), which read it with one parser
 // (parseInboxReadScope). Every list is optional and an absent one means every value. It is one
-// embedded struct rather than seven fields spelled in each body, so the two cannot drift into
-// refusing different requests.
-//
-// Kind and Type both narrow by what a row is, and a request names one of them or neither. Kind
-// names the two kinds of row, reply and agent, as a client that drew no type of its own sends
-// them. Type names the types the Inbox's Type filter draws a thread row as (inboxThreadTypes): the
-// type of the ask an ask's thread starts from, comment, message and agent. So a list narrowed to
-// Comment and Message marks and dismisses no ask's thread, which Kind cannot say.
+// embedded struct rather than six fields spelled in each body, so the two cannot drift into
+// refusing different requests. The routes by type read the same narrowing with type in place of
+// kind (inboxTypedThreadFilters).
 type inboxThreadFilters struct {
 	Kind     []string `json:"kind"`
-	Type     []string `json:"type"`
 	Priority []string `json:"priority"`
 	Urgency  []string `json:"urgency"`
 	Project  []string `json:"project"`
@@ -248,14 +243,37 @@ type inboxThreadFilters struct {
 // narrows is whether a request carries any of them, which is what a request that names its own
 // rows may not do (dismissInbox).
 func (filters inboxThreadFilters) narrows() bool {
-	return len(filters.Kind) > 0 || len(filters.Type) > 0 || len(filters.Priority) > 0 ||
-		len(filters.Urgency) > 0 || len(filters.Project) > 0 || filters.Issue != "" || filters.Artifact != ""
+	return len(filters.Kind) > 0 || len(filters.Priority) > 0 || len(filters.Urgency) > 0 ||
+		len(filters.Project) > 0 || filters.Issue != "" || filters.Artifact != ""
+}
+
+// inboxTypedThreadFilters is the narrowing of the two routes by type, POST
+// /api/v1/me/inbox/read-by-type and POST /api/v1/me/inbox/dismiss-by-type: inboxThreadFilters
+// with type, the thread types the Inbox's Type filter draws a row as (inboxThreadTypes), in place
+// of kind. A list narrowed to Comment and Message holds no ask's thread, which kind cannot say.
+// Type is required and rides on routes of its own rather than on the routes by kind: a build that
+// serves no route by type answers it 404, where it would drop a type member of a body by kind and
+// write every thread of the kind (decodeJSON, api/server.go).
+type inboxTypedThreadFilters struct {
+	Type     []string `json:"type"`
+	Priority []string `json:"priority"`
+	Urgency  []string `json:"urgency"`
+	Project  []string `json:"project"`
+	Issue    string   `json:"issue"`
+	Artifact string   `json:"artifact"`
 }
 
 // inboxReadRequest is the body: the read mark, and that narrowing.
 type inboxReadRequest struct {
 	ReadThrough *string `json:"read_through"`
 	inboxThreadFilters
+}
+
+// inboxTypedReadRequest is the body of POST /api/v1/me/inbox/read-by-type: the read mark, and the
+// narrowing by type.
+type inboxTypedReadRequest struct {
+	ReadThrough *string `json:"read_through"`
+	inboxTypedThreadFilters
 }
 
 // inboxReadResponse answers how many threads the request marked: the Reply threads whose mark
@@ -270,9 +288,9 @@ type inboxReadResponse struct {
 // marked at all.
 type inboxReadScope struct {
 	reply, agent bool
-	// types are the Reply rows' types the request names (inboxThreadTypes less agent), nil for
-	// every one: a request that names none of them, or every one of them, narrows the Reply rows
-	// by none.
+	// types are the Reply rows' types a request by type names (inboxThreadTypes less agent), nil
+	// for every one: a request by kind, and one by type that names every one of them, narrows the
+	// Reply rows by none.
 	types        []string
 	priorities   []int32
 	priorityNone bool
@@ -293,8 +311,13 @@ var inboxThreadTypes = []string{"question", "decision", "approval", "comment", "
 
 // parseThreadTypes reads a request's type: whether it names a Reply row's type, the Reply rows'
 // types it names, nil where it names every one of them, and whether it names agent. A value named
-// twice counts once, and any other value is refused, the empty one included.
+// twice counts once, and any other value is refused, the empty one included, and so is a type
+// that names none, since a route by type with no type would be the route by kind's every thread.
 func parseThreadTypes(values []string) (reply, agent bool, types []string, err error) {
+	if len(values) == 0 {
+		return false, false, nil, errorf(apicode.InvalidQuery,
+			"type is required: name one or more of %s", strings.Join(inboxThreadTypes, ", "))
+	}
 	for _, value := range values {
 		name := strings.TrimSpace(value)
 		switch {
@@ -318,25 +341,15 @@ func parseThreadTypes(values []string) (reply, agent bool, types []string, err e
 
 // parseInboxReadScope reads the narrowing. kind defaults to both, unlike the list route's default
 // of reply alone: the button sits over one list of both kinds, and a person who has filtered
-// nothing means all of it. A type narrows the two the same way, and a request that names both
-// kind and type is refused, since the two can disagree about a row.
+// nothing means all of it.
 func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 	scope := inboxReadScope{priorityNone: true, projectNone: true, urgencyNone: true}
-	if len(input.Kind) > 0 && len(input.Type) > 0 {
-		return scope, errorf(apicode.InvalidQuery, "name kind or type, not both")
-	}
 	reply, agent, err := parseThreadKinds(input.Kind)
 	if err != nil {
 		return scope, err
 	}
-	if len(input.Type) > 0 {
-		reply, agent, scope.types, err = parseThreadTypes(input.Type)
-		if err != nil {
-			return scope, err
-		}
-	}
-	// A request that named no kind and no type means both kinds, which is this route's default
-	// alone: the list route's is reply.
+	// A request that named no kind means both of them, which is this route's default alone: the
+	// list route's is reply.
 	if !reply && !agent {
 		reply, agent = true, true
 	}
@@ -389,6 +402,24 @@ func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 		return scope, err
 	}
 	scope.issue, scope.artifact = issue, artifact
+	return scope, nil
+}
+
+// parseInboxTypedScope reads the narrowing of a route by type: the thread types it names in place
+// of the kinds, and every other field as parseInboxReadScope reads it.
+func parseInboxTypedScope(input inboxTypedThreadFilters) (inboxReadScope, error) {
+	reply, agent, types, err := parseThreadTypes(input.Type)
+	if err != nil {
+		return inboxReadScope{}, err
+	}
+	scope, err := parseInboxReadScope(inboxThreadFilters{
+		Priority: input.Priority, Urgency: input.Urgency, Project: input.Project,
+		Issue: input.Issue, Artifact: input.Artifact,
+	})
+	if err != nil {
+		return scope, err
+	}
+	scope.reply, scope.agent, scope.types = reply, agent, types
 	return scope, nil
 }
 
@@ -460,23 +491,50 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.ReadThrough == nil {
+	s.markInboxReadUnder(w, r, actor, input.ReadThrough, func() (inboxReadScope, error) {
+		return parseInboxReadScope(input.inboxThreadFilters)
+	})
+}
+
+// markInboxReadByType answers POST /api/v1/me/inbox/read-by-type.
+func (s *server) markInboxReadByType(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	var input inboxTypedReadRequest
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.markInboxReadUnder(w, r, actor, input.ReadThrough, func() (inboxReadScope, error) {
+		return parseInboxTypedScope(input.inboxTypedThreadFilters)
+	})
+}
+
+// markInboxReadUnder is the rest of both mark-all routes once each has read its body: the read
+// mark, then the narrowing the route reads off that body (scopeOf), then the write.
+func (s *server) markInboxReadUnder(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, readThrough *string,
+	scopeOf func() (inboxReadScope, error),
+) {
+	if readThrough == nil {
 		writeError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
 	// The cutoff is checked as every read mark here is checked - RFC3339, and no further ahead of
 	// the server clock than a minute - and then carried on as the caller's own text, which the
 	// statements cast.
-	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
+	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", readThrough); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	scope, err := parseInboxReadScope(input.inboxThreadFilters)
+	scope, err := scopeOf()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *input.ReadThrough, scope)
+	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *readThrough, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
