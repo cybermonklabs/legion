@@ -142,6 +142,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-files.test.sh .github/scripts/check-workflow-files.test.sh
       - name: Test the Postgres service settings and their read-back
         run: .github/scripts/harness-pool.sh start .github/scripts/postgres-service-settings.test.sh .github/scripts/postgres-service-settings.test.sh
+      - name: Test the one-iteration SCRAM password script
+        run: .github/scripts/harness-pool.sh start .github/scripts/postgres-scram-one-iteration.test.sh .github/scripts/postgres-scram-one-iteration.test.sh
       - name: Test the private-name check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names.test.sh .github/scripts/check-private-names.test.sh
       - name: Test the private-name check's term list
