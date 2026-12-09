@@ -1,12 +1,13 @@
 package api
 
 import (
-	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ForwardMergeWorker is the conflict-worker client shared by the API and the merge window.
@@ -78,13 +79,13 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		Repo: owner + "/" + repo, FetchToken: token, Base: answer.Base, Pairs: []conflicts.ForwardMergePair{pair},
 	})
 	if err != nil {
-		notRead("the conflict worker could not read the pair: " + gitHubReason(err))
+		notRead("the conflict worker could not read the pair: " + forwardMergeWorkerReason(scrub(err.Error())))
 		return
 	}
 	got := response.Answers[0]
 	switch {
 	case got.Error != "":
-		notRead("the conflict worker could not read the pair: " + gitHubReason(errors.New(scrub(got.Error))))
+		notRead("the conflict worker could not read the pair: " + forwardMergeWorkerReason(scrub(got.Error)))
 		return
 	case got.Pair != pair:
 		notRead("the conflict worker answered a different pair")
@@ -97,4 +98,13 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	answer.ForwardMergeOnly = got.ForwardMergeOnly
 	answer.ConflictMerges = got.ConflictMerges
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// forwardMergeWorkerReason bounds an already scrubbed worker diagnostic at a whole character.
+func forwardMergeWorkerReason(reason string) string {
+	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
+	if !cut {
+		return reason
+	}
+	return fmt.Sprintf("%s… (conflict worker's error, cut to its first %d of %d bytes)", head, len(head), len(reason))
 }

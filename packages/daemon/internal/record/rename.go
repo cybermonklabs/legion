@@ -34,10 +34,9 @@ import (
 // issues.repo_change_pending, Dispatch's own name for a change still to be made, which the issue's
 // next event writes again from Dispatch; claims.update_repository and claims.working_repository,
 // the repository an update round's pod and a claim's running process were built from, each read
-// only for the round or incarnation it was recorded with; and pull_requests.forward_read. Queued
-// outbox payloads (conflict notices, merge reads and forward-merge reads) also keep the repository
-// they were queued with; for pull_requests.forward_read and queued forward_merge_read payloads the
-// existing repository fence rejects stale reads and answers after a rename without rewriting or
+// only for the round or incarnation it was recorded with; and pull_requests.forward_read.
+// pull_requests.forward_read and queued forward_merge_read payloads keep their original repository.
+// forwardMergeReadAt (workflow) rejects stale reads and answers after a rename without rewriting or
 // retrying them. Every comparison is made without case (`lower(col) = lower(from)`), as every read
 // of a repository name in the record is, so a row in any spelling of the old name is written; the
 // new name is written as the caller hands it, on every column alike, which the pass hands in
