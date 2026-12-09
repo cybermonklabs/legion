@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Add a forward-repair compatibility test that keeps the served build live through a failed build's writes and crash, then starts the repair build. Immutable image extraction supplies served, failed, repair and broker inputs, and all Dispatch builds use the real broker auth callout. Optional JSON evidence records their commits and digests, surviving data and cumulative event publications.
+  The test reads Git metadata from the source checkout rather than Bazel's runfiles tree.
 time: 2026-12-09T02:35:37Z
 custom:
     Issue: forward-repair-harness
