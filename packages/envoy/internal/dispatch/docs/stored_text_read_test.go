@@ -252,7 +252,7 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 	seedSettledDocument(t, service, artifactID, written)
 	// unescapedColonRenderer is the last renderer version that wrote such a colon as it is, and
 	// stale is what it wrote of this document.
-	const unescapedColonRenderer, stale = 4, "\u00a0:0{x}\n"
+	const unescapedColonRenderer, stale = 5, "\u00a0:0{x}\n"
 	if _, err := pmdoc.Parse(stale); err == nil {
 		t.Fatalf("Parse(%q) read the stale rendering, want it refused as a directive", stale)
 	}
