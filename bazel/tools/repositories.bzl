@@ -28,6 +28,10 @@ ci_tool: one tool, from its row of .github/ci-tools.yaml for the host's machine 
   tool, which a whole-tree query of the lint job does, and only a test that runs the tool there
   fails; such a test runs in a configuration of the machine that has the row
   (.github/ci/configurations.json). A machine with a row is fetched as above.
+
+  Native checkers require all four Linux/Darwin platform rows before any one is fetched.
+  Preparation runs the resolved executable's version command and records its SHA-256,
+  the archive digest, URL and execution platform in resolution.json.
 """
 
 load("//bazel/bun:repositories.bzl", "tool_row")
@@ -46,6 +50,76 @@ def host_machine(rctx, rule):
     if rctx.os.name != "linux" or not machine:
         fail("%s: this repository has an asset for Linux on amd64 and arm64, and the host is %s on %s" % (rule, rctx.os.name, rctx.os.arch))
     return machine
+
+# Only repositories with explicit Darwin rows accept Darwin. Linux-only repositories keep
+# host_machine's refusal, including bazel/deb and bazel/playwright.
+def _tool_machine(rctx):
+    if not any([key.startswith("darwin-") for key in rctx.attr.rows]):
+        return host_machine(rctx, "ci_tool")
+    machine = _MACHINE.get(rctx.os.arch)
+    if rctx.os.name == "linux" and machine:
+        return machine
+    if rctx.os.name in ("mac os x", "darwin") and machine:
+        return "darwin-" + machine
+    fail("ci_tool: no asset for %s on %s" % (rctx.os.name, rctx.os.arch))
+
+_CHECKER_PLATFORMS = ("amd64", "arm64", "darwin-amd64", "darwin-arm64")
+
+def _validate_checker_rows(rctx, text):
+    """Reject incomplete checker declarations before downloading any platform's asset."""
+    if sorted(rctx.attr.rows) != sorted(_CHECKER_PLATFORMS):
+        fail("ci_tool %s: native_checker requires exactly these row keys: %s" % (rctx.attr.name, ", ".join(_CHECKER_PLATFORMS)))
+    names = rctx.attr.rows.values()
+    if len({name: True for name in names}) != len(names):
+        fail("ci_tool %s: each checker platform requires a distinct row" % rctx.attr.name)
+    versions = {}
+    records = [line[len("  - name: "):].strip() for line in text.splitlines() if line.startswith("  - name: ")]
+    for name in names:
+        count = len([record for record in records if record == name])
+        if count != 1:
+            fail("ci_tool %s: required row %s occurs %s times in .github/ci-tools.yaml, expected once" % (rctx.attr.name, name, count))
+        row = tool_row(text, name)
+        version = row.get("version", "")
+        parts = version.split(".")
+        if len(parts) != 3 or any([not part or (len(part) > 1 and part.startswith("0")) or any([digit not in "0123456789" for digit in part.elems()]) for part in parts]):
+            fail("ci_tool %s: required row %s has invalid release version %r" % (rctx.attr.name, name, version))
+        versions[version] = True
+        url = row.get("url") or row.get("primary") or ""
+        if not url.startswith("https://") or len(url.split("/")) < 4 or not url.split("/")[2] or version not in url or any([char in url for char in (" ", "\t", "\r", "\n", "#", "?")]):
+            fail("ci_tool %s: required row %s needs an HTTPS release URL containing version %s" % (rctx.attr.name, name, version))
+        digest = row.get("digest", "")
+        if len(digest) != 64 or any([char not in "0123456789abcdef" for char in digest.elems()]):
+            fail("ci_tool %s: required row %s needs a 64-character lower-case SHA-256" % (rctx.attr.name, name))
+    if len(versions) != 1:
+        fail("ci_tool %s: all checker rows must have the same version" % rctx.attr.name)
+    if not rctx.attr.executables:
+        fail("ci_tool %s: native_checker requires an executable member" % rctx.attr.name)
+
+def _checker_resolution(rctx, row_name, row, url, machine, files):
+    """Record the downloaded archive and the executable bytes, after a real version check."""
+    sha256sum = rctx.which("sha256sum")
+    shasum = rctx.which("shasum") if not sha256sum else None
+    if not sha256sum and not shasum:
+        fail("ci_tool: executable integrity requires sha256sum or shasum")
+    executables = {}
+    for name, path in files.items():
+        executable = rctx.path(path)
+        checked = rctx.execute([str(executable), "--version"])
+        tokens = (checked.stdout + checked.stderr).replace(",", " ").split()
+        if checked.return_code or (row["version"] not in tokens and "v" + row["version"] not in tokens):
+            fail("ci_tool %s: %s did not report version %s:\n%s%s" % (rctx.attr.name, path, row["version"], checked.stdout, checked.stderr))
+        hashed = rctx.execute(([str(sha256sum)] if sha256sum else [str(shasum), "-a", "256"]) + [str(executable)])
+        if hashed.return_code:
+            fail("ci_tool %s: cannot hash executable %s: %s" % (rctx.attr.name, path, hashed.stderr))
+        executables[name] = {"path": path, "sha256": hashed.stdout.split()[0]}
+    rctx.file("resolution.json", json.encode_indent({
+        "row": row_name,
+        "version": row["version"],
+        "platform": "linux-" + machine if machine in ("amd64", "arm64") else machine,
+        "url": url,
+        "archive_sha256": row["digest"],
+        "executables": executables,
+    }, indent = "  ") + "\n")
 
 def _registry(text):
     """The package of the ghcr-mirror copies: the manifest's top-level `registry:`."""
@@ -166,6 +240,8 @@ def _write_build(rctx, files):
             "    data = [\":files\"],",
             ")",
         ])
+    if rctx.attr.native_checker:
+        build.extend(["", "exports_files([\"resolution.json\"])"])
     rctx.file("BUILD.bazel", "\n".join(build) + "\n")
 
 def _no_row(rctx, machine):
@@ -183,12 +259,14 @@ def _no_row(rctx, machine):
     _write_build(rctx, files)
 
 def _ci_tool_impl(rctx):
-    machine = host_machine(rctx, "ci_tool")
+    text = rctx.read(rctx.attr.ci_tools)
+    if rctx.attr.native_checker:
+        _validate_checker_rows(rctx, text)
+    machine = _tool_machine(rctx)
     row_name = rctx.attr.rows.get(machine)
     if not row_name:
         _no_row(rctx, machine)
         return
-    text = rctx.read(rctx.attr.ci_tools)
     row = tool_row(text, row_name)
     if not row or not row.get("version") or not row.get("digest"):
         fail("ci_tool: .github/ci-tools.yaml has no row %s with a version and a digest" % row_name)
@@ -233,6 +311,8 @@ def _ci_tool_impl(rctx):
         files[name] = dist + "/" + at(path)
         if not rctx.path(files[name]).exists:
             fail("ci_tool %s: the row %s's asset holds no %s" % (rctx.attr.name, row_name, files[name]))
+    if rctx.attr.native_checker:
+        _checker_resolution(rctx, row_name, row, url, machine, files)
     _write_build(rctx, files)
 
 ci_tool = repository_rule(
@@ -242,8 +322,9 @@ ci_tool = repository_rule(
         "ci_tools": attr.label(default = "//:.github/ci-tools.yaml", allow_single_file = True, doc = "The tool manifest."),
         "executables": attr.string_dict(mandatory = True, doc = "Each target's name and the path of its executable in the asset; `{version}` stands for the row's version."),
         "into": attr.string(doc = "The directory under dist/ the asset is placed in, where a variable names the directory above it; `{version}` stands for the row's version."),
-        "rows": attr.string_dict(mandatory = True, doc = "The row of .github/ci-tools.yaml for each machine, amd64 and arm64."),
-        "strip_prefix": attr.string(doc = "The archive's top directory, which the asset is taken from; `{version}` stands for the row's version, `{asset}` for the last part of its address less the archive's extension, and `{machine}` for the host's machine as `rows` names it."),
+        "native_checker": attr.bool(doc = "Require complete Linux/Darwin amd64/arm64 release rows and verify each resolved executable's version and bytes."),
+        "rows": attr.string_dict(mandatory = True, doc = "The manifest row for amd64 or arm64 on Linux, and darwin-amd64 or darwin-arm64 on macOS."),
+        "strip_prefix": attr.string(doc = "The archive's top directory; `{version}`, `{asset}` and `{machine}` expand from the selected row."),
         "version_file": attr.label(allow_single_file = True, doc = "A file that pins the tool too, which must hold version_prefix and the row's version."),
         "version_prefix": attr.string(doc = "What version_file holds before the version."),
     },

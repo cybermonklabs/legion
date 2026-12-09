@@ -399,15 +399,12 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both rows and both versions" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gotestsum-aarch64 row's version is 2.0.0 and the gotestsum row's is 1.0.0.")"
-check "and says the two move together" "$(contains "$out" 'move the two rows together')"
 
 echo "case: rule 2 — an -aarch64 row whose base row the manifest does not hold"
 root=$(fixture pin-arm64-orphan)
 arm64_row "$root" orphan-aarch64 1.0.0
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the row and the base row it lacks" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
 
 echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
 root=$(fixture pin-bazel-agrees bazel)

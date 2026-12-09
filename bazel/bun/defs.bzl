@@ -20,8 +20,8 @@ Both macros run bazel/bun/runner.sh, which copies the files the target declares 
 and runs there, so a file the target does not declare is missing when it runs. Every target holds
 the pinned Bun, .bun-version and //:bazel_pins, and a bun_test also holds bun_test_run.py and the
 module of the rule it imports (//bazel/bun:bun_test_run). A target with the install
-(install = True, the default) also holds the node_modules repository's install_fields.json,
-//:bun_install_inputs (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs
+(install = True, the default) also holds the complete node_modules repository archive,
+its install_fields.json, //:bun_install_inputs (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs
 and .bun-version) and the package_fields of each workspace it installs from (BUN_WORKSPACES), so
 a change to a read field in a manifest it installs from reaches it. A change to another
 field of another workspace's manifest it installs from leaves the target's action key the same, so
@@ -47,6 +47,7 @@ _PINS = [
 
 _INSTALL = [
     "@bun_deps//:install_fields.json",
+    "@bun_deps//:files",
     "//:bun_install_inputs",
 ]
 

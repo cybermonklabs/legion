@@ -87,7 +87,7 @@ tool_row_fixture(
 # .github/ci-tools.yaml for the host's machine (`rows`), held to the row's digest, and named by
 # bazel/tools/defs.bzl, whose macros put it in a target's data and its directory first on the
 # target's PATH (//bazel/tools:with_tools). .github/scripts/tool-fallback-row-call-sites.sh reads
-# each `rows` line as a reader of its rows. A machine a tool names no row for (omp on arm64, whose
+# each `rows` dictionary as a reader of its rows. A machine a tool names no row for (omp on arm64, whose
 # publisher builds no Linux arm64 asset) gets a repository whose programs refuse when run, so its
 # targets run in configurations of the other machine (.github/ci/configurations.json).
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
@@ -96,6 +96,18 @@ ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
 # (MODELS_JAVA=1), which //tests/models:fixture_ci_test lays out with Quint and its evaluator as
 # .github/actions/install-model-tools installs them (tests/models/models.sh). Apalache's asset is
 # QUINT_HOME's apalache-dist-<version>, where Quint looks for it.
+ci_tool(
+    name = "actionlint",
+    executables = {"actionlint": "actionlint"},
+    native_checker = True,
+    rows = {
+        "amd64": "actionlint",
+        "arm64": "actionlint-aarch64",
+        "darwin-amd64": "actionlint-darwin",
+        "darwin-arm64": "actionlint-darwin-aarch64",
+    },
+)
+
 ci_tool(
     name = "apalache",
     executables = {"apalache_mc": "apalache/bin/apalache-mc"},
@@ -135,6 +147,18 @@ ci_tool(
 )
 
 ci_tool(
+    name = "conftest",
+    executables = {"conftest": "conftest"},
+    native_checker = True,
+    rows = {
+        "amd64": "conftest",
+        "arm64": "conftest-aarch64",
+        "darwin-amd64": "conftest-darwin",
+        "darwin-arm64": "conftest-darwin-aarch64",
+    },
+)
+
+ci_tool(
     name = "crane",
     executables = {"crane": "crane"},
     rows = {
@@ -147,6 +171,19 @@ ci_tool(
     name = "gh",
     executables = {"gh": "bin/gh"},
     rows = {"amd64": "gh", "arm64": "gh-aarch64"},
+    strip_prefix = "{asset}",
+)
+
+ci_tool(
+    name = "golangci_lint",
+    executables = {"golangci-lint": "golangci-lint"},
+    native_checker = True,
+    rows = {
+        "amd64": "golangci-lint",
+        "arm64": "golangci-lint-aarch64",
+        "darwin-amd64": "golangci-lint-darwin",
+        "darwin-arm64": "golangci-lint-darwin-aarch64",
+    },
     strip_prefix = "{asset}",
 )
 
@@ -184,7 +221,12 @@ ci_tool(
 ci_tool(
     name = "node",
     executables = {"node": "bin/node"},
-    rows = {"amd64": "node", "arm64": "node-aarch64"},
+    rows = {
+        "amd64": "node",
+        "arm64": "node-aarch64",
+        "darwin-amd64": "node-darwin",
+        "darwin-arm64": "node-darwin-aarch64",
+    },
     strip_prefix = "{asset}",
 )
 
@@ -234,9 +276,12 @@ ci_tool(
 ci_tool(
     name = "shellcheck",
     executables = {"shellcheck": "shellcheck"},
+    native_checker = True,
     rows = {
         "amd64": "shellcheck",
         "arm64": "shellcheck-aarch64",
+        "darwin-amd64": "shellcheck-darwin",
+        "darwin-arm64": "shellcheck-darwin-aarch64",
     },
     strip_prefix = "shellcheck-v{version}",
 )

@@ -4,10 +4,10 @@ bun_toolchain: the Bun binary for the host, of the version .bun-version pins, he
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
 bun_install: the node_modules of the whole workspace, from `bun install --frozen-lockfile
   --ignore-scripts --cache-dir=/tmp/legion-bazel/bun-cache` over bun.lock, the root package.json,
-  every workspace manifest it lists, each file: tarball a manifest installs, and patches/. It
-  exports install_fields.json, the root manifest's read fields (_MANIFEST_FIELDS), by which the
-  runner finds the install: a change to another field re-runs the install and changes no Bun
-  target's inputs.
+  every workspace manifest it lists, each file: tarball a manifest installs, and patches/.
+  install_fields.json retains the root manifest's read fields (_MANIFEST_FIELDS).
+  install.tar declares the complete installed tree, including relative links and file modes.
+  Runners extract that archive into their own copy, never read a neighboring undeclared install.
 """
 
 # Bun's install cache for bun_install: setup-bazel's path, outside the runner's work directory as
@@ -57,9 +57,10 @@ tool_row = _tool_row
 def _bun_toolchain_impl(rctx):
     version = rctx.read(rctx.attr.version_file).strip()
     arch = _BUN_ARCH.get(rctx.os.arch)
-    if rctx.os.name != "linux" or not arch:
+    system = "darwin" if rctx.os.name in ("mac os x", "darwin") else rctx.os.name
+    if system not in ("linux", "darwin") or not arch:
         fail("bun_toolchain: no Bun row of .github/ci-tools.yaml is for %s on %s" % (rctx.os.name, rctx.os.arch))
-    name = "bun-linux-" + arch
+    name = "bun-" + system + "-" + arch
     row = _tool_row(rctx.read(rctx.attr.ci_tools), name)
     if not row or not row.get("digest") or not row.get("npm_package") or not row.get("npm_member"):
         fail("bun_toolchain: .github/ci-tools.yaml has no row %s with a digest, an npm_package and an npm_member" % name)
@@ -167,6 +168,38 @@ _MANIFEST_FIELDS = [
     "homepage",
 ]
 
+# tarfile preserves the isolated install's relative symlinks without following cycles.
+# Fixed metadata and sorted names make the archive depend only on paths, modes and contents.
+_PACK_INSTALL = """
+import os
+import tarfile
+import sys
+
+with tarfile.open("install.tar", "w", format=tarfile.PAX_FORMAT) as archive:
+    def add(path):
+        archive.inodes.clear()
+        info = archive.gettarinfo(path, arcname=path)
+        info.uid = info.gid = info.mtime = 0
+        info.uname = info.gname = ""
+        info.pax_headers = {}
+        if info.issym() and os.path.isabs(info.linkname):
+            raise ValueError("installed symlink must be relative: " + path)
+        if info.isfile():
+            with open(path, "rb") as source:
+                archive.addfile(info, source)
+        elif info.isdir() or info.issym():
+            archive.addfile(info)
+        else:
+            raise ValueError("unsupported installed file: " + path)
+        if info.isdir():
+            for name in sorted(os.listdir(path)):
+                add(path + "/" + name)
+
+    for path in sorted(sys.argv[1:]):
+        if os.path.lexists(path):
+            add(path)
+"""
+
 def _bun_install_impl(rctx):
     root = rctx.workspace_root
     manifest = json.decode(rctx.read(rctx.attr.package_json))
@@ -208,15 +241,24 @@ def _bun_install_impl(rctx):
         fail("bun install failed:\n" + result.stdout + result.stderr)
     rctx.delete(home)
 
-    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's
-    # install_fields.json, and each workspace's own node_modules under the directories
-    # workspaces.txt lists. install_fields.json is the one file of this repository a Bun target
-    # holds: the root manifest's read fields, so a change to
-    # another field (scripts, a note) re-runs this rule and changes no target's inputs.
+    # The metadata label stays stable for existing callers. The archive is the only installed
+    # tree they read, so its bytes participate in every action key and survive sandboxing.
     fields = {field: manifest[field] for field in _MANIFEST_FIELDS if field in manifest}
     rctx.file("install_fields.json", json.encode_indent(fields, indent = "  ") + "\n")
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["install_fields.json"], visibility = ["//visibility:public"])
+    packed = rctx.execute(
+        ["python3", "-c", _PACK_INSTALL, "install_fields.json", "workspaces.txt", "node_modules"] +
+        [workspace + "/node_modules" for workspace in workspaces],
+    )
+    if packed.return_code:
+        fail("cannot archive the Bun install:\n" + packed.stdout + packed.stderr)
+    rctx.file("BUILD.bazel", """exports_files(["install_fields.json", "install.tar"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "files",
+    srcs = ["install_fields.json", "install.tar"],
+    visibility = ["//visibility:public"],
+)
 """)
 
 def _normalize(path):

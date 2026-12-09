@@ -215,6 +215,16 @@ runs:
 	} {
 		put(t, filepath.Join(f.deps, path), text)
 	}
+	archive := exec.Command("tar", "-cf", filepath.Join(f.deps, "install.tar"), "-C", f.deps,
+		"install_fields.json", "workspaces.txt", "node_modules", "packages")
+	if out, err := archive.CombinedOutput(); err != nil {
+		t.Fatalf("archive fixture install: %v\n%s", err, out)
+	}
+	for _, path := range []string{"node_modules", "packages", "workspaces.txt"} {
+		if err := os.RemoveAll(filepath.Join(f.deps, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Mkdir(f.runfiles, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -435,8 +445,8 @@ walking:
 			t.Fatalf("%s = %q, want %q", path, got, want)
 		}
 	}
-	if target, err := filepath.EvalSymlinks(filepath.Join(f.root, "node_modules/.bun")); err != nil || target != filepath.Join(f.deps, "node_modules/.bun") {
-		t.Fatalf("store link = %q: %v", target, err)
+	if got := read(t, filepath.Join(f.root, "node_modules/.bun/package/index.js")); got != "store\n" {
+		t.Fatalf("installed store = %q, want store contents from the declared archive", got)
 	}
 	t.Log("same-filesystem placement, checkout lock, concurrent caller and workspace installs preserved")
 }

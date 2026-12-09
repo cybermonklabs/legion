@@ -20,12 +20,12 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
-# .bun-version for the three bun rows,
-# and .bazelversion for the two bazel rows, which .github/actions/setup-bazel hands to bazelisk.
-# A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
-# run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
-# install action picks one of the two from `uname -m`. The bun rows name their builds the way
-# Bun's own assets do, and answer to .bun-version each.
+# .bun-version for every bun row,
+# and .bazelversion for every bazel row, which .github/actions/setup-bazel hands to bazelisk.
+# A row named `<tool>-aarch64` is the Linux arm64 build of `<tool>`.
+# Darwin rows use `<tool>-darwin` and `<tool>-darwin-aarch64`.
+# All platforms of a tool carry the same version.
+# The bun rows name their builds the way Bun's own assets do.
 # .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
 # shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
 # ci.yaml's changes job, the one copy path this repository has.
@@ -35,11 +35,11 @@
 # A row that disagrees with its pin installs one version and verifies another, and that is the
 # hole those checks close, so the tree never holds that state.
 #
-# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
+# Raising Bun is the one raise that takes two commits, and every bun row below moves in the
 # second one, with .bun-version. That raise takes two because it moves a container image as
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# every `FROM`, .bun-version and these three rows follow in the second commit. What a tool row
+# every `FROM`, .bun-version and these rows follow in the second commit. What a tool row
 # cannot do is go ahead of its pin the way an image row can, because a
 # call site names a row rather than a version: a second row of the same tool for the same machine
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
@@ -56,11 +56,9 @@
 # crane, changie, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
-# golangci-lint, ShellCheck, actionlint and Conftest take a copy too, of the release tarball mise.lock pins: the lint
-# job is needed for every merge, and both addresses mise.lock holds for that tarball, its `url`
-# and its `url_api`, are GitHub's, one of them the API whose budget no install may spend
-# (on 2026-11-21 mise's API requests spent the run token's shared hourly budget, which
-# packages/daemon/docker/worker.Dockerfile records above ARG OMP_SHA256).
+# Linux checker installers retain their release-archive copies.
+# Native checker repositories read their declared archive URLs and digests directly.
+# Native-only platform records live under pins: and use Bazel's repository cache.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -113,10 +111,9 @@
 # (measured on 2026-12-07), so the binary is the one
 # literal that action's input, the copy and the worker image's `ARG MISE_SHA256` can each be held
 # to.
-# The golangci-lint, shellcheck, actionlint and conftest rows pin the release tarball, whole, and not the binary inside
-# it: mise, which .github/actions/install-mise installs them with, holds the tarball it
-# downloads to the checksum mise.lock carries for it, so the tarball is the literal the primary
-# is checked against, and the copy, which is that tarball whole, is held to the same literal.
+# The golangci-lint, shellcheck, actionlint and conftest rows pin the release archive, whole.
+# Native repositories verify that archive, then record the resolved executable digest and version.
+# A retained installer reads the same archive digest through its existing source contract.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -867,6 +864,35 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-arm64
     mirror_member: ""
 
+  # Darwin bootstrap binaries, at the Linux rows' versions.
+  - name: bazelisk-darwin
+    version: 1.31.0
+    digest: 27d346ae674aed387a9b6b8f3b6ebd2aca43af9cf0f751b9544def0c95aeda67
+    digest_of: the release binary bazelisk-darwin-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-amd64
+    mirror_member: ""
+
+  - name: bazelisk-darwin-aarch64
+    version: 1.31.0
+    digest: c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8
+    digest_of: the release binary bazelisk-darwin-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-arm64
+    mirror_member: ""
+
   # Bazel itself, the version .bazelversion pins, which .github/scripts/check-ci-tools.sh holds
   # equal to this row. .github/actions/setup-bazel fetches it and places it in bazelisk's cache.
   # The digest is the one the release's bazel-8.9.0-linux-x86_64.sha256 gives, which is also the
@@ -899,6 +925,34 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    mirror_member: ""
+
+  - name: bazel-darwin
+    version: 8.9.0
+    digest: 6f4e6f478ab2b0de1b207eed8ad322b97ec8517efa2c8f4a757d7faa4baf723f
+    digest_of: the release binary bazel-8.9.0-darwin-x86_64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-darwin-x86_64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-darwin-x86_64
+    mirror_member: ""
+
+  - name: bazel-darwin-aarch64
+    version: 8.9.0
+    digest: ee8a797896720bbda590461ae4f9e6a20c2105eccfc6b8ca4274db0555a73ac5
+    digest_of: the release binary bazel-8.9.0-darwin-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-darwin-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-darwin-arm64
     mirror_member: ""
 
   # bazel-diff, which bazel/affected.sh runs in ci.yaml's first job to ask which targets a change
@@ -1062,6 +1116,18 @@ pins:
     digest: dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e
     digest_of: the release tarball node-v24.22.1-linux-arm64.tar.xz, whole
 
+  - name: node-darwin
+    version: 24.22.1
+    url: https://nodejs.org/dist/v24.22.1/node-v24.22.1-darwin-x64.tar.xz
+    digest: 65e450f90a6eaacd5000f611861c4ce65fadc87f813795dc4ed0c0e5f2fca2d4
+    digest_of: the release tarball node-v24.22.1-darwin-x64.tar.xz, whole
+
+  - name: node-darwin-aarch64
+    version: 24.22.1
+    url: https://nodejs.org/dist/v24.22.1/node-v24.22.1-darwin-arm64.tar.xz
+    digest: 654ba79de6155647e22321932b45f2a1ccb705976cc337c9b8e278beb085a628
+    digest_of: the release tarball node-v24.22.1-darwin-arm64.tar.xz, whole
+
   # Claude Code, which .github/actions/install-claude-code installs for the jobs whose tests run
   # it, and which a pod on the `claude` backend installs at launch from the worker image's pin,
   # packages/daemon/docker/claude-code. That pin's package.json and package-lock.json are written
@@ -1175,3 +1241,67 @@ pins:
     url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
     digest: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
     digest_of: the release tarball shellcheck-v0.11.0.linux.aarch64.tar.xz, whole
+
+  # Native Darwin checker archives, at the same releases as their Linux records.
+  - name: shellcheck-darwin
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    digest: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.x86_64.tar.xz, whole
+
+  - name: shellcheck-darwin-aarch64
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
+    digest: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.aarch64.tar.xz, whole
+
+  - name: actionlint-darwin
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    digest: 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644
+    digest_of: the release tarball actionlint_1.7.12_darwin_amd64.tar.gz, whole
+
+  - name: actionlint-darwin-aarch64
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    digest: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    digest_of: the release tarball actionlint_1.7.12_darwin_arm64.tar.gz, whole
+
+  - name: conftest-darwin
+    version: 0.71.1
+    url: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    digest: a309853b5763c18486768157442d440248ee683b20a2aa1f6b28214e818bd780
+    digest_of: the release tarball conftest_0.71.1_Darwin_x86_64.tar.gz, whole
+
+  - name: conftest-darwin-aarch64
+    version: 0.71.1
+    url: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    digest: e1cc50d2590b6c5e3da6912666a71264bae82d60bdd62d7ae2b99971ccc8eedd
+    digest_of: the release tarball conftest_0.71.1_Darwin_arm64.tar.gz, whole
+
+  - name: golangci-lint-darwin
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-amd64.tar.gz
+    digest: 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8
+    digest_of: the release tarball golangci-lint-2.15.0-darwin-amd64.tar.gz, whole
+
+  - name: golangci-lint-darwin-aarch64
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-arm64.tar.gz
+    digest: d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
+    digest_of: the release tarball golangci-lint-2.15.0-darwin-arm64.tar.gz, whole
+
+  # Bun's native Darwin repositories verify the installed binary from either published archive.
+  - name: bun-darwin-x64
+    version: 1.4.4
+    digest: c35307c7d45d65c5a385a58c4a6cb0bb9499e4e626abdee207c177a77ba666ab
+    digest_of: the installed bun binary, 98168288 bytes
+    npm_package: "@oven/bun-darwin-x64"
+    npm_member: package/bin/bun
+
+  - name: bun-darwin-aarch64
+    version: 1.4.4
+    digest: 0a2237cdcfa0d16ef501d9acca9f0026309ef348bea7393a64e8d1e3609565cc
+    digest_of: the installed bun binary, 88660864 bytes
+    npm_package: "@oven/bun-darwin-aarch64"
+    npm_member: package/bin/bun

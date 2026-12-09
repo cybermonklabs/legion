@@ -570,6 +570,15 @@ PY
   [ -z "$names" ] || printf '%s\n' "$names"
 }
 
+# Hash a file, or standard input with no arguments, on Linux and Darwin.
+ci_tools__sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
 # ci_tools__hold <row> <file> <source> <digest> <what that digest is of>: holds <file> to that
 # digest, saying nothing where it holds and refusing where it does not. It is the one digest
 # comparison this file makes: ci_tools__verify_as below answers a row's own `digest` with it and
@@ -580,7 +589,7 @@ PY
 # sentence then carries no clause.
 ci_tools__hold() {
   local row=$1 file=$2 source=$3 want=$4 of=$5 read_back
-  read_back=$(sha256sum -- "$file") || {
+  read_back=$(ci_tools__sha256 -- "$file") || {
     ci_tools__error "$row: $source left no file this run can read at $file — refusing"
     return 1
   }

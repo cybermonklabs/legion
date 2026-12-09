@@ -11,11 +11,10 @@
 #   LEGION_BUN_CHECKOUT_INSTALL
 #                      (a variable of LEGION_TOOL_FILES) @bun_deps' install_fields.json, for a
 #                      target that runs in the checkout on its node_modules: where the checkout
-#                      has no node_modules, the install's is placed there first, as
-#                      bazel/bun/runner.sh places it in its copy (the top level copied, its store
-#                      linked, and each workspace's own), under a lock, so the targets that start
-#                      at once place it once. Staging is beside the checkout, on the same
-#                      filesystem, so repository walks cannot enter a directory being moved.
+#                      has no node_modules, the declared install.tar is extracted and placed
+#                      there under a lock. The installed store belongs to the checkout.
+#                      Staging is beside the checkout, on the same filesystem, so repository
+#                      walks cannot enter a directory being moved.
 #                      A checkout that has node_modules (a developer's own install) keeps them.
 # A test whose env names none of them runs with its environment as Bazel made it. A second
 # run-under command a CI step names follows this one (`--run_under='//bazel/tools:with_tools
@@ -54,7 +53,7 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
 done
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
-  deps=$(dirname "$(readlink -f "$LEGION_BUN_CHECKOUT_INSTALL")")
+  archive="${LEGION_BUN_CHECKOUT_INSTALL%/*}/install.tar"
   root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
   exec 9>/tmp/legion-checkout-install.lock
   flock 9
@@ -64,19 +63,17 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
       echo "with-tools.sh: the checkout and its parent must share a filesystem for atomic installation" >&2
       exit 2
     fi
+    deps=$(mktemp -d "${TMPDIR:-/tmp}/bun-install.XXXXXX")
     staged=$(mktemp -d "$root/../.node_modules.XXXXXX")
-    trap 'rm -rf "$staged"' EXIT
-    ln -s "$deps/node_modules/.bun" "$staged/.bun"
-    for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      [ "${entry##*/}" = .bun ] && continue
-      cp -a "$entry" "$staged/"
-    done
+    trap 'rm -rf "$staged" "$deps"' EXIT
+    tar -xf "$archive" -C "$deps"
+    cp -a "$deps/node_modules/." "$staged/"
     while IFS= read -r workspace; do
       if [ -d "$deps/$workspace/node_modules" ] && [ ! -e "$root/$workspace/node_modules" ]; then
         cp -a "$deps/$workspace/node_modules" "$root/$workspace/"
       fi
     done < "$deps/workspaces.txt"
+    rm -rf "$deps"
     mv "$staged" "$root/node_modules"
     trap - EXIT
   fi

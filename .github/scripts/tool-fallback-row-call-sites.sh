@@ -18,6 +18,30 @@ set -euo pipefail
 # shellcheck source=.github/scripts/ci-tools.sh
 . .github/scripts/ci-tools.sh
 rows=$(ci_tools_rows)
+# MODULE.bazel's literal rows dictionaries are valid Python expressions.
+# Read the dictionary nodes, including multiline entries, rather than grep one source line.
+native_readers=$(python3 -B - <<'PY'
+import ast
+from pathlib import Path
+
+path = Path("MODULE.bazel")
+text = path.read_text()
+lines = text.splitlines()
+for call in ast.walk(ast.parse(text, filename=str(path))):
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.func.id != "ci_tool":
+        continue
+    for argument in call.keywords:
+        if argument.arg != "rows":
+            continue
+        if not isinstance(argument.value, ast.Dict):
+            raise SystemExit("MODULE.bazel: ci_tool rows must be a literal dictionary")
+        for value in argument.value.values:
+            row = ast.literal_eval(value)
+            if not isinstance(row, str):
+                raise SystemExit("MODULE.bazel: each ci_tool row name must be a string")
+            print(f"{row}\t{path}:{value.lineno}:{lines[value.lineno - 1]}")
+PY
+)
 unread=""
 for row in $rows; do
   digest=$(ci_tools_digest "$row")
@@ -26,11 +50,13 @@ for row in $rows; do
   # The lines that read the row rather than every line that says its name: a
   # ci_tools_* call that names it, the `row=` an action assigns it to where the
   # call site names the row through a variable (.github/actions/setup-bun does), and the
-  # `rows = {...}` line of a ci_tool repository, which names the row of each machine. The row's
-  # name is matched whole there, quoted, so jj's row is not read by jj-aarch64's line alone.
+  # ci_tool's actual `rows` dictionary. Match each row's whole name, so jj-aarch64
+  # cannot count as a reader of jj.
   readers=$( {
     grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh | grep -E 'ci_tools_|row=' || true
-    grep -n -- "rows = {.*\"$row\"" MODULE.bazel | sed 's|^|MODULE.bazel:|' || true
+    while IFS=$'\t' read -r name site; do
+      if [ "$name" = "$row" ]; then printf '%s\n' "$site"; fi
+    done <<<"$native_readers"
   } )
   echo "  the manifest's own line:"
   printf '%s\n' "$pinned" | sed 's|^|    .github/ci-tools.yaml:|'

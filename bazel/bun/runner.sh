@@ -94,12 +94,12 @@ if [ "$git_index" = true ]; then
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
+# Extract only the declared install archive into this test's own directory.
+# Store links stay relative, and workspace links land on the target's declared workspace copy.
 if [ "$deps_fields" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_fields")")
+  deps="$TEST_TMPDIR/bun-install"
+  mkdir -p "$deps"
+  tar -xf "$TEST_SRCDIR/${deps_fields%/*}/install.tar" -C "$deps"
   mkdir -p "$ws/node_modules"
   if [ "$store_in_copy" = true ]; then
     cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {

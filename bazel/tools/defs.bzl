@@ -28,19 +28,22 @@ go_tools gives a go_test that names no `tools` the tools of its module's tests.
 
 # Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
 TOOLS = {
+    "actionlint": struct(path = ["@actionlint//:actionlint"]),
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
     "bun": struct(path = ["@bun//:bun"]),
-    "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
+    "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}, data = ["@bun_deps//:files"]),
     "changie": struct(path = ["@changie//:changie"]),
     "chromium": struct(dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium//:browsers"}),
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
     "crane": struct(path = ["@crane//:crane"]),
+    "conftest": struct(path = ["@conftest//:conftest"]),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"]),
     "go_licenses": struct(files = {"GO_LICENSES_BIN": "//tools:go_licenses"}),
+    "golangci_lint": struct(path = ["@golangci_lint//:golangci-lint"]),
     "helm": struct(path = ["@helm//:helm"]),
     "jj": struct(path = ["@jj//:jj"]),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
@@ -92,6 +95,7 @@ def tool_attributes(tools):
         tool = TOOLS.get(name)
         if tool == None:
             fail("no tool %s: bazel/tools/defs.bzl's TOOLS names %s" % (name, ", ".join(sorted(TOOLS.keys()))))
+        data.extend(getattr(tool, "data", []))
         path.extend(getattr(tool, "path", []))
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))

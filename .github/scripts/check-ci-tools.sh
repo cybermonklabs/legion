@@ -77,7 +77,7 @@
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
 #      any download to that row's digest, so another version's download fails rather than runs.
 #      A .bazelversion with no bazel row, or a bazel row with no readable, nonempty .bazelversion,
-#      is refused too. The `bazel-aarch64` row answers to it through the -aarch64 clause below.
+#      is refused too. Darwin and -aarch64 rows carry the base row's version.
 #      The crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
 #      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
@@ -345,6 +345,7 @@ MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
 # The suffix of a row that is the arm64 build of the row named without it (rule 2).
 ARM64_SUFFIX = "-aarch64"
+DARWIN_SUFFIX = "-darwin"
 
 
 def one_of(words: tuple[str, ...]) -> str:
@@ -923,6 +924,9 @@ else:
         f"{BUN_PIN}:1: this file is missing, and every bun row of {CI_TOOLS} carries the version "
         f"it pins"
     )
+for row in pins:
+    if isinstance(row, dict) and str(row.get("name", "")).startswith("bun-") and row.get("version") != bun_pin:
+        problems.append(f"{CI_TOOLS}:{key_line(row, 'version')}: {row.get('name')} must carry .bun-version's {bun_pin}")
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
     problems.append(
@@ -1056,22 +1060,21 @@ for row in readable:
             f"before installing anything: move this row and the bazel-aarch64 row to {bazel_pin}, "
             f"or the file to the row's version."
         )
-    if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
-        base_name = name[: -len(ARM64_SUFFIX)]
+    suffix = next((suffix for suffix in (ARM64_SUFFIX, DARWIN_SUFFIX) if name.endswith(suffix)), "")
+    if suffix and not name.startswith("bun-"):
+        base_name = name[:-len(suffix)]
         base = rows_by_name.get(base_name)
         if base is None:
             problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the arm64 build of a "
-                f"{base_name} row this file does not hold. An -aarch64 row carries the version of "
-                f"the row of its base name, which is what holds it to a pin, so this one answers to "
-                f"none: add the {base_name} row beside it, or name this row after the tool it is."
+                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is a platform build of a "
+                f"{base_name} row this file does not hold. A platform row carries the version of "
+                f"its base row: add {base_name} beside it, or correct the platform row's name."
             )
         elif version != str(base["version"]).strip():
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-                f"the {base_name} row's is {str(base['version']).strip()}. The jobs on "
-                f"ubuntu-24.04-arm install this row and the jobs on ubuntu-24.04 that one, and "
-                f"they are one release of one tool: move the two rows together."
+                f"the {base_name} row's is {str(base['version']).strip()}. "
+                f"They are one release of one tool: move the rows together."
             )
 
 # ---------------------------------------------------------------- rule 3: the addresses

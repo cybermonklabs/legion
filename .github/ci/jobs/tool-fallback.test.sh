@@ -154,6 +154,13 @@ uses --timeout "$bound" .github/actions/install-helm
 # and none is an install.
 uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback bazel-diff=true restore-cache=false
 step -- .github/scripts/tool-fallback-installed-versions.sh "$(output docker-plugin tarball)"
+# Darwin bootstrap rows are installer inputs too. This Linux proof verifies their fallback
+# bytes without executing them. Native Darwin execution belongs to the Darwin proof.
+step --timeout "$bound" -- bash -euo pipefail -c '
+  . .github/scripts/ci-tools.sh
+  for row in bazelisk-darwin bazelisk-darwin-aarch64 bazel-darwin bazel-darwin-aarch64; do
+    ci_tools_fetch "$row" "$RUNNER_TEMP/$row"
+  done'
 
 # corrupted_case <case> <row> <report expectation...> -- <install: uses arguments, or `step` and a
 # step's arguments>: one corrupted case, as each of the old job's three steps were: the payload of
