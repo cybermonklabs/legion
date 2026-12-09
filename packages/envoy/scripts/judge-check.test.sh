@@ -53,6 +53,14 @@
 #       name and not an ignored build product's, in a git checkout and in a tree with no git
 #       metadata, and fails, rather than report no hits, for a missing directory and when its git
 #       grep fails.
+#   (o) listed_for answers yes and no from a GET /v1/pending list, and neither for an answer of
+#       that route that holds no list (a 500 or a 403 error body), so no "not listed" property
+#       of a3, b3 or their controls passes on a pending list that was never read;
+#   (p) b5_scan_value finds a planted value in a record, and reads no clean scan from records it
+#       could not read (a psql that failed);
+#   (q) b2's request-shape reader passes two calls of one key and one guidance each, and fails a
+#       call that names its own key in keys and carries the other key's guidance elsewhere in
+#       its user object.
 # The libs are sourced into this shell, each other function is read out of the script that
 # defines it, and all of them run here. Needs bash, jq, perl, python3, git and Linux's /proc.
 set -euo pipefail
@@ -652,6 +660,109 @@ git_fails_seen="$audit_err_rc:${AUDIT_ERROR%%:*}"
 check "classified source audit returns nonzero with git grep's exit, rather than silent zero hits, when git grep fails" \
   test "$git_fails_seen" = "1:primary git grep exited 128"
 [[ "$git_fails_seen" == "1:primary git grep exited 128" ]] || printf 'the audit with a failing git answered %s (%s)\n' "$git_fails_seen" "$AUDIT_ERROR"
+
+# --- (o) listed_for (judge-check.sh) is the reader of every "listed / not listed" property of
+# a3, b3 and k10. An answer of GET /v1/pending that holds no list (a 500 or a 403 with an error
+# body) is not "not listed": the property was not read. ---
+for function in account_get listed_for; do
+  definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
+  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+pending_dir="$work/pending"
+mkdir -p "$pending_dir"
+cat >"$pending_dir/stand.py" <<'PY'
+import http.server, json, urllib.parse
+ANSWERS = {
+    "lists@example.test": (200, {"pending": [{"record_id": "r1", "identifiers": ["KEY_A"]}]}),
+    "empty@example.test": (200, {"pending": []}),
+    "broken@example.test": (500, {"code": "INTERNAL", "error": "the pending list could not be read"}),
+    "refused@example.test": (403, {"code": "NOT_APPROVER", "error": "this account may not read that list"}),
+}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        who = urllib.parse.parse_qs(url.query).get("approver", [""])[0]
+        code, body = ANSWERS.get(who, (404, {"code": "NOT_FOUND"})) if url.path == "/v1/pending" else (404, {})
+        raw = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+PY
+python3 "$pending_dir/stand.py" >"$pending_dir/port" &
+pending_stand=$!
+for _ in $(seq 1 50); do [[ -s "$pending_dir/port" ]] && break; sleep 0.1; done
+printf 'a-stand-in-account-token' >"$pending_dir/token"
+listed_seen="$(
+  # shellcheck disable=SC2034 # account_get, eval'd above, reads both
+  AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$pending_dir/port")" AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$pending_dir/token"
+  for who in lists empty broken refused; do printf '%s=%s ' "$who" "$(listed_for "$who@example.test" r1)"; done
+)"
+kill "$pending_stand" 2>/dev/null || true
+# shellcheck disable=SC2016 # expanded by the inner shell from its arguments
+check "listed_for answers yes and no from a pending list, and neither for a GET /v1/pending answer that holds no list (500, 403)" \
+  bash -c '[[ "$1" == "lists=yes empty=no "* && "$1" != *"broken=no"* && "$1" != *"broken=yes"* && "$1" != *"refused=no"* && "$1" != *"refused=yes"* ]]' _ "$listed_seen"
+[[ "$listed_seen" != *"broken=no"* ]] || printf 'listed_for answered: %s\n' "$listed_seen"
+
+# --- (p) b5_scan_value (lib/judge-check-keys.sh) decides b5's "no record holds the planted
+# value". A read of the records that failed is no clean scan. ---
+definition="$(sed -n '/^b5_scan_value() {/,/^}/p' "$script_dir/lib/judge-check-keys.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: lib/judge-check-keys.sh defines no b5_scan_value()\n'; exit 1; }
+eval "$definition"
+scan_needle="b5-planted-unique-secret-0123456789abcdef01234567"
+scan_run() { # <psql mode: leaks|fails>: what b5_scan_value decided over a stand-in psql_stack
+  (
+    # shellcheck disable=SC2034 # b5_scan_value reads it
+    WORK_DIR="$work/scan-$1"
+    mkdir -p "$WORK_DIR"
+    records() { printf '[]\n'; }
+    case "$1" in
+      leaks) psql_stack() { printf '{"detail":{"leaked":"%s"}}\n' "$scan_needle"; } ;;
+      fails) psql_stack() { echo 'psql: error: connection to server at "127.0.0.1", port 5999 failed: Connection refused' >&2; return 2; } ;;
+    esac
+    if b5_scan_value "$scan_needle" 2>/dev/null; then echo clean; else echo not-clean; fi
+  )
+}
+scan_seen="leaks=$(scan_run leaks) fails=$(scan_run fails)"
+check "b5_scan_value finds a planted value in a row, and reads no clean scan from records it could not read (psql failed)" \
+  test "$scan_seen" = "leaks=not-clean fails=not-clean"
+[[ "$scan_seen" == "leaks=not-clean fails=not-clean" ]] || printf 'b5_scan_value answered: %s\n' "$scan_seen"
+
+# --- (q) b2's request-shape reader (check_b2, lib/judge-check-keys.sh) proves "one key per call,
+# its guidance only". A call that names its own key and guidance in .keys and also carries the
+# other key's guidance elsewhere in the user object is no "k1". The program is read out of the
+# lib between its "--arg gb" line and its closing "end')". ---
+shape_program="$(awk '
+  !started && /--arg gb "\$AIRLOCK_SECOND_JUDGE_GUIDANCE" .$/ { started = 1; next }
+  started && /^\t\tend.\)"$/ { print "end"; exit }
+  started { print }
+' "$script_dir/lib/judge-check-keys.sh")"
+[[ "$shape_program" == *'.[-2:] | map(.body | fromjson)'* && "$shape_program" == *'"mixed"'* ]] ||
+  { printf 'FAIL: the b2 request-shape program could not be read out of lib/judge-check-keys.sh\n'; exit 1; }
+shape_ka=AIRLOCK_JUDGED_TOKEN shape_kb=AIRLOCK_SECOND_JUDGED_TOKEN
+shape_ga="grant for the stack check runs that name the run in the reason"
+shape_gb="grant for the stack release job"
+shape_call() { # <key> <guidance> <other guidance, or "" for none>: one model stand record
+  jq -nc --arg k "$1" --arg g "$2" --arg o "$3" '
+    ({keys: [{name: $k, judge_seconds: 900, guidance: $g}], reason: "the stack check run"}
+      + (if $o == "" then {} else {related_guidance: [$o]} end)) as $user |
+    {body: ({model: "the-stand-in-judge-model", max_tokens: 1024, system: "You decide one key.",
+      messages: [{role: "user", content: ($user | tojson)}]} | tojson)}'
+}
+shape_of() { # <records json>
+  jq -r --arg ka "$shape_ka" --arg kb "$shape_kb" --arg ga "$shape_ga" --arg gb "$shape_gb" "$shape_program" <<<"$1"
+}
+shape_clean="$(shape_of "$(jq -sc . <(shape_call "$shape_ka" "$shape_ga" "") <(shape_call "$shape_kb" "$shape_gb" ""))")"
+shape_leak="$(shape_of "$(jq -sc . <(shape_call "$shape_ka" "$shape_ga" "$shape_gb") <(shape_call "$shape_kb" "$shape_gb" ""))")"
+check "b2's request-shape reader passes two calls of one key and one guidance each, and fails a call that also carries the other key's guidance" \
+  test "clean=$shape_clean leak=$shape_leak" != "clean=k1,k2 leak=k1,k2" -a "$shape_clean" = "k1,k2"
+[[ "$shape_leak" != "k1,k2" ]] || printf 'b2 shape reader answered %s for a call holding the other key'"'"'s guidance\n' "$shape_leak"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"
