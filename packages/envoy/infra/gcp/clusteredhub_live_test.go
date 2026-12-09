@@ -506,21 +506,54 @@ func routeRemotesAt(host string, monitor int) (map[string]bool, error) {
 // routeRemotes is routeRemotesAt at the server's own host, where it listens alone.
 func (s *hubServer) routeRemotes() (map[string]bool, error) { return routeRemotesAt(s.host, s.monitor) }
 
-// start starts the server and waits until it listens on all three of its ports (its last bind is
-// the route port's); the test kills it by its PID when it ends if it is still running. A restart
-// binds the same address and three ports, as a restarted pod keeps its address: the clients' urls
-// and each exporter's scrape target name them. Each is reserved (reservePortsOn), so a start binds
-// it at once.
+// Restarts keep all three endpoints because clients and exporters continue to use them.
 func (s *hubServer) start(t *testing.T) {
+	t.Helper()
+	require.NoError(t, s.tryStart(t))
+}
+
+// tryStart sets s.proc even if startup fails.
+func (s *hubServer) tryStart(t *testing.T) error {
 	t.Helper()
 	cmd := exec.Command(s.binary, s.commandArgs()...)
 	cmd.Env = append(os.Environ(), s.env...)
-	s.proc = startReady(t, s.name, cmd, func(p *cmdtest.Process) error {
+	var err error
+	s.proc, err = startReady(t, s.name, cmd, func(p *cmdtest.Process) error {
 		if !strings.Contains(p.Output.String(), "Listening for route connections on "+net.JoinHostPort(s.host, strconv.Itoa(s.route))) {
 			return errors.New("not listening yet")
 		}
 		return nil
 	})
+	return err
+}
+
+// build must return unstarted servers in start order.
+func startHubServers(t *testing.T, what, host string, n int, build func(ports []int) []*hubServer) []*hubServer {
+	t.Helper()
+	var servers []*hubServer
+	startFirstTime(t, what, func() ([]*cmdtest.Process, error) {
+		servers = build(reservePortsOn(t, host, 3*n))
+		started := make([]*cmdtest.Process, 0, len(servers))
+		for _, s := range servers {
+			err := s.tryStart(t)
+			started = append(started, s.proc)
+			if err != nil {
+				return started, err
+			}
+		}
+		return started, nil
+	})
+	return servers
+}
+
+func (r *clusteredHubRender) newHubCluster(t *testing.T, natsServer, host string, ports []int) []*hubServer {
+	t.Helper()
+	servers := make([]*hubServer, 3)
+	for i := range servers {
+		servers[i] = r.newHubServer(t, fmt.Sprintf("%s-%d", r.release, i), natsServer, r.natsConf, host, ports[3*i:3*i+3])
+		servers[i].peers = servers
+	}
+	return servers
 }
 
 // startLogged starts cmd as cmdtest.Start does, and logs its output when the test fails.
@@ -541,25 +574,28 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 // can inherit a socket: nats-server v2.15.1 listens through natsListen (server/util.go) and its
 // monitor through net.Listen (server/server.go, startMonitoring), the exporter v0.20.2 through
 // net.Listen (exporter/exporter.go, startHTTP). So cmdtest.HoldPort, which hands a listening socket
-// to a process that serves on it, cannot give them one, and a port 0 of their own would not do
-// either: a server's route port is named in its peers' routes before it starts, a restart binds
-// the port it had, and the exporter logs the port it was told rather than the one it bound. A port
-// released before such a process binds it, or between a server's exit and its restart, is the
-// kernel's to give to any program that asks it for one. A reserved port is not, on Linux:
+// to a process that serves on it, cannot give them one. Port 0 cannot replace every reservation:
+// peers name route ports before the start, and hubServer's clients and exporters need stable
+// endpoints across restarts. The exporter logs its requested port, not its actual bound port.
+// A released port is available to other programs. These reservations retain these Linux guarantees:
 //
 //   - The process binds it beside the reservation, and binds it again on a restart: Go's listeners
 //     set SO_REUSEADDR (net/sockopt_linux.go, setDefaultListenerSockopts), and the kernel refuses
 //     a bind beside a socket that also has SO_REUSEADDR only when that socket listens
 //     (net/ipv4/inet_connection_sock.c, inet_bind_conflict).
-//   - The kernel gives it to no other socket: a bind to port 0, on any address, passes over a port
-//     a socket is bound to (inet_csk_find_open_port, which calls inet_bind_conflict with relax
-//     false), and connect passes over a port a bind made (net/ipv4/inet_hashtables.c,
-//     __inet_hash_connect).
+//   - With ip_autobind_reuse=0, inet_csk_find_open_port checks port-0 candidates with relax=false.
+//     Conflicting bound addresses exclude a candidate. Different specific addresses can share
+//     a number. __inet_hash_connect skips ports held by a bind
+//     (net/ipv4/inet_hashtables.c).
 //
-// What a reservation cannot stop is a program that binds the number itself with SO_REUSEADDR,
-// having been given the port by the kernel and released it before the reservation took it: a
-// released-port race of that program's own. The ports are distinct from one another and from
-// every other reservation's, since the kernel gives no bound port twice.
+// A reservation does not identify its intended server. Any program can explicitly bind the
+// same endpoint with SO_REUSEADDR and listen before that server. The server then gets EADDRINUSE.
+// Docker chooses numbers itself (libnetwork/portallocator/portallocator.go, RequestPortsInRange).
+// Its publisher sets SO_REUSEADDR before bind
+// (libnetwork/drivers/bridge/port_mapping_linux.go, bindTCPOrUDP).
+// The core live tests can start testpg containers beside this fixture.
+// testpg requests Docker's default wildcard publication (internal/testpg/testpg.go, containerURL).
+// A successful reservation alone is therefore no proof that the later server bind will succeed.
 //
 // The second rule holds only while net.ipv4.ip_autobind_reuse is 0, its default: at 1, a bind to
 // port 0 that finds no free port searches again with relax true and may share a reservation's port
@@ -579,8 +615,8 @@ func reservePorts(t *testing.T, n int) []int {
 // autobindReuseSetting is where Linux keeps net.ipv4.ip_autobind_reuse.
 const autobindReuseSetting = "/proc/sys/net/ipv4/ip_autobind_reuse"
 
-// requireNoAutobindReuse fails the test when net.ipv4.ip_autobind_reuse is not 0 or cannot be
-// read, since a reservation then does not keep the kernel from giving its port to another socket.
+// requireNoAutobindReuse fails the test when net.ipv4.ip_autobind_reuse is not 0 or cannot be read.
+// Otherwise, port-0 binds can share a reservation after the kernel exhausts the free ports.
 func requireNoAutobindReuse(t *testing.T) {
 	t.Helper()
 	require.NoError(t, autobindReuseOff(autobindReuseSetting))
@@ -600,7 +636,7 @@ func autobindReuseOff(path string) error {
 		return fmt.Errorf("read net.ipv4.ip_autobind_reuse, which a port reservation depends on: %w", err)
 	}
 	if setting := strings.TrimSpace(string(value)); setting != "0" {
-		return fmt.Errorf("net.ipv4.ip_autobind_reuse is %q; it must be 0 for a reserved port to be given to no other socket (see reservePorts)", setting)
+		return fmt.Errorf("net.ipv4.ip_autobind_reuse is %q. It must be 0 to exclude reserved endpoints from port-0 binds (see reservePorts)", setting)
 	}
 	return nil
 }
@@ -695,12 +731,11 @@ func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
 	return syscall.Bind(fd, addr)
 }
 
-// reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address, each reserved as
-// reservePorts reserves its ports but on host alone, for a server that listens at host: it binds
-// the port beside the reservation, and the kernel gives the port to no socket that would share an
-// address with it, since a bind to port 0 passes over a port whose bound address matches its own,
-// every address matching host's, and connect passes over every port a bind made. A socket on
-// another address may still be given the number, and it shares nothing with the server at host.
+// reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address. Each reservation
+// stays bound on host until the test ends, as reservePorts describes. When ip_autobind_reuse is 0,
+// a port-0 bind on a conflicting address does not get these ports. Another specific address can
+// get the same number. An explicit SO_REUSEADDR bind of another program can still take the
+// endpoint before the intended server.
 func reservePortsOn(t *testing.T, host string, n int) []int {
 	t.Helper()
 	requireNoAutobindReuse(t)
@@ -756,15 +791,36 @@ func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 	t.Logf("reserved %s: binds without SO_REUSEADDR refused there and on 0.0.0.0, a dial refused, and a Go listener bound it twice", address)
 }
 
-// startReady starts cmd as startLogged does and waits up to 30 s for ready to return nil, failing
-// the test with the process's output when it exits or the 30 s pass first.
-func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) *cmdtest.Process {
+// startReady returns the process also when its start fails. The test's cleanup kills it, so a
+// caller that starts again kills a failed process first (startFirstTime).
+func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) (*cmdtest.Process, error) {
 	t.Helper()
 	p := startLogged(t, name, cmd)
 	if err := awaitReady(p, ready); err != nil {
-		t.Fatalf("%s did not start: %v\n%s", name, err, p.Output.String())
+		return p, fmt.Errorf("%s did not start: %w\n%s", name, err, p.Output.String())
 	}
-	return p
+	return p, nil
+}
+
+// attempt must reserve new ports and rebuild all arguments, environment values, and scrape targets.
+// It returns every process it started, including a process whose startup failed.
+//
+// Deliberate restarts must not call this helper because they must keep their endpoints.
+func startFirstTime(t *testing.T, what string, attempt func() ([]*cmdtest.Process, error)) {
+	t.Helper()
+	err := testport.RetryAddressInUse(func() error {
+		started, err := attempt()
+		if err != nil {
+			for _, p := range started {
+				_ = p.Cmd.Process.Kill()
+			}
+			for _, p := range started {
+				p.WaitExit(t, "the kill of a failed first start of "+what)
+			}
+		}
+		return err
+	})
+	require.NoError(t, err, "the first start of %s", what)
 }
 
 // awaitReady waits up to 30 s for ready to return nil while p runs, and returns ready's last error
@@ -1100,6 +1156,54 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 	return got
 }
 
+func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	host := testport.LoopbackIP().String()
+	var attempts [][]*hubServer
+	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
+		next := r.newHubCluster(t, natsServer, host, ports)
+		if len(attempts) == 0 {
+			// Fail the first bind so unrelated bind races cannot hide the injected conflict.
+			taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(next[0].monitor)))
+			require.NoError(t, err, "another listener binds the reserved monitoring port")
+			t.Cleanup(func() { _ = taken.Close() })
+		}
+		attempts = append(attempts, next)
+		return next
+	})
+	require.GreaterOrEqual(t, len(attempts), 2, "the taken monitoring port forced a new attempt")
+	failed := attempts[0]
+	require.NotNil(t, failed[0].proc, "the failed attempt started its first server")
+	require.Contains(t, failed[0].proc.Output.String(), "address already in use",
+		"control: the first attempt could not bind its monitoring port")
+	require.Contains(t, failed[0].proc.Output.String(), net.JoinHostPort(host, strconv.Itoa(failed[0].monitor)),
+		"control: the first attempt names the occupied endpoint")
+	old := map[int]bool{}
+	for _, s := range failed {
+		old[s.client], old[s.monitor], old[s.route] = true, true, true
+	}
+	for _, s := range servers {
+		for _, port := range []int{s.client, s.monitor, s.route} {
+			require.False(t, old[port], "%s binds port %d of the failed attempt", s.name, port)
+		}
+	}
+	within(t, 60*time.Second, "the three servers of the new attempt form one mesh", func() error {
+		for _, s := range servers {
+			remotes, err := s.routeRemotes()
+			if err != nil {
+				return err
+			}
+			if len(remotes) != 2 || remotes[s.name] {
+				return fmt.Errorf("%s routes to %v", s.name, remotes)
+			}
+		}
+		return nil
+	})
+	t.Logf("the first start took %d attempts; the last one started on new ports", len(attempts))
+}
+
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
 // v2.15.1 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
 // JetStream meta leader and serve the hub's users; a stream at three copies keeps every
@@ -1118,18 +1222,11 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		liveTool{exporterTool, "prometheus-nats-exporter"})
 	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
 
-	// The three servers listen at one loopback address of the test's own, and their nine ports are
-	// each reserved there for the whole test, so a server binds its three at its first start and at
-	// each restart; the exporters' ports are reserved apart from these.
 	host := testport.LoopbackIP().String()
-	serverPorts := reservePortsOn(t, host, 9)
-	servers := make([]*hubServer, 3)
-	for i := range servers {
-		servers[i] = r.newHubServer(t, fmt.Sprintf("%s-%d", r.release, i), natsServer, r.natsConf, host, serverPorts[3*i:3*i+3])
-		servers[i].peers = servers
-	}
+	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
+		return r.newHubCluster(t, natsServer, host, ports)
+	})
 	for _, s := range servers {
-		s.start(t)
 		t.Logf("%s: nats-server %s", s.name, strings.Join(s.commandArgs(), " "))
 	}
 	urls := make([]string, len(servers))
@@ -1507,17 +1604,22 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 
 	// (c) The exporter, with the chart's arguments, against each server.
 	exporterArgs := stringList(t, r.container(t, "prom-exporter")["args"])
-	exporterPorts := reservePorts(t, len(servers))
+	exporterPorts := make([]int, len(servers))
 	for i, s := range servers {
-		// The chart's arguments with the exporter's port, -port=7777, and the monitoring port of
-		// http://localhost:8222/, both fixed by the pod, replaced by this server's, at its address.
-		args := podArgs(t, exporterArgs, map[string]string{
-			"-port=7777":     fmt.Sprintf("-port=%d", exporterPorts[i]),
-			"localhost:8222": net.JoinHostPort(s.host, strconv.Itoa(s.monitor)),
-		})
-		startReady(t, s.name+" exporter", exec.Command(exporter, args...), func(*cmdtest.Process) error {
-			_, err := scrape(exporterPorts[i])
-			return err
+		var args []string
+		startFirstTime(t, s.name+" exporter", func() ([]*cmdtest.Process, error) {
+			exporterPorts[i] = reservePorts(t, 1)[0]
+			// The chart's arguments with the exporter's port, -port=7777, and the monitoring port of
+			// http://localhost:8222/, both fixed by the pod, replaced by this server's, at its address.
+			args = podArgs(t, exporterArgs, map[string]string{
+				"-port=7777":     fmt.Sprintf("-port=%d", exporterPorts[i]),
+				"localhost:8222": net.JoinHostPort(s.host, strconv.Itoa(s.monitor)),
+			})
+			p, err := startReady(t, s.name+" exporter", exec.Command(exporter, args...), func(*cmdtest.Process) error {
+				_, err := scrape(exporterPorts[i])
+				return err
+			})
+			return []*cmdtest.Process{p}, err
 		})
 		t.Logf("%s: prometheus-nats-exporter %s", s.name, strings.Join(args, " "))
 	}
