@@ -20,6 +20,9 @@ go_library(
 go_test(
     name = "dispatchtool_test",
     srcs = ["dispatchtool_test.go"],
+    data = [
+        "//packages/contracts:src/dispatch-tools-constants.ts",  # keep
+    ],
     embed = [":dispatchtool"],
     deps = [
         "//packages/daemon/internal/claim",
