@@ -2,6 +2,8 @@ package asof_test
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,6 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -36,20 +41,32 @@ import (
 // issue's asks with their threads 19 s without events_comment_state. A bound written as `order by
 // id desc limit 1` reads each event after the cut. The plan of each read, bound to a cut amid the
 // seeded events, is what this test holds.
+//
+// Each read runs as production runs it, on the request store under a viewer who sees IDX in a
+// deployment that holds a private project, so no policy takes its fast path (plan D6). A shadow
+// reads its rows' events through an owner-run function given a row it read under row security
+// (form F2), whose body the statement's plan does not show: the plan under the request role must
+// call that function (lookup), and the plan of its body, as the function runs it (lookupBodyPlan:
+// its generic plan, or a plan bound to a row of the seed, lookupArguments, for a function that
+// does not set plan_cache_mode = force_generic_plan), must search the index. The bound of an event
+// log's page reads events itself, by created_at and id, which row security leaves to it.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
 	cut := mustCut(t, "2026-11-01T01:40:00Z")
 	keys := explaintest.NewIndexKeys(w.database.Pool)
+	request := storetest.Request(t, w.database)
+	viewed := store.WithViewer(context.Background(), model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"IDX"}, AnyPrivate: true})
+	ask, comment, message, document := md5UUID("ask-7"), md5UUID("comment-7-7"), md5UUID("message-7"), md5UUID("notes-7")
 
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
-		// index is the index the read must search. explaintest.AnyIndex names none: it holds each
-		// index scan of the read to its own index's first key, so a scan of events_pkey under no
-		// index condition, which walks the event log from its first event, fails, and the read
-		// fails on a sequential scan of events as well.
+		// AnyIndex requires each scan to use its own first key, with no whole events scan.
 		index string
+		// lookup names the listed owner lookup, if the shadow reads the index through one.
+		lookup          string
+		lookupArguments []any
 		// whole allows a read to scan its index without an index condition. The project settings
 		// index holds only three event types, none among the seeded events.
 		whole bool
@@ -63,59 +80,83 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				order by i.rank asc, i.created_at asc, i.key asc`,
 			arguments: []any{"IDX", false},
 			index:     "events_issue_state",
+			lookup:    "dispatch_issue_state_at", lookupArguments: []any{"IDX-7", cut.Time()},
 		},
 		{
 			// Every open ask of every project, as the inbox and the open asks read them.
 			name:      "the open asks",
 			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
 			index:     "events_ask_state",
+			lookup:    "dispatch_ask_state_at", lookupArguments: []any{ask, cut.Time()},
 		},
 		{
 			name:      "the claim of each issue",
 			statement: `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
 			index:     "events_issue_claim",
+			lookup:    "dispatch_issue_claim_at", lookupArguments: []any{"IDX-7", cut.Time()},
 		},
 		{
 			name:      "when each issue last changed",
 			statement: `select i.key, i.updated_at from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
 			index:     "events_issue_activity",
+			lookup:    "dispatch_issue_changed_at", lookupArguments: []any{"IDX-7", cut.Time()},
 		},
 		{
 			name:      "the comments of an issue",
 			statement: `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
 			arguments: []any{"IDX-7"},
 			index:     "events_comment_state",
+			lookup:    "dispatch_comment_state_at", lookupArguments: []any{comment, cut.Time()},
+		},
+		{
+			name:      "the creating event of each comment of an issue",
+			statement: `select c.id from comments c where c.issue_key = $1 order by c.created_at`,
+			arguments: []any{"IDX-7"},
+			index:     "events_comment_state",
+			lookup:    "dispatch_comment_created_at", lookupArguments: []any{comment, cut.Time()},
 		},
 		{
 			name:      "the messages of an issue",
 			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
 			arguments: []any{"IDX-7"},
 			index:     "events_message_state",
+			lookup:    "dispatch_message_state_at", lookupArguments: []any{message, cut.Time()},
 		},
 		{
 			name:      "the followers of an ask",
 			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
 			index:     "events_ask_follower",
+			lookup:    "dispatch_ask_follows_at", lookupArguments: []any{ask, cut.Time()},
 		},
 		{
 			name:      "the names of an issue's documents",
 			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
 			index:     "events_artifact_renamed",
+			lookup:    "dispatch_artifact_renamed_after", lookupArguments: []any{document, cut.Time()},
 		},
 		{
 			name:      "the default assignee of each project",
 			statement: `select p.key, p.default_assignee, p.gated_steps from projects p order by p.key`,
 			index:     "events_project_setting",
-			whole:     true,
+			lookup:    "dispatch_project_default_assignee_at", lookupArguments: []any{"IDX", cut.Time()},
+			whole: true,
+		},
+		{
+			name:      "the gated steps of each project",
+			statement: `select p.key, p.gated_steps from projects p order by p.key`,
+			index:     "events_project_setting",
+			lookup:    "dispatch_project_settings_at", lookupArguments: []any{"IDX", cut.Time(), cut.Time()},
+			whole: true,
 		},
 		{
 			name:      "the delivery-rank setting of each project",
 			statement: `select r.project_key, r.rank_order from project_rank_orders r order by r.project_key`,
 			index:     "events_project_setting",
-			whole:     true,
+			lookup:    "dispatch_project_settings_at", lookupArguments: []any{"IDX", cut.Time(), cut.Time()},
+			whole: true,
 		},
 		{
 			name:      "the bound of an event log's page",
@@ -127,15 +168,17 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			// each ask's events through the index of its types.
 			name:      "the asks whose wording no record gives, read alone",
 			statement: asof.AsksWordingUnknownStatement,
-			arguments: []any{[]string{"ask-7"}, cut.Time()},
+			arguments: []any{[]string{ask}, cut.Time()},
 			index:     "events_ask_state",
+			lookup:    "dispatch_ask_state_after", lookupArguments: []any{ask, cut.Time()},
 		},
 		{
 			// Which comments' anchors no record dates at the cut (api's commentsAtTheCut).
 			name:      "the comment anchors orphaned with no event",
 			statement: asof.CommentAnchorsOrphanedNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			arguments: []any{[]string{comment}, cut.Time()},
 			index:     "events_comment_state",
+			lookup:    "dispatch_comment_state_after", lookupArguments: []any{comment, cut.Time()},
 		},
 		{
 			// Which comments' and asks' anchors name at the cut no block that the record after it
@@ -143,32 +186,44 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			// the index of its own types.
 			name:      "the comment anchor blocks pinned with no event",
 			statement: asof.CommentAnchorBlocksNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			arguments: []any{[]string{comment}, cut.Time()},
 			index:     "events_comment_state",
+			lookup:    "dispatch_comment_state_at", lookupArguments: []any{comment, cut.Time()},
 		},
 		{
 			name:      "the ask anchor blocks pinned with no event",
 			statement: asof.AskAnchorBlocksNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			arguments: []any{[]string{ask}, cut.Time()},
 			index:     "events_ask_state",
+			lookup:    "dispatch_ask_state_at", lookupArguments: []any{ask, cut.Time()},
+		},
+		{
+			// Which comments' bodies at the cut no record holds (api's commentsAtTheCut).
+			name:      "the comment bodies no record holds",
+			statement: asof.CommentBodiesNotGivenStatement,
+			arguments: []any{[]string{comment}, cut.Time()},
+			index:     "events_comment_state",
+			lookup:    "dispatch_comment_rewrite_after", lookupArguments: []any{comment, cut.Time()},
 		},
 		{
 			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
 			// and issueProgressLateralAtCut): the issues whose whole-issue events name the
-			// parent, before the shadow builds their state.
+			// parent, before the shadow builds their state, through their owner lookup (form F3).
 			name:      "the children of an issue",
-			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
-			arguments: []any{"IDX-1"},
+			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1", "$2::timestamptz") + `)`,
+			arguments: []any{"IDX-1", cut.Time()},
 			index:     "events_issue_parent",
+			lookup:    "dispatch_issues_naming_parent", lookupArguments: []any{"IDX-1", cut.Time()},
 		},
 		{
 			// The candidates of the issues an issue blocks at the cut (api's
 			// issueBlocksStatementAtCut): the issues whose whole-issue events name the target in
-			// blocked_by, before the shadow builds their state.
+			// blocked_by, before the shadow builds their state, through their owner lookup (form F3).
 			name:      "the issues an issue blocks",
-			statement: `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1") + `)`,
-			arguments: []any{"IDX-6"},
+			statement: `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1", "$2::timestamptz") + `)`,
+			arguments: []any{"IDX-6", cut.Time()},
 			index:     "events_issue_blocked_by",
+			lookup:    "dispatch_issues_naming_blocker", lookupArguments: []any{"IDX-6", cut.Time()},
 		},
 		{
 			// The role at the cut of a document retired after it: the first document.retired event
@@ -179,12 +234,14 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select a.id, a.role from artifacts a where a.issue_key = $1`,
 			arguments: []any{"IDX-10"},
 			index:     explaintest.AnyIndex,
+			lookup:    "dispatch_artifact_first_retirement", lookupArguments: []any{md5UUID("notes-10"), "IDX-10"},
 		},
 		{
 			// A project document's is read through events_artifact_id_seq_key.
 			name:      "the role of a project document retired after the cut",
 			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
 			index:     explaintest.AnyIndex,
+			lookup:    "dispatch_artifact_first_retirement", lookupArguments: []any{md5UUID("handbook-1"), nil},
 		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -192,12 +249,23 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", read.statement, err)
 			}
-			plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
+			plan := planWithoutSequentialScans(t, viewed, request.Pool, bound, read.arguments...)
 			rule := explaintest.CondRequired
 			if read.whole {
 				rule = explaintest.CondOptional
 			}
-			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
+			if read.lookup != "" {
+				if !strings.Contains(string(plan), `"Function Name": "`+read.lookup+`"`) {
+					t.Fatalf("%s at a cut, under the request role, calls no %s, the owner lookup that reads %s:\n%s", read.name, read.lookup, read.index, plan)
+				}
+				bodyPlan := lookupBodyPlan(t, w, read.lookup, read.lookupArguments...)
+				keys.RequireIndexKeyed(t, bodyPlan, read.index, read.name+" at a cut, in "+read.lookup, rule)
+				if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, bodyPlan, "events") {
+					t.Errorf("%s at a cut scans events whole in %s:\n%s", read.name, read.lookup, bodyPlan)
+				}
+				return
+			}
+			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut, under the request role", rule)
 			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
 			}
@@ -206,22 +274,30 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 
 	// The retirement at the cut of a document retired before the cut and again after it: the
 	// shadow answers the first retirement's time and version mark, which it reads from that
-	// retirement's document.retired event, and that read runs, keyed by the document's owner: an
-	// issue's document's events by issue_key, a project document's by artifact_id.
+	// retirement's document.retired event through its owner lookup, and that read runs, keyed by
+	// the document's owner: an issue's events by issue_key, a project document's by artifact_id.
 	eventIndexes := indexesOf(t, w, "events")
+	retirementAtBody, _ := lookupBody(t, w, "dispatch_artifact_retirement_at")
+	firstRetirementBody, _ := lookupBody(t, w, "dispatch_artifact_first_retirement")
+	ctx := context.Background()
+	ownerTx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lookup plans' transaction: %v", err)
+	}
+	defer ownerTx.Rollback(ctx)
 	for _, retired := range []struct {
 		name, document string
 		// first is the first retirement's time, and owner the first key column of the events
 		// index the read probes.
-		first time.Time
-		owner string
+		first        time.Time
+		owner        string
+		issueLiteral string
 	}{
-		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key"},
-		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id"},
+		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key", "'IDX-20'"},
+		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id", "null"},
 	} {
 		name := "the retirement at the cut of " + retired.name + " retired again after it"
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			statement := `select r.last_retired_at, coalesce(r.versions_through::text, 'null') from artifact_retirements r where r.artifact_id = md5($1)::uuid`
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
@@ -229,14 +305,26 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			}
 			var last time.Time
 			var mark string
-			if err := w.database.Pool.QueryRow(ctx, bound, retired.document).Scan(&last, &mark); err != nil {
+			if err := request.Pool.QueryRow(viewed, bound, retired.document).Scan(&last, &mark); err != nil {
 				t.Fatalf("read %s at the cut: %v", name, err)
 			}
 			if !last.Equal(retired.first) || mark != "1" {
 				t.Errorf("%s answers last_retired_at %v and versions_through %s, want the first retirement's, %v and 1", name, last, mark, retired.first)
 			}
-			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, retired.document)
+			plan, text := explaintest.AnalyzedPlan(t, viewed, request.Pool, bound, retired.document)
+			if !strings.Contains(text, `"Function Name": "dispatch_artifact_retirement_at"`) {
+				t.Fatalf("%s calls no dispatch_artifact_retirement_at under the request role:\n%s", name, text)
+			}
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			plan = explaintest.AnalyzedGenericPlan(t, ctx, ownerTx, "retirement_at_body", retirementAtBody,
+				[]string{"uuid", "text", "timestamptz"},
+				[]string{"md5('" + retired.document + "')::uuid", retired.issueLiteral, "'" + cut.Time().Format(time.RFC3339Nano) + "'::timestamptz"},
+				"set local enable_seqscan = off")
+			text = string(plan)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s scans events whole:\n%s", name, text)
+			}
 			if _, probed := ownerEventsRead(t, keys, eventIndexes, plan, retired.owner); !probed {
 				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, retired.owner, text)
 			}
@@ -246,28 +334,39 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	// The role at the cut of a document retired after it, whose owner holds 500 events after the
 	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
 	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events: the
-	// owner's first event and the retirement, and none of the 500 after it.
-	for _, long := range []struct{ name, document, owner string }{
-		{"an issue's document", "long-notes", "issue_key"},
-		{"a project document", "long-handbook", "artifact_id"},
+	// owner's first event and the retirement, and none of the 500 after it. The request plan must
+	// call the lookup; its generic body plan runs as the owner, with actual rows counted below.
+	for _, long := range []struct{ name, document, owner, issueLiteral string }{
+		{"an issue's document", "long-notes", "issue_key", "'IDX-401'"},
+		{"a project document", "long-handbook", "artifact_id", "null"},
 	} {
 		name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement"
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", statement, err)
 			}
 			var role string
-			if err := w.database.Pool.QueryRow(ctx, bound, long.document).Scan(&role); err != nil {
+			if err := request.Pool.QueryRow(viewed, bound, long.document).Scan(&role); err != nil {
 				t.Fatalf("read %s: %v", name, err)
 			}
 			if role != "plan" {
 				t.Errorf("%s answers %s, want plan, the role its retirement recorded", name, role)
 			}
-			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, long.document)
+			plan, text := explaintest.AnalyzedPlan(t, viewed, request.Pool, bound, long.document)
+			if !strings.Contains(text, `"Function Name": "dispatch_artifact_first_retirement"`) {
+				t.Fatalf("%s calls no dispatch_artifact_first_retirement under the request role:\n%s", name, text)
+			}
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			plan = explaintest.AnalyzedGenericPlan(t, ctx, ownerTx, "first_retirement_body", firstRetirementBody,
+				[]string{"uuid", "text"}, []string{"md5('" + long.document + "')::uuid", long.issueLiteral},
+				"set local enable_seqscan = off")
+			text = string(plan)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s scans events whole:\n%s", name, text)
+			}
 			read, probed := ownerEventsRead(t, keys, eventIndexes, plan, long.owner)
 			switch {
 			case !probed:
@@ -331,6 +430,15 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 // the start of the seeded events, where 1, 5, 43 and 162 of them are at or before the cut, one
 // amid them, and one near their end, where 36 of them are after the cut. Each runs on the
 // statistics of a log of production's size (postEditStatistics).
+//
+// Each read runs as production runs it, on the request store under a viewer who sees IDX in a
+// deployment that holds a private project (plan D6), where it reads an item's events through an
+// owner-run function given the id of a row it read under row security (form F2), whose body the
+// statement's plan does not show. So the scans of events held here are the statement's own and
+// those of the body of each owner lookup its plan calls, as the function runs it (lookupBodyPlan):
+// each lookup of migration 20261203222830 sets plan_cache_mode = force_generic_plan and runs its
+// generic plan, made for no argument's value, so one plan serves every cut, a cut past the newest
+// created_at of the statistics among them.
 func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -340,6 +448,13 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	keys := explaintest.NewIndexKeys(w.database.Pool)
 	const post = "00000000-0000-4000-8000-000000000007"
 	const otherAsk = "00000000-0000-4000-8000-000000000008"
+	request := storetest.Request(t, w.database)
+	viewed := store.WithViewer(context.Background(), model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"IDX"}, AnyPrivate: true})
+	var historyBegan any
+	if err := w.database.Pool.QueryRow(context.Background(),
+		`select m.applied_at from public.schema_migrations m where m.version = 20261110224508`).Scan(&historyBegan); err != nil {
+		t.Fatalf("read the time post_body_history began: %v", err)
+	}
 
 	for _, at := range []string{
 		"2026-11-01T00:00:31Z", "2026-11-01T00:00:35Z", "2026-11-01T00:01:10Z",
@@ -356,7 +471,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 		askEvents := asof.AskEventsAtCut("$1::text[]", cut.Literal())
 		askEdits := `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
 			from ` + askEvents + `
-			where e.type = 'ask.edited' and true
+			where e.type = 'ask.edited'
 			order by e.payload->>'id', e.id`
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
@@ -530,20 +645,29 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Bind(%q): %v", read.statement, err)
 					}
-					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
+					plan := planWithoutSequentialScans(t, viewed, request.Pool, bound, read.arguments...)
+					plans := []json.RawMessage{plan}
+					for _, lookup := range lookupsCalled(plan) {
+						arguments := []any{post, cut.Time()}
+						if lookup == "dispatch_comment_rewrites_at" || lookup == "dispatch_message_rewrites_at" {
+							arguments = append(arguments, historyBegan)
+						}
+						plans = append(plans, lookupBodyPlan(t, w, lookup, arguments...))
+					}
+					requireEventsReadThrough(t, keys, plans, read.name+" at "+at, read.indexes...)
 				})
 			}
 		})
 	}
 }
 
-// requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
-// first key column: each index scan of events reads one of them under a condition on that column,
-// and each bitmap heap scan of events builds its bitmap from such scans alone. Any other read of
-// events, through another index or none, fails t naming subject, the read under test, and so does
-// an index of indexes that no scan of the plan reads.
-func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
+// requireEventsReadThrough holds every scan of events in plans, a statement's plan and the plans of
+// the bodies of the owner lookups it calls, to one of indexes, keyed by its first key column: each
+// index scan of events reads one of them under a condition on that column, and each bitmap heap
+// scan of events builds its bitmap from such scans alone. Any other read of events, through
+// another index or none, fails t naming subject, the read under test, and so does an index of
+// indexes that no scan of the plans reads.
+func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plans []json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
 	read := map[string]bool{}
 	keyed := func(scan explaintest.Node) bool {
@@ -554,30 +678,48 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 		return true
 	}
 	want := strings.Join(indexes, " or ")
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
-			continue
+	for _, plan := range plans {
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
+				continue
+			}
+			if !keyed(node) {
+				t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+			}
 		}
-		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
-		}
-	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
+			if len(scan.BitmapIndexScans) == 0 {
+				t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
+			}
+			for _, bitmap := range scan.BitmapIndexScans {
+				if !keyed(bitmap) {
+					t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
+						subject, bitmap, bitmap.IndexCond, want, plan)
+				}
 			}
 		}
 	}
 	for _, index := range indexes {
 		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+			t.Errorf("%s reads no events through %s:\n%s", subject, index, plans)
 		}
 	}
+}
+
+// lookupCall names the function of each Function Scan of a plan of EXPLAIN (format json) that is
+// an owner lookup of Dispatch (dispatch_*).
+var lookupCall = regexp.MustCompile(`"Function Name": "(dispatch_[a-z_]+)"`)
+
+// lookupsCalled is the owner lookups plan calls in a Function Scan, each once, in the order the
+// plan names them first.
+func lookupsCalled(plan json.RawMessage) []string {
+	var lookups []string
+	for _, call := range lookupCall.FindAllStringSubmatch(string(plan), -1) {
+		if !slices.Contains(lookups, call[1]) {
+			lookups = append(lookups, call[1])
+		}
+	}
+	return lookups
 }
 
 // postEditStatistics states, over seedIndexedReads's events, the statistics ANALYZE leaves on a
@@ -633,6 +775,11 @@ var postEditStatistics = []string{`
 // leave the index unused, and a type the shadow no longer reads would keep its events in the index
 // for nothing. The activity index names the whole-issue types as `type not in`, which its read
 // names the same way.
+//
+// A shadow reads those events through owner-run functions (plan D6, form F2), and so does each
+// statement of an item's wording, anchor or body at a cut, and each candidate read (form F3): each
+// such function names, in its condition, the list of the index it reads, word for word and in its
+// order, so that the planner proves the index's predicate for it.
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	for _, index := range []struct {
 		name  string
@@ -653,6 +800,72 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)
 		}
 	}
+	// ProjectSettingTypes are a project's create and update, then its default assignee's change.
+	settings := asof.ProjectSettingTypes()
+	bodies := ownerLookupBodies(t)
+	for _, lookup := range []struct {
+		function, condition string
+		types               []string
+	}{
+		{"dispatch_issue_state_at", "type in", asof.IssueStateTypes()},
+		{"dispatch_issue_claim_at", "type in", asof.IssueClaimTypes()},
+		{"dispatch_issue_changed_at", "type not in", asof.IssueStateTypes()},
+		{"dispatch_issue_changed_at", "type in", asof.IssueStateTypes()},
+		{"dispatch_issue_activity_seq_at", "type not in", asof.IssueStateTypes()},
+		{"dispatch_project_settings_at", "type in", settings[:2]},
+		{"dispatch_project_default_assignee_at", "type in", settings[2:]},
+		{"dispatch_ask_state_at", "type in", asof.AskStateTypes()},
+		{"dispatch_ask_state_after", "type in", asof.AskStateTypes()},
+		{"dispatch_ask_handed_back_at", "type in", asof.AskStateTypes()},
+		{"dispatch_ask_opened_by_session_at", "type in", asof.AskStateTypes()},
+		{"dispatch_ask_events_at", "type in", asof.AskStateTypes()},
+		{"dispatch_ask_follows_at", "type in", asof.AskFollowerTypes()},
+		{"dispatch_comment_state_at", "type in", asof.CommentStateTypes()},
+		{"dispatch_comment_state_after", "type in", asof.CommentStateTypes()},
+		{"dispatch_comment_rewrite_after", "type in", asof.CommentStateTypes()},
+		{"dispatch_comment_rewrites_at", "type in", asof.CommentStateTypes()},
+		{"dispatch_comment_unchanged_after", "type in", asof.CommentStateTypes()},
+		{"dispatch_message_state_at", "type in", asof.MessageStateTypes()},
+		{"dispatch_message_rewrite_after", "type in", asof.MessageStateTypes()},
+		{"dispatch_message_rewrites_at", "type in", asof.MessageStateTypes()},
+		{"dispatch_issues_naming_parent", "type in", asof.IssueStateTypes()},
+		{"dispatch_issues_naming_blocker", "type in", asof.IssueStateTypes()},
+	} {
+		quoted := make([]string, len(lookup.types))
+		for index, eventType := range lookup.types {
+			quoted[index] = "'" + eventType + "'"
+		}
+		want := lookup.condition + " (" + strings.Join(quoted, ", ") + ")"
+		if body, ok := bodies[lookup.function]; !ok || !strings.Contains(body, want) {
+			t.Errorf("%s does not name `%s` in its condition, its index's list:\n%s", lookup.function, want, body)
+		}
+	}
+}
+
+// ownerLookupBodies are the body of each owner-run function the migrations of the owner lookups
+// make (20261129182417_owner_lookups, 20261203222830_owner_lookups_item_index, which replaces
+// some of them, 20261206113010_owner_lookups_issue_candidates and
+// 20261206113020_owner_lookups_document_retirements), by name, each run of white space one space:
+// of a function a later migration replaces, the later body.
+func ownerLookupBodies(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*_owner_lookups*.up.sql"))
+	if err != nil || len(files) != 4 {
+		t.Fatalf("the migrations of the owner lookups: %v, %v; want four files", files, err)
+	}
+	slices.Sort(files)
+	bodies := map[string]string{}
+	space := regexp.MustCompile(`\s+`)
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, function := range regexp.MustCompile(`(?s)create (?:or replace )?function public\.([a-z_]+)\(.*?\$\$(.*?)\$\$`).FindAllStringSubmatch(string(content), -1) {
+			bodies[function[1]] = space.ReplaceAllString(function[2], " ")
+		}
+	}
+	return bodies
 }
 
 // indexedTypes are the types that the predicate `where type in (...)`, or `where type not in
@@ -836,13 +1049,15 @@ func seedLongHistory(t *testing.T, w world) {
 }
 
 // planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its
-// own with sequential scans off. The seed is far smaller than production's event log, and a
-// table this small is read fastest whole however a statement is written; with sequential scans
-// off, the plan shows which index the statement's shape lets the planner read.
-func planWithoutSequentialScans(t *testing.T, w world, statement string, arguments ...any) json.RawMessage {
+// own on q, with sequential scans off: on the request store under a viewer, it is the plan the
+// request role makes (plan D6). The seed is far smaller than production's event log, and a table
+// this small is read fastest whole however a statement is written; with sequential scans off, the
+// plan shows which index the statement's shape lets the planner read.
+func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := w.database.Pool.Begin(ctx)
+	tx, err := q.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the plan's transaction: %v", err)
 	}
@@ -855,6 +1070,55 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 		t.Fatalf("explain %q: %v", statement, err)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+// lookupBody reads the owner lookup's stored body and whether it forces a generic plan.
+func lookupBody(t *testing.T, w world, lookup string) (body string, generic bool) {
+	t.Helper()
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body, &generic); err != nil {
+		t.Fatalf("read the body of %s: %v", lookup, err)
+	}
+	return body, generic
+}
+
+// lookupBodyPlan is the plan of the body of the owner-run function lookup, read from pg_proc, as
+// the function runs it: as its owner, with sequential scans off (planWithoutSequentialScans), and
+// under the plan_cache_mode the function sets (pg_proc.proconfig). A function that sets
+// force_generic_plan runs its generic plan alone, made for no argument's value, which EXPLAIN
+// (GENERIC_PLAN) reads with no argument bound, so arguments go unused and one plan serves every
+// cut. Any other runs a plan made for its call's values at its first calls in a session, which is
+// the body explained bound to arguments. The statement that calls it shows a Function Scan alone.
+func lookupBodyPlan(t *testing.T, w world, lookup string, arguments ...any) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	body, generic := lookupBody(t, w, lookup)
+	if !generic {
+		return planWithoutSequentialScans(t, ctx, w.database.Pool, body, arguments...)
+	}
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	// The simple protocol, which binds no parameter, so that EXPLAIN (GENERIC_PLAN) takes the
+	// body's parameters for its own and infers their types.
+	results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+body).ReadAll()
+	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+		t.Fatalf("explain the generic plan of %s's body: %d results, %v", lookup, len(results), err)
+	}
+	return explaintest.OnePlan(t, results[0].Rows[0][0])
+}
+
+// md5UUID is md5(text)::uuid as PostgreSQL casts it, the ids seedIndexedReads gives its rows.
+func md5UUID(text string) string {
+	sum := md5.Sum([]byte(text))
+	digits := hex.EncodeToString(sum[:])
+	return digits[0:8] + "-" + digits[8:12] + "-" + digits[12:16] + "-" + digits[16:20] + "-" + digits[20:32]
 }
 
 // indexesOf is the set of the names of table's indexes, as the catalog holds them.

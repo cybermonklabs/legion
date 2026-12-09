@@ -174,6 +174,10 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
+  // The project list of each session's latest broker-issued token (migration
+  // 20261130192219_session_token_projects), keyed by the session id as the rows above are: a list
+  // a scenario left would show a session of the same id the next scenario's private projects.
+  "session_token_projects",
   "route_roster",
   // Groups with their members (`on delete cascade`), and the debts and proofs of the people the
   // reset signs in again.
@@ -306,7 +310,9 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+  "the search coverage counts by project (migration 20261128230939_search_coverage_project_counts, whose functions the triggers of 20261124011834 run): the reset's own deletes fire those triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+const keptMainCoverage =
+  "main's deployment-wide search coverage counts and their fill's mark (migration 20261124011834), which no trigger writes since 20261128230939_search_coverage_project_counts and only the release before this one reads and writes while both builds run (plan departure 16, INFRA-6168): this build reads and writes none of them, so the reset leaves them as that release left them";
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const kept: Readonly<Record<string, string>> = {
@@ -342,15 +348,18 @@ const kept: Readonly<Record<string, string>> = {
   issue_sessions_fill: keptFillOwed,
   session_titles_backfill: keptFillOwed,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled:
+  search_coverage_filled: keptMainCoverage,
+  search_coverage_project_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",
   parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
-  search_coverage_counts: keptCoverageCounts,
-  search_coverage_deltas: keptCoverageCounts,
+  search_coverage_counts: keptMainCoverage,
+  search_coverage_deltas: keptMainCoverage,
+  search_coverage_project_counts: keptCoverageCounts,
+  search_coverage_project_deltas: keptCoverageCounts,
   text_trees:
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
   comment_watermarks:

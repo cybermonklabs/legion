@@ -97,7 +97,7 @@ func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.R
 	// and the first registration of every holder here is one: the rig's session cache has never
 	// seen it. That handover's bounds hold on a clock nothing moves (holdDeliveryBounds), as the
 	// routes' do (holdRouteBounds).
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil, sessions)}))
 	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRenewalRig{
 		t:         t,

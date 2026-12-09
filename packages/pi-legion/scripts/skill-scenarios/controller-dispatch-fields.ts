@@ -221,6 +221,36 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/access-groups/{name}"],
+      ["PUT", "/api/v2/access-groups/{name}"],
+    ]),
+    fields: exclusions(["members.[]", "routing or membership"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/members/{email}"],
+      ["PUT", "/api/v2/members/{email}"],
+    ]),
+    fields: exclusions(["member_kind", "state or routing tags"]),
+  },
+  {
+    match: routes([
+      ["PATCH", "/api/v1/projects/{key}/access"],
+      ["PUT", "/api/v2/projects/{key}/access"],
+    ]),
+    fields: exclusions(["visibility", "state or routing tags"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/me/agent-tokens"],
+      ["PATCH", "/api/v1/me/agent-tokens/{id}"],
+      ["POST", "/api/v2/me/agent-tokens"],
+      ["PATCH", "/api/v2/me/agent-tokens/{id}"],
+    ]),
+    fields: exclusions(["projects.[]", "references to other records"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/projects/{key}/delivery-rank"],
       ["POST", "/api/v2/projects/{key}/delivery-rank"],
     ]),

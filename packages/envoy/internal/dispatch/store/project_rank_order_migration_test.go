@@ -11,14 +11,22 @@ import (
 
 // The two migrations of a project's delivery-rank setting: the table project_rank_orders
 // (rankOrderVersion), and the carry into it of what a database that ran that version's first text
-// holds in projects.rank_order (rankOrderCarryVersion).
+// holds in projects.rank_order (rankOrderCarryVersion). Three more run only once that table exists:
+// its owner lookup (rankOrderLookupVersion), its row security (rankOrderPolicyVersion) and the
+// final role migration, which grants the lookup's direct call (rankOrderRoleVersion).
 const (
-	rankOrderVersion      = 20261201141645
-	rankOrderCarryVersion = 20261206233626
+	rankOrderVersion       = 20261201141645
+	rankOrderCarryVersion  = 20261206233626
+	rankOrderLookupVersion = 20261207104630
+	rankOrderPolicyVersion = 20261207104633
+	rankOrderRoleVersion   = 20261208180235
 )
 
 // rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
-// names them, the forward migration first.
+// names them, the forward migration first. rankOrderPolicyFiles are those of
+// 20261207104633_row_security_project_rank_orders, which enables row security on
+// project_rank_orders and makes its policy, so it runs only once that table exists. The lookup
+// and the final role migration that grants its direct call must wait for that table too.
 var (
 	rankOrderFiles = []string{
 		"migrations/20261201141645_project_rank_order.up.sql",
@@ -27,6 +35,18 @@ var (
 	rankOrderCarryFiles = []string{
 		"migrations/20261206233626_project_rank_orders_carry.up.sql",
 		"migrations/20261206233626_project_rank_orders_carry.census.sql",
+	}
+	rankOrderPolicyFiles = []string{
+		"migrations/20261207104633_row_security_project_rank_orders.up.sql",
+		"migrations/20261207104633_row_security_project_rank_orders.census.sql",
+	}
+	rankOrderLookupFiles = []string{
+		"migrations/20261207104630_owner_lookup_project_rank_order.up.sql",
+		"migrations/20261207104630_owner_lookup_project_rank_order.census.sql",
+	}
+	rankOrderRoleFiles = []string{
+		"migrations/20261208180235_dispatch_app_role.up.sql",
+		"migrations/20261208180235_dispatch_app_role.census.sql",
 	}
 )
 
@@ -51,23 +71,28 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // does not hold this tree's two migrations of the setting left it. It applies every embedded
 // migration but the carry's and, of rankOrderVersion, either none (first false), as production
 // holds it, having never run that version though it ran versions after it, or the first text
-// (first true, rankOrderFirstText), as a database that ran the column holds it. A test writes the
-// rows that release wrote, then calls Migrate, as the next release's boot does. The store is a
-// clone of the template at the version before rankOrderVersion (openMigratedTestStore), to which
-// it applies that set. It fails t when the embedded set holds no file of the two migrations to
-// leave out or replace, since a set made from it would not be the one that release ran.
+// (first true, rankOrderFirstText), as a database that ran the column holds it. Neither of those
+// databases has project_rank_orders, so the set leaves out the table's row security migration
+// (rankOrderPolicyFiles), its owner lookup (rankOrderLookupFiles) and the final role migration
+// that grants the lookup (rankOrderRoleFiles) too. The pre-Migrate setup below uses the owner
+// store alone, so it needs none of those request grants. Migrate then applies them after the
+// table's create. A test writes the rows that release wrote, then calls Migrate, as the next
+// release's boot does. The store is a clone of the template at the version before
+// rankOrderVersion (openMigratedTestStore), to which it applies that set. It fails t when the
+// embedded set holds no file of any migration to leave out or replace, since a set made from it
+// would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
-	both := slices.Concat(rankOrderFiles, rankOrderCarryFiles)
-	for _, name := range both {
+	leftOut := slices.Concat(rankOrderCarryFiles, rankOrderPolicyFiles, rankOrderLookupFiles, rankOrderRoleFiles)
+	all := slices.Concat(rankOrderFiles, leftOut)
+	for _, name := range all {
 		if set[name] == nil {
 			t.Fatalf("the embedded set holds no %s", name)
 		}
 	}
-	leftOut := rankOrderCarryFiles
 	if !first {
-		leftOut = both
+		leftOut = all
 	}
 	for _, name := range leftOut {
 		delete(set, name)
@@ -251,14 +276,15 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	requireRankOrderTableShape(t, database)
 }
 
-// Both migrations of the setting run beside a session that holds projects in EXCLUSIVE mode, which
-// conflicts with every lock mode but ACCESS SHARE, a reader's: neither takes more than a read's lock
-// on projects, so neither waits behind the reads of the release that still serves while this one
-// rolls, which hold projects almost always. The database is production's
+// The two migrations of the setting and the three that wait for its table (the lookup, the policy
+// and the role migration) run beside a session that holds projects in EXCLUSIVE mode, which
+// conflicts with every lock mode but ACCESS SHARE, a reader's: none of the five takes more than a
+// read's lock on projects, so none waits behind the reads of the release that still serves while
+// this one rolls, which hold projects almost always. The database is production's
 // (openBeforeTheRankOrderSetting, first false), holding projects; the holder takes its lock before
-// Migrate, as the next release's boot runs, and still holds it once Migrate has recorded both
-// versions. The first text of 20261201141645, an ALTER TABLE of projects, waits on the holder
-// instead, and fails here.
+// Migrate, as the next release's boot runs, and still holds it once Migrate has applied all five
+// and recorded both versions of the setting. The first text of 20261201141645, an ALTER TABLE of
+// projects, waits on the holder instead, and fails here.
 func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -273,10 +299,10 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	// The runner gives up on a lock wait after pgmigrate.LockTimeout (5 s), or after
 	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and applies a migration up to
 	// pgmigrate.LockTimeoutAttempts (3) times, pausing 2 s and then 4 s between attempts: a
-	// migration that sets no lock_timeout of its own, as neither text of these does, and waits on
+	// migration that sets no lock_timeout of its own, as none of the five texts does, and waits on
 	// projects fails the runner after 12 s at the least. The deadline is below that, so such a
 	// migration fails here on the test's own bound rather than on the runner's, and far above the
-	// time the two migrations take when nothing waits.
+	// time the five migrations take when nothing waits.
 	const deadline = 10 * time.Second
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -284,7 +310,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	if err := database.Migrate(bounded); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
-	t.Logf("Migrate applied both migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
+	t.Logf("Migrate applied the setting's two migrations and the three that wait for its table in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
 	requireRankOrderVersionsRecorded(t, database)
 
 	var held bool

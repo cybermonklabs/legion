@@ -46,6 +46,9 @@ func (state *startupState) prepareServer() {
 
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
+	state.liveSocketsAccessChanged.Store(&background.AccessChanged)
+	state.forgetSessionReach.Store(&background.ForgetSessionReach)
+	state.refreshListenerRecord.Store(&background.RefreshListenerRecord)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it

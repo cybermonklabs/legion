@@ -3,17 +3,71 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_ADMINS": func(t *testing.T) {
+		for _, value := range []string{"Admin@example.com", "admin", "admin@example.com,", "admin@example.com,,other@example.com"} {
+			refusedWith(t, map[string]string{"DISPATCH_ADMINS": value}, "DISPATCH_ADMINS must be a comma-separated list of lowercase emails")
+		}
+		database := storetest.Open(t)
+		for _, row := range []struct {
+			value, login, admin string
+		}{
+			{" admin@example.com, other@example.com ", "admin@example.com", "true"},
+			{" admin@example.com, other@example.com ", "other@example.com", "true"},
+			{" admin@example.com, other@example.com ", "stranger@example.com", "false"},
+			{"", "admin@example.com", "false"},
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_ADMINS": row.value})
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: database})
+			response := httptest.NewRecorder()
+			request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil), row.login)
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"admin":`+row.admin) {
+				t.Errorf("DISPATCH_ADMINS=%q, whoami as %s: %d %s, want admin %s", row.value, row.login, response.Code, response.Body, row.admin)
+			}
+		}
+	},
+	"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
+		want := []string{"system:serviceaccount:example:broker", "system:serviceaccount:example:listener"}
+		issuer := oidctest.New(t)
+		signing := issuer.PublishKey(t, "service-token-key")
+		database := storetest.Open(t)
+		for _, configured := range []bool{true, false} {
+			values := map[string]string{
+				"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch",
+			}
+			status := http.StatusForbidden
+			if configured {
+				values["DISPATCH_ACCESS_ACCOUNTS"] = " " + strings.Join(want, ", ") + " "
+				status = http.StatusOK
+			}
+			boot := resolveWith(t, values)
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+			for _, subject := range want {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+				req.Header.Set("Authorization", "Bearer "+issuer.Mint(t, signing, issuer.Claims(subject, "dispatch")))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				if response.Code != status {
+					t.Errorf("configured=%t, %s: status=%d body=%s, want %d", configured, subject, response.Code, response.Body, status)
+				}
+			}
+		}
+	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 			t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

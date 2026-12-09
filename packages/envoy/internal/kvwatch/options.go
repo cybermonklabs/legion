@@ -107,6 +107,13 @@ func WithScanIdleAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.idleAfter = after }
 }
 
+// WithReadStart calls start synchronously with each attempt's StreamRead, after assigning it and
+// before ReadStreamState or WatchKeys. It runs outside the watcher's locks, even for an attempt
+// that fails or is later discarded. Unset, the watcher calls nothing.
+func WithReadStart(start func(uint64)) Option {
+	return func(w *Watcher) { w.readStart = start }
+}
+
 // WithBeforeApply has the watcher call before with a read (Read) before it applies each entry that
 // read's scan delivers: on that read's consume goroutine, once for each record taken while the scan
 // is under way, before the record reaches the cache (Cache.Apply), and never for one taken after

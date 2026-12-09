@@ -94,6 +94,7 @@ go_library(
         "settlement_version.go",
         "shadow.go",
         "socket_admission.go",
+        "socket_recheck.go",
         "stored_head.go",
         "storedorder.go",
         "task_progress.go",
@@ -110,6 +111,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",

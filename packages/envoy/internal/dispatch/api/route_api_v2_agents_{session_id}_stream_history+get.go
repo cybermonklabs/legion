@@ -14,7 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
 			"A successful probe returns an empty frames array. Dispatch does not store or cache the page. " +
 			"A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. " +
-			"Like the live socket, this route does not accept read-only credentials.",
+			"Like the live socket, this route does not accept read-only credentials." +
+			" A session the caller may not read answers exactly as a session that gives no answer, 409 AGENT_HISTORY_NO_ANSWER, " +
+			"and Dispatch sends that session no history request. " +
+			"After the session answers, Dispatch asks again whether the caller may read the session before it sends the page.",
 		Handler:  s.getAgentStreamHistory,
 		Resource: "history", Kind: kindSingleton,
 		Query: agentStreamHistoryQuery{},
@@ -22,7 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: agentStreamHistoryResponse{},
 			NoETag: "Each read relays a request to the live session, which a 304 would send as well, " +
 				"and Dispatch keeps nothing of the page it relays, so no cache may keep it either " +
-				"(private, no-store, getAgentStreamHistory).",
+				"(private, no-store, getAgentStreamHistory)." +
+				" A read of a session the caller may not read relays nothing and is refused as a session that gives no answer.",
 		},
 		OAuthScopes: v2PersonScope,
 		Refusals: []apicode.Refusal{

@@ -1,6 +1,7 @@
 // Package subjectforms holds the readers of the message names the rename that put a project into
 // them moves, for a caller outside this module: an issue event's name carries its key in either
-// form, and a role lane's name its role in either form.
+// form, and a role lane's name its role in either form. It also builds and reads the private form
+// of a name, private.<project>.<subject>, which a private project's messages travel under.
 //
 // It exists because the Legion daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it
@@ -33,4 +34,17 @@ func IssueEventKey(subject string) (key string, legacy, ok bool) {
 // project the name says.
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	return contracts.CanonicalRole(role)
+}
+
+// PrivateSubject is contracts.PrivateSubject: the private form of a notification subject,
+// private.<project>.<subject>, the one name a message of a private project travels under.
+func PrivateSubject(project, subject string) string {
+	return contracts.PrivateSubject(project, subject)
+}
+
+// SplitPrivate is contracts.SplitPrivate: a name in the private form read back to its project and
+// the notification subject it wraps, and ok false for a name in no private form. The readers above
+// read the subject it wraps, never the private name.
+func SplitPrivate(name string) (project, subject string, ok bool) {
+	return contracts.SplitPrivate(name)
 }

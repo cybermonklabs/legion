@@ -64,32 +64,49 @@ type Followed struct {
 // otherwise appended at once, in a batch of its own that runs only when the row was marked. A
 // transaction that queues its writes plans the follow in its read phase instead
 // (PlanFollowAuthor, or PlanFollowNewAsk for an ask it creates), whose plan decides the same
-// from the row it reads, or for a new ask from what its caller knows.
+// from the row it reads, or for a new ask from what its caller knows. A follow by who itself
+// writes its node and its followed_by as the owner (followsAsActor).
+//
+// Both run as the owner (store.AsOwner) on tx, the follow of another session included: the
+// session's graph node and the followed_by to it are bookkeeping of the caller's own write about a
+// session the caller may not see while a project is private, which a follow of a session its
+// writer cannot see may name, since such a write is refused nothing. Inside it the owner switches
+// queueActorFollowerNode and queueFollowedBy queue are not sent (store.WriteBatch.Send). Every
+// caller checks ask visibility before calling Follow.
 func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.Actor, at time.Time, event int64) (Followed, error) {
 	var followed Followed
-	var result followResult
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		var err error
-		followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, nil, event, func(got followResult) error {
-			result = got
-			return nil
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var result followResult
+		err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			var err error
+			followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, nil, event, func(got followResult) error {
+				result = got
+				return nil
+			})
+			return err
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		followed.Added = result.added
+		if !result.marked {
+			return nil
+		}
+		relation := followedFact(askID, sessionID, true, who, result.since, event)
+		if event == graphstore.NoEvent {
+			followed.Uncaused.Tuples = append(followed.Uncaused.Tuples, relation)
+			return nil
+		}
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			queueFollowedBy(b, relation)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("state that %q follows ask %q: %w", sessionID, askID, err)
+		}
+		return nil
 	})
 	if err != nil {
 		return Followed{}, err
-	}
-	followed.Added = result.added
-	if !result.marked {
-		return followed, nil
-	}
-	relation := followChange(askID, sessionID, true, who, result.since, event)
-	if event == graphstore.NoEvent {
-		followed.Uncaused.Tuples = append(followed.Uncaused.Tuples, graphstore.UncausedTuple{Tuple: relation})
-		return followed, nil
-	}
-	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{relation}); err != nil {
-		return Followed{}, fmt.Errorf("state that %q follows ask %q: %w", sessionID, askID, err)
 	}
 	return followed, nil
 }
@@ -132,6 +149,12 @@ type followResult struct {
 // node for the caller to cause under its event (graphstore.WriteArmsUncaused): no tuple may be
 // updated to learn its cause, and graphstore.QueueCaused moves the node row onto that event, so
 // stating them here would leave the row naming one event and its own base tuples naming another.
+//
+// A follow by the write's own actor (followsAsActor) writes the session's node as the owner, in a
+// statement of its own before the follower row's (queueActorFollowerNode), and splices no arm
+// into the follower insert. That insert is the request role's only where PlannedFollow.Queue
+// queues it, every plan's follow being such a follow; Follow runs every follow as the owner
+// (store.AsOwner), its follower insert and any arm spliced into it included.
 func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, at time.Time, since *time.Time, event int64, read func(followResult) error) (graphstore.Uncaused, error) {
 	var nodes []graphstore.Node
 	fits := sessionID != "" && graphstore.AddressFits(sessionID)
@@ -144,9 +167,12 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		held   graphstore.Uncaused
 		err    error
 	)
-	if event == graphstore.NoEvent {
+	switch {
+	case fits && followsAsActor(sessionID, who):
+		held, err = queueActorFollowerNode(b, nodes, event)
+	case event == graphstore.NoEvent:
 		arms, params, held, err = graphstore.WriteArmsUncaused(6, nodes, nil, nil)
-	} else {
+	default:
 		arms, params, err = graphstore.WriteArms(6, nodes, nil, nil)
 	}
 	if err != nil {
@@ -183,6 +209,49 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		return read(result)
 	})
 	return held, nil
+}
+
+// followsAsActor is whether the follow of an ask by sessionID is a fact of its write's own actor,
+// who: the session the write's route accepted follows the ask it writes in, opens or names itself
+// a follower of. Such a follow's node and its followed_by are facts to the party the write is made
+// in the name of (graphstore.UncausedTuple.ToActor), written as the owner: a session a shared-token
+// request names in its body is seen by no viewer but its own while a project is private
+// (access.SessionClause), so graph_nodes' and graph_tuples' policies refuse them to its own
+// request. Every follow a plan queues (PlannedFollow.Queue) is such a follow, since
+// PlanFollowNewAsk and PlanFollowAuthor plan only the author's own; a follow of another session
+// is made only by Follow, which runs every follow as the owner (store.AsOwner).
+func followsAsActor(sessionID string, who model.Actor) bool {
+	return who.Kind == "session" && who.ID == sessionID
+}
+
+// queueActorFollowerNode queues on b, as the owner (store.QueueAsOwner), the node write of the
+// session that follows as its write's actor (followsAsActor), nodes its one node: caused at event,
+// or held for the cause where event is graphstore.NoEvent (graphstore.WriteArmsUncaused), which
+// the caller's graphstore.QueueCaused moves it onto as the owner, held in the actor's name
+// (graphstore.InNameOfActor) whether or not the follow states a followed_by to it, which it does
+// not for an ask a process of the release before created with no node. It is queued before the
+// follower row's statement, where the node's arm stood, and writes the node row alone, so the
+// follow takes the node's row before the follower row's as that statement's arms did. The request
+// reads nothing it answers.
+func queueActorFollowerNode(b *store.WriteBatch, nodes []graphstore.Node, event int64) (graphstore.Uncaused, error) {
+	var (
+		arms   string
+		params []any
+		held   graphstore.Uncaused
+		err    error
+	)
+	if event == graphstore.NoEvent {
+		arms, params, held, err = graphstore.WriteArmsUncaused(1, nodes, nil, nil)
+	} else {
+		arms, params, err = graphstore.WriteArms(1, nodes, nil, nil)
+	}
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("record the session %s that follows", nodes[0].ID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	})
+	return graphstore.InNameOfActor(held), nil
 }
 
 // FollowedBy is the ask node's followed_by to a session, asserted or retracted, made by who at at
@@ -291,11 +360,13 @@ func PlanFollowAuthor(ctx context.Context, q RowQueryer, askID string, author mo
 }
 
 // Queue queues the planned follow on b where its write makes it: the follower row, marked as the
-// plan decided, with the session's node in the same statement (queueFollow), and the ask node's
-// followed_by to the session where the statement marks the row, dated by the row's since - held
-// in the answer for the caller's graphstore.QueueCaused where event is graphstore.NoEvent, and
-// otherwise queued right after the statement under event, graphstore.LatestEvent for an event the
-// write phase appended just before it. It answers what it holds for that cause.
+// plan decided, with the session's node in the same statement, or for a session that follows as
+// its write's own actor in a statement of its own before it, as the owner (queueFollow), and the
+// ask node's followed_by to the session where the statement marks the row, dated by the row's
+// since - held in the answer for the caller's graphstore.QueueCaused where event is
+// graphstore.NoEvent, and otherwise queued right after the statement under event,
+// graphstore.LatestEvent for an event the write phase appended just before it. It answers what it
+// holds for that cause.
 func (p PlannedFollow) Queue(b *store.WriteBatch, event int64) (graphstore.Uncaused, error) {
 	if p.sessionID == "" {
 		return graphstore.Uncaused{}, nil
@@ -314,13 +385,35 @@ func (p PlannedFollow) Queue(b *store.WriteBatch, event int64) (graphstore.Uncau
 	if err != nil || !p.marks {
 		return held, err
 	}
-	relation := followChange(p.askID, p.sessionID, true, p.who, p.since, event)
+	relation := followedFact(p.askID, p.sessionID, true, p.who, p.since, event)
 	if event == graphstore.NoEvent {
-		held.Tuples = append(held.Tuples, graphstore.UncausedTuple{Tuple: relation})
+		held.Tuples = append(held.Tuples, relation)
 		return held, nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{relation})
+	queueFollowedBy(b, relation)
 	return held, nil
+}
+
+// followedFact is followChange held for its write (graphstore.UncausedTuple): the relation a follow
+// or an unfollow states, marked as changing the ask's node, and marked a fact of the write's actor
+// where who itself follows (followsAsActor).
+func followedFact(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.UncausedTuple {
+	return graphstore.UncausedTuple{Tuple: followChange(askID, sessionID, asserted, who, at, event), ToActor: followsAsActor(sessionID, who)}
+}
+
+// queueFollowedBy queues relation, a followed_by given its cause, on b: as the owner where it is a
+// fact of the write's actor (graphstore.UncausedTuple.ToActor, store.QueueAsOwner), and otherwise
+// as b's transaction runs. PlannedFollow.Queue, whose batch is the request role's, queues only
+// such a fact; Follow runs every follow as the owner (store.AsOwner), so the relation it queues is
+// the owner's either way.
+func queueFollowedBy(b *store.WriteBatch, relation graphstore.UncausedTuple) {
+	if !relation.ToActor {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{relation.Tuple})
+		return
+	}
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{relation.Tuple})
+	})
 }
 
 // Unfollowed is what one unfollow wrote: whether a follower row went, and the ask node's
@@ -351,8 +444,7 @@ func Unfollow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model
 	}
 	unfollowed := Unfollowed{Removed: true}
 	if marked {
-		retraction := followChange(askID, sessionID, false, who, at, graphstore.NoEvent)
-		unfollowed.Uncaused.Tuples = []graphstore.UncausedTuple{{Tuple: retraction}}
+		unfollowed.Uncaused.Tuples = []graphstore.UncausedTuple{followedFact(askID, sessionID, false, who, at, graphstore.NoEvent)}
 	}
 	return unfollowed, nil
 }

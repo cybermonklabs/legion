@@ -20,9 +20,9 @@ func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 // A budget scales every pool between its minimum and its production size and uses the whole
 // budget, the test hooks' listener counted; a budget that holds production's sizes gets exactly
 // them; and one below the minimums is refused. One connection above MinBudget holds every pool at
-// the minimum its own argument names (minimumPoolSizes), the four connections the lease pool needs
-// for three intake take-overs at once among them, and gives the one connection left over to the
-// shared pool, which gives up the most of production's size. The sizes are written out, so a
+// the minimum its own argument names (minimumPoolSizes), the five connections the lease pool needs
+// for four durable take-overs at once among them, and gives the one connection left over to the
+// request pool, which gives up the most of production's size. The sizes are written out, so a
 // minimum lowered below its argument fails here.
 func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	t.Parallel()
@@ -46,8 +46,8 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		}
 	}
 
-	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != (PoolSizes{Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}) {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3", MinBudget()+1, sizes, err)
+	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != (PoolSizes{Request: 3, System: 2, Rooms: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}) {
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 5, and the request pool at 3", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
@@ -59,7 +59,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 // budget left them.
 func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	const budget = 20
+	budget := MinBudget()
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,8 @@ func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 	if _, err := OpenWithin(context.Background(), testDatabaseURL(t), MinBudget()-1); err == nil {
 		t.Errorf("OpenWithin a budget of %d, below MinBudget, opened", MinBudget()-1)
 	}
-	database, err := OpenWithin(context.Background(), testDatabaseURL(t), budget)
+	source := openTestStore(t)
+	database, err := OpenWithin(context.Background(), source.Pool.Config().ConnConfig.ConnString(), budget)
 	if err != nil {
 		t.Fatalf("open within a budget of %d: %v", budget, err)
 	}
@@ -75,6 +76,13 @@ func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 	pool := database.Pool
 	if pool.Sizes() != want {
 		t.Errorf("Sizes = %+v, want %+v", pool.Sizes(), want)
+	}
+	request, err := OpenRequestPool(context.Background(), pool)
+	if err != nil {
+		t.Fatalf("open the request pool within the budget: %v", err)
+	}
+	if got := request.Config().MinConns; got != 2 {
+		t.Errorf("the request pool keeps %d connections open while idle, want 2 for both hedged reads", got)
 	}
 
 	rooms, err := pool.Rooms()
@@ -106,7 +114,8 @@ func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, sized := range map[string]struct{ got, want int32 }{
-		"shared":       {pool.Config().MaxConns, want.Shared},
+		"request":      {request.Config().MaxConns, want.Request},
+		"system":       {pool.Config().MaxConns, want.System},
 		"rooms":        {rooms.Config().MaxConns, want.Rooms},
 		"room appends": {appends.Config().MaxConns, want.RoomAppends},
 		"leases":       {callers.pool.pool.Config().MaxConns, want.Leases},

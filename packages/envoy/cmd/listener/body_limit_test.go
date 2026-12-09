@@ -67,7 +67,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	logs := &cmdtest.LockedBuffer{}
 	v1 := http.NewServeMux()
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
-	consumers := setupSessionConsumers(t, client)
+	consumers := setupSessionConsumers(t, client, sessions)
 	consumers.clock = fake
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
 		client:       client,
@@ -81,7 +81,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil, webhook.WithSlackClock(fake))
+	}, nil, allPublicView(), webhook.WithSlackClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)
 	var webhookPaths []string

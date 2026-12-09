@@ -218,7 +218,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := store.WithTransactionTracking(store.WithViewer(context.Background(), personViewer(t, database, "alice")))
 
 	// The send as the stopped process left it: writeBroadcast commits the broadcast and one
 	// pending, unclaimed attempt per recipient, the key holds the broadcast as its recovery point
@@ -259,7 +259,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		}
 	}
 	// The planner's frame landed before the process stopped.
-	if _, err := direct.deliverMessageResuming(ctx, recipient("planner"), "btw", actor, nil, 1); err != nil {
+	if _, err := direct.deliverMessageWith(ctx, recipient("planner"), "btw", actor, nil, 1, nil); err != nil {
 		t.Fatalf("deliver the one recipient the process reached: %v", err)
 	}
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.

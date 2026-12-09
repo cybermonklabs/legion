@@ -153,6 +153,8 @@ type Watcher struct {
 	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
+	// readStart observes an attempt before its stream read or subscription (WithReadStart).
+	readStart func(uint64)
 	// beforeApply is called with the read before each entry the read's scan delivers is applied
 	// (consume): nil, for no call, unless WithBeforeApply set it.
 	beforeApply func(Read)
@@ -527,6 +529,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		return nil
 	}
 	defer w.watchDone()
+	if w.readStart != nil {
+		w.readStart(streamRead)
+	}
 	// The warm-up's cost as the caller waiting on readiness sees it: the stream read and the
 	// watcher's create request are part of it, not just the entries that follow.
 	started := time.Now()

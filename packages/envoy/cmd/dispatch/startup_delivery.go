@@ -62,10 +62,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// hold its durable before this process serves anything. With no NATS client there is nothing
 	// to wait for.
 	if natsClient != nil {
-		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
-		// intake a third, so each takes a client of its own (delivery.StartIntakes,
-		// legion.StartIntake). Their Runs begin stopping at the signal beside the HTTP drain and
-		// document shutdown, and return once a message in a handler has been acknowledged or given
+		// The intake and job intake each bind a durable, and the Legion state intake two more,
+		// its public and private forms, so each durable takes its own client. Their Runs begin
+		// stopping at the signal beside the HTTP drain and document shutdown, and return once a
+		// message in a handler has been acknowledged or given
 		// up at its stop budget and handed back. StartIntakes and legion.StartIntake then close
 		// their clients, wait for each pending hand-back's finalizer to release the hold through
 		// the pool, and return. Each connects in the background as the publisher does, and its poll

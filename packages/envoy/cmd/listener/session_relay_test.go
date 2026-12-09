@@ -2347,13 +2347,19 @@ accounts {
 		}
 		defer lane.client.Close()
 		defer lane.stopWatch()
+		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+		if err != nil {
+			returned <- outcome{err: fmt.Errorf("open the session registry: %w", err)}
+			return
+		}
+		defer sessions.StopWatch()
 		mainConn := client.Connection()
 		var got outcome
 		exit := func(code int) {
 			got.exitCodes = append(got.exitCodes, code)
 			got.closedAtExit = mainConn.IsClosed()
 		}
-		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logger, nil, start, testnats.SeedOnly(""), exit)
+		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logger, nil, start, testnats.SeedOnly(""), exit)
 		if err == nil {
 			delivery.close()
 		}

@@ -22,12 +22,17 @@ import (
 // database is nil, for a test whose requests reach none.
 func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *time.Time) http.Handler {
 	t.Helper()
+	var request *store.Store
+	if database != nil {
+		request = storetest.Request(t, database)
+	}
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey:       testSigningKey,
 		People:           people,
 		Identity:         identity.HeaderIdentity{People: people},
-		Store:            database,
+		Store:            request,
+		System:           database,
 		Lifetime:         t.Context(),
 		TestHooksEnabled: true,
 		APIV1End:         end,

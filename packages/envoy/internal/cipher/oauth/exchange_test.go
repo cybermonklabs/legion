@@ -1610,7 +1610,13 @@ type fakeAccess struct {
 	sees  map[string][]string // person → the projects they see
 	held  []string            // the projects Dispatch holds
 	kinds map[string]string   // person → member kind; absent is none
-	down  bool
+	// private and closed record visibility and closure independently.
+	private map[string]bool
+	closed  map[string]bool
+	// askedAt, when set, supplies AskedAt, and lastAsked records the time last returned.
+	askedAt   func() time.Time
+	lastAsked time.Time
+	down      bool
 	// refused is Dispatch answering 403 to the broker's own account token.
 	refused bool
 	asked   []string
@@ -1618,9 +1624,11 @@ type fakeAccess struct {
 
 func newFakeAccess() *fakeAccess {
 	return &fakeAccess{
-		sees:  map[string][]string{person: {"PRIV", project}, otherPerson: {otherProject}},
-		held:  []string{"PRIV", "SECRET", project, otherProject},
-		kinds: map[string]string{},
+		sees:    map[string][]string{person: {"PRIV", project}, otherPerson: {otherProject}},
+		held:    []string{"PRIV", "SECRET", project, otherProject},
+		kinds:   map[string]string{},
+		private: map[string]bool{},
+		closed:  map[string]bool{},
 	}
 }
 
@@ -1637,7 +1645,19 @@ func (a *fakeAccess) Access(_ context.Context, key, who string) (projectaccess.A
 	if !slices.Contains(a.held, key) {
 		return projectaccess.Answer{}, projectaccess.ErrProjectNotFound
 	}
-	return projectaccess.Answer{Project: key, Visibility: "private", Person: who, Visible: slices.Contains(a.sees[who], key)}, nil
+	visibility := projectaccess.VisibilityPublic
+	if a.private[key] {
+		visibility = projectaccess.VisibilityPrivate
+	}
+	answer := projectaccess.Answer{
+		Project: key, Visibility: visibility, Person: who, Visible: slices.Contains(a.sees[who], key),
+		ClosedToDeveloperBoxes: a.closed[key],
+	}
+	if a.askedAt != nil {
+		answer.AskedAt = a.askedAt()
+		a.lastAsked = answer.AskedAt
+	}
+	return answer, nil
 }
 
 func (a *fakeAccess) MemberKind(_ context.Context, who string) (string, error) {
@@ -1737,18 +1757,16 @@ func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersEmptyListIsRefused: a restricted member sees only the projects that name
-// them, so their machine's trade names the one it works on; one naming none is refused, saying
-// how to name it (exchange.ErrRestrictedOneProject).
-func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
+// TestARestrictedMembersEmptyListIsTaken checks that a restricted member's machine trade can
+// mint a person token without any projects.
+func TestARestrictedMembersEmptyListIsTaken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
-	status, body := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request",
-		person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0; set AGENT_SECRETS_PROJECTS to the one project this session works on.")
+	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
+	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
 }
 
 // TestAFullMembersEmptyListIsTaken: a full member's trade that names no project is answered as it
@@ -1780,10 +1798,9 @@ func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
 
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt: while Dispatch cannot be reached, a machine
 // login's trade is refused, with a status a client asks again on, whatever it names: the broker
-// asks Dispatch what kind of member the login's approver is before it decides the token's scope,
-// and cannot tell a restricted member's machine from anyone else's without the answer, so it mints
-// no token acting as its person on a guess. The person here is one Dispatch holds no row for,
-// whose trade mints once Dispatch answers again.
+// asks Dispatch what kind of member the login's approver is before deciding the token's lifetime.
+// It does not guess whether the shorter lifetime applies. The person here is one Dispatch holds
+// no row for, whose trade mints once Dispatch answers again.
 func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()

@@ -299,7 +299,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	var served atomic.Pointer[listenerDeps]
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
+	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream, delivery: allPublicDelivery()}
 	// The moment the listener began listening only stamps the open's log line, which the rig
 	// discards.
 	openV1Routes(gate, deps, &served, "test-machine", logger, time.Now())

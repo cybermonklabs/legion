@@ -2,7 +2,7 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,7 +56,13 @@ import {
   pairVerdict,
   readDist,
 } from "./two-builds-pair";
-import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
+import {
+  type LazyPiece,
+  lazyPieces,
+  unroutedBy,
+  type WalkRoutePath,
+  walkRoutes,
+} from "./two-builds-routes";
 import { signIn } from "./users";
 
 /**
@@ -79,10 +85,13 @@ import { signIn } from "./users";
  * intake. The focus rows read the new-version notice while both builds are live and once only
  * A's is. The roll rows open a tab of one build, stop every process of that build
  * (e2e/process-control.ts), and have that tab fetch each of its lazy files from the process left
- * and walk every route in the same document. Where the pair lacks a witness in either direction,
- * the retention rows run the roll again with B serving the newest earlier release that holds
- * witnesses both ways (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body
- * from each process.
+ * and walk every route in the same document. B is a release, and a route this tree adds is in no
+ * release before it: where a build's router does not hold a walked route, its page draws its
+ * not-found page at that address, which is all a tab of that build can draw there, so each walk
+ * and each roll holds such a visit to that page (`unroutedIn`). A's router holds every walked
+ * route. Where the pair lacks a witness in either direction, the retention rows run the roll again
+ * with B serving the newest earlier release that holds witnesses both ways
+ * (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body from each process.
  */
 
 /** Each process's web dist, as e2e/run-server.sh serves it: from e2e/harness-processes.ts, so this
@@ -110,6 +119,23 @@ function witnessCount(direction: string, witnesses: readonly string[]): string {
  *  a lazy piece the walk opens. */
 const unreachable: readonly { readonly file: RegExp; readonly reason: string }[] = [];
 
+/** The walked routes each dist's router does not hold, by the dist's directory (`unroutedIn`). */
+const unroutedByDir = new Map<string, readonly WalkRoutePath[]>();
+
+/** The routes of e2e/two-builds-routes.ts that the router of the build whose web dist is `dist`
+ *  does not hold, read from the build's own scripts (`unroutedBy`). Read once for each dist. */
+function unroutedIn(dist: Dist): readonly WalkRoutePath[] {
+  const known = unroutedByDir.get(dist.dir);
+  if (known !== undefined) return known;
+  const unrouted = unroutedBy(
+    [...dist.files.keys()]
+      .filter((file) => file.endsWith(".js"))
+      .map((file) => readFileSync(join(dist.dir, file), "utf8"))
+  );
+  unroutedByDir.set(dist.dir, unrouted);
+  return unrouted;
+}
+
 // The pair decides what the rows below can show, so it is read once, before any row, and said in
 // the log and in an annotation every row carries. Equal dists fail nothing here: the walk and the
 // focus rows run them as one build, and the retention rows below show what one build cannot.
@@ -128,6 +154,19 @@ test.beforeAll(() => {
   given = { dists, line, verdict };
   test.info().annotations.push({ description: line, type: "the given pair" });
   console.log(line);
+  // The control of the read of a build's routes: A is this tree, whose router
+  // e2e/__tests__/two-builds-routes.test.ts holds to e2e/two-builds-routes.ts, so the read must
+  // find every walked route in A's scripts. A route it missed would hold A's page to its not-found
+  // page there, where A draws the route's own page.
+  expect(unroutedIn(dists.a), "A's scripts name every route of e2e/two-builds-routes.ts").toEqual(
+    []
+  );
+  const unrouted = unroutedIn(dists.b);
+  if (unrouted.length > 0) {
+    const said = `B's router holds no ${unrouted.join(", ")}: a page of B draws its not-found page there`;
+    test.info().annotations.push({ description: said, type: "the routes B lacks" });
+    console.log(said);
+  }
 });
 
 // The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
@@ -584,6 +623,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      route: "/projects/:key/access",
+      shows: (page) => [
+        page.locator("#project-access-panel").getByRole("switch", { name: "Private project" }),
+      ],
+      url: "/projects/CORE/access",
+    },
+    {
       loads: ["editor"],
       route: "/projects/:key/documents/:slug",
       shows: (page) => openDocument(page, shown.document),
@@ -720,6 +766,19 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   return planned;
 }
 
+/** What `visit` must show on a page of the build whose web dist is `dist`: the route's own
+ *  landmarks where that build's router holds the route, and else that build's not-found page,
+ *  which its router's `*` route draws at the address (`unroutedIn`), with its heading and the line
+ *  under it. */
+function landmarks(visit: Visit, dist: Dist, page: Page): readonly Locator[] {
+  return unroutedIn(dist).includes(visit.route)
+    ? [
+        heading(page, "Page not found"),
+        page.getByText("That link doesn't match a page in Dispatch.", { exact: true }),
+      ]
+    : visit.shows(page);
+}
+
 /** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
  *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
  *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
@@ -807,7 +866,7 @@ async function walk(
   try {
     for (const visit of planned) {
       problems = [];
-      const shows = visit.shows(page);
+      const shows = landmarks(visit, dist, page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
@@ -1035,8 +1094,9 @@ interface Fetched {
  * every one from inside its document, uncached, and each must be the outgoing build's own file:
  * the witnesses, the lazy files the survivor's own dist does not hold with those bytes, are the
  * ones only that store can answer. Then the same document walks every visit by in-app navigation,
- * as a reader clicking on does, loading chunks on the way, and never reloads: a reload would load
- * the survivor's page and show nothing of the outgoing one. The caller starts the stopped process
+ * as a reader clicking on does, loading chunks on the way, each visit held to what the outgoing
+ * build's page draws at its address (`landmarks`), and never reloads: a reload would load the
+ * survivor's page and show nothing of the outgoing one. The caller starts the stopped process
  * again.
  */
 async function roll(
@@ -1179,7 +1239,7 @@ async function roll(
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
-      const shows = visit.shows(page);
+      const shows = landmarks(visit, from.dist, page);
       const problems: string[] = [];
       try {
         // What `withIssuePage`'s init script sets for a new document, set in this one.

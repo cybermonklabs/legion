@@ -560,7 +560,11 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // tuple; graphstore.Retarget takes the row of the node whose pointer it moves first, then reads
 // the pointers that node holds, and only then writes the move in one graphstore.Write. The
 // reasoning write (writeReasoningNodes) takes its issue's owner lock first, as invariant 1 says
-// (lockIssueOwner), and writes its nodes in one graphstore.Write. A write that asserts a risk's
+// (lockIssueOwner), and then queues in one batch the nodes the request makes, in one node write,
+// and its authors' nodes, in a node write of their own held for the request's actor
+// (graphstore.PlanAuthored), each in ascending (kind, id) as invariant 4 says; every node of the
+// first is new, at an id the request draws, so no other transaction holds its row while the
+// second waits on an author's. A write that asserts a risk's
 // prevented_by - the pointer route's append and retarget, the risk route and the pre-mortem
 // conversion - stands under its issue and under the document of each check it points at, which
 // another issue may own. It takes all of their owner locks before it reads a node, in one

@@ -22,6 +22,10 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
+	// Admins are the canonical email addresses named by DISPATCH_ADMINS.
+	Admins []string
+	// AccessAccounts are the service-account subjects named by DISPATCH_ACCESS_ACCOUNTS.
+	AccessAccounts []string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.

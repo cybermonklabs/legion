@@ -256,15 +256,12 @@ func (w *workflowRuntime) backfillLater(ctx context.Context) {
 	w.backfillPending.Store(left)
 }
 
-// backfillRecords is the records the refresher's backfill writes through (backfillLater). Each
-// record a fill or a name writes has GitHub intake hear the GitHub spelling it now keeps, as
-// intake hears the one a new record names (hearRecorded): through hearOrPend, which marks the
-// heard set pending only where JetStream refuses the update, and the other name of a configured
-// pair that holds it as well, as heardRepositories hears it beside a record's own. It also asks
-// the refresher to read the live records again (refreshLive), so a live record it wrote joins the
-// live set and the cache set. Both are hooks of the write's commit (store.OnCommit): a write whose
-// reply is lost and that the store says committed is heard, and its retry, which finds no record
-// left to write, hears nothing twice. Neither asks for a follow of the record it wrote: a name
+// backfillRecords is the records the refresher's backfill writes through (backfillLater).
+// Each fill or name adds the repository spelling it writes and its configured rename partner
+// to the GitHub decoder's set (hearRepository). It also asks for a read of the live records
+// (refreshLive) to update the live and cache sets. Both actions run only after the write
+// commits (store.OnCommit). If the store confirms a commit after losing its reply, the hook
+// still runs once. Neither action asks for a follow of the record it wrote: a name
 // moves no record, and a change Dispatch made while a fill ran is followed by the engine where it
 // is applied (backfillLater says how). The boot's backfill writes through the bare records, since
 // it runs before GitHub intake hears anything and the boot's own read covers what it writes
@@ -297,9 +294,9 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 		return err
 	}
 	store.OnCommit(ctx, func() {
-		w.hearOrPend(ctx, repo)
+		w.hearOrLog(repo, "workflow: GitHub intake could not hear the backfilled repository")
 		if partner, paired := w.repositories.renames.Partner(repo.String()); paired {
-			w.hearOrPend(ctx, partner)
+			w.hearOrLog(partner, "workflow: GitHub intake could not hear the backfilled repository's rename partner")
 		}
 		w.wakeLive()
 	})

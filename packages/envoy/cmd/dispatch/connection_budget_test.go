@@ -69,13 +69,13 @@ const budgetTakeOverWithin = 15 * time.Second
 //   - The outbox. Whichever process holds it publishes the renames' events to the stream, every
 //     one of them by the row's end.
 //   - The intake take-over. Process 0 boots first, with the GitHub App, and binds both delivery
-//     durables and the Legion state intake's, which runs with or without the App; process 1 has
-//     the App too and stands by for both delivery durables; the other processes have none, so
-//     their delivery intakes are idle. Process 0 is killed, and while its holds lapse the row holds
-//     both delivery hold rows locked, so process 1's two takings of them (duty.TryHold) queue and
+//     durables and the Legion state intake's public and private durables, which run with or without
+//     the App; process 1 has the App too and stands by for both delivery durables. The other
+//     processes have none, so their delivery intakes are idle. Process 0 is killed, and while its
+//     holds lapse the row holds both delivery hold rows locked, so process 1's two takings of them (duty.TryHold) queue and
 //     are let go at one moment, and its two take-overs run at once: each holds its consumer lease's
-//     connection while its SetToken takes another, which is what the lease pool's minimum of four
-//     is argued from for all three intakes (minimumPoolSizes, internal/dispatch/store/pool.go).
+//     connection while its SetToken takes another. The lease pool's minimum of five covers all four
+//     durables taking over at once (minimumPoolSizes, internal/dispatch/store/pool.go).
 //     Both must bind within budgetTakeOverWithin of the release.
 //
 // None of the processes' logs may show the server out of connections (53300).

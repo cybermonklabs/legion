@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // TestAnInProcessResendThatWaitsOutAReconnectNamesIt drives publishPastInProcess with a send the
@@ -21,13 +22,13 @@ func TestAnInProcessResendThatWaitsOutAReconnectNamesIt(t *testing.T) {
 	defer cancel()
 	refusal := fmt.Errorf("publish notifications.team.x: %w", bus.ErrDuplicateInProcess)
 	sends := 0
-	_, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+	_, err := publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) {
 		sends++
 		if sends == 1 {
-			return bus.StoredAck{}, refusal
+			return contracts.StoredAck{}, refusal
 		}
 		cancel()
-		return bus.StoredAck{}, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctx.Err())
+		return contracts.StoredAck{}, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctx.Err())
 	})
 	if sends != 2 {
 		t.Fatalf("the call sent %d times, want 2: the refused send and the resend", sends)

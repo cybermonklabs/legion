@@ -829,7 +829,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.settle(context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
 	trace.httpStatus, trace.totalUS = &status503, math.MaxInt64
-	served.storeSearchRecord(context.Background(), trace)
+	// The store runs on the request store, which runs a statement only under a viewer, as a route's
+	// context carries its caller's (store.WithViewer).
+	served.storeSearchRecord(asPerson(t, served, "alice"), trace)
 	served.detached.wait()
 	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", trace.recordID())
 	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {
@@ -871,7 +873,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	long := threeByte(2 * contracts.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
-	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"})(context.Background(), long); err != nil {
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"})(asPerson(t, served, "alice"), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
 	}
 	served.detached.wait()
@@ -1046,12 +1048,14 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"})
+	// The answer run reads under its asker's viewer, alice's here.
+	asAlice := asPerson(t, served, "alice")
 	for _, row := range []struct{ name, start, rest string }{
 		{"a byte that is not UTF-8", "heron", "\xe9"},
 		{"a U+0000", "egret", "\x00"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := search(context.Background(), row.start+row.rest)
+			_, err := search(asAlice, row.start+row.rest)
 			served.detached.wait()
 			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
 			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {

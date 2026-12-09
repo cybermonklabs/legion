@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -744,7 +745,7 @@ func TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
 	conn := testnats.Connect(t, testnats.URL(t))
 	failed := make(chan error, 1)
-	sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
+	subscriptions, err := natsauth.SubscribeRoleExceptions(conn, "LEGION", false, func(data []byte) {
 		if err := runner.rehold(context.Background(), data); err != nil {
 			failed <- err
 		}
@@ -752,7 +753,7 @@ func TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	t.Cleanup(func() { unsubscribeAll(subscriptions) })
 	topic := "notifications.role.legion-legion-legion-1-architect"
 	report := laneReport{"evt-exception", "delivery_failed", topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
 	if err := conn.Publish("notifications.envoy.exceptions."+topic, report.envelope(t)); err != nil {

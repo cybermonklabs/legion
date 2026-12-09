@@ -1461,6 +1461,7 @@
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -1515,6 +1516,14 @@
       "stalled": false
     },
     {
+      "name": "legion-go-LEGION-project",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
+    },
+    {
       "name": "legion-go-LEGION-github",
       "waiting": 412,
       "oldestAt": "2126-09-22T09:05:34Z",
@@ -1530,6 +1539,31 @@
       "lastHandledAt": null,
       "stalled": false,
       "unavailable": "read the consumer's info: context deadline exceeded"
+    },
+    {
+      "name": "legion-go-LEGION-private-dispatch",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false,
+      "unavailable": "the consumer is not open: context deadline exceeded"
+    },
+    {
+      "name": "legion-go-LEGION-private-project",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
+    },
+    {
+      "name": "legion-go-LEGION-private-wake",
+      "waiting": 0,
+      "oldestAt": null,
+      "oldestAgeSeconds": null,
+      "lastHandledAt": null,
+      "stalled": false
     }
   ],
   "lowestPluginContract": 201,

@@ -86,7 +86,9 @@ func linesHolding(logged, substring string) string {
 }
 
 // newTestServiceOn builds a document service on database and shuts it down when the test ends.
-// Its form gate finds no break (formKept), so its carry decides by the carry's rules alone.
+// Its document sockets' admission reads on a request store beside database (storetest.Request), as
+// production's does. Its form gate finds no break (formKept), so its carry decides by the carry's
+// rules alone.
 // Where that shutdown runs among the test's other cleanups matters to a test that swaps the
 // schema manifest: pmdoc's readers do not lock it, so the swap's restore must run after this
 // shutdown has stopped the service's room, settlement and flush goroutines, which read it.
@@ -101,6 +103,7 @@ func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
+	deps.Request = storetest.Request(t, database)
 	deps.Logger = logger
 	service := New(deps)
 	service.SetFormGate(formKept)

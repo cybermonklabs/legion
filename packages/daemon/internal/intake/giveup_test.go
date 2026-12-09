@@ -19,6 +19,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natsgrant"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -129,15 +131,20 @@ func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	return consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	return consumerRun{spec: spec, consumer: everySubject, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge,
+		names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
 }
 
+// everySubject is the table row a test's consumerRun carries where the row's filter is not what the
+// test is about: a consumer whose filter holds every subject, so consumeMessage handles each
+// delivery the test hands it as its consumer's own.
+var everySubject = natsgrant.DaemonConsumer{Name: "legion-go-CAPTURE-every", Filter: ">"}
+
 // notificationStreamMaxAge is how long production's notification stream keeps a message, its
-// MaxAge: Envoy sets it to the stream's 72-hour duplicate window, streamDuplicateWindow in
-// packages/envoy/internal/bus/stream.go, which this module cannot import. The daemon reads the
-// stream's own MaxAge at OpenConsumers; the production schedule is held to this copy of it.
-const notificationStreamMaxAge = 72 * time.Hour
+// MaxAge: natsgrant.NotificationStreamMaxAge, the 72-hour duplicate window Envoy compiles into the
+// stream, which the daemon gives up a message by (consumeConsumer). The production schedule is
+// held to it.
+const notificationStreamMaxAge = natsgrant.NotificationStreamMaxAge
 
 // The delay before a failed message's next delivery doubles from NakDelay with each delivery and
 // stops at NakDelayCap; no delivery count overflows it, and a count of 0, a delivery whose
@@ -549,7 +556,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-			pool := &failingRecordPool{TxPool: raw}
+			pool := &failingRecordPool{Pool: raw}
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
 			calls := 0
@@ -591,7 +598,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
-	pool := &failingRecordPool{TxPool: raw}
+	pool := &failingRecordPool{Pool: raw}
 	run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
 	calls := 0
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 800, now.Add(-time.Minute))
@@ -702,7 +709,7 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: []byte(`{`), fails: true},
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: captured, fails: true, neither: true},
 	} {
-		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, row.data, nil)
+		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, nil, row.data, nil)
 		switch {
 		case !row.fails && (err != nil || decoded.Fact != nil):
 			t.Errorf("decode %s of %q = %#v, %v; want no fact and no error", row.subject, row.data, decoded.Fact, err)

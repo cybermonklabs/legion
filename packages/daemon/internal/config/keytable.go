@@ -186,6 +186,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.Controller = v }),
 		},
 		{
+			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
+			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-project`, `-github`, `-wake`, `-private-dispatch`, `-private-project` and `-private-wake`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
+			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
+		},
+		{
 			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
 			Description: "Whether the project's controller may make work of its own project P0 in Dispatch with its own credential, with no person's token: the daemon publishes the registered controller's session to Dispatch, which then takes a P0 write from a broker credential that proves that session; off, each publication clears the session. It takes effect only under `dispatch_token_broker: true`, and the loader warns where it is on without it.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
@@ -256,6 +261,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
+			Name: "envoy_daemon_token_file", Default: "none: the daemon's clean stop of a role's session presents the credential its other calls to the listener present, the `envoy_token_file` bearer or its own broker token", RequiredBy: "no",
+			Description: "The file holding a token of the daemon's own platform identity — a projected Kubernetes ServiceAccount token for the listener's `ENVOY_OIDC_AUDIENCE`, or a Google identity token for its `ENVOY_OIDC_GOOGLE_AUDIENCE` — which the daemon's clean stop of a role's session alone presents to the Envoy listener in place of the `envoy_token_file` bearer, read afresh at each stop; the listener's `ENVOY_LEGION_DAEMON_PRINCIPALS` names that identity with the projects the daemon serves, so the stop removes the registration of a session of a closing or private project of them. No pod receives it, and a file a launch carries is refused. It is refused too under `runtime.kubernetes.agent_secrets.exchange_audience` with no `envoy_token_file`, where the daemon presents its own broker token on every call, the clean stop included, and the listener removes for that token the registration of a session of a closing or private project of the daemon's own.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyDaemonTokenFile = v }),
+		},
+		{
 			Name: "nats_urls", Default: "none: the daemon reads no notification stream", RequiredBy: "when runtime is kubernetes: every pod's Envoy client connects to NATS, and when `dispatch_url` is configured: the workflow's intake reads Envoy's notification stream",
 			Description: "The NATS URLs the daemon and every pod's Envoy client connect to, in order and each once; the daemon reads Dispatch's issue events and each repository's GitHub events from the notification stream they carry.",
 			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NatsURLs = v }),
@@ -272,7 +282,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "nats_daemon_service_token_file", Default: "the daemon's own connection presents an nkey seed, or no credential", RequiredBy: "no",
-			Description: "The file holding the token the daemon's own NATS connection presents, as user `service`, to a hub whose connections the NATS auth service admits: a projected Kubernetes ServiceAccount token for that service's audience, read afresh at each connect, whose account the broker's `BROKER_NATS_SERVICES` lists under a `daemon/-/*` entry. It outranks the variable `NATS_DAEMON_SERVICE_TOKEN_FILE`, which names the file otherwise. No agent receives it; a daemon seed setting beside it refuses boot naming both, and a refusal of the token is waited out.",
+			Description: "File containing a projected Kubernetes ServiceAccount token for the broker's `BROKER_NATS_K8S_AUDIENCE`. The daemon rereads it at each connect and presents it as NATS user `service`. List the account in `BROKER_NATS_SERVICES` as `daemon/-/*` for an unscoped grant or `daemon/-/-` for the projects in its exchange entry. Both grants restrict replies to the account's inbox prefix. This key takes precedence over `NATS_DAEMON_SERVICE_TOKEN_FILE`. No agent receives the token. The daemon refuses this setting beside a daemon seed and retries a refused token connection.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsDaemonServiceTokenFile = v }),
 		},
 		{

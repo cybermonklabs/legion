@@ -159,7 +159,7 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 	runWritesSeen(t, rig.database)
 	ctx := context.Background()
 	asker := model.Actor{Kind: "user", ID: "run-asker@example.com"}
-	run, err := rig.server.recordGoingRequest(ctx, asker, "TEST", "who asked this?")
+	run, err := rig.server.recordGoingRequest(store.WithSystemWork(ctx), asker, "TEST", "who asked this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	}
 	aliceToken, aliceCookie, bobToken := token(alice), model.Actor{Kind: "user", ID: alice}, token(bob)
 
-	asked, err := rig.server.recordGoingRequest(ctx, aliceToken, "", "what did my token ask?")
+	asked, err := rig.server.recordGoingRequest(store.WithSystemWork(ctx), aliceToken, "", "what did my token ask?")
 	if err != nil {
 		t.Fatalf("record the token's run: %v", err)
 	}
@@ -348,7 +348,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 		}
 	}
 
-	nobodys, err := rig.server.recordGoingRequest(ctx, model.Actor{}, "", "whose run is this?")
+	nobodys, err := rig.server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{}, "", "whose run is this?")
 	if err != nil {
 		t.Fatalf("record a run whose author is nobody: %v", err)
 	}

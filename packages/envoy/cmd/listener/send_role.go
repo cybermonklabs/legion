@@ -50,7 +50,7 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 // read that failed is its 503, or the unreadable claim's answer (refuseRoleClaimRead). sender is
 // who the request speaks for, which decides how much of a copy the stream or the kept lane already
 // held the answer may carry (handOffOrKeepRoleSend, keepRoleSend).
-func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string) bool {
+func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, project string) bool {
 	if item.Role == "" {
 		return false
 	}
@@ -64,7 +64,7 @@ func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps,
 		record.refuse(w, http.StatusConflict, outcomeSessionStopped,
 			fmt.Sprintf("the session no longer holds role %s, and a send that asks for a running session keeps nothing", item.Role))
 	default:
-		handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, holder)
+		handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, holder, project)
 	}
 	return true
 }
@@ -155,13 +155,14 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // brought back only by the wake, and the daemons decide what a wake of a role whose holder is live
 // means, acting on it only for a released claim of their own. The wake costs the sender one
 // (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
-// sent anything, because the deployed stream does not capture the role's kept lane, as a read of
-// its subjects made for the request confirms (keptLaneRefusal, with the request's ctx), and answers
-// such a refusal the not-sent 503 recorded subject_not_deployed, with no wake reported and nothing
-// kept or charged. A send refused for naming no source session raises the wake too, as the publish
-// route's refusal does: the wake brings back a released pod, and Dispatch's next send of the
-// attempt reaches it once it has claimed the role again.
-func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string) {
+// sent anything, because the deployed stream does not capture the role's kept lane in the form the
+// keep stores it in, the send's project's or else the role's own, as a read of its subjects made
+// for the request confirms (keptLaneRefusal, with the request's ctx), and answers such a refusal
+// the not-sent 503 recorded subject_not_deployed, with no wake reported and nothing kept or
+// charged. A send refused for naming no source session raises the wake too, as the publish route's
+// refusal does: the wake brings back a released pod, and Dispatch's next send of the attempt
+// reaches it once it has claimed the role again.
+func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder, project string) {
 	result := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {
 		resolved, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
@@ -173,7 +174,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 	}
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
-			roleToken: item.Role, stampSender: true,
+			roleToken: item.Role, project: project, stampSender: true,
 			optedOut: optedOutOfHandoff(request.MessageBody),
 		}, record, sender, item)
 		if err != nil {
@@ -191,13 +192,13 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 	}
-	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role); refusal != nil {
+	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, project); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}
 	reportRoleWake(d, d.delivery.logger, item.Role)
 	charge.woke()
-	keepRoleSend(w, d, record, charge, item, sender, target, holder, request.ExpectsReply)
+	keepRoleSend(w, d, record, charge, item, sender, target, holder, project, request.ExpectsReply)
 }
 
 // keepRoleSend keeps item, a send marked with its role whose claim names holder rather than the
@@ -225,8 +226,8 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // while the listener has no NATS connection for the whole of the keep's window among them: its
 // publish waits for a reconnect and sends nothing, and it is the bus-unavailable 503 with
 // Retry-After: 1.
-func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item)
+func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder, project string, expectsReply json.RawMessage) {
+	kept, err := keepForNextHolder(*d.delivery, item.Role, project, *item)
 	if err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))

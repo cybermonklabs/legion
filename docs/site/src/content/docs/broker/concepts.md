@@ -53,6 +53,51 @@ makes there, so one person signed in on two machines holds a login on each, and 
 in on one machine hold one each. Revoking a sign-in on Dispatch ends its machine login with it:
 every session it enrolled ends, and the box signs in again to work on.
 
+A machine login's trade or a person's sign-in on a machine mints a **developer-box token** when
+the token acts as that person. This includes a Dispatch sign-in's trade, and a limited member's
+machine login and Dispatch sign-in, whose tokens live at most 270 seconds. The broker marks each
+such token whatever its project scope, and the refusal and the count below read that mark and the
+token's project list, never its scope. An operator entry's `named` token is not a developer-box
+token.
+
+The broker refuses a developer-box trade with `invalid_target` if its project list
+(`AGENT_SECRETS_PROJECTS`) includes a project that Dispatch reports as closed to developer boxes
+and that the token's person can see; a person who cannot see the project is refused
+`invalid_request`, as before. The refusal names the project. Dispatch reports a project as closed
+to developer boxes while it is closing or private. Because the broker caches membership answers,
+it starts refusing trades that list the project within 30 seconds (`projectaccess.CacheTTL`)
+after Dispatch's closing commit becomes visible, and continues to refuse while the project is
+private. Renewal is another trade and follows the same rule, including for limited members.
+Trades that list only other projects are unchanged by the closure rule. Work on a private project
+takes place in a session of that project's own namespace.
+Before checking the age of its membership answers, a store takes a shared lock for every project
+the token lists and holds it until the transaction ends. If the oldest answer has reached
+`projectaccess.CacheTTL` at the check, the broker rolls the trade back, asks Dispatch again for its
+projects, and applies the same project refusals to the new answers.
+While no project is closed, the broker answers trades as before except in the two cases below.
+This also holds against a Dispatch of an earlier release, whose answer carries no
+`closed_to_developer_boxes`. If the second read fails after the rollback, the broker refuses the
+trade as it would after a failed first read: `server_error` if Dispatch refuses the broker's
+account or the broker cannot read its token file, and `temporarily_unavailable` for other read
+failures. A second attempt whose answers are too old at the check also returns
+`temporarily_unavailable`. Neither refusal stores anything.
+
+Dispatch records a visibility stamp after the closing state commits. It asks for the broker's
+count (`GET /v1/admin/machine-tokens`) only once that stamp is at least 60 seconds old, and
+completes the switch only if no live developer-box token lists the project. The count takes the
+project's exclusive lock, waits for stores holding its shared lock to finish, and counts their
+live tokens. Stores that take the lock later cannot use an open answer from before the closing
+commit became visible. A zero count therefore holds even if a broker store or Dispatch's
+closing transaction commits late.
+This release does not expose a route to switch to private.
+
+A project whose stored visibility is already private when this release deploys, however it got
+there, is closed to developer boxes from then on: a developer-box trade naming it by a person who
+can see it, and its renewal, is refused `invalid_target`, a person who cannot see it is refused
+`invalid_request` as before, and a token minted before lives out its own lifetime. A project made
+private before its full switch may have no namespace of its own yet, where the refusal says to
+work on it. Its owner undoes the closure by setting the project public.
+
 A Kubernetes pod trades its own projected ServiceAccount token at the same exchange for a Dispatch
 access token alone: that trade mints no machine login and enrols nothing. The entry that lists the
 pod's account decides what the token is. An entry of `BROKER_EXCHANGE_ACCOUNTS` gives it a person
@@ -68,21 +113,19 @@ the architect of an issue above, which writes with its own broker token. No othe
 mints holds `legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
-Dispatch's project check runs. For an entry that names one project, that check judges the token as
-it judges a person's named token for that project; for an entry that names `public`, the token
-reaches every public project and the private projects the entry lists. That list is the broker's
-grant: at this release Dispatch does not read a `public` token's list, so such a token writes
-wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
-the pod's token a service and a fixed session instead, and no person and no project: the token holds
-the OAuth scope `read` alone. Dispatch serves such a token on the GET routes it classes as reads,
-and refuses it on every other route with `403 READ_ONLY_TOKEN`. The Envoy listener refuses it with
-`401`, and the
-NATS auth service refuses a connection that presents it as `not_a_session`
-([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
-needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
-documents, comments and asks. That includes a project's architecture at
-`GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
-No setting holds a read entry to some projects.
+Dispatch's project check runs.
+An entry that names one project gives the token that project.
+For an entry that names `public`, the token
+reaches every public project and the private projects the entry lists.
+Dispatch uses that list to decide which private projects the token can reach.
+A read entry in `BROKER_EXCHANGE_READ_ACCOUNTS` gives the pod's token a service and a fixed session, but no person or project.
+The token holds the OAuth scope `read` alone.
+Dispatch serves it on the GET routes it classes as reads and refuses it on every other route with `403 READ_ONLY_TOKEN`.
+The Envoy listener returns `401`, and the NATS auth service refuses the connection as `not_a_session`
+([Operate](/legion/broker/operate/#what-to-run)).
+That token can call the Dispatch read routes that need no OAuth scope, but it cannot see private projects.
+No setting gives a read entry a project list.
+The reads include a visible project's architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
 
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person
@@ -539,8 +582,11 @@ A credential enrolls sessions only for its own operator: an enrollment naming an
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
 whose person Dispatch calls a restricted member, someone an access list admitted from outside the
 deployment's sign-in domain, enrolls nothing (`403 RESTRICTED_MEMBER_ENROLLS_NOTHING`), so that
-person's agents are released no secret; the login still trades for a token that names their
-projects. A session such a person already had is denied every secret `restricted-member`, every
+person's agents are released no secret. A limited member's machine login can still trade for a
+`person` token listing zero, one or more projects. The broker checks each listed project against
+Dispatch. The member's Dispatch sign-in can trade a list under the same rules and gets a token with
+its approved scopes. Both tokens live at most 270 seconds. A session such a person already had is
+denied every secret `restricted-member`, every
 name the profiles file answers included, before the file says anything of it, and its grants end
 at their next use ([Operating the broker](/legion/broker/operate/)). Nor is such a
 person any secret's approver, even of a secret they own, of a secret a Google group they are in

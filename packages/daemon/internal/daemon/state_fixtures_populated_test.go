@@ -788,15 +788,18 @@ func populatedDeployment(s *seeding) composition {
 				RetainedUntil: time.Date(2126, 9, 29, 9, 0, 0, 0, time.UTC), Claim: "cache-legion-legion-cache-acme-legacy-0a1b2c3d"},
 		},
 		repositories: repos,
-		// The three durable consumers the daemon opens, in the order Lag answers them
-		// (intake.Consumers.Lag): the Dispatch consumer is caught up; the GitHub consumer has 412
-		// messages waiting and has handled none for over a minute; the listener-wake consumer's
-		// info read ran out of the bound.
+		// The seven durable consumers in table order (intake.Consumers.Lag): the issue and project
+		// consumers are caught up; GitHub has 412 messages waiting and has handled none for over
+		// a minute; the public wake info read failed and the private issue consumer is not open.
 		consumers: []intake.ConsumerLag{
 			{Name: "legion-go-LEGION-dispatch", LastHandledAt: at(22, 9, 17, 50)},
+			{Name: "legion-go-LEGION-project"},
 			{Name: "legion-go-LEGION-github", Waiting: 412, OldestAt: at(22, 9, 5, 34), OldestAge: 754 * time.Second,
 				LastHandledAt: at(22, 9, 16, 41), Stalled: true},
 			{Name: "legion-go-LEGION-wake", Unavailable: "read the consumer's info: context deadline exceeded"},
+			{Name: "legion-go-LEGION-private-dispatch", Unavailable: "the consumer is not open: context deadline exceeded"},
+			{Name: "legion-go-LEGION-private-project"},
+			{Name: "legion-go-LEGION-private-wake"},
 		},
 	}
 }

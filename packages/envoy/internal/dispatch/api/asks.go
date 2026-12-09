@@ -318,9 +318,10 @@ func (s *server) openAsk(
 	}
 	// The ask's node goes in before its row, in the project of the issue or the document it is
 	// asked on, with the documents it is anchored to and belongs to and who asked it
-	// (graphstore.AskFacts), read here in the read phase; its write is a step of the write phase,
-	// queued before the row's insert, which names the node, and what it states waits for the
-	// ask.opened event below (graphstore.QueueCaused).
+	// (graphstore.AskFacts), read here in the read phase, the asker's node and facts written as
+	// the owner (graphstore.PlanAuthored); its write is a step of the write phase, queued before
+	// the row's insert, which names the node, and what it states waits for the ask.opened event
+	// below (graphstore.QueueCaused).
 	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -339,7 +340,7 @@ func (s *server) openAsk(
 	// The ask is the node this create makes, first of the nodes AskFacts answers
 	// (graphstore.Created).
 	nodes[0] = graphstore.Created(nodes[0])
-	askNode := graphstore.PlanUncaused(nodes, facts)
+	askNode := graphstore.PlanAuthored(nodes, facts, actor)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil
@@ -938,65 +939,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	// mine names the ask columns active and the count read: a.* would compute every column for
-	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
-	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
-	// open test reads the ask's node where its row names one (askOpenOf).
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive mine as (
-			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where
-				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
-		), subjects as (
-			-- The issues of the scope's asks that are open as the listing below tests it, by their
-			-- row and their node (askOpenOf), which the priority walk climbs from once for the
-			-- whole answer.
-			select distinct a.issue_key as key from mine a
-			where `+askOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
-			select
-				a.id::text,
-				`+askItemRefExpression+` as ref,
-				a.question,
-				a.kind,
-				a.urgency,
-				a.created_at,
-				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
-				i.priority,
-				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
-				-- The issue's own assignee beside its key and title, which is not the person the
-				-- question reaches: a question on an issue nobody holds carries a null assignee
-				-- here and the project's default in waiting_on_person below. The Inbox's rows
-				-- carry the pair the same way (inboxIssue, api/inbox.go).
-				case
-					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
-					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
-				end as owner,
-				exists (
-					select 1 from comments c
-					where c.ask_id = a.id and c.author->>'kind' = 'user'
-				) as human_replied,
-				case when lr.created_at is null then null else jsonb_build_object(
-					'author', lr.author,
-					'created_at', lr.created_at
-				) end as last_reply,
-				`+waitingOnExpression+` as waiting_on,
-				`+askedOfPersonExpression+` as waiting_on_person
-			from mine a`+askedOfPersonJoins+`
-			`+refs.IssuePriorityJoin+lastReplyJoin+`
-			where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)
-		)
-		select
-			`+clock+`,
-			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
-			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&asOf, &openedSince, &rawAsks)
+	err := s.deps.Store.Pool.QueryRow(r.Context(), openAsksStatement(clock), args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1027,6 +970,81 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	response.Count = len(response.Asks)
 	openAsksAtTheCut(r.Context(), asks)
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// openAsksStatement is listOpenAsks' read with clock the time an ask's age counts to: $1 the
+// author session, empty for none, $2 since or null, $3 the project, empty for none, and where
+// clock names it, $4 the cut.
+//
+// mine names the ask columns active and the count read: a.* would compute every column for every
+// ask of the scope, which at a cut includes the asks shadow's search vector, about 0.7 ms an ask
+// on a copy of production's event log. node_kind is among them because the open test reads the
+// ask's node where its row names one (askOpenOf), and node_address because the ask-node probes key
+// on it (askNodeAnswerOf, askNodeValueOf, askNodeRelationOf): without it a probe of mine's row
+// could not name the node. Its two arms are the two scopes, of which the request names exactly
+// one: an author session's asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
+// under row security no index serves the author's expression, each read by its id under row
+// security.
+func openAsksStatement(clock string) string {
+	const mineColumns = `a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind, a.node_address`
+	return `
+		with recursive mine as (
+			select ` + mineColumns + `
+			from asks a
+			where $1 <> '' and ` + askAuthorSessionCondition("$1") + `
+			union all
+			select ` + mineColumns + `
+			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where $3 <> '' and ` + ownerProjectKey + ` = $3
+		), subjects as (
+			-- The issues of the scope's asks that are open as the listing below tests it, by their
+			-- row and their node (askOpenOf), which the priority walk climbs from once for the
+			-- whole answer.
+			select distinct a.issue_key as key from mine a
+			where ` + askOpenOf("a") + ` and a.issue_key is not null
+		), ` + refs.IssuePriorityTerms + `, active as (
+			select
+				a.id::text,
+				` + askItemRefExpression + ` as ref,
+				a.question,
+				a.kind,
+				a.urgency,
+				a.created_at,
+				greatest(0, floor(extract(epoch from (` + clock + ` - a.created_at))))::bigint as age_seconds,
+				i.priority,
+				` + refs.IssuePriorityResolved + ` as resolved_priority,
+				` + refs.IssuePrioritySource + ` as priority_from,
+				-- The issue's own assignee beside its key and title, which is not the person the
+				-- question reaches: a question on an issue nobody holds carries a null assignee
+				-- here and the project's default in waiting_on_person below. The Inbox's rows
+				-- carry the pair the same way (inboxIssue, api/inbox.go).
+				case
+					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
+					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
+				end as owner,
+				exists (
+					select 1 from comments c
+					where c.ask_id = a.id and c.author->>'kind' = 'user'
+				) as human_replied,
+				case when lr.created_at is null then null else jsonb_build_object(
+					'author', lr.author,
+					'created_at', lr.created_at
+				) end as last_reply,
+				` + waitingOnExpression + ` as waiting_on,
+				` + askedOfPersonExpression + ` as waiting_on_person
+			from mine a` + askedOfPersonJoins + `
+			` + refs.IssuePriorityJoin + lastReplyJoin + `
+			where ` + askOpenOf("a") + ` and (i.key is null or i.closed_at is null)
+		)
+		select
+			` + clock + `,
+			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
+			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
+	`
 }
 
 // issueAskRow is one row of an issue's ask list: the ask itself, plus the newest reply in its
@@ -1244,7 +1262,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
-// oldest first, so a reader can see each version the question went through.
+// oldest first, so a reader can see each version the question went through. It reads them through
+// loadAskEditsByAsk, given askID, the ask's canonical id, alone: at the present the ask is read
+// under row security, and its ask.edited events through dispatch_ask_edit_events, an owner lookup
+// given the ask's id alone (plan D6, form F2, migration 20261129170856), since the payload's ->> is
+// not leakproof, so under row security no index serves a read of events by the id in their
+// payload, and the request role read events_ask_payload_id whole.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
 	edits, err := s.loadAskEditsByAsk(ctx, q, []string{askID})
 	if err != nil {
@@ -1253,18 +1276,19 @@ func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]m
 	return edits[askID], nil
 }
 
-// askEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
-// (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
-// that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
-// and the test of each event's ask id, which a read of one type takes through
-// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
-// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
+// askEventsSource is where a read at a cut of the edits or the answers of the asks whose ids $1
+// holds (text[]) reads their events, aliased e, and whether ctx carries a cut. At the cut that ctx
+// carries it is asof.AskEventsAtCut, which holds those asks' events alone, each ask read under row
+// security and its events through events_ask_state by an owner lookup given the ask's id. At the
+// present each read keeps its own statement (askEditsStatement, askAnswersStatement), whose owner
+// lookups read events_ask_payload_id: only a read at a cut may take events_ask_state (migration
 // 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
-func askEventsSource(ctx context.Context) (from, filter string) {
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
+func askEventsSource(ctx context.Context) (from string, atCut bool) {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return "", false
 	}
-	return `events e`, `e.payload->>'id' = any($1::text[])`
+	return asof.AskEventsAtCut("$1::text[]", cut.Literal()), true
 }
 
 // A document settlement can restore an answered block and write the same answer under its
@@ -1277,8 +1301,11 @@ const (
 	answerEventOrder = `order by ` + answerEventKey + `, e.id asc`
 )
 
-// answerEventsQuery selects one event per answer from events aliased e.
-// readMyAnswers filters by person; at a cut, askEventsSource restricts the source by ask ID.
+// answerEventsQuery selects one event per answer from events aliased e. columns is the select
+// list; from is the events it reads, aliased e, and filter narrows them further: `events e` and
+// the person's answer events for listMyAnswers (myAnswersStatement), and askEventsSource's events
+// and true for loadAskAnswersByAsk at a cut. loadAskAnswersByAsk at the present reads
+// askAnswersStatement.
 func answerEventsQuery(columns, from, filter string) string {
 	return `select distinct on (` + answerEventKey + `) ` + columns + `
 		from ` + from + `
@@ -1286,10 +1313,41 @@ func answerEventsQuery(columns, from, filter string) string {
 		` + answerEventOrder
 }
 
+// askAnswersFilter narrows askAnswersStatement's keyed read to the ask.answered events of the asks
+// whose ids $1 holds (text[]), the asks read under row security: the lookup answers their events'
+// ids, which the statement reads by events' primary key under row security.
+const askAnswersFilter = `e.id in (
+			select found.id from public.dispatch_ask_answered_events(
+				array(select k.id::text from asks k where k.id = any($1::text[]::uuid[]))) found)`
+
+// askAnswerColumns is the select list of each read of loadAskAnswersByAsk.
+const askAnswerColumns = `e.payload->>'id', e.payload->'answer', e.id`
+
+// askAnswersStatement is loadAskAnswersByAsk's read at the present. It keeps the actor predicate
+// out of the keyed read, in a materialized step of its own, so PostgreSQL reads the listed asks'
+// answer events by the ids askAnswersFilter gives instead of scanning the index over answers by
+// users.
+var askAnswersStatement = `
+		with answer_events as materialized (
+			select e.id, e.payload, e.actor
+			from events e
+			where e.type = 'ask.answered' and ` + askAnswersFilter + `
+		)
+		select distinct on (` + answerEventKey + `) ` + askAnswerColumns + `
+		from answer_events e
+		where ` + answerEventActorMatch + `
+		` + answerEventOrder
+
 // loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
 // events, oldest first, keyed by ask id; an ask nobody answered gets an
 // empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
 // asked for a thread a page of them.
+//
+// At the present the asks are read under row security, and their ask.answered events through
+// dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (plan D6, form
+// F2, migration 20261129015910), which reads events_ask_payload_id as the owner; each event it
+// answers is read by its id under row security (askAnswersFilter), and its actor is tested after
+// that read (askAnswersStatement). At a cut it reads the events askEventsSource gives.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
@@ -1298,22 +1356,9 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	if len(askIDs) == 0 {
 		return answers, nil
 	}
-	const columns = `e.payload->>'id', e.payload->'answer', e.id`
-	// At the present, keep the actor predicate out of the keyed read so PostgreSQL can
-	// seek by ask ID instead of scanning the index over answers by users.
-	statement := `
-		with answer_events as materialized (
-			select e.id, e.payload, e.actor
-			from events e
-			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
-		)
-		select distinct on (` + answerEventKey + `) ` + columns + `
-		from answer_events e
-		where ` + answerEventActorMatch + `
-		` + answerEventOrder
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		from, filter := askEventsSource(ctx)
-		statement = answerEventsQuery(columns, from, filter)
+	statement := askAnswersStatement
+	if from, atCut := askEventsSource(ctx); atCut {
+		statement = answerEventsQuery(askAnswerColumns, from, `true`)
 	}
 	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {

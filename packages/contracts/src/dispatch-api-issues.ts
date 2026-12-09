@@ -258,6 +258,7 @@ export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
  * valid event header, and `forced` is read loosely for the same reason.
  */
 export const IssueEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   title: issueFields.title.optional(),
   labels: issueFields.labels.optional(),
   status: issueFields.status.optional(),
@@ -280,6 +281,7 @@ export const IssueEventPayloadSchema = z.object({
  * topic receives the event so it learns it no longer holds the work.
  */
 export const issueClaimEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   key: z.string(),
   status: z.string(),
   repo: z.string().nullable(),
@@ -323,10 +325,12 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * which session held each role at a past time. A publication that leaves the fold as it stands
  * appends none, and the log holds no change made before the release that writes the event. Quiet: it
  * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
- * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
+ * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits the three required fields.
+ * A shared bus copy can shorten either holder list and name it in optional `withheld`.
  */
 export const IssueRoleHoldersChangedEventPayloadSchema = z
   .strictObject({
+    withheld: referenceChangesFields.withheld,
     key: z.string(),
     holders: z.array(IssueRoleHolderRecordSchema),
     previous_holders: z.array(IssueRoleHolderRecordSchema),
@@ -441,6 +445,7 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    withheld: referenceChangesFields.withheld,
   })
   .readonly();
 

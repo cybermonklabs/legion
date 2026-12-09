@@ -22,7 +22,8 @@ import (
 // as alice, and answers what the retirement reports.
 func retireTestDocument(t *testing.T, database *store.Store, artifactID string) docs.Retirement {
 	t.Helper()
-	ctx := context.Background()
+	// Retirement is background owner work even when a caller handed this fixture a request store.
+	ctx := store.WithSystemWork(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)

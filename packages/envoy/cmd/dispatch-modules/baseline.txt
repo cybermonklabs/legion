@@ -21,10 +21,15 @@ internal/dispatch/delivery internal/cipher/oauthwire dispatch-cipher-published-o
 internal/dispatch/delivery internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery internal/dispatch/specresults dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery/deliveryseed internal/dispatch/model dispatch-module-order-deploys INFRA-7505
+internal/dispatch/deliverymask internal/dispatch/access dispatch-module-order-platform INFRA-7171
+internal/dispatch/deliverymask internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/docs internal/dispatch/asks dispatch-module-order-documents INFRA-7506
 internal/dispatch/docs internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/docs internal/dispatch/pmdoc/pmdoctest/crafted dispatch-test-support-from-tests-only INFRA-7487
 internal/dispatch/embedqueue internal/dispatch/model dispatch-module-order-search INFRA-7510
+internal/dispatch/eventmask internal/dispatch/delivery dispatch-module-order-platform INFRA-7487
+internal/dispatch/eventmask internal/dispatch/model dispatch-module-order-platform INFRA-7487
+internal/dispatch/eventmask internal/dispatch/prioritystore dispatch-module-order-platform INFRA-7171
 internal/dispatch/events internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github INFRA-7487
 internal/dispatch/githubapp internal/dispatch/auth dispatch-module-order-github INFRA-7487
@@ -46,6 +51,7 @@ internal/dispatch/legion/metrics internal/dispatch/delivery dispatch-module-orde
 internal/dispatch/legion/metrics internal/dispatch/delivery/measures dispatch-module-order-legion INFRA-7505
 internal/dispatch/legionfacts internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
 internal/dispatch/model internal/cipher/oauthwire dispatch-cipher-published-only INFRA-7487
+internal/dispatch/outbox internal/dispatch/access dispatch-module-order-platform INFRA-7171
 internal/dispatch/outbox internal/dispatch/graphstore dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox internal/dispatch/outbox/copyrule dispatch-module-order-platform INFRA-7487
@@ -60,6 +66,7 @@ internal/dispatch/redeliver internal/dispatch/githubapp/ratelimit dispatch-modul
 internal/dispatch/redeliver internal/dispatch/githubreads dispatch-module-order-platform INFRA-7487
 internal/dispatch/refs internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/routes internal/ciphertoken dispatch-cipher-published-only INFRA-6724
+internal/dispatch/routes internal/dispatch/access dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/agentstream dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/api dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/architecture dispatch-module-order-platform INFRA-7489
@@ -70,6 +77,7 @@ internal/dispatch/routes internal/dispatch/githubapi dispatch-module-order-platf
 internal/dispatch/routes internal/dispatch/githubapp dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/identity dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/mergewindow dispatch-module-order-platform INFRA-7489
+internal/dispatch/routes internal/dispatch/model dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/refs dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/reviewer dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/sessionanswers dispatch-module-order-platform INFRA-7489
@@ -78,6 +86,7 @@ internal/dispatch/specresults internal/cipher/oauthwire dispatch-cipher-publishe
 internal/dispatch/specresults internal/dispatch/model dispatch-module-order-checks INFRA-7508
 internal/dispatch/store internal/dispatch/auth dispatch-module-order-platform INFRA-7378
 internal/dispatch/store internal/dispatch/githubreads dispatch-module-order-platform INFRA-7378
+internal/dispatch/store internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/store/cmd/connections internal/dispatch/testlimits dispatch-test-support-from-tests-only INFRA-7487
 internal/dispatch/texttreefill internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/texttrees internal/dispatch/model dispatch-module-order-documents INFRA-7501

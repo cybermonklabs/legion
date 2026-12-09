@@ -122,7 +122,9 @@ type CatalogueSource struct {
 // the constraints its current constrained_by tuples reach, in one statement over the store, read
 // for who through the predicate of each kind: so a kind added at runtime is read by the next call
 // of any process, and no copy of the catalogue is kept. A kind or a constraint the store holds gone
-// is absent.
+// is absent. Only kinds and constraints of no project are read: the catalogue is the deployment's
+// own, and a public route reads it on the system store (api's getBlockSchema), where row security
+// holds no row of a project from a caller of no project, so the statement does.
 func LensCatalogue(ctx context.Context, q Queryer, who model.Actor) ([]CatalogueKind, error) {
 	rows, err := q.Query(ctx, `
 		select catalogued.id, coalesce(catalogued.attributes->>'`+graphstore.AttributeWords+`', ''), coalesce(tied.sources, '[]')
@@ -139,9 +141,9 @@ func LensCatalogue(ctx context.Context, q Queryer, who model.Actor) ([]Catalogue
 					and t.to_kind = '`+graphstore.KindConstraint+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 			) newest
 			join graph_nodes source on source.kind = newest.to_kind and source.id = newest.to_id
-			where newest.asserted and source.state <> $2 and `+VisibleKindRow(graphstore.KindConstraint, "source", "$3")+`
+			where newest.asserted and source.state <> $2 and source.project_key is null and `+VisibleKindRow(graphstore.KindConstraint, "source", "$3")+`
 		) tied on true
-		where catalogued.kind = $1 and catalogued.state <> $2 and `+VisibleKindRow(graphstore.KindLensKind, "catalogued", "$3")+`
+		where catalogued.kind = $1 and catalogued.state <> $2 and catalogued.project_key is null and `+VisibleKindRow(graphstore.KindLensKind, "catalogued", "$3")+`
 		order by catalogued.id`,
 		graphstore.KindLensKind, graphstore.StateGone, VisibilityArg(who))
 	if err != nil {

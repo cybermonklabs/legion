@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -388,26 +390,70 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
-	// A write the document service refused under the document owner's lock because the document
-	// is retired (docs.RetiredDocumentError): a write api did not test the row for itself - a
-	// comment's mark, an ask block, a named version, a rebuild - is refused as an edit or an upload
-	// of the retired document is (retiredDocumentRefusal): 409 DOCUMENT_RETIRED, naming the latest
-	// version the document service read, or 409 DECISIONS_ARE_NODES for an issue's decisions
-	// document, not 500.
+	// A row hidden by row security is missing, not a privilege or document-state disclosure.
+	refusal := privilegeRefusal(err)
+	if errors.Is(err, pgx.ErrNoRows) || refusal == refusedByRowSecurity {
+		writeError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	// Document writes report retirement only after their viewer-bound owner lookup succeeds.
 	var retired *docs.RetiredDocumentError
 	if errors.As(err, &retired) {
 		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
 		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, apicode.NotFound, "not found")
+	writeError(w, r, apicode.InternalError, "internal server error")
+	if refusal == refusedByGrant {
+		// The line names the table PostgreSQL's refusal names and nothing of the error that wraps
+		// it: a handler's wrapping can carry what the request sent, which no log line holds.
+		slog.Error("dispatch: API handler met a privilege the request role lacks", "table", missingGrantTable(err))
 		return
 	}
-	writeError(w, r, apicode.InternalError, "internal server error")
 	if !closed {
 		slog.Error("dispatch: API handler failed", "error", err)
 	}
+}
+
+// privilegeKind tells the two refusals PostgreSQL answers with one SQLSTATE, 42501
+// (insufficient_privilege), apart (privilegeRefusal).
+type privilegeKind int
+
+const (
+	// notRefused is an error that is no 42501.
+	notRefused privilegeKind = iota
+	// refusedByRowSecurity is a row a policy refused: "new row violates row-level security
+	// policy", with or without "(USING expression)", which is a row the caller does not see.
+	refusedByRowSecurity
+	// refusedByGrant is every other 42501: a privilege the role running the statement lacks.
+	refusedByGrant
+)
+
+// privilegeRefusal reads which 42501 err is, if any (privilegeKind). PostgreSQL gives the two the
+// same SQLSTATE and tells them apart only in the message, which names the row-level security
+// policy for the first.
+func privilegeRefusal(err error) privilegeKind {
+	var pgError *pgconn.PgError
+	if !errors.As(err, &pgError) || pgError.Code != "42501" {
+		return notRefused
+	}
+	if strings.Contains(pgError.Message, "row-level security policy") {
+		return refusedByRowSecurity
+	}
+	return refusedByGrant
+}
+
+// missingGrantTable is the table a 42501 for a missing grant names: the error's table field
+// where PostgreSQL fills it, else its message ("permission denied for table comments").
+func missingGrantTable(err error) string {
+	var pgError *pgconn.PgError
+	if !errors.As(err, &pgError) {
+		return ""
+	}
+	if pgError.TableName != "" {
+		return pgError.TableName
+	}
+	return pgError.Message
 }
 
 // refusalWords is whether err is the store's refusal sentinel and, where it is, the words a

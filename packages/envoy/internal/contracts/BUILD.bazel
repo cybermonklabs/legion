@@ -76,6 +76,7 @@ go_library(
         "plan_rating.go",
         "step_answers.go",
         "step_place.go",
+        "stored_ack.go",
         "subject_project.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",

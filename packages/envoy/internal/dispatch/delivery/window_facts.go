@@ -953,7 +953,9 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 	}
 	rows, err = q.Query(ctx, `
 		select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at, `+unconfirmedReview+`
-		from pull_request_reviews r join pull_request_heads h on lower(h.repo) = lower(r.repo) and h.number = r.number
+		from pull_request_reviews r
+		cross join lateral public.dispatch_pull_request_head_of(r.repo, r.number) found
+		join pull_request_heads h on h.repo = found.repo and h.number = found.number
 		where r.repo = $1 and h.state = 'open'
 		order by r.number, r.reviewer`, repo)
 	if err != nil {
@@ -998,7 +1000,8 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 func windowPullRequestsQuery(linkedFrom string) string {
 	return `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			h.checked_at, exists (select from (select lower(h.repo) as repo offset 0) addressed
+				join pull_request_link_reads l on l.repo = addressed.repo where l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null
@@ -1015,7 +1018,8 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0)
-		from pull_request_heads h
+		from public.dispatch_pull_request_heads_in_repo($1) found
+		join pull_request_heads h on h.repo = found.repo and h.number = found.number
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha

@@ -71,6 +71,40 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and what the census is held to.
 
+**A request runs as `dispatch_app` under the viewer its context carries.**
+`Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
+`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses, closing it, unless the role one of its connections runs as is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
+Each of its connections runs `set role dispatch_app` when it connects.
+Under a context that carries a viewer (`WithViewer`), the request pool begins each transaction with one settings statement: `set_config('role', 'dispatch_app', true)` and the six viewer settings, each local to the transaction.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection, and the pool reads the commit's answer once the rows close, the row is scanned, the statement returns or the batch closes.
+A statement that fails leaves its transaction failed, and the pool rolls it back on the same connection before it gives the connection back.
+A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings in the round trip of its begin, two round trips more than on the system pool.
+`Begin` and `BeginTx` send the settings in the round trip of the begin, and so does the read-only transaction of each statement at a cut, so a read at a past time sees only what the viewer sees.
+Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool it was opened beside; a viewer wins over the mark.
+`WithoutSystemWork` clears the mark, as the API does on every request's context, and `RequireViewer` refuses a context with no viewer whatever its mark.
+The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
+The nested-acquire mark is one mark across both pools: a caller that holds a connection of either is refused one of the other.
+`Pool.IsRequest` tells a request pool from the system pool, and the system pool closes the request pools opened beside it and counts their connections in `Use`.
+`storetest.Request` is a test's request store beside its database, and `storetest.RequestAsOwner` is the same store run as the owner, which sends the settings and meets no policy.
+
+`OpenWithin` sizes both the system pool and the request pool to the test process's connection budget (`ScaledPoolSizes`).
+`PoolSizes.Request` and `PoolSizes.System` count them separately; `OpenRequestPool` takes the request size from the system pool's `Sizes`, rather than opening production's request pool beside a scaled system pool.
+At the smallest budget the request pool keeps two connections for the two reads of a hedged search, the system pool keeps two for the decisions step's session lock and its statements, and the lease pool keeps five for four durable take-overs that each hold a lease while recording their token.
+Production stays at 48 request connections, 16 system connections and 36 lease connections.
+The test-only request wrappers also cap their request pool at the wrapped system pool's own `MaxConns`, so a one-connection plan test still uses one request connection.
+
+**Row security decides which rows the request role reads and writes.**
+`RowSecurityClasses` names each table's class with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog.
+A table of a class with a policy has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner (the migrations, the system pool, the release before this one) and the read login read every row, and `dispatch_app` reads and writes a row only where the viewer's settings pass its class's rule.
+The role migration's default privileges let `dispatch_app` read and write each table a later migration makes as soon as it exists, so a change that makes a table adds its class to `RowSecurityClasses`, and gives a table of a class with a policy its row security and its policy in the migration that makes it.
+Each rule past the fast path is a `security definer` function, and so is each lookup that reads, for a request, an index the request role cannot use; a trigger function that writes rows of another scope runs as its owner too.
+Each pins `search_path` to `pg_catalog, public`, and `TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds every function to how it runs.
+`AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
+`AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
+There, under a viewer whose transaction `AsOwner` would switch, the settings statement sets the role to `none` where it would set `dispatch_app`, so the statement runs as the owner and still goes with its begin, settings and commit as one round trip, and the role ends with that transaction.
+`QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
+`../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
@@ -81,6 +115,9 @@ So a read at a cut runs the filters, the joins, the order and the pages of the r
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+The `project_rank_orders` shadow takes its keys only from visible `projects` rows, reads each present setting through `dispatch_project_rank_order`, and reads its events through `dispatch_project_settings_at`.
+The setting lookup keeps its table's project rule, so the project's own-owner policy cannot widen it; a missing row stays distinct from a row that holds null.
+`PUBLIC` cannot execute the setting lookup; the request role has the grant its direct shadow call needs.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
@@ -124,7 +161,7 @@ Reads at a cut stay correct until then, and slower.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
 
 - `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow), and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
-  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'` (`asof.askEvents`), a test every event passes, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
+  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'`, a test every event passes: the owner lookups of migration `20261203222830` that read it (`dispatch_ask_state_at`, `dispatch_ask_state_after`, `dispatch_ask_handed_back_at`, `dispatch_ask_opened_by_session_at` and `dispatch_ask_events_at`) each make that comparison, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
@@ -191,6 +228,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.

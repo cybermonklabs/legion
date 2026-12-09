@@ -1,6 +1,6 @@
-// private_project_writes_test.go holds the private-project clause of INFRA-4799's R8: a broker
-// token that names one project writes no object of a private project that it does not name. Each
-// write check that asks access.CredentialCovers has a case of its own. Each HTTP case
+// private_project_writes_test.go checks that a broker token naming one project writes no object
+// of a private project that it does not name. Each write check that asks access.CredentialCovers
+// has a case of its own. Each HTTP case
 // makes the write to the private project's object and the same write to a target that does not
 // exist, and holds the two answers equal in status, code and message. Each reads what the two
 // writes could add before and after them, and finds nothing written. The same write with a token
@@ -32,20 +32,29 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -99,24 +108,19 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 }
 
 // makePrivate makes privateTestProject private, with the test's person as its owner, in one
-// transaction of the rig's database.
+// transaction of the rig's database, writing no bucket (access.NoBucket).
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
+	if err := access.WriteWithBucket(ctx, rig.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.SetOwner(ctx, tx, bucket, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
+			t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
+		}
+		_, _, err := access.SetVisibility(ctx, tx, bucket, rig.deps.Events, privateTestProject, model.ProjectPrivate, by)
+		return err
+	}); err != nil {
 		t.Fatalf("make %s private: %v", privateTestProject, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
 	}
 }
 
@@ -129,6 +133,9 @@ func (rig *privateProjectRig) send(t *testing.T, token, method, path string, bod
 // written is what a refused write must leave as it was: the status, the parent and the last_seq
 // of each issue of keys, the rows of issues, issue_links, check_results, check_result_retractions,
 // going_requests and near_copy_checks, and the events, comments and asks of each issue of keys.
+// It also fingerprints every row of graph_nodes and graph_tuples, read on the owner's store so
+// row security hides nothing, including ownerless interaction nodes and their authored_by tuples.
+// It must not wait: the private-turn test reads it while the real answerer is deliberately held.
 func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 	t.Helper()
 	var held string
@@ -144,6 +151,8 @@ func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 		       || '; events ' || (select count(*) from events where issue_key = any($1))
 		       || '; comments ' || (select count(*) from comments where issue_key = any($1))
 		       || '; asks ' || (select count(*) from asks where issue_key = any($1))
+		       || '; graph_nodes ' || (select count(*) || ':' || coalesce(md5(string_agg(n::text, ',' order by n::text)), '') from graph_nodes n)
+		       || '; graph_tuples ' || (select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from graph_tuples t)
 	`, keys).Scan(&held); err != nil {
 		t.Fatalf("read what the write could add: %v", err)
 	}
@@ -156,6 +165,9 @@ func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 // change what written reads of keys.
 func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, status int, code, privateTarget, missingTarget string, private, missing func() *httptest.ResponseRecorder) {
 	t.Helper()
+	// Earlier successful writes can leave Going frames changing interaction tuples. Finish
+	// that work before the whole-graph baseline; written itself must remain nonwaiting.
+	awaitQuietDatabase(t, rig.database, false)
 	before := rig.written(t, keys...)
 	refused := private()
 	if after := rig.written(t, keys...); after != before {
@@ -193,15 +205,17 @@ func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder
 //   - createIssue's check of the body's project, for an issue filed into the private project: 404
 //     NOT_FOUND, the answer for a project that does not exist. The check runs before the body's
 //     other fields are judged, so a create with no title gets the same 404 for both projects.
-//   - createGoingRequest's check of the body's project, for a question of the private project: 404
-//     PROJECT_NOT_FOUND, the answer for a project that does not exist, which a person still asks
-//     of as before.
+//   - createGoingRequest's scoped-token check answers 404 PROJECT_NOT_FOUND for a hidden or
+//     missing project. A person's question answers 404 NOT_FOUND for both while any project
+//     is private; with every project public, a missing project is still recorded.
 //
 // The same write with the token that names the private project is taken.
 func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	private := rig.issue(t, privateTestProject, "A private project's issue", nil)
+	requireTaken(t, "create the public control project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": "PUBA", "name": "Public control"}), http.StatusCreated)
 	rig.makePrivate(t)
 
 	t.Run("withinProjectScope: a comment on the private project's issue", func(t *testing.T) {
@@ -231,6 +245,17 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		if issue := createdIssue(t, "the create of the token that names the private project", created); issue.Project != privateTestProject {
 			t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, privateTestProject)
 		}
+		for _, target := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			createPerson := func(project string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPost, target, map[string]any{
+						"project": project, "title": "A person's issue", "force": true,
+					}, "bob")
+				}
+			}
+			rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", privateTestProject, "NOPE",
+				createPerson(privateTestProject), createPerson("NOPE"))
+		}
 	})
 
 	t.Run("createGoingRequest: a question of the private project", func(t *testing.T) {
@@ -244,12 +269,176 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		// A credential that names no project is answered as before: its question of a project
-		// that does not exist is recorded.
-		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v1/going/requests", map[string]any{
-			"words": "What is going on there?", "project": missingProject,
-		}), http.StatusCreated)
+		// While any project is private, a person's question of a missing or hidden project
+		// gets the same refusal and stores nothing.
+		for _, target := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
+			askPerson := func(login, project string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPost, target,
+						map[string]any{"words": "What is going on there?", "project": project}, login)
+				}
+			}
+			rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", privateTestProject, "NOPE",
+				askPerson("bob", privateTestProject), askPerson("bob", "NOPE"))
+			before := rig.written(t, private)
+			aliceMissing, bobMissing := askPerson("alice", "NOPE")(), askPerson("bob", "NOPE")()
+			if aliceMissing.Code != http.StatusNotFound || aliceMissing.Code != bobMissing.Code || aliceMissing.Body.String() != bobMissing.Body.String() {
+				t.Fatalf("%s: alice's missing project answers %d %s; bob's %d %s, want the same 404",
+					target, aliceMissing.Code, aliceMissing.Body.String(), bobMissing.Code, bobMissing.Body.String())
+			}
+			if after := rig.written(t, private); after != before {
+				t.Fatalf("%s: missing-project questions changed %s to %s", target, before, after)
+			}
+			requireTaken(t, "alice's question of visible PRIV", askPerson("alice", privateTestProject)(), http.StatusCreated)
+			for _, login := range []string{"alice", "bob"} {
+				for _, project := range []string{"PUBA", ""} {
+					requireTaken(t, login+"'s public or every-project question on "+target, askPerson(login, project)(), http.StatusCreated)
+				}
+			}
+		}
+		requireTaken(t, "return PRIV to public", rig.asPerson(t, http.MethodPatch, "/api/v1/projects/"+privateTestProject+"/access",
+			map[string]any{"visibility": "public"}), http.StatusOK)
+		for _, target := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
+			for _, login := range []string{"alice", "bob"} {
+				for _, project := range []string{"NOPE", privateTestProject, "PUBA", ""} {
+					requireTaken(t, login+"'s all-public question on "+target, dispatchRequest(t, rig.handler, http.MethodPost, target,
+						map[string]any{"words": "What is going on there?", "project": project}, login), http.StatusCreated)
+				}
+			}
+		}
 	})
+}
+
+// A NOPE run recorded on the all-public fast path becomes unreadable while PRIV is private.
+// Its actual detached answerer must store no later frame, even though its POST's viewer
+// predates the turn. After checking GoingRunWindow, the existing run-header fixture keeps the
+// database's window ahead, so expiry cannot stand in for the privacy refusal.
+func TestAGoingRunOfAMissingProjectStoresNoFrameAfterAPrivateTurn(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			answerer := &heldAnswerer{
+				searches: "zarquonmissingproject",
+				first:    going.Text("Before PRIV turned private."),
+				rest:     []going.Event{going.Text("After PRIV turned private."), going.End(2, 0)},
+				release:  make(chan struct{}),
+				stored:   make(chan error, 1),
+			}
+			release := sync.OnceFunc(func() { close(answerer.release) })
+			defer release()
+			rig := newPrivateProjectRig(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
+			requireTaken(t, "create PUBA", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+				map[string]any{"key": "PUBA", "name": "Public control"}), http.StatusCreated)
+			publicIssue := rig.issue(t, "PUBA", "The public control's write target", nil)
+			controls, _, controlDeps := newTestServer(t, testServerOptions{
+				store: rig.database, clock: clocktest.Held(), answerer: &fakeAnswerer{frames: []going.Event{going.End(0, 0)}},
+			})
+			ctx := context.Background()
+			controlRig := goingRoutesRig{handler: controls, server: directServer(controlDeps), database: rig.database,
+				asker: store.WithViewer(ctx, personViewer(t, rig.database, "bob"))}
+			create := "/api/v1/going/requests"
+			streamPrefix := "/api/v1/going/requests/"
+			comments := "/api/v1/issues/" + publicIssue + "/comments"
+			if version == "v2" {
+				create, streamPrefix = "/api/v2/going-requests", "/api/v2/going-requests/"
+				comments = "/api/v2/issues/" + publicIssue + "/comments"
+			}
+			ask := func(handler http.Handler, project string) askedRun {
+				t.Helper()
+				response := dispatchRequest(t, handler, http.MethodPost, create,
+					map[string]any{"words": "What is going on?", "project": project}, "bob")
+				requireTaken(t, "bob's all-public question of "+project, response, http.StatusCreated)
+				run := decodeBody[askedRun](t, response)
+				if window := run.EndsAt.Sub(run.CreatedAt); window != contracts.GoingRunWindow {
+					t.Fatalf("the run's window is %s, want %s", window, contracts.GoingRunWindow)
+				}
+				runWindowAhead(t, rig.database, run.ID)
+				return run
+			}
+			empty, public := ask(controls, ""), ask(controls, "PUBA")
+			controlRig.awaitTerminal(t, empty.ID)
+			controlRig.awaitTerminal(t, public.ID)
+			run := ask(rig.handler, "NOPE")
+			waitUntil(t, "the real answerer storing its first frame before the private turn", func() bool {
+				var count int
+				if err := rig.database.Pool.QueryRow(ctx, `select count(*) from going_events where request_id = $1::uuid`, run.ID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count == 1
+			})
+			requireTaken(t, "bob's all-public header write", requestForRun(t, rig.handler, http.MethodPost, comments,
+				map[string]any{"body": "Before PRIV turned private."}, "bob", run.ID), http.StatusCreated)
+			snapshot := func() string {
+				t.Helper()
+				var stored string
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select coalesce((select jsonb_agg(to_jsonb(e) order by e.sequence) from going_events e where e.request_id = $1::text::uuid), '[]'::jsonb)::text
+						|| coalesce((select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text) from graph_tuples t
+							where t.from_kind = 'interaction' and t.from_id = $1), '[]'::jsonb)::text
+				`, run.ID).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				return stored
+			}
+			before := snapshot()
+			rig.makePrivate(t)
+			var live bool
+			if err := rig.database.Pool.QueryRow(ctx, `select now() < ends_at from going_requests where id = $1::uuid`, run.ID).Scan(&live); err != nil || !live {
+				t.Fatalf("the held run must still be live at the private turn: live=%t, %v", live, err)
+			}
+			missing := uuid.NewString()
+			for _, login := range []string{"bob", "alice"} {
+				hidden := dispatchRequest(t, rig.handler, http.MethodGet, streamPrefix+run.ID+"/stream", nil, login)
+				absent := dispatchRequest(t, rig.handler, http.MethodGet, streamPrefix+missing+"/stream", nil, login)
+				if hidden.Code != http.StatusNotFound || decodeBody[errorBody](t, hidden).Code != apicode.GoingRequestNotFound.Name() ||
+					hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+					t.Fatalf("%s's hidden stream is %d %s; missing is %d %s", login, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+				}
+				written := rig.written(t, publicIssue)
+				body := map[string]any{"body": "A write for the hidden run."}
+				hidden = requestForRun(t, rig.handler, http.MethodPost, comments, body, login, run.ID)
+				absent = requestForRun(t, rig.handler, http.MethodPost, comments, body, login, missing)
+				if hidden.Code != http.StatusNotFound || decodeBody[errorBody](t, hidden).Code != apicode.GoingRequestNotFound.Name() ||
+					hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+					t.Fatalf("%s's hidden header write is %d %s; missing is %d %s", login, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+				}
+				if after := rig.written(t, publicIssue); after != written {
+					t.Fatalf("the refused header writes changed %s to %s", written, after)
+				}
+				viewed := store.WithViewer(ctx, personViewer(t, rig.database, login))
+				if _, err := appendGoingEvent(viewed, rig.deps.Store.Pool, run.ID, going.Text("A refused direct frame.")); !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("%s's frame after the turn answered %v, want no row", login, err)
+				}
+			}
+			release()
+			if err := testwait.Receive(t, "the actual detached answerer trying its post-turn pieces", answerer.stored); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the post-turn answer stored its pieces: %v, want no row", err)
+			}
+			if after := snapshot(); after != before {
+				t.Fatalf("the private turn admitted a frame or tuple:\nbefore %s\nafter  %s", before, after)
+			}
+			for _, control := range []askedRun{empty, public} {
+				requireTaken(t, "bob's visible control stream", dispatchRequest(t, controls, http.MethodGet,
+					streamPrefix+control.ID+"/stream", nil, "bob"), http.StatusOK)
+				requireTaken(t, "bob's visible control header write", requestForRun(t, controls, http.MethodPost, comments,
+					map[string]any{"body": "A visible control's write."}, "bob", control.ID), http.StatusCreated)
+			}
+			requireTaken(t, "alice cannot read bob's empty-project run", dispatchRequest(t, controls, http.MethodGet,
+				streamPrefix+empty.ID+"/stream", nil, "alice"), http.StatusNotFound)
+			requireTaken(t, "alice cannot write for bob's empty-project run", requestForRun(t, controls, http.MethodPost, comments,
+				map[string]any{"body": "Not alice's run."}, "alice", empty.ID), http.StatusNotFound)
+			requireTaken(t, "return PRIV to public", rig.asPerson(t, http.MethodPatch, "/api/v1/projects/"+privateTestProject+"/access",
+				map[string]any{"visibility": "public"}), http.StatusOK)
+			viewed := store.WithViewer(ctx, personViewer(t, rig.database, "bob"))
+			if _, err := endGoingRun(viewed, rig.deps.Store.Pool, run.ID, going.End(1, 0)); err != nil {
+				t.Fatalf("end the readable run after returning to public: %v", err)
+			}
+			requireTaken(t, "bob's restored stream", dispatchRequest(t, rig.handler, http.MethodGet,
+				streamPrefix+run.ID+"/stream", nil, "bob"), http.StatusOK)
+			requireTaken(t, "bob's restored header write", requestForRun(t, rig.handler, http.MethodPost, comments,
+				map[string]any{"body": "The run is readable again."}, "bob", run.ID), http.StatusCreated)
+		})
+	}
 }
 
 // TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken: a token that
@@ -663,6 +852,13 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 //   - unlink_children over a private child: the parent moves and the child stays under it.
 //
 // The token that names the private project moves or unlinks that issue in the same call.
+//
+// Three rows check the events a permitted write appends on a parent the caller does not see.
+// A token's status change of an issue under a private parent appends child.status on that parent.
+// Reparenting such an issue out from under it appends child.removed on it. Both writes succeed,
+// store the event as the owner with only what the write puts there, and neither answer nor publish
+// it, and only the parent's viewers read it; a person at a browser who does not see a private
+// issue cannot put an issue under it, and is answered as for a parent no issue holds.
 func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -707,6 +903,21 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			dryRun: http.StatusOK,
 		},
 	}
+	// heard is an issue of the token's own project under a private parent, for the row of the
+	// child.status event the parent hears; left is another, for the row of the child.removed event
+	// its parent hears when the token moves it under home, an issue of the token's own project.
+	heard := above("Started under a private parent that hears it")
+	left := above("Moved out from under a private parent")
+	home := rig.issue(t, brokerTestProject, "The new parent of an issue moved out from under a private parent", nil)
+	// stray and strayToo are issues of the token's own project that a person who does not see the
+	// private project puts under the private issue hidden and under a key no issue holds.
+	stray := rig.issue(t, brokerTestProject, "Put under a private parent by a person who does not see it", nil)
+	strayToo := rig.issue(t, brokerTestProject, "Put under a missing parent by the same person", nil)
+	hidden := rig.issue(t, privateTestProject, "A private parent a person does not see", nil)
+	// inherited is a parent of the token's own project with no priority of its own and a private
+	// child under it with none either, so the child takes its priority from the parent: the row of
+	// the issue.updated a priority move of the parent appends on the child.
+	inherited := below("Prioritised over a private child")
 	rig.makePrivate(t)
 	cases[0].own, cases[0].private, cases[0].moved = [2]string{"in_progress", cases[0].scoped.private}, [2]string{model.IssueStatusTriage, ""}, [2]string{"in_progress", ""}
 	cases[1].own, cases[1].private, cases[1].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{"todo", cases[1].named.own}
@@ -786,6 +997,261 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			checker.requireIssue(t, named.private, test.moved[0], test.moved[1])
 		})
 	}
+	// lastEvent is the id of the newest event of the log, read as the owner.
+	lastEvent := func(t *testing.T) int64 {
+		t.Helper()
+		var id int64
+		if err := rig.database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+			t.Fatalf("read the newest event: %v", err)
+		}
+		return id
+	}
+	// statusOf is the status of the issue key, read as the owner.
+	statusOf := func(t *testing.T, key string) string {
+		t.Helper()
+		var status string
+		if err := rig.database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, key).Scan(&status); err != nil {
+			t.Fatalf("read the status of %s: %v", key, err)
+		}
+		return status
+	}
+	// parentHears holds the three conditions for the event eventType that write, the token's write
+	// of child, appends on parent, a private issue the token does not see. (1) The one event the
+	// write stores on parent, read as the owner, is eventType with exactly payload, and its actor
+	// is the caller, the token's session, as the actor of the write's own event of child is; and no
+	// event the request publishes is parent's. (2) The answer holds neither parent's title nor an
+	// event of it, and names its key only in child's own parent field; the token's read of parent's
+	// events answers what a missing issue's answers; and the token's read of the event log since
+	// the write holds child's events and none of parent's. (3) The write succeeds, and the person,
+	// who sees the private project, reads the event among parent's events.
+	parentHears := func(t *testing.T, child, parent, parentTitle, eventType string, payload map[string]any, write func() *httptest.ResponseRecorder) {
+		t.Helper()
+		ctx := context.Background()
+		before := lastEvent(t)
+		published, unsubscribe := rig.deps.Events.Subscribe()
+		defer unsubscribe()
+		answer := write()
+		requireTaken(t, "the token's write of "+child, answer, http.StatusOK)
+
+		wanted, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("encode the payload %v: %v", payload, err)
+		}
+		var stored, exact int
+		var actor []byte
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where p.type = $3 and p.payload = $4::jsonb and p.actor = (
+				select c.actor from events c where c.issue_key = $5 and c.id > $2 order by c.id limit 1)),
+				coalesce((select c.actor from events c where c.issue_key = $5 and c.id > $2 order by c.id limit 1), 'null')::text
+			from events p where p.issue_key = $1 and p.id > $2
+		`, parent, before, eventType, string(wanted), child).Scan(&stored, &exact, &actor); err != nil {
+			t.Fatalf("read the events the write stored on %s: %v", parent, err)
+		}
+		if stored != 1 || exact != 1 {
+			t.Errorf("the write stored %d events on %s, %d of them %s with exactly %s and the actor of its own event of %s, want one",
+				stored, parent, exact, eventType, wanted, child)
+		}
+		var caller model.Actor
+		if err := json.Unmarshal(actor, &caller); err != nil || caller.Kind != "session" || caller.ID != brokerTestSession {
+			t.Errorf("the write's own event of %s carries the actor %s (%v), want the token's session %s", child, actor, err, brokerTestSession)
+		}
+		ownPublished := false
+		for drained := false; !drained; {
+			select {
+			case event, open := <-published:
+				if !open || event.Type == "" {
+					drained = true
+					continue
+				}
+				if event.IssueKey != nil && *event.IssueKey == parent {
+					t.Errorf("the request published %s of %s, an issue the token does not see", event.Type, parent)
+				}
+				if event.IssueKey != nil && *event.IssueKey == child {
+					ownPublished = true
+				}
+			default:
+				drained = true
+			}
+		}
+		if !ownPublished {
+			t.Errorf("the request published no event of %s, so what it published proves nothing", child)
+		}
+
+		body := answer.Body.String()
+		if strings.Contains(body, parentTitle) || strings.Contains(body, eventType) {
+			t.Errorf("the answer names %s's title or its %s event: %s", parent, eventType, body)
+		}
+		named := len(regexp.MustCompile(regexp.QuoteMeta(parent)+`(?:[^0-9]|$)`).FindAllStringIndex(body, -1))
+		if inParentField := strings.Count(body, `"parent":"`+parent+`"`); named != inParentField {
+			t.Errorf("the answer names %s %d times, %d of them in %s's own parent field, want it nowhere else: %s", parent, named, inParentField, child, body)
+		}
+		answeredAsMissing(t, "the token's read of the private parent's events",
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent+"/events", nil),
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+missingIssue+"/events", nil), parent, missingIssue)
+		log := rig.send(t, scopedToken, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(before, 10), nil)
+		if log.Code != http.StatusOK {
+			t.Fatalf("the token's read of the event log: status=%d body=%s", log.Code, log.Body.String())
+		}
+		if !strings.Contains(log.Body.String(), `"issue_key":"`+child+`"`) {
+			t.Errorf("the token's event log since the write holds no event of %s, so it proves nothing: %s", child, cutBody(log.Body.String()))
+		}
+		if strings.Contains(log.Body.String(), `"issue_key":"`+parent+`"`) || strings.Contains(log.Body.String(), parentTitle) {
+			t.Errorf("the token's event log holds an event of the private parent %s: %s", parent, cutBody(log.Body.String()))
+		}
+
+		parentEvents := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+parent+"/events", nil)
+		if parentEvents.Code != http.StatusOK {
+			t.Fatalf("the person's read of %s's events: status=%d body=%s", parent, parentEvents.Code, parentEvents.Body.String())
+		}
+		heardIt := false
+		for _, event := range decodeBody[[]model.Event](t, parentEvents) {
+			if eventPayload, ok := event.Payload.(map[string]any); ok && event.Type == eventType && eventPayload["child_key"] == child {
+				heardIt = true
+			}
+		}
+		if !heardIt {
+			t.Errorf("the person reads no %s event of %s among the private parent %s's events: %s", eventType, child, parent, parentEvents.Body.String())
+		}
+	}
+	t.Run("a_childs_status_change_under_a_hidden_parent_succeeds_and_only_the_parents_viewers_read_its_event", func(t *testing.T) {
+		from := statusOf(t, heard.own)
+		parentHears(t, heard.own, heard.private, heard.privateTitle, "child.status",
+			map[string]any{"child_key": heard.own, "from": from, "to": "in_progress"}, func() *httptest.ResponseRecorder {
+				return rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+heard.own+"/status-change", map[string]any{"status": "in_progress"})
+			})
+		checker.requireIssue(t, heard.own, "in_progress", heard.private)
+	})
+	t.Run("a_reparent_out_of_a_hidden_parent_succeeds_and_only_the_parents_viewers_read_child_removed", func(t *testing.T) {
+		status := statusOf(t, left.own)
+		parentHears(t, left.own, left.private, left.privateTitle, "child.removed",
+			map[string]any{"child_key": left.own}, func() *httptest.ResponseRecorder {
+				return rig.send(t, scopedToken, http.MethodPatch, "/api/v1/issues/"+left.own, map[string]any{"parent": home})
+			})
+		checker.requireIssue(t, left.own, status, home)
+	})
+	t.Run("a_reparent_into_a_hidden_parent_answers_as_a_missing_parent", func(t *testing.T) {
+		// bob, a person at a browser whom no access list names, does not see the private project:
+		// his PATCH that puts stray under hidden is answered 400 PARENT_INPUT with the body his PATCH
+		// that puts strayToo under a key no issue holds gets, and neither writes a row or an event.
+		// The person, who sees hidden, puts stray under it.
+		reparent := func(login, issue, parent string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": parent}, "", ""), login))
+			}
+		}
+		rig.refusedAsMissing(t, []string{stray, strayToo, hidden}, http.StatusBadRequest, "PARENT_INPUT", hidden, missingIssue,
+			reparent("bob", stray, hidden), reparent("bob", strayToo, missingIssue))
+		moved := reparent(brokerTestPerson, stray, hidden)()
+		requireTaken(t, "the PATCH of the person who sees the private parent", moved, http.StatusOK)
+		if issue := decodeBody[model.Issue](t, moved); issue.Parent == nil || *issue.Parent != hidden {
+			t.Fatalf("the person's PATCH left %s under %v, want it under %s", issue.Key, issue.Parent, hidden)
+		}
+	})
+	// A token's write of its own issue's priority moves the priority of the private child under
+	// it, which inherits that priority. The write succeeds; the child takes one issue.updated,
+	// stored as the owner,
+	// that names the resolved fields alone, with the child resolving to the parent's new priority
+	// from the parent and the actor of the write's own event; the request publishes no event of the
+	// child, its answer names the child nowhere, the token reads the child's events as a missing
+	// issue's and finds none of them in the event log; and the person, who sees the private
+	// project, reads the event among the child's events and the child at its new priority.
+	t.Run("a_priority_move_over_a_hidden_descendant_succeeds_and_only_its_projects_viewers_read_its_event", func(t *testing.T) {
+		ctx := context.Background()
+		before := lastEvent(t)
+		published, unsubscribe := rig.deps.Events.Subscribe()
+		defer unsubscribe()
+		answer := rig.send(t, scopedToken, http.MethodPatch, "/api/v1/issues/"+inherited.own, map[string]any{"priority": 2})
+		requireTaken(t, "the token's priority move of "+inherited.own, answer, http.StatusOK)
+
+		type storedEvent struct {
+			ID      int64
+			Type    string
+			Payload resolvedEventPayload
+			Actor   string
+		}
+		rows, err := rig.database.Pool.Query(ctx, `
+			select id, type, payload, actor::text from events where issue_key = $1 and id > $2 order by id`, inherited.private, before)
+		if err != nil {
+			t.Fatalf("read the events the write stored on %s: %v", inherited.private, err)
+		}
+		stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedEvent, error) {
+			var event storedEvent
+			var payload []byte
+			if err := row.Scan(&event.ID, &event.Type, &payload, &event.Actor); err != nil {
+				return event, err
+			}
+			return event, json.Unmarshal(payload, &event.Payload)
+		})
+		if err != nil {
+			t.Fatalf("read the events the write stored on %s: %v", inherited.private, err)
+		}
+		var ownActor string
+		if err := rig.database.Pool.QueryRow(ctx, `select actor::text from events where issue_key = $1 and id > $2 order by id limit 1`,
+			inherited.own, before).Scan(&ownActor); err != nil {
+			t.Fatalf("read the actor of the write's own event of %s: %v", inherited.own, err)
+		}
+		if len(stored) != 1 {
+			t.Fatalf("the write stored %d events on the private child %s, want one issue.updated: %+v", len(stored), inherited.private, stored)
+		}
+		event := stored[0]
+		if event.Type != "issue.updated" || !namesOnlyResolvedFields(event.Payload.Changed) ||
+			priorityName(event.Payload.ResolvedPriority) != "2" || deref(event.Payload.PriorityFrom) != inherited.own || event.Actor != ownActor {
+			t.Errorf("the write stored on %s %s changing %v, resolved_priority %s from %q, actor %s; want issue.updated naming only the resolved fields, 2 from %s, with the actor %s of the write's own event",
+				inherited.private, event.Type, event.Payload.Changed, priorityName(event.Payload.ResolvedPriority), deref(event.Payload.PriorityFrom), event.Actor, inherited.own, ownActor)
+		}
+
+		for drained := false; !drained; {
+			select {
+			case sent, open := <-published:
+				if !open || sent.Type == "" {
+					drained = true
+					continue
+				}
+				if sent.IssueKey != nil && *sent.IssueKey == inherited.private {
+					t.Errorf("the request published %s of %s, an issue the token does not see", sent.Type, inherited.private)
+				}
+			default:
+				drained = true
+			}
+		}
+		if body := answer.Body.String(); strings.Contains(body, inherited.private) || strings.Contains(body, inherited.privateTitle) {
+			t.Errorf("the token's priority move names the private child %s or its title: %s", inherited.private, body)
+		}
+		answeredAsMissing(t, "the token's read of the private child's events",
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+inherited.private+"/events", nil),
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+missingIssue+"/events", nil), inherited.private, missingIssue)
+		log := rig.send(t, scopedToken, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(before, 10), nil)
+		if log.Code != http.StatusOK {
+			t.Fatalf("the token's read of the event log: status=%d body=%s", log.Code, log.Body.String())
+		}
+		if !strings.Contains(log.Body.String(), `"issue_key":"`+inherited.own+`"`) {
+			t.Errorf("the token's event log since the write holds no event of %s, so it proves nothing: %s", inherited.own, cutBody(log.Body.String()))
+		}
+		if strings.Contains(log.Body.String(), inherited.private) || strings.Contains(log.Body.String(), inherited.privateTitle) {
+			t.Errorf("the token's event log names the private child %s: %s", inherited.private, cutBody(log.Body.String()))
+		}
+
+		childEvents := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+inherited.private+"/events", nil)
+		if childEvents.Code != http.StatusOK {
+			t.Fatalf("the person's read of %s's events: status=%d body=%s", inherited.private, childEvents.Code, childEvents.Body.String())
+		}
+		readIt := false
+		for _, read := range decodeBody[[]model.Event](t, childEvents) {
+			if read.Type == "issue.updated" && read.ID == event.ID {
+				readIt = true
+			}
+		}
+		if !readIt {
+			t.Errorf("the person reads no issue.updated of the priority move (event %d) among the private child %s's events: %s", event.ID, inherited.private, childEvents.Body.String())
+		}
+		child := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+inherited.private, nil)
+		if child.Code != http.StatusOK {
+			t.Fatalf("the person's read of %s: status=%d body=%s", inherited.private, child.Code, child.Body.String())
+		}
+		if read := decodeBody[model.Issue](t, child); priorityName(read.ResolvedPriority) != "2" || deref(read.PriorityFrom) != inherited.own {
+			t.Errorf("the person reads %s at resolved_priority %s from %q, want 2 from %s", inherited.private, priorityName(read.ResolvedPriority), deref(read.PriorityFrom), inherited.own)
+		}
+	})
 }
 
 // privateRow is the part of written's answer that holds the issues' rows and their events,

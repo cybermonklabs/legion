@@ -27,7 +27,8 @@ import (
 
 // answerRoute is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
 // beside the outbox, whose answer route a test posts a person's answer to: the event it appends is
-// the one the outbox then publishes.
+// the one the outbox then publishes. The API runs on the request store beside the system store, as
+// cmd/dispatch wires it.
 func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) http.Handler {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
@@ -42,7 +43,7 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	}
 	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store: database, Identity: identity.HeaderIdentity{People: people},
+		Store: storetest.Request(t, database), System: database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
 	})
 	if err != nil {

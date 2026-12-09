@@ -203,7 +203,8 @@ type Caller struct {
 	// promises is that one of the two is set.
 	Service string
 	// Projects is the token's list of projects, the caller's own copy: a ProjectScopeNamed
-	// token's one project (an operator's entry's, or a restricted member's machine login's), or
+	// token's one project (from an operator's entry or a machine login traded on an older
+	// broker before restricted members used the person scope), or
 	// none for an account entry naming none (the shared public-session account's, and an account
 	// entry naming no person), and exactly one for a job's token; the projects a
 	// ProjectScopePerson token's trade asked for, each one its person could see then, nil for
@@ -470,15 +471,24 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	caller, _, err := v.VerifyUntil(ctx, r)
+	return caller, err
+}
+
+// VerifyUntil is Verify and the instant the broker's answer says the token stops being live: its
+// 'exp', or the zero time when the broker named none, as LiveUntil answers it beside Live. Verify
+// is this without the instant, so the two decide a caller alike. Dispatch reads it to order the
+// tokens of one session by when each expires (api's recordSessionToken).
+func (v *Verifier) VerifyUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	token, answer, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Caller{}, time.Time{}, err
 	}
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, answer.Thumbprint)
+		return Caller{}, time.Time{}, v.refused(err, signed, answer.Thumbprint)
 	}
-	return caller, nil
+	return caller, expiryOf(answer), nil
 }
 
 // Live is Verify without the proof check: the broker's answer alone, cached or fresh.
@@ -583,9 +593,9 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	// read-only token passes only a verifier whose service serves one, a results token only a
 	// verifier whose service serves results tokens, an approve-only token only a verifier whose
 	// service serves approve-only tokens, and a public token only beside a service and no person
-	// (shapeOf). A named token is held to one project, an operator's entry's or a restricted
-	// member's machine login's, or names none for an account entry that names none: such an entry
-	// names a person, or names no person and acts as its account, which is the token's service and
+	// (shapeOf). A named token carries the operator entry's project, or the one project a
+	// restricted member requested on an older broker. An account entry can name no project.
+	// Such a token names a person or acts as its account, which is the token's service and
 	// is always a whole Kubernetes account subject
 	// (oauthwire.AccountSubject), so a named answer naming no person, no project and any other
 	// service, a fleet's name or a string that only opens like an account among them, is no token

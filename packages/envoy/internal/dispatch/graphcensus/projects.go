@@ -34,39 +34,54 @@ var projectKinds = []string{
 // authorParty is, for an actor stored as jsonb at column, the party graphstore.AuthorOf names it
 // as: a person by their canonical login, a session by its id, a personal token's owner by theirs,
 // or null for an actor that names nobody. The login is canonical by model.CanonicalLogin's rule,
-// spelled in SQL (canonicalLoginSQL).
+// spelled in SQL (CanonicalLoginSQL).
 func authorParty(column string) string {
 	return `case
 		when ` + column + `->>'kind' = 'user' and coalesce(` + column + `->>'id', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + canonicalLoginSQL(column+`->>'id'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + CanonicalLoginSQL(column+`->>'id'`) + `
 		when ` + column + `->>'kind' = 'session' and coalesce(` + column + `->>'id', '') <> ''
 			then '` + graphstore.KindSession + `:' || (` + column + `->>'id')
 		when coalesce(` + column + `->>'owner', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + canonicalLoginSQL(column+`->>'owner'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + CanonicalLoginSQL(column+`->>'owner'`) + `
 	end`
 }
 
-// canonicalLoginSQL is model.CanonicalLogin spelled in SQL over the text expression login: every
+// CanonicalLoginSQL is model.CanonicalLogin spelled in SQL over the text expression login: every
 // Unicode white space trimmed from both ends, as strings.TrimSpace trims it, and the ASCII letters
 // lowered and nothing else, as fold.ASCII lowers them. Postgres's lower() would fold a non-ASCII
 // letter too (U+212A KELVIN SIGN to "k"), and a btrim() with no set trims the space alone, so
-// either would name a person other than the one the writer names.
-func canonicalLoginSQL(login string) string {
-	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+// either would name a person other than the one the writer names. It is the one spelling of that
+// rule in SQL: row security's rules compare a stored login by it too, through the migration's
+// dispatch_canonical_login, whose body is this SQL over its argument
+// (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL). The SQL is ASCII, the set it trims built
+// with chr() (whiteSpaceSQL), so creating that function does not fail in a database whose encoding
+// cannot hold those characters, such as SQL_ASCII; calling it there can still fail, as chr() raises
+// for a code point too large for the encoding (above 127, or 255 in a single-byte one).
+func CanonicalLoginSQL(login string) string {
+	return `translate(btrim(` + login + `, ` + whiteSpaceSQL + `), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
 
-// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as
-// the body of a SQL string literal. None of them is a quote.
+// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as a
+// SQL text expression: chr() of each one's code point, in unicode.White_Space's order, joined by
+// ||. The SQL is ASCII, so a function whose body holds it is created even in a database whose
+// encoding cannot hold those characters (CanonicalLoginSQL says what still fails there), and
+// chr() and || are immutable, so the planner folds the expression to one constant.
 var whiteSpaceSQL = func() string {
 	var set strings.Builder
+	add := func(r rune) {
+		if set.Len() > 0 {
+			set.WriteString(" || ")
+		}
+		set.WriteString("chr(" + strconv.Itoa(int(r)) + ")")
+	}
 	for _, span := range unicode.White_Space.R16 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			set.WriteRune(r)
+			add(r)
 		}
 	}
 	for _, span := range unicode.White_Space.R32 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			set.WriteRune(r)
+			add(r)
 		}
 	}
 	return set.String()
@@ -307,7 +322,7 @@ var classedRows = `,
 // (partiesRefused), so the census names no command that writes it.
 func refusedPartySQL(parties string) string {
 	return `exists (select 1 from unnest(` + parties + `) as listed(party)
-		where party = '' or translate(party, '` + whiteSpaceSQL + `', '') <> party)`
+		where party = '' or translate(party, ` + whiteSpaceSQL + `, '') <> party)`
 }
 
 // ProjectKindReport is what the project census read of one kind: how many rows it holds, and how

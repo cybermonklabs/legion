@@ -89,7 +89,10 @@ func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target strin
 	matched := make([]bool, len(recorded))
 	var statements []storetest.SentStatement
 	for _, sql := range traced {
-		if transactionControl(sql) {
+		// The request layer's own statements (requestLayerStatement: a transaction's begin and
+		// end, the viewer's resolution on the system store and the request store's viewer
+		// settings) are the same for every poll and none of the poll's.
+		if requestLayerStatement(sql) {
 			continue
 		}
 		for i, stmt := range recorded {
@@ -323,6 +326,17 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{buildCommit: "build-v1"})
 	db := srv.database
+	// Only this revision state table reads question maps with an all-project baseline.
+	// The real handler still authenticates Alice and Bob and checks author-only graph visibility;
+	// every other route, including fixture writes, keeps the registered request rig.
+	mux := srv.handler
+	srv.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/references/questions" {
+			srv.served.getReferenceQuestions(w, r.WithContext(store.WithViewer(r.Context(), *model.ServerViewer)))
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	handler := srv.handler
 
 	issue := qmCreateIssue(t, handler, db, "QMC1", "Conditional map primary", "# Spec\n\n"+questionBlockText("q1", "First question?"))
@@ -531,15 +545,23 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			values ('QMC1', 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)
 		`)
 		tag = requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "project_access inserted")
+		restoreProjectVisibility := func() {
+			seedExec(t, db, "restore project visibility", `update projects set visibility = 'public' where key = 'QMC1'`)
+		}
+		t.Cleanup(restoreProjectVisibility)
 		seedExec(t, db, "change project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'QMC1'`)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "project visibility changed")
-		seedExec(t, db, "restore project visibility", `update projects set visibility = 'public' where key = 'QMC1'`)
+		restoreProjectVisibility()
 
 		// 2l. Middle comment of chain reserved for its author (bob reads 404).
 		bobChainTag, _ := requireFreshTag(t, srv, "bob", "comment", chain[3], "bob comment depth 3 before middle reserved")
+		restoreMiddleComment := func() {
+			qmSetNodeVisibility(t, db, graphstore.KindComment, chain[1], graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
+		}
+		t.Cleanup(restoreMiddleComment)
 		qmSetNodeVisibility(t, db, graphstore.KindComment, chain[1], graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 		requireInvalidatedMatchesNoTag(t, srv, "bob", "comment", chain[3], bobChainTag, "middle comment reserved for author")
-		qmSetNodeVisibility(t, db, graphstore.KindComment, chain[1], graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
+		restoreMiddleComment()
 
 		// 2m. Primary spec swapped (raw SQL) for message, doc-less ask, and doc-less comment.
 		issueSwap := qmCreateIssue(t, handler, db, "QMC1", "Swap primary", "# Spec A")
@@ -774,23 +796,30 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// 3b. Another project's project_access row added and visibility changed.
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other project access")
 		seedExec(t, db, "other project access", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY2', 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)`)
+		t.Cleanup(func() {
+			seedExec(t, db, "restore STAY2 visibility", `update projects set visibility = 'public' where key = 'STAY2'`)
+		})
 		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access & visibility")
 
 		// 3c. PutGroup removing reader from the one group a private project lists -> stays 304.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
+		restoreStayAVisibility := func() {
+			seedExec(t, db, "restore STAY1 visibility", `update projects set visibility = 'public' where key = 'STAY1'`)
+		}
+		t.Cleanup(restoreStayAVisibility)
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
 		ctx := context.Background()
-		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
+		if err := access.WriteWithBucket(ctx, db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+			_, _, err := access.PutGroup(ctx, tx, bucket, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
 		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
-		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
+		if err := access.WriteWithBucket(ctx, db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+			_, _, err := access.PutGroup(ctx, tx, bucket, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
@@ -800,6 +829,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
 			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
 		}
+		// Later fixture uploads still go through the real request viewer as alice, not this owner.
+		restoreStayAVisibility()
 
 		// 3d. Non-primary doc of issueStayA moved to issueStayB: unrelated docs & messages of both stay 304, moved doc answers 200.
 		movedDoc := qmNewDocument(t, handler, db, issueStayA.Key, "moved")

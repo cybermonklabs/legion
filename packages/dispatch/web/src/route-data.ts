@@ -143,6 +143,7 @@ export const ROUTES = [
       "/projects/:key/architecture",
       "/projects/:key/issues",
       "/projects/:key/documents",
+      "/projects/:key/access",
     ],
     module: "features/project/ProjectPage.tsx",
     component: "ProjectPage",

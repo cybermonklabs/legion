@@ -108,28 +108,35 @@ func answerAfterTakeoverWindow(
 	return testwait.Receive(t, fmt.Sprintf("the request's answer after its %d tries in the take-over window", tries), answered)
 }
 
-// publishedBy answers what the test server's own recorder holds: newRegisteredTestServer gives
-// every server one unless its test names another publisher or none.
+// publishedBy answers each envelope the test server's own recorder holds, oldest first:
+// newRegisteredTestServer gives every server one unless its test names another publisher or none.
 func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 	t.Helper()
 	recorder, ok := deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
-	return recorder.Published()
+	var envelopes []contracts.Envelope
+	for _, stored := range recorder.recorded() {
+		envelopes = append(envelopes, stored.envelope)
+	}
+	return envelopes
 }
 
 // failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
 type failingAgentPublisher struct{ err error }
 
-func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
-	return false, p.err
+func (p failingAgentPublisher) PublishStoredAck(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
+	return contracts.StoredAck{}, p.err
 }
 
+// agentPublisherFunc is a publisher whose publish of an envelope answers the function's duplicate
+// verdict and error, on whichever subject and under whichever stream id it is asked.
 type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
 
-func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
-	return p(ctx, envelope)
+func (p agentPublisherFunc) PublishStoredAck(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (contracts.StoredAck, error) {
+	duplicate, err := p(ctx, envelope)
+	return contracts.StoredAck{Duplicate: duplicate}, err
 }
 
 // assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message
@@ -295,7 +302,7 @@ func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
 	}
 	successor := register(http.NewServeMux(), ctx, deps)
 	t.Cleanup(func() { waitBackgroundOf(t, successor) })
-	if err := successor.resumeOwedDeliveries(ctx); err != nil {
+	if err := successor.resumeOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
 		t.Fatalf("sweep the attempt the exiting sender left: %v", err)
 	}
 

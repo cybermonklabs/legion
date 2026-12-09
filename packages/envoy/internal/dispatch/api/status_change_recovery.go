@@ -219,14 +219,15 @@ func queueStatusChangeStep(
 // replayStatusChange answers a repeat of a keyed status change from its recovery point: a call
 // whose point carries the mark, or one that answered a success beside its point. It answers the
 // 200 of the call with what the point stores, the entries as their steps answered them and the
-// answer's issue the mark was written with, and reads nothing. No step and no fence runs again, so
-// a later write of an issue the call changed, its close's ask sweep among them, changes no answer
-// of a call that finished. A point with no answer's issue is a fault of the server's own, since
-// every finished point this build writes holds one, and is answered 500.
+// answer's issue the mark was written with, each parent the caller does not see read as null
+// (writeStatusChangeAnswer), and reads nothing else. No step and no fence runs again, so a later
+// write of an issue the call changed, its close's ask sweep among them, changes no answer of a
+// call that finished. A point with no answer's issue is a fault of the server's own, since every
+// finished point this build writes holds one, and is answered 500.
 func (s *server) replayStatusChange(w http.ResponseWriter, r *http.Request, point statusChangeRecovery, _ []byte) {
 	if point.Issue == nil {
 		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
 }

@@ -56,6 +56,12 @@ const (
 	taskRelayFailedLine = "task relay could not open or watch the task bucket, so no task value is relayed while every other route serves; it tries again every interval"
 	// taskRelayRelayedLine: one task frame published (INFO).
 	taskRelayRelayedLine = "task relay relayed a claim's task value"
+	// taskRelayHeldLine: a value the rule of closing and private projects cannot decide yet, not
+	// relayed until it can (DEBUG; sessionRelays.taskVerdict).
+	taskRelayHeldLine = "task relay holds a claim's task value by the rule of closing and private projects: the view cannot yet tell the claim's project or the holder's limitation, or this replica has not admitted the holder; it relays the value once the view answers or at the claim's next change"
+	// taskRelayWithheldLine: a value of a project the holder does not see, not relayed (INFO;
+	// sessionRelays.taskVerdict).
+	taskRelayWithheldLine = "task relay withheld a claim's task value of a closing or private project the holder does not see"
 )
 
 // taskRecord is a key's newest record as the task bucket's watch delivered it: a put of value, or a
@@ -67,11 +73,13 @@ type taskRecord struct {
 }
 
 // taskRelayed is what the relay last relayed of one key: the session it went to, and the record's
-// epoch and revision.
+// epoch and revision; withheld marks a record the rule of closing and private projects kept from
+// that session (sessionRelays.taskVerdict), whose line is written once.
 type taskRelayed struct {
 	session  string
 	epoch    string
 	revision uint64
+	withheld bool
 }
 
 // taskRelay relays each claim's task value from the Legion task bucket (legiontasks.Bucket) to the
@@ -103,6 +111,20 @@ type taskRelayed struct {
 // each one it no longer holds, so a claim change the copy missed reaches the relay within that
 // minute. A record superseded before the relay reached it is not sent: a worker takes only its
 // claim's current value.
+//
+// A value names an issue of its claim's project (roleProject of the token), so it reaches the
+// holder only as that project's other messages reach it (sessionRelays.taskVerdict, the rule
+// privateVerdict gives every frame of a session's consumer): a value of a closing or private
+// project goes only to a holder this replica admitted on a token that lists the project and whose
+// person the project's value names, and to a limited member only for a project it is held to. A
+// value the rule cannot decide yet - the view of envoy_private_projects cannot tell the project or
+// the person's limitation, or this replica has not admitted the holder since its start - is held:
+// nothing is published, and it is relayed once the view can tell the project
+// (privateProjects.whenAnswered) or at the claim's next change, which the holder's next
+// registration here writes. A value of a project the holder does not see is relayed to no one,
+// its line written once for each record, until a change of the claim finds a holder that sees it.
+// The frame is a core message on the holder's relay subject and is stored nowhere, so it has no
+// private form of its own; the rule is its only gate.
 //
 // It runs only on a listener that gives its sessions consumer delivery: it opens the bucket once a
 // session consumer call of this listener has succeeded (sessionDelivery.consumerGrantHeld), which is
@@ -377,13 +399,14 @@ func (r *taskRelay) relayPending() {
 }
 
 // relayKey relays key's current record to the holder of role key, when the bucket holds a record
-// of key, role key's claim record names a holder this listener relays (sessionRelays.wanted), and
-// that record has not already been relayed to that holder. The claim is read from the role bucket
-// within listenerClaimReadTimeout (roleLaneClaims.RoleClaim), only for a key the bucket holds and
-// only while this listener holds its machine's durable binding, without which it relays no
-// session. A claim that could not be read, or a frame that could not be published, is relayed
-// again at the key's next record or the role's next change in the copy (a renewal, or the copy's
-// repair).
+// of key, role key's claim record names a holder this listener relays (sessionRelays.wanted), that
+// record has not already been relayed to that holder, and the rule of closing and private projects
+// passes it to that holder (sessionRelays.taskVerdict, for the claim's project, roleProject). The
+// claim is read from the role bucket within listenerClaimReadTimeout (roleLaneClaims.RoleClaim),
+// only for a key the bucket holds and only while this listener holds its machine's durable
+// binding, without which it relays no session. A claim that could not be read, or a frame that
+// could not be published, is relayed again at the key's next record or the role's next change in
+// the copy (a renewal, or the copy's repair).
 func (r *taskRelay) relayKey(key string) {
 	r.mu.Lock()
 	record, held := r.records[key]
@@ -411,6 +434,39 @@ func (r *taskRelay) relayKey(key string) {
 	}
 	sent := taskRelayed{session: holder, epoch: epoch, revision: record.revision}
 	if last == sent {
+		return
+	}
+	// The value names an issue of the claim's project, so it reaches the holder only as that
+	// project's other messages do (sessionRelays.taskVerdict): one the rule cannot decide yet is
+	// relayed once the view can tell the project, a wait registered on the answer the verdict was
+	// weighed on, or at the claim's next change, which the holder's next registration here writes;
+	// one of a project the holder does not see is relayed at the claim's next change that finds the
+	// holder sees it, its line written once.
+	project := roleProject(key)
+	verdict, answer := r.relays.taskVerdict(holder, project)
+	switch verdict {
+	case privateFrameHold:
+		if answer.unknown() {
+			r.relays.delivery.privateProjects.whenAnswered(answer.project, "task."+key, func() { r.enqueue(key) })
+		}
+		r.logger.LogEvent(slog.LevelDebug, taskRelayHeldLine,
+			slog.String("claim", key),
+			slog.String("session_id", holder),
+			slog.String("project", project))
+		return
+	case privateFrameDrop:
+		withheld := sent
+		withheld.withheld = true
+		if last == withheld {
+			return
+		}
+		r.relayedTo(key, withheld)
+		r.logger.Info(taskRelayWithheldLine,
+			slog.String("claim", key),
+			slog.String("session_id", holder),
+			slog.String("project", project),
+			slog.String("epoch", epoch),
+			slog.Uint64("revision", record.revision))
 		return
 	}
 	if err := r.publish(key, holder, epoch, record); err != nil {

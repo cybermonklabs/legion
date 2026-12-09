@@ -34,15 +34,15 @@ import (
 //
 // nodeRegistry (below) is the registry: one entry per node kind, carrying that kind's predicate
 // beside the loader that reads its nodes, and every read binds its predicate through
-// VisibleKind, VisibleEnd, VisibleNode, VisibleRow or VisibleKindRow rather than writing a test of
-// its own. Every kind answers the same rule - the store's row for the node says whether the
-// acting person may see it (visibleWhere) - and an entry states only what its kind's rule
-// compares and the kind the store keys its nodes under (nodeVisibility). The loader and the
-// predicate live in one value so a kind cannot be registered with a loader and no predicate: every
-// constructor states one, and an entry written as a literal past the constructors is refused at
-// init, where the kind is named (the three lines nodeKind states). Beside its rule, an artifact
-// differs in how the from side of an edge spells it, which VisibleEnd rewrites
-// (artifactStoreAddress).
+// VisibleKind, VisibleKindKeyed, VisibleEnd, VisibleNode, VisibleRow or VisibleKindRow rather
+// than writing a test of its own. Every kind answers the same rule - the store's row for the node
+// says whether the acting person may see it (visibleWhere) - and an entry states only what its
+// kind's rule compares and the kind the store keys its nodes under (nodeVisibility). The loader
+// and the predicate live in one value so a kind cannot be registered with a loader and no
+// predicate: every constructor states one, and an entry written as a literal past the
+// constructors is refused at init, where the kind is named (the three lines nodeKind states).
+// Beside its rule, an artifact differs in how the from side of an edge spells it, which
+// VisibleEnd rewrites (artifactStoreAddress).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.
@@ -353,9 +353,16 @@ func storedKindSQL(kindExpr string) string {
 // the id the from side of an edge carries into the id `graph_nodes` keys the node by, which every
 // other kind spells the same. Only an artifact differs: an edge names it by uuid where it writes
 // one and by ref_key where it is written at, and the store holds it under the ref_key its
-// `dispatch://` address spells.
+// `dispatch://` address spells. The uuid column is compared as itself with expr read as a
+// canonical uuid, the one spelling an edge writes, through artifacts' primary key: compared as
+// text, its cast calls uuid_out, which is not leakproof, so under row security no index served it
+// and the request role read artifacts whole for every edge (form F1, plan D6). The uuid is read in
+// a sub-select run with offset 0 and joined as a plain column, since expr is a column of the
+// enclosing row and PostgreSQL holds a cast or a pattern test of such a column leaky in the
+// lookup's own condition, as it holds one of the table's own column.
 func artifactStoreAddress(expr string) string {
-	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
+	return `(select store_artifact.ref_key from (select ` + store.CanonicalUUID(expr) + ` as id offset 0) addressed
+		join artifacts store_artifact on store_artifact.id = addressed.id)`
 }
 
 // VisibilityMarker opens every predicate the registry renders and names the kinds that
@@ -570,6 +577,27 @@ func (k NodeKinds) mayBeStanding() bool {
 	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
 }
 
+// VisibleKindKeyed is VisibleKind with the author rule (visibleHeldRow) in the lookup's
+// condition rather than its select list. The lookup answers false for a hidden node and no row
+// otherwise; coalesce makes both a visible node and a missing node visible.
+//
+// The planner charges the author rule's calls for each row a scan would examine, making a
+// primary-key lookup cheaper even on a small graph. This matters when the enclosing read probes
+// one node for each of many rows, as the comment arm of a search at a cut does. address must be
+// a plain column of the enclosing read: a non-leakproof expression there prevents the id from
+// serving as an Index Cond under row security. The author rule runs after the table's policy.
+// The lookup stays a scalar subquery for the reason visibleWhere is one.
+func VisibleKindKeyed(kind, address, param string) string {
+	entry, held := nodeRegistry[kind]
+	if !held {
+		return "false"
+	}
+	return VisibilityMarker + kind + ` */(coalesce((select false from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) +
+		`' and visible_node.id = ` + address + ` and not ` +
+		visibleHeldRow("visible_node", entry.visibility.compares.authorIs(`visible_node.made_by`, param)) + `), true)` +
+		` and ` + notStaleOfLiteralKind(kind, address) + `)`
+}
+
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
 // literal: one read of `graph_nodes` keyed on that column and on the id beside it, with the
 // artifact's address rewrite (artifactStoreAddress) applied where the column says artifact, the
@@ -690,14 +718,15 @@ func MayBeRefusedRow(kind, alias string) string {
 	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
 }
 
-// visibleHeldRow is the body both of those render: the row itself says whether the acting
-// person may see the node, with no read of the table to find it. authorIs is the comparison of
-// the row's author with the acting credential that its kind states.
+// visibleHeldRow is the test of one `graph_nodes` row: the row itself says whether the acting
+// person may see the node. VisibleRow and VisibleKindRow render it over a row a read already
+// holds, with no read of the table to find it, and VisibleKindKeyed in the condition of its read.
+// authorIs is the comparison of the row's author with the acting credential that its kind states.
 func visibleHeldRow(alias, authorIs string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `)`
 }
 
-// visibleWhere is the body every rendered predicate shares: the store's row for the node, if it
+// visibleWhere is the body VisibleKind and VisibleEnd render: the store's row for the node, if it
 // holds one, says whether the acting person may see it. authorIs is the comparison of that row's
 // author, visible_node.made_by, with the acting credential that the node's kind states.
 //

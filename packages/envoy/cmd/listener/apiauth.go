@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -84,6 +86,13 @@ type listenerAPIAuth struct {
 	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
 	// and only one EdgeAdmits admits (project_scope.go).
 	edgeProjects []string
+	// privateProjects is the listener's view of envoy_private_projects (private_projects.go): when
+	// the view answers a verified broker token's person limited (limitation), apiAuth marks the
+	// request held to the projects the person is held to (withLimitedHold), and while it cannot
+	// tell the limitation of the person a token names (limitUnknown) it answers the request 503
+	// private_projects_unconfirmed (writeUnconfirmed) before any route runs. v1API, which main
+	// builds /v1 with, refuses an auth without one.
+	privateProjects *privateProjects
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -493,6 +502,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
+			} else {
+				switch limit := auth.privateProjects.limitation(caller.Person, caller.Projects); {
+				case limit.state == limitLimited:
+					ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
+				case limit.state == limitUnknown && caller.Person != "":
+					writeUnconfirmed(w, requestRecordOf(r))
+					return
+				}
 			}
 			if spend != nil {
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
@@ -783,49 +800,97 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 	return audience, accounts, nil
 }
 
-// dispatchPrincipalShape is the refusal of an ENVOY_DISPATCH_PRINCIPAL of neither shape
-// (resolveListenerDispatchPrincipal).
-const dispatchPrincipalShape = "ENVOY_DISPATCH_PRINCIPAL must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
+// principalShape is the refusal of a principal of neither shape (admittedPrincipal), naming the
+// setting that holds it.
+const principalShape = "%s must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
 
 // resolveListenerDispatchPrincipal reads ENVOY_DISPATCH_PRINCIPAL, Dispatch's own principal: the
 // one verified caller whose POST /v1/messages/send may carry a role mark or the source dispatch,
-// and whose role publish may carry a Dispatch post (dispatchFieldRefusal). It is a projected
-// service-account subject, system:serviceaccount:<namespace>:<name>, or a Google service
-// account's address, compared in lower case as Google's email claim is, and it is the principal
-// an identity token of that account proves (withVerifiedPrincipal). Unset names nobody, and then
-// every send carrying a role or the source dispatch is refused, Dispatch's own among them. A
-// value of neither shape refuses the start naming it, and so does one no credential this listener
-// takes could prove: a subject beside no ENVOY_OIDC_ISSUER pair, or one a set ENVOY_OIDC_ACCOUNTS
-// leaves out, and an address beside no Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not
-// list. Each of those would refuse every send Dispatch makes, so it is refused at the start
-// rather than one send at a time.
+// and whose role publish may carry a Dispatch post (dispatchFieldRefusal). It is a principal
+// admittedPrincipal takes. Unset names nobody, and then every send carrying a role or the source
+// dispatch is refused, Dispatch's own among them. A value admittedPrincipal refuses would refuse
+// every send Dispatch makes, so it is refused at the start rather than one send at a time.
 func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
 	value := strings.TrimSpace(getenv("ENVOY_DISPATCH_PRINCIPAL"))
 	if value == "" {
 		return "", nil
 	}
+	return admittedPrincipal("ENVOY_DISPATCH_PRINCIPAL", value, issuer, accounts, googleAccounts)
+}
+
+// admittedPrincipal is value, which setting holds, as the principal an identity token of that
+// account proves (withVerifiedPrincipal): a projected service-account subject,
+// system:serviceaccount:<namespace>:<name>, as written, or a Google service account's address in
+// lower case, as Google's email claim is compared. A value of neither shape is a refusal naming the
+// setting and the value, and so is one no credential this listener takes could prove: a subject
+// beside no ENVOY_OIDC_ISSUER pair, or one a set ENVOY_OIDC_ACCOUNTS leaves out, and an address
+// beside no Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not list.
+func admittedPrincipal(setting, value, issuer string, accounts, googleAccounts []string) (string, error) {
 	if rest, prefixed := strings.CutPrefix(value, serviceAccountSubjectPrefix); prefixed {
 		namespace, name, found := strings.Cut(rest, ":")
 		switch {
 		case !found || namespace == "" || name == "" || strings.Contains(name, ":") || strings.ContainsFunc(value, unicode.IsSpace):
-			return "", fmt.Errorf(dispatchPrincipalShape, value)
+			return "", fmt.Errorf(principalShape, setting, value)
 		case issuer == "":
-			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", value)
+			return "", fmt.Errorf("%s %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", setting, value)
 		case len(accounts) > 0 && !slices.Contains(accounts, value):
-			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", value)
+			return "", fmt.Errorf("%s %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", setting, value)
 		}
 		return value, nil
 	}
 	address := fold.ASCII(value)
 	switch {
 	case !oidc.EmailShape.MatchString(address):
-		return "", fmt.Errorf(dispatchPrincipalShape, value)
+		return "", fmt.Errorf(principalShape, setting, value)
 	case len(googleAccounts) == 0:
-		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", value)
+		return "", fmt.Errorf("%s %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", setting, value)
 	case !slices.Contains(googleAccounts, address):
-		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", value)
+		return "", fmt.Errorf("%s %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", setting, value)
 	}
 	return address, nil
+}
+
+// legionDaemonEntryShape is the refusal of an entry of ENVOY_LEGION_DAEMON_PRINCIPALS that is not
+// a principal, "=", and a list of projects (resolveListenerLegionDaemonPrincipals).
+const legionDaemonEntryShape = "ENVOY_LEGION_DAEMON_PRINCIPALS holds entries <principal>=<PROJECT>[,<PROJECT>...] separated by spaces, got %q"
+
+// resolveListenerLegionDaemonPrincipals reads ENVOY_LEGION_DAEMON_PRINCIPALS, each Legion daemon's
+// own principal with the projects that daemon serves (legionDaemonPrincipals): entries
+// <principal>=<PROJECT>[,<PROJECT>...] separated by white space. Each principal is one
+// admittedPrincipal takes, and each project a project key (contracts.ProjectKeyPattern), as
+// Dispatch creates it and a registration records it. Unset or blank names no daemon, and then a
+// daemon's clean stop of a session of a closing or private project is refused as any caller's
+// with no broker token is. An entry of another shape, a principal admittedPrincipal refuses, a
+// project that is no project key, and a principal two entries name each refuse the start, naming
+// the entry or the principal: each would leave a daemon's stop refused, or its projects read other
+// than its writer meant, one stop at a time.
+func resolveListenerLegionDaemonPrincipals(getenv func(string) string, issuer string, accounts, googleAccounts []string) (legionDaemonPrincipals, error) {
+	entries := strings.Fields(getenv("ENVOY_LEGION_DAEMON_PRINCIPALS"))
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	daemons := make(legionDaemonPrincipals, len(entries))
+	for _, entry := range entries {
+		named, list, found := strings.Cut(entry, "=")
+		if !found || named == "" || list == "" {
+			return nil, fmt.Errorf(legionDaemonEntryShape, entry)
+		}
+		principal, err := admittedPrincipal("ENVOY_LEGION_DAEMON_PRINCIPALS principal", named, issuer, accounts, googleAccounts)
+		if err != nil {
+			return nil, err
+		}
+		if _, twice := daemons[principal]; twice {
+			return nil, fmt.Errorf("ENVOY_LEGION_DAEMON_PRINCIPALS names the principal %q in two entries; give each daemon one entry that lists all its projects", principal)
+		}
+		projects := strings.Split(list, ",")
+		for _, project := range projects {
+			if !projectKeyPattern.MatchString(project) {
+				return nil, fmt.Errorf("ENVOY_LEGION_DAEMON_PRINCIPALS entry %q names %q, which is no project key (%s)", entry, project, contracts.ProjectKeyPattern)
+			}
+		}
+		daemons[principal] = projects
+	}
+	return daemons, nil
 }
 
 // describeListenerDispatchPrincipal names, for the boot log, whose sends may carry a role mark and
@@ -836,6 +901,20 @@ func describeListenerDispatchPrincipal(principal string) string {
 		return "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset"
 	}
 	return "a send's role mark and its source dispatch are taken from " + principal + " alone"
+}
+
+// describeListenerLegionDaemonPrincipals names, for the boot log, whose clean stop of a role's
+// session reaches the sessions of a closing or private project: each principal
+// ENVOY_LEGION_DAEMON_PRINCIPALS names, in order, with its projects, or nobody's.
+func describeListenerLegionDaemonPrincipals(daemons legionDaemonPrincipals) string {
+	if len(daemons) == 0 {
+		return "refused for a session of a closing or private project (ENVOY_LEGION_DAEMON_PRINCIPALS is unset)"
+	}
+	entries := make([]string, 0, len(daemons))
+	for _, principal := range slices.Sorted(maps.Keys(daemons)) {
+		entries = append(entries, principal+" for "+strings.Join(daemons[principal], ","))
+	}
+	return "accepted from " + strings.Join(entries, "; ")
 }
 
 // splitAccountList is the one rule both account lists are read by: commas and white space alike

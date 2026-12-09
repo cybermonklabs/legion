@@ -144,6 +144,10 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string 
 // subqueries of one row each - the lens's row as a lateral subquery that ends in `offset 0`, the
 // address's row as a scalar one - so the planner keeps each a probe of its key rather than a join it
 // may hash from a scan of every lens or every document, as it planned the two when they were joins.
+// The address's probe reads the address behind `offset 0` and joins artifacts on ref_key to it, as
+// documentIssueSQL does: under row security PostgreSQL holds split_part leaky in the lookup's own
+// condition, so the key would be tested in a filter after artifacts' policy over every document,
+// while two columns compared keep the unique index (form F1, plan D6).
 // Every read of the lens, finding, risk and constraint kinds binds it through the kind's predicate
 // (VisibleKind, VisibleKindRow, VisibleEnd, VisibleNode, VisibleRow), beside the state those reads
 // hold to not gone, so a stale node answers as a gone one does: 404 NOT_FOUND by its address, as an
@@ -162,8 +166,8 @@ func StaleSQL(kindExpr, idExpr string) string {
 		) stale_lens
 		where ` + foot + ` not in (` + store.QuoteLiterals(standingKinds) + `)
 		  and stale_lens.recorded is not null
-		  and (select stale_row.id::text from artifacts stale_row
-		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)`
+		  and (select stale_row.id::text from (select split_part(stale_foot.id, '#', 1) as ref_key offset 0) addressed
+		       join artifacts stale_row on stale_row.ref_key = addressed.ref_key) is distinct from stale_lens.recorded)`
 }
 
 // staleOfKindSQL is StaleSQL over a node whose kind is the SQL kindExpr rather than a literal: run
@@ -218,16 +222,21 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 // owner's issue, the item whose kind and uuid the owner spells (`comment/<uuid>`) or else the
 // document whose ref_key it is, whichever block kind names it, each document's issue read through
 // documentIssue, which is given the SQL address of the document (documentIssueSQL or
-// spelledDocumentIssueSQL). A kind of no node that stands under an issue answers null.
+// spelledDocumentIssueSQL). A kind of no node that stands under an issue answers null. An item is
+// read by its primary key, its uuid read off the id behind `offset 0` in its canonical spelling
+// (store.CanonicalUUID), the one spelling id::text has, so the same row answers and an id that is
+// no uuid answers null; the comparison is uuid with uuid, which row security keeps on the key,
+// where a cast of the column in the lookup's own condition is held leaky (form F1, plan D6).
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		items.WriteString(` when '` + string(item) + `' then (select owner_item.issue_key from ` + tables.items +
-			` owner_item where owner_item.id::text = ` + idExpr + `)`)
-		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then (select owner_item.issue_key from ` + tables.items +
-			` owner_item where owner_item.id::text = split_part(` + owner + `, '/', 2))`)
+		items.WriteString(` when '` + string(item) + `' then (select owner_item.issue_key from (select ` + store.CanonicalUUID(idExpr) +
+			` as id offset 0) addressed join ` + tables.items + ` owner_item on owner_item.id = addressed.id)`)
+		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then (select owner_item.issue_key from (select ` +
+			store.CanonicalUUID(`split_part(`+owner+`, '/', 2)`) + ` as id offset 0) addressed join ` + tables.items +
+			` owner_item on owner_item.id = addressed.id)`)
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
@@ -242,7 +251,8 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 // row the artifacts table holds there, one probe of its unique index on ref_key: null for a
 // document of a project or of an agent's conversation, and null where no row stands there.
 func documentIssueSQL(address string) string {
-	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `)`
+	return `(select owner_document.issue_key from (select ` + address + ` as ref_key offset 0) addressed
+		join artifacts owner_document on owner_document.ref_key = addressed.ref_key)`
 }
 
 // spelledDocumentIssueSQL is documentIssueSQL save that an address no row stands at answers the

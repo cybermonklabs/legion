@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": 400,
+    "description": "consumer already exists",
+    "err_code": 10148
+  },
+  "type": "io.nats.jetstream.api.v1.consumer_create_response"
+}

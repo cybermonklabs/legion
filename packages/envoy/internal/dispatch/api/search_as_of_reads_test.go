@@ -81,7 +81,7 @@ var cutReadsCounts = asOfSyntheticCounts{
 //   - the document arm reads the document through the artifacts shadow (its row, and its renames
 //     after the cut) and its newest artifact_versions row;
 //   - the comment arm reads the comment's present row (comments_pkey), its version at the cut
-//     (search_text_versions_item_start, searchAsOfVersionThen), its state events in one probe, for
+//     (search_text_versions_item_start, searchAsOfVersionAt), its state events in one probe, for
 //     its creating event at or before the cut and whether any is after it (events_comment_state,
 //     asof.CommentCreatedAndUnchanged), its issue's present row for its project (issues_pkey, the
 //     arm's join present_issue), and, for a comment on a document, that document through the
@@ -120,17 +120,27 @@ var cutReadsPerWindow = map[string]float64{"issue": 14.4, "document": 9.7, "comm
 // what the oracle's walk (cutMainMeaningQuery) reads, block for block. No plan of graph_nodes
 // moves the other walks.
 //
-// Measured on this corpus, the same in each of 30 runs: on CI's PostgreSQL 18.6 image, 3,481
-// blocks for the issue arm, 6,674 for the document arm, 6,413 for the comment arm, 3,800 for the
-// ask arm and 3,981 for the message arm, where the oracle's walks of the ask and message arms read
-// 3,798 and 3,979 in the same runs: the 2 blocks more of each are that Index Scan of
-// graph_nodes_hidden; and on PostgreSQL 18.7, under each plan of graph_nodes, 3,481, 6,674 and
-// 6,403 blocks for the issue, document and comment arms. Each bound is the arm's largest measure,
-// with nothing on it, since no walk moved from run to run on either server: the bound is the
-// smallest that holds every measured run. A change of the corpus, of the walk's plan or of the
-// server that moves a walk changes it on purpose and must set the bound again from new runs, as a
-// change of the window limit must set cutReadsChecked again.
-var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6413, "ask": 3800, "message": 3981}
+// Measured on this corpus, the same in each of 30 runs under each plan of graph_nodes in builds
+// Jobs on PostgreSQL 18.7: 3,481 blocks for the issue arm, 6,674 for the document arm, 6,403 for
+// the comment arm, 3,797 for the ask arm and 3,975 for the message arm. In CI's envoy-go-race-api
+// on its arm64 runners, on the image
+// pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+// (PostgreSQL 18.6), main read 3,481, 6,674, 6,413, 3,798 and 3,979 in 4 jobs (146378034533,
+// 146379452253, 146386019030 and 146462724435), and a build of pull request 6138 read 6,416 for
+// the comment arm and 3,976 for the message arm, the other arms the same, in 7 jobs. Outside CI,
+// on the same image run on amd64 in a Legion issue pod, main and pull request 6138 each read
+// 3,481, 6,674, 6,416, 3,798 and 3,976, in 8 runs, 4 of them -race builds. The comment and message
+// walks sum to 10,392 on every server and build: the machine moves 3 blocks of the scan between
+// the two arms. The walk did not move from run to run on any one server and build.
+// The hidden-node sets now add 2 blocks to each ask and message walk (graph_nodes_hidden), as
+// measured in main's 30 runs on CI's PostgreSQL 18.6 image: 3,800 and 3,981 blocks, against the
+// oracle's 3,798 and 3,979. The issue and document walks are unchanged.
+// Each bound keeps the largest measured run of either build: 6,416 for the comment arm and
+// 3,981 for the message arm among them, with nothing added beyond those measurements.
+// A change of the corpus, of the walk's plan or of the server that moves a walk changes it on
+// purpose and must set the bound again from new runs, as a window limit change must set
+// cutReadsChecked again.
+var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6416, "ask": 3800, "message": 3981}
 
 // cutReadsChecked is the windows each meaning arm checks on the corpus of
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent, where every window of the project
@@ -257,9 +267,10 @@ var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "documen
 // arm's kind that the project searched holds, here by an Index Scan of embeddings using
 // embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus sets the walk, and
 // no plan of graph_nodes moves it. Measured on this corpus, the same in each of 30 runs under each
-// plan of graph_nodes on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938 for the
-// document arm; and 5,777 and 5,936 on CI's PostgreSQL 18.6 image. Each bound is the arm's larger
-// measure of the two servers, with nothing on it, as cutReadsWalk's are.
+// plan of graph_nodes in builds Jobs on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938
+// for the document arm; and 5,777 and 5,936 on CI's PostgreSQL 18.6 image. Each bound is the arm's
+// larger measure of the two servers, with nothing on it: the smallest that holds every measured
+// run, as cutReadsWalk's are.
 var cutReadsChangedIssueWalk = map[string]float64{"comment": 5779, "document": 5938}
 
 // cutReadsChangedIssueChecked is the windows the comment and document arms check on the corpus of

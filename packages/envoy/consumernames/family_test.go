@@ -36,6 +36,8 @@ func familyCases() []familyCase {
 		{"Dispatch's old name that is its fixed name", DispatchFamily, "delivery-events", Record{Start: 3, Op: &Op{Kind: OpReplace, Old: "delivery-events", Candidate: "delivery-events~B", ReservedAt: testEpoch}}, true},
 		{"a daemon's own current", daemon, "legion-go-p-wake", Record{Current: "legion-go-p-wake~A", Start: 3}, true},
 		{"a daemon's current of a session", daemon, "legion-go-p-wake", Record{Current: "session~A", Start: 3}, false},
+		{"a daemon's own private Dispatch current", daemon, "legion-go-p-private-dispatch", Record{Current: "legion-go-p-private-dispatch~A", Start: 3}, true},
+		{"a daemon's private wake current of its public wake", daemon, "legion-go-p-private-wake", Record{Current: "legion-go-p-wake~A", Start: 3}, false},
 	}
 }
 
@@ -101,6 +103,7 @@ func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
 		{SessionFamily, durable, "listener-m a"},
 		{DispatchFamily, "delivery-events", "delivery-events"},
 		{"daemon/p", "legion-go-p-wake", "legion-go-p-wake"},
+		{"daemon/p", "legion-go-p-private-wake", "legion-go-p-private-wake"},
 	} {
 		naming, err := FamilyNaming(c.family, c.logical)
 		switch {
@@ -141,6 +144,9 @@ func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 		{"daemon/p", "legion-go-p-wake", "legion-go-p-wake", "legion-go-p-wake~A",
 			map[string]string{LogicalMetadataKey: "legion-go-p-wake"},
 			map[string]string{LogicalMetadataKey: "legion-go-q-wake"}},
+		{"daemon/p", "legion-go-p-private-dispatch", "legion-go-p-private-dispatch", "legion-go-p-private-dispatch~A",
+			map[string]string{LogicalMetadataKey: "legion-go-p-private-dispatch"},
+			map[string]string{LogicalMetadataKey: "legion-go-p-dispatch"}},
 	}
 	var controlDiffers []string
 	for _, f := range families {

@@ -146,11 +146,12 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	routes := http.NewServeMux()
 	registerV1Routes(routes, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
 	listener := apiAuth(listenerAPIAuth{
-		token:    rigSharedToken,
-		verifier: issuer.verifier,
-		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
-		brokers:  tokens,
-		logger:   listenerRigLogger(t, "cold listener auth"),
+		token:           rigSharedToken,
+		verifier:        issuer.verifier,
+		accounts:        []string{rigDispatchPrincipal, listenerListedSubject},
+		brokers:         tokens,
+		privateProjects: allPublicView(),
+		logger:          listenerRigLogger(t, "cold listener auth"),
 	}, routes)
 	sends := &sendWatch{}
 	server := httptest.NewServer(sends.wrap(listener))
@@ -235,8 +236,9 @@ func roleRouteDispatchMux(
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
+	request, system := dispatchStores(t, database)
 	input := dispatchapi.DepsInput{
-		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
+		Store: request, System: system, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
 		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
 	}
 	configure(&input)
@@ -247,7 +249,9 @@ func roleRouteDispatchMux(
 	mux := http.NewServeMux()
 	background := dispatchapi.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	return mux, background.ResumeDeliveries
+	// The sweep is the server's own work, as cmd/dispatch's maintenance loop runs it: under the
+	// system-work mark, which the request pool requires of a statement that carries no viewer.
+	return mux, func(ctx context.Context) error { return background.ResumeDeliveries(dispatchstore.WithSystemWork(ctx)) }
 }
 
 // rigMessage is a targeted message as Dispatch's create answers it, with its attempts.

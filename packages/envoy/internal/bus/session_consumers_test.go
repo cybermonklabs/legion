@@ -2068,15 +2068,15 @@ func TestDeleteAfterAFaultedRestartLeavesNoPendingStart(t *testing.T) {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.pendingStart("s-" + session); !ok || start.seq != held {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start.seq, ok, held)
 	}
 
 	if _, err := consumers.Delete(ctx, session, nil); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if start, ok := consumers.pendingStart("s-" + session); ok {
-		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start)
+		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start.seq)
 	}
 	later := publishStored(t, owner, agent, "later")
 	start, err := consumers.Ensure(ctx, session, []string{agent}, later+1)
@@ -2237,6 +2237,40 @@ func TestAResumeRecordOfAnotherStreamWithNothingStoredStartsAtTheStreamsEnd(t *t
 	}
 }
 
+// A consumer created with no resume record starts at the first message the stream holds for its
+// session in any form: the old form, the new one under any project, and a private project's form
+// of either (private.<P>.<subject>), which a session stored for before it could register is
+// handed as a public one is. Each row's first message is stored in a private form, after another
+// session's message and before a public one of its own, so a start that read the public forms
+// alone would start at that later message.
+func TestASessionConsumerStartsAtItsFirstOwnMessageInAnyForm(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	for _, tc := range []struct {
+		name    string
+		session string
+		first   func(session string) string
+	}{
+		{"the private form of the old form", "ses_first_private_old", func(session string) string {
+			return contracts.PrivateSubject("PRIV", contracts.LegacyAgentSubject(session))
+		}},
+		{"the private form of the project form", "ses_first_private_project", func(session string) string {
+			return contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", session))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := contracts.LegacyAgentSubject(tc.session)
+			publishStored(t, owner, contracts.PrivateSubject("PRIV", contracts.LegacyAgentSubject("ses_another_"+tc.session)), "another session's message")
+			first := publishStored(t, owner, tc.first(tc.session), "stored in a private form before the registration")
+			publishStored(t, owner, agent, "stored in the public form after it")
+			start, err := consumers.Ensure(context.Background(), tc.session, []string{agent}, 0)
+			if err != nil || !start.Created || start.StartSeq != first {
+				t.Fatalf("Ensure of a session first stored for on %s = %+v, %v; want the consumer created at %d, its first own message", tc.first(tc.session), start, err, first)
+			}
+		})
+	}
+}
+
 // The resume lane is the listener's own: no session may register a topic reaching it, by name or
 // through a wildcard, so no replay hands out another session's resume floor; the stream carries
 // the lane where the consumer list every filter takes does not, so no consumer delivers a record.
@@ -2360,8 +2394,8 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.pendingStart("s-" + session); !ok || start.seq != held {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start.seq, ok, held)
 	}
 	if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer's info after the faulted restart = %v, want it deleted", err)
@@ -2376,7 +2410,7 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		t.Fatalf("the resume record after a delete that found no consumer = %d, %t, %v; want the floor %d it answered", floor, recorded, err, deleted)
 	}
 	if start, ok := consumers.pendingStart("s-" + session); ok {
-		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start)
+		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start.seq)
 	}
 	away := publishStored(t, owner, agent, "stored while the session was away")
 	start, err := consumers.Ensure(ctx, session, []string{agent}, 0)

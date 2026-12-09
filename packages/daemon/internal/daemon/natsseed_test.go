@@ -282,3 +282,51 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 		})
 	}
 }
+
+// The daemon's own Envoy token, envoy_daemon_token_file's, reaches no launch: with it beside
+// envoy_token_file, a root's and a worker's launch carry envoy_token_file's bearer as ENVOY_TOKEN
+// and nothing of the daemon's token, its file's path or its key's name, in no secret, no variable
+// and no other field of the spec. Under kubernetes the launch secrets hold that bearer alone, and
+// no key of the providers Secret a pod reads (providersSecrets) is the daemon's token.
+func TestNoLaunchCarriesTheDaemonsEnvoyToken(t *testing.T) {
+	t.Parallel()
+	const envoyBearer, daemonToken = "envoy-bearer-5c1e", "daemon-identity-token-7d2a"
+	daemonTokenFile := tokenFile(t, daemonToken)
+	carries := func(dump string) bool {
+		return strings.Contains(dump, daemonToken) || strings.Contains(dump, daemonTokenFile) ||
+			strings.Contains(dump, "envoy_daemon_token") || strings.Contains(dump, "ENVOY_DAEMON")
+	}
+
+	t.Run("launches", func(t *testing.T) {
+		cfg := testConfig(t)
+		cfg.EnvoyTokenFile, cfg.EnvoyDaemonTokenFile = tokenFile(t, envoyBearer), daemonTokenFile
+		rt := fake.NewRuntime()
+		d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+		root := lastLaunch(t, rt, d.spawn(architect()))
+		worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+		for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
+			if got := spec.Secrets["ENVOY_TOKEN"]; got != envoyBearer {
+				t.Errorf("the %s launch's ENVOY_TOKEN secret is %q, want envoy_token_file's bearer", kind, got)
+			}
+			if dump := fmt.Sprintf("%#v", spec); carries(dump) {
+				t.Errorf("the %s launch carries the daemon's Envoy token, its file or its name: %s", kind, dump)
+			}
+		}
+	})
+
+	t.Run("kubernetes", func(t *testing.T) {
+		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+		cfg.EnvoyTokenFile, cfg.EnvoyDaemonTokenFile = tokenFile(t, envoyBearer), daemonTokenFile
+		secrets, err := readLaunchSecrets(cfg, lookup(nil))
+		if err != nil {
+			t.Fatalf("readLaunchSecrets: %v", err)
+		}
+		if len(secrets) != 1 || secrets["ENVOY_TOKEN"] != envoyBearer {
+			t.Errorf("the launch secrets are %d, ENVOY_TOKEN %q; want envoy_token_file's bearer alone", len(secrets), secrets["ENVOY_TOKEN"])
+		}
+		if dump := fmt.Sprintf("%#v %#v", secrets, providersSecrets(cfg, lookup(nil))); carries(dump) {
+			t.Errorf("a launch secret or a providers Secret key carries the daemon's Envoy token, its file or its name: %s", dump)
+		}
+	})
+}

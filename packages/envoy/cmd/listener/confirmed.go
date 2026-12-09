@@ -123,10 +123,10 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
 // copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (bus.StoredAck, error) {
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (contracts.StoredAck, error) {
 	wait, err := cfg.forwardRole(subject, item, msgID, window)
 	if err != nil {
-		return bus.StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	return wait()
 }
@@ -206,6 +206,11 @@ type roleSend struct {
 	handoffAsked *bool
 	arrived      time.Time
 	holder       string
+	// form is the view's answer for the role's project by which the send's latest resolution read
+	// its holder (resolve), and so the form every forward to that holder is stored and read back
+	// in (agentSubject). A resolution reads no holder live by an answer of unknown, so the send
+	// stores no forward while the view cannot tell the project.
+	form projectAnswer
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
 	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
@@ -300,12 +305,13 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 	}
 }
 
-// heldCopy reads back the forward the stream holds at seq on recipient's agent subject
-// (readStoredFrame), with the time the stream stored it, and reports whether it read it. A copy
-// that cannot be read, a sequence of 0 among them, is answered as a refused forward is (refused):
-// the 503 refuseBusUnavailable writes for errStoredCopyUnread, marking the charge with nothing
-// more than the forward already did. After a forward of this send that failed with no refusal
-// (unanswered), the copy may be that forward's, so the 503 says maybe_stored too
+// heldCopy reads back the forward the stream holds at seq on recipient's agent subject, in the
+// form of this send's role's project (agentSubject), where the send's forward to recipient is
+// stored (readStoredFrame), with the time the stream stored it, and reports whether it read it. A
+// copy that cannot be read, a sequence of 0 among them, is answered as a refused forward is
+// (refused): the 503 refuseBusUnavailable writes for errStoredCopyUnread, marking the charge with
+// nothing more than the forward already did. After a forward of this send that failed with no
+// refusal (unanswered), the copy may be that forward's, so the 503 says maybe_stored too
 // (mayBeOwnUnread), as the send and topic routes' does after a resend (publishHeld). The read's
 // error names recipient's agent subject: refused judges the holder this send resolved
 // (shownForwardError), and an echo's earlier holder, which this send did not resolve, is named at
@@ -314,7 +320,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 // (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
 // shownHolder does.
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, time.Time, bool) {
-	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, s.agentSubject(recipient), s.forwarded(), seq)
 	if err == nil {
 		return held, storedAt, true
 	}
@@ -380,7 +386,7 @@ func (s *roleSend) keepTellsNobody() bool {
 
 // resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep
 // would tell nobody (keepTellsNobody) is resolved from the buckets' stream leaders alone
-// (resolveRoleHolderFromLeaders): by default a miss refuses this send with nothing kept if
+// (resolveFromLeaders): by default a miss refuses this send with nothing kept if
 // nothing is handed off (noHolder). missConfirmed asks keepTellsNobody too, to know that such a
 // send's miss was read from the leaders already.
 //
@@ -395,11 +401,29 @@ func (s *roleSend) keepTellsNobody() bool {
 // fallback as every 404 of this route does. So neither pays a read of the leaders on every send:
 // only a send whose miss a hand-off could take is resolved again from the leaders before its
 // message is handed off (missConfirmed).
+//
+// Either way a live holder that does not see the role's closing or private project is read as no
+// live holder (projectAnswer.seeing): the message is kept for the role's next holder, as for a
+// role with no live holder, and never forwarded to a session that would not get it. The view's
+// answer a live holder was read by is kept as the form of the send's forwards (form), so the
+// holder a forward goes to and the form it is stored in rest on one answer, and a project the
+// view cannot tell has no live holder to forward to. A resolution that found no live holder asks
+// the view nothing.
 func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
+	var (
+		resolved roles.Resolution
+		err      error
+	)
 	if s.keepTellsNobody() {
-		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
+		resolved, err = resolveFromLeaders(ctx, s.d, s.role)
+	} else {
+		resolved, err = roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+	if resolved.State == roles.Live {
+		s.form = answerOf(s.d.view(), roleProject(s.role))
+		resolved = s.form.seeing(resolved)
+	}
+	return resolved, err
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon
@@ -524,7 +548,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	if keepable && !refuseNoSourceSession {
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role); refusal != nil {
+		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, ""); refusal != nil {
 			s.keepNotSent(refusal)
 			return
 		}
@@ -537,7 +561,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if keepable {
 		if refuseNoSourceSession {
 			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
+		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, "", s.item); err == nil {
 			s.kept(result, kept)
 			return
 		} else if notSent(err) || keepUnanswered(err) {
@@ -550,7 +574,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuse(s.w, s.role, s.shownHolder(result))
 	// The 404 is written; the refusal's own bus signal goes out behind it (publishRefusalException).
-	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
+	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.d.delivery.privateProjects, s.item, result)
 	outcome := sendHolderLapsed
 	if result.State == roles.Unclaimed {
 		outcome = sendUnclaimed
@@ -871,6 +895,15 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
+//
+// The send's forward to its holder is stored in the form of the role's project as the view of
+// envoy_private_projects answered it when that holder was resolved (resolve, agentSubject): on
+// private.<P>.notifications.agent.<holder> for a role of a closing or private project, and never
+// while the view cannot tell the project, which reads no holder live, so such a send is kept or
+// handed off as a role with no live holder is. Its kept copy takes the form the view reads at that
+// write (keepForNextHolder), which the kept lane's walk reads in either form; its hand-off, its
+// wake and its refusal exception wait for an answer (handOffToLegion, reportRoleWake,
+// publishRefusalException). The forwarded envelope's topic stays the role topic.
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
@@ -936,7 +969,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				return
 			}
 			send.attempts++
-			subject := contracts.LegacyAgentSubject(send.holder)
+			subject := send.agentSubject(send.holder)
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
@@ -1006,4 +1039,11 @@ func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
 	return forwarded
+}
+
+// agentSubject is recipient's agent subject in the form of this send's role's project as the
+// send's latest resolution read it (resolve): where the send's forward to recipient is stored, and
+// read back (heldCopy, answeredLateForward).
+func (s *roleSend) agentSubject(recipient string) string {
+	return s.form.form(contracts.LegacyAgentSubject(recipient))
 }

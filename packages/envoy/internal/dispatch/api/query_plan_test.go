@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -33,71 +36,94 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 	return explaintest.OnePlan(t, raw)
 }
 
-// Ask reads and transitions must seek events by payload ID. Otherwise their cost
-// grows with the global event history.
+// An ask's reads and transitions of its own events by the payload id - each listed ask's opening
+// event (events.OpenedEventIDs, which every read of an ask makes), the check of a transition that
+// its ask has an opening event before the owner lock (askOwnerForTransitionQuery, through
+// events.AskOpenedEventExistsSQL), its edit history (askEditsStatement), its answers
+// (askAnswersStatement) and its rewrite (askRewritesStatement, and askEditsAndRewriteStatement of
+// the single-ask read) - must seek events by payload id: otherwise their cost grows with the
+// global event history. Under row security that index is read by an owner lookup given the asks'
+// ids (plan D6, form F2: dispatch_ask_opened_event_ids, dispatch_ask_edit_events,
+// dispatch_ask_answered_events), so each statement is explained as the request role runs it
+// (requestPlanWithoutSeqScans), where it reads the asks under the viewer and calls its lookup,
+// and the lookup's body as its owner runs it (candidatePlanWithoutSeqScans), where it reads the
+// events of those asks; neither plan may scan events. The opening events' statement is the one
+// events.QueueOpenedEventIDs queues, and its row and the transition's row hold both plans to the
+// ask's id as the Index Cond of each read of events_ask_payload_id (keyed), and the body to such a
+// read: under row security the payload's ->> keeps no index condition, so the request role reads
+// that index whole, the id a Filter on each entry, which no sequential scan shows.
 func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
-	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := planWithoutSeqScans(t, database, askOwnerForTransitionQuery, "10000000-0000-0000-0000-000000000001")
-		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
-			askPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
-	})
-
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin explain transaction: %v", err)
+	const ask = "00000000-0000-4000-8000-000000000001"
+	opened := &pgx.Batch{}
+	events.QueueOpenedEventIDs(context.Background(), opened, []string{ask}, map[string]int64{})
+	if len(opened.QueuedQueries) != 1 {
+		t.Fatalf("events.QueueOpenedEventIDs queued %d statements for one ask, want one", len(opened.QueuedQueries))
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("disable sequential scans: %v", err)
-	}
-
+	keys := explaintest.NewIndexKeys(database.Pool)
 	for _, query := range []struct {
-		name string
-		sql  string
-		args []any
+		name, sql, lookup string
+		args, lookupArgs  []any
+		// keyed, where set, is the index that each plan reads only by an Index Cond on its first
+		// key column, the ask's id, and that the lookup's body reads.
+		keyed string
 	}{
-		{
-			name: "attach opened event ids",
-			sql: `select payload->>'id', min(id)
-				from events
-				where type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
-				  and payload->>'id' = any($1)
-				group by payload->>'id'`,
-			args: []any{[]string{"ask-id"}},
-		},
-		{
-			name: "load ask edits",
-			// loadAskEditsByAsk at the present.
-			sql: `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
-				from events e
-				where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])
-				order by e.payload->>'id', e.id`,
-			args: []any{[]string{"ask-id"}},
-		},
+		{name: "attach opened event ids", sql: opened.QueuedQueries[0].SQL, args: opened.QueuedQueries[0].Arguments,
+			lookup: "dispatch_ask_opened_event_ids", lookupArgs: []any{[]string{ask}}, keyed: "events_ask_payload_id"},
+		{name: "check opened event before owner lock", sql: askOwnerForTransitionQuery, args: []any{ask},
+			lookup: "dispatch_ask_opened_event_ids", lookupArgs: []any{[]string{ask}}, keyed: askPayloadIndex},
+		{name: "load ask edits", sql: askEditsStatement, args: []any{[]string{ask}},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
+		{name: "load ask answers", sql: askAnswersStatement, args: []any{[]string{ask}},
+			lookup: "dispatch_ask_answered_events", lookupArgs: []any{[]string{ask}}},
+		{name: "load ask rewrites", sql: askRewritesStatement, args: []any{[]string{ask}, intervalOf(askRewriteBound())},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
+		{name: "load ask edits and rewrite", sql: askEditsAndRewriteStatement, args: []any{ask, intervalOf(askRewriteBound())},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
 	} {
 		t.Run(query.name, func(t *testing.T) {
-			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "events", query.args...)
+			plan := requestPlanWithoutSeqScans(t, database, query.sql, query.args...)
+			if query.keyed != "" {
+				requireReadsKeyed(t, keys, plan, query.keyed, "the statement's plan under the request role")
+			}
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Fatalf("the statement's plan under the request role sequentially scans events; want an index scan:\n%s", plan)
+			}
+			if !planCallsFunction(t, plan, query.lookup) {
+				t.Fatalf("the statement's plan under the request role calls no %s:\n%s", query.lookup, plan)
+			}
+			body := candidatePlanWithoutSeqScans(t, database, query.lookup, query.lookupArgs...)
+			if explaintest.SeqScansRelation(t, body, "events") {
+				t.Fatalf("%s's body sequentially scans events; want an index scan:\n%s", query.lookup, body)
+			}
+			if query.keyed != "" {
+				keys.RequireIndexKeyed(t, body, query.keyed, query.lookup+"'s body", explaintest.CondRequired)
+			}
 		})
 	}
 }
 
+// requireReadsKeyed fails t where plan reads index under no Index Cond on that index's first key
+// column: such a read walks the whole index and tests the column in a Filter on each entry.
+// subject names the plan.
+func requireReadsKeyed(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, index, subject string) {
+	t.Helper()
+	firstKey := keys.FirstKey(t, index)
+	for _, scan := range explaintest.IndexScans(t, plan) {
+		if scan.Index == index && !explaintest.CondNamesFirstKey(scan.Cond, firstKey) {
+			t.Fatalf("%s reads %s by %s with no Index Cond on its first key column `%s` (Index Cond: %q), so a Filter tests that column on each entry of the index:\n%s",
+				subject, index, scan, firstKey, scan.Cond, plan)
+		}
+	}
+}
+
 // Owner comment lists and recursive reply traversal are hot interactive paths.
-// They must seek their owner or parent instead of scanning unrelated comments.
+// They must seek their owner or parent instead of scanning unrelated comments, as the request
+// role reads them under row security (requestPlanWithoutSeqScans).
 func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin explain transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("disable sequential scans: %v", err)
-	}
 
 	for _, query := range []struct {
 		name string
@@ -134,27 +160,9 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {
-			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "comments", query.args...)
+			if plan := requestPlanWithoutSeqScans(t, database, query.sql, query.args...); explaintest.SeqScansRelation(t, plan, "comments") {
+				t.Fatalf("query plan under the request role sequentially scans comments; want an index scan:\n%s", plan)
+			}
 		})
-	}
-}
-
-func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx queryer, query, relation string, args ...any) {
-	t.Helper()
-	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+query, args...).Scan(&planJSON); err != nil {
-		t.Fatalf("explain query: %v", err)
-	}
-	var plans []struct {
-		Plan json.RawMessage `json:"Plan"`
-	}
-	if err := json.Unmarshal(planJSON, &plans); err != nil {
-		t.Fatalf("decode explain output: %v", err)
-	}
-	if len(plans) != 1 {
-		t.Fatalf("explain plans = %#v, want one plan", plans)
-	}
-	if explaintest.SeqScansRelation(t, plans[0].Plan, relation) {
-		t.Fatalf("query plan sequentially scans %s; want an index scan:\n%s", relation, planJSON)
 	}
 }

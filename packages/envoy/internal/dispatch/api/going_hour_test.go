@@ -97,8 +97,9 @@ func runRows(t *testing.T, database *store.Store, run string) (int, int) {
 func TestARunIsGoneAfterOneHour(t *testing.T) {
 	t.Parallel()
 	routes := newGoingRoutesRig(t, nil)
-	rig := goingRig{server: routes.server, database: routes.database}
-	ctx := context.Background()
+	// The rig reads and records as alice, the runs' asker, under her viewer (goingRoutesRig.asker).
+	rig := goingRig{server: routes.server, asker: routes.asker, database: routes.database}
+	ctx := routes.asker
 	pool := rig.database.Pool
 	author, other := goingAsker.ID, "bob"
 	issue := createTestIssue(t, routes.handler, "HOUR", "The issue a run writes on")

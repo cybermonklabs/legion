@@ -224,6 +224,14 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
+// asReader is a bare context carrying the viewer alice resolves to, the reader every request of
+// the readings is sent as (speedRequest): what a read of the server's that a reading calls
+// directly (readPriorities, scanIssuePage) runs under, as the route runs it for her.
+func (c speedCorpusShape) asReader(t *testing.T) context.Context {
+	t.Helper()
+	return store.WithViewer(context.Background(), personViewer(t, c.database, "alice"))
+}
+
 // bootFill answers a helper that runs each of passes over a database in turn, as a deployment's
 // boot runs them once this release has migrated the store, and stops the test unless each fill
 // then reads done. The rows a corpus wrote by COPY fired the triggers that keep the projection, so

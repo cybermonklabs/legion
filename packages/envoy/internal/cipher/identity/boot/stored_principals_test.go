@@ -220,8 +220,9 @@ func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchang
 	var kind identity.Kind
 	switch c.Kind {
 	case "devbox":
-		// Every recorded row was a full member's: a restricted member's machine is held to one
-		// named project (exchange.ApproverRestricted), which no row here carries.
+		// Every recorded row was a full member's (exchange.ApproverUnrestricted): a restricted
+		// member's machine differs only in its lifetime (exchange.RestrictedLifetime), and the
+		// principal does not depend on it.
 		claims, err := registry.Policy().Machine("00000000-0000-4000-8000-000000000001", c.Person, c.Session, nil, exchange.ApproverUnrestricted, nil)
 		if err != nil {
 			t.Fatalf("the set's decision of a dev box session: %v", err)

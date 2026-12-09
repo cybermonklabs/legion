@@ -1,5 +1,14 @@
 {
   "properties": {
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
     "scopes": {
       "items": {
         "enum": [
@@ -15,8 +24,5 @@
       ]
     }
   },
-  "required": [
-    "scopes"
-  ],
   "type": "object"
 }

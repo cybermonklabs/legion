@@ -33,6 +33,11 @@ export type ChangedReference = z.output<typeof ChangedReferenceSchema>;
  * spreads these fields rather than re-typing them.
  */
 export const referenceChangesFields = {
+  /** Fields this shared bus copy omitted or shortened. Their values are unknown, not empty.
+   *  A reader that needs them reads the issue with its own credential.
+   *  Topic and kept-role copies can carry this list. A kept copy retains it at handover.
+   *  A new copy for a known session and every API answer omit it. */
+  withheld: z.array(z.string()).optional(),
   /** The nodes whose inbound reference edges this write moved, named so a reader carrying
    *  their batched backlink counts refreshes exactly those rows. Absent when the write moved
    *  no counted node, and on every event recorded before the field existed. */

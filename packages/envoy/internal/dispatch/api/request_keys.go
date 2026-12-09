@@ -307,6 +307,15 @@ var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"
 // stored, so a member the fresh read leaves out is never answered stale. With no stored answer it
 // answers fresh alone. Its status is the write's own, status.
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
+	if sight := answerSightOf(w); sight != nil {
+		masked, _, err := sight.mask(fresh)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		fresh = masked
+		stored = s.maskStoredAnswer(r, status, stored)
+	}
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode a replayed resource: %w", err))
@@ -527,7 +536,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
-		answer := &keyedAnswer{w: w}
+		answer := &keyedAnswer{w: w, sight: answerSightOf(w)}
 		// running bounds the commit step to the handler: a delivery the handler detached (a
 		// broadcast's recipients) commits after the answer, and is not the request's write.
 		var running atomic.Bool
@@ -645,9 +654,11 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // renewRequestKey moves claim's lease to now and reports whether the key is still claim's: a row
 // another attempt took over, or one already answered or released, is left as it is. A renewal that
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
-// failed for all of it.
+// failed for all of it. It runs on a context of its own, marked as the server's own work
+// (store.WithSystemWork), since it renews the keyed layer's bookkeeping (request_keys) and reads
+// no row for the request's caller (plan D3).
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(store.WithSystemWork(context.Background())), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -1460,8 +1471,11 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 // replayStoredAnswer answers a repeat with the first request's stored answer: its status, every
-// header its handler set, and its body; on /api/v1, with the Link the first answer carried, from
-// the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
+// header its handler set, and its body, each actor and act of a session the repeat's viewer does
+// not see reduced as a fresh answer reduces it (maskStoredAnswer), the stored refusals and the
+// historical actors of a write's answer among them, with the key's row left as it is; on /api/v1,
+// with the Link the first answer carried, from the values its handler recorded for it
+// (recordStoredSuccessorValues). The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
 // order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
 // success passed by replayKeptOrRecovered). An answer the key did not keep, and one a delete ended
@@ -1478,8 +1492,12 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		maps.Copy(w.Header(), held.headers)
+		answer := s.maskStoredAnswer(r, *held.status, held.response)
+		if len(answer) != len(held.response) {
+			w.Header().Del("Content-Length")
+		}
 		w.WriteHeader(*held.status)
-		if _, err := w.Write(held.response); err == nil && held.filePickerUpload.artifactID != "" {
+		if _, err := w.Write(answer); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1670,7 +1688,7 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 		return
 	}
 	var response []byte
-	if !answer.passed {
+	if answer.kept() {
 		// Non-nil, so an empty answer is stored as empty rather than as one not kept.
 		response = append([]byte{}, answer.body.Bytes()...)
 	}
@@ -1914,15 +1932,48 @@ func replayKeptOrRecovered[T recoveryPoint](
 // every header the first answer did (a Location as much as a Content-Type); they reach the client
 // with the answer.
 //
-// It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
-// would hand its client an answer the key had not kept, so http.ResponseController refuses it
-// (ErrNotSupported) and every byte waits for the key.
+// The key keeps the handler's unreduced bytes. WriteJSON uses sight to encode a separate answer
+// only when the reader's sight changes it (writeReduced). The first encoding enters a bounded
+// retention writer; the second is held within that bound or written straight to the client.
+// A replay reduces the stored answer for its own reader (maskStoredAnswer).
+//
+// It has no Flush, Hijack or Unwrap: a handler cannot force a held answer out before its key is
+// settled, so http.ResponseController refuses those operations (ErrNotSupported).
+//
+// passed means the unreduced body exceeded the keep limit; streamed means the client's answer
+// has begun. They differ when the first encoding crosses the limit before the second is written.
 type keyedAnswer struct {
-	w      http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
-	passed bool
+	w        http.ResponseWriter
+	header   http.Header
+	status   int
+	body     bytes.Buffer
+	passed   bool
+	streamed bool
+	sight    *answerSight
+	sent     []byte
+	reduced  bool
+}
+
+// keyedSight is separate from answerSight: a plain Write keeps exactly what the handler writes.
+func (a *keyedAnswer) keyedSight() *answerSight { return a.sight }
+
+// keyedAnswerOf finds the keyed writer without bypassing a captured error answer. Such a capture
+// is not the request's answer; its caller writes the final typed answer after reading the capture.
+func keyedAnswerOf(w http.ResponseWriter) *keyedAnswer {
+	for w != nil {
+		switch layer := w.(type) {
+		case *keyedAnswer:
+			return layer
+		case *errorAnswer:
+			return nil
+		}
+		inner, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = inner.Unwrap()
+	}
+	return nil
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1942,6 +1993,10 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	if a.status == 0 {
 		a.status = http.StatusOK
 	}
+	if a.reduced {
+		_, _ = (keyedRetentionWriter{a}).Write(p)
+		return (keyedDeliveryWriter{a}).Write(p)
+	}
 	if a.passed {
 		return a.w.Write(p)
 	}
@@ -1949,6 +2004,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	a.streamed = true
 	a.writeHeader()
 	if _, err := a.w.Write(a.body.Bytes()); err != nil {
 		return 0, err
@@ -1957,9 +2013,87 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	return a.w.Write(p)
 }
 
+// writeReduced encodes body only into the key's bounded retention writer, then encodes masked
+// into the client's writer. The safe prefix is separated first: neither a later overflow nor
+// either encoder's failure can send any of the unreduced encoding to the client.
+func (a *keyedAnswer) writeReduced(body, masked any) error {
+	if !a.reduced {
+		a.sent = bytes.Clone(a.body.Bytes())
+		a.reduced = true
+	}
+	if err := json.NewEncoder(keyedRetentionWriter{a}).Encode(body); err != nil {
+		return fmt.Errorf("encode kept json: %w", err)
+	}
+	return json.NewEncoder(keyedDeliveryWriter{a}).Encode(masked)
+}
+
+// keyedRetentionWriter keeps only unreduced bytes, never writes to the client and discards its
+// buffer past the keep limit. An oversized encoder write is not copied into a second body buffer.
+type keyedRetentionWriter struct{ answer *keyedAnswer }
+
+func (w keyedRetentionWriter) Write(p []byte) (int, error) {
+	a := w.answer
+	if !a.passed {
+		if len(p) <= keyedAnswerKept-a.body.Len() {
+			return a.body.Write(p)
+		}
+		a.passed = true
+		a.body = bytes.Buffer{}
+	}
+	return len(p), nil
+}
+
+// keyedDeliveryWriter receives only bytes already reduced for the reader. Once either body
+// crosses the bound, it sends the held safe prefix and writes through without copying the body.
+type keyedDeliveryWriter struct{ answer *keyedAnswer }
+
+func (w keyedDeliveryWriter) Write(p []byte) (int, error) {
+	a := w.answer
+	if !a.streamed {
+		if !a.passed && len(p) <= keyedAnswerKept-len(a.sent) {
+			a.sent = append(a.sent, p...)
+			return len(p), nil
+		}
+		a.streamed = true
+		a.writeHeader()
+		prefix := a.sent
+		a.sent = nil
+		if len(prefix) > 0 {
+			n, err := a.w.Write(prefix)
+			if err != nil {
+				return 0, err
+			}
+			if n != len(prefix) {
+				return 0, io.ErrShortWrite
+			}
+		}
+	}
+	n, err := a.w.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func (a *keyedAnswer) deliveredBody() []byte {
+	if a.reduced {
+		return a.sent
+	}
+	return a.body.Bytes()
+}
+
+// kept reports whether the key keeps the answer's bytes: an answer within keyedAnswerKept, which
+// was held rather than written through.
+func (a *keyedAnswer) kept() bool {
+	return !a.passed
+}
+
 // writeHeader puts the handler's headers and status on the client's answer.
 func (a *keyedAnswer) writeHeader() {
 	maps.Copy(a.w.Header(), a.header)
+	if a.reduced {
+		a.w.Header().Del("Content-Length")
+	}
 	a.w.WriteHeader(a.finalStatus())
 }
 
@@ -1971,13 +2105,15 @@ func (a *keyedAnswer) finalStatus() int {
 	return a.status
 }
 
-// deliver writes the held answer to the client.
+// deliver writes the held answer to the client after its key has been settled.
 func (a *keyedAnswer) deliver() {
-	if a.passed {
+	if a.streamed {
 		return
 	}
+	body := a.deliveredBody()
+	a.streamed = true
 	a.writeHeader()
-	_, _ = a.w.Write(a.body.Bytes())
+	_, _ = a.w.Write(body)
 }
 
 // sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,

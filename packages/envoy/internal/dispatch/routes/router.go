@@ -37,6 +37,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -51,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -70,7 +72,12 @@ type AppContext struct {
 	Sessions   auth.SessionStore
 	People     auth.PeopleStore
 	Identity   identity.Identity
-	Store      *store.Store
+	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
+	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
+	// which are no row of the API's table and run under no viewer - and on which the GitHub proxy
+	// resolves its person's viewer (repositoryGate). The API's rows run on AppContextOptions.Store,
+	// the request store, through the API's dependencies.
+	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
 	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
@@ -125,11 +132,17 @@ type AppContextOptions struct {
 	SigningKey auth.SigningKeys
 	WebDistDir string
 	// AssetStore holds the files every dashboard build published (internal/dispatch/dashboard's
-	// Store): the static handler answers a local miss under /assets/ from it, and the API each
-	// build's source maps (api.DepsInput.DashboardAssets, through apiAssets). With none, as in the
-	// Go test rigs, such a miss and every source map are answered 404.
+	// Store), read on the system pool: the static handler answers a local miss under /assets/ from
+	// it, before any request has a viewer. With none, as in the Go test rigs, such a miss is
+	// answered 404.
 	AssetStore AssetStore
-	RUM        *RUMConfig
+	// RequestAssetStore is the same published files read on the request pool (Store's), under the
+	// viewer of the request that reads them: the API reads each build's source maps from it (GET
+	// /api/v2/source-maps/{file}, api.DepsInput.DashboardAssets, through apiAssets), so that read
+	// runs as dispatch_app as every other statement of an API request does. With none, as in the
+	// Go test rigs, every source map is answered 404.
+	RequestAssetStore AssetStore
+	RUM               *RUMConfig
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -144,6 +157,10 @@ type AppContextOptions struct {
 	SignInRule  identity.SignInRule
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
+	Admins []string
+	// AccessAccounts are the service-account subjects from DISPATCH_ACCESS_ACCOUNTS. See api.Deps.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -206,6 +223,9 @@ type AppContextOptions struct {
 	// of the listener's holds that session: cmd/dispatch's NATS client, its recorder under the
 	// test hooks with NATS disabled, and nil otherwise. See api.Deps.AgentPublisher.
 	AgentPublisher api.AgentPublisher
+	// PrivateBucket is the bucket envoy_private_projects every access write writes: cmd/dispatch's,
+	// from its NATS client, or access.NoBucket with NATS disabled. See api.Deps.PrivateBucket.
+	PrivateBucket *access.Bucket
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
@@ -267,6 +287,10 @@ type AppContextOptions struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
 	// See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
+	// System is the system store (api.DepsInput.System): the owner's pool, which the work before
+	// the viewer and the API's own work run on, beside Store, the request store (plan D1).
+	// BuildAppContext passes it to api.DepsInput.System.
+	System *store.Store
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -317,17 +341,20 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
-	// The API reads each build's source maps from the asset store (GET /api/v2/source-maps/{file}),
-	// one key at a time and under a miss of its own (apiAssets); a nil store stays nil, which the API
-	// reads as no store rather than as a store that fails.
+	// The API reads each build's source maps from the request pool's asset store (GET
+	// /api/v2/source-maps/{file}), one key at a time and under a miss of its own (apiAssets); a nil
+	// store stays nil, which the API reads as no store rather than as a store that fails.
 	var dashboardAssets api.DashboardAssets
-	if opts.AssetStore != nil {
-		dashboardAssets = apiAssets{store: opts.AssetStore}
+	if opts.RequestAssetStore != nil {
+		dashboardAssets = apiAssets{store: opts.RequestAssetStore}
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
+		System:                 opts.System,
 		Identity:               opts.Identity,
 		AgentTokens:            opts.AgentTokens,
+		Admins:                 opts.Admins,
+		AccessAccounts:         opts.AccessAccounts,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,
@@ -355,6 +382,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BrokerTokens:           opts.BrokerTokens,
 		AgentStream:            opts.AgentStream,
 		AgentPublisher:         opts.AgentPublisher,
+		PrivateBucket:          opts.PrivateBucket,
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,
@@ -407,7 +435,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Sessions:          opts.Sessions,
 		People:            opts.People,
 		Identity:          opts.Identity,
-		Store:             opts.Store,
+		Store:             opts.System,
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
 		InsecureCookie:    opts.InsecureCookie,
@@ -430,11 +458,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 // errNoEventLog is what a context built with no Store answers for the event log's head.
 var errNoEventLog = errors.New("this server holds no store, so no event log to read the head of")
 
-// apiAssets is the asset store as the API reads it (api.DashboardAssets): one key at a time, the
-// store's miss (ErrAssetNotFound) answered as the API's own (api.ErrDashboardAssetNotFound). The
-// api package cannot name ErrAssetNotFound: this package imports api, and package dashboard, whose
-// Store answers that miss, imports this package. So each package keeps its one sentinel, and this
-// adapter is where one becomes the other.
+// apiAssets is the request pool's asset store (AppContextOptions.RequestAssetStore) as the API
+// reads it (api.DashboardAssets): one key at a time, the store's miss (ErrAssetNotFound) answered
+// as the API's own (api.ErrDashboardAssetNotFound). The api package cannot name ErrAssetNotFound:
+// this package imports api, and package dashboard, whose Store answers that miss, imports this
+// package. So each package keeps its one sentinel, and this adapter is where one becomes the other.
 type apiAssets struct {
 	store AssetStore
 }
@@ -540,14 +568,18 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
+	// dashboard's own files, served by staticHandler, write none. The /auth routes are no row of
+	// the API's table: they resolve their caller here (login) and read only the system store's
+	// sign-in records and the event log's head, never a project's row (plan D3).
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
 	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
 	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	// The proxy's calls to GitHub are the API's, as every row's of the table are. It is no row
+	// either: it resolves its caller here (login) and that person's viewer on the system store, and
+	// asks the repository rule on the request store under that viewer (repositoryGate).
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
@@ -781,12 +813,57 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App, of a repository
+// that person may see (repositoryGate): any other repository answers as one the App is not
+// installed on, with GitHub sent nothing, and a held read follows no redirect off its repository
+// (githubapi.ProxyREST).
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, func(owner, repo string) (githubapi.Gate, error) {
+		return r.repositoryGate(req.Context(), login, owner+"/"+repo)
+	})
+}
+
+// repositoryVisibleQuery asks the repository rule, dispatch_repo_visible, the one the delivery
+// tables' policies ask too, whether the viewer the request store runs it under may read the
+// repository bound at $1.
+const repositoryVisibleQuery = `select dispatch_repo_visible($1)`
+
+// repositoryGate is the GitHub proxy's gate for the person login and repository, owner/name as
+// the proxy's path spells it (githubapi.Gate). It resolves the person's viewer on the system store
+// as the API's viewer middleware resolves a browser's (access.ResolveCaller of model.BrowserActor),
+// and Hidden is whether the repository rule, asked on the request store under that viewer
+// (store.WithViewer), refuses the repository: the rule passes one that an issue of a project the
+// person sees resolves to (its own repository, an ancestor's in the same project, or the project's
+// default), and, to a full member, one no issue of any project resolves to. The rule is asked of
+// the name in lower case, the case every issue's repository and every project's default is stored
+// in, since GitHub reads a name in any case: a hidden repository spelled in another case is still
+// that repository. A viewer that sees every project (model.Viewer.SeesEveryProject), whom the
+// rule passes every repository, is not asked it. Held is whether the deployment holds a private
+// project or the person is a limited member: the proxy then follows no redirect off the
+// repository, and with neither it follows GitHub's redirects as it always did. The gate asks
+// GitHub nothing. A router with no store, a test's, has no viewer to resolve, so it reads the
+// person as seeing no repository: every repository is hidden there.
+func (r *router) repositoryGate(ctx context.Context, login, repository string) (githubapi.Gate, error) {
+	system, request := r.ctx.Store, r.ctx.apiDeps.Store
+	if system == nil || request == nil {
+		return githubapi.Gate{Hidden: true, Held: true}, nil
+	}
+	viewer, err := access.ResolveCaller(ctx, system.Pool, model.BrowserActor(login))
+	if err != nil {
+		return githubapi.Gate{}, fmt.Errorf("resolve the viewer of %s: %w", login, err)
+	}
+	if viewer.SeesEveryProject() {
+		return githubapi.Gate{}, nil
+	}
+	var visible bool
+	if err := request.Pool.QueryRow(store.WithViewer(ctx, viewer), repositoryVisibleQuery, strings.ToLower(repository)).Scan(&visible); err != nil {
+		return githubapi.Gate{}, fmt.Errorf("read whether %s sees %s: %w", login, repository, err)
+	}
+	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.Restricted}, nil
 }
 
 // login resolves the signed-in person for the browser's routes and names them in the access log.

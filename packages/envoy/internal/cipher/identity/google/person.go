@@ -77,6 +77,10 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 		Projects:  slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(login),
 		Actor:     machine.Account,
+		// A person's sign-in on a machine is a developer box's: every agent on the box reads the
+		// token, so the exchange checks its list for projects closed to developer boxes and the
+		// broker counts it for Dispatch's switch to private (exchange.Claims.DeveloperBox).
+		DeveloperBox: true,
 		// The fleet the box belongs to, which the launcher credential the exchange mints for this
 		// sign-in records as its service: a credential keyed by a subject carries one. Nothing of
 		// the fleet reaches the token's claims — the token is the person's.

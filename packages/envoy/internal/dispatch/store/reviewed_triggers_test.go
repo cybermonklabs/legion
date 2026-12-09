@@ -48,7 +48,7 @@ type reviewedFunction struct {
 // (reviewedCallees), by name.
 var reviewedFunctions = map[string]reviewedFunction{
 	"block_schema_changed":           {source: reviewedBlockSchemaChanged},
-	"graph_nodes_question_revisions": {source: reviewedQuestionRevisions},
+	"graph_nodes_question_revisions": {source: reviewedQuestionRevisions, settings: reviewedOwnerRunSettings},
 	"question_document_bump":         {arguments: "bump_artifact_id uuid", source: reviewedQuestionDocumentBump, settings: reviewedBumpSettings},
 	"question_owner_bump":            {arguments: "bump_issue_key text, bump_artifact_id uuid", source: reviewedQuestionOwnerBump, settings: reviewedBumpSettings},
 }
@@ -66,8 +66,14 @@ var reviewedCallees = map[string][]string{
 // the order of the function's set clauses. A bump's bound of 17 rows is the bound of an ordered
 // index scan that stops at its limit, and with sequential or bitmap scans on, a planner can read
 // every row of a key, or of the table, for each bump, so a bump without both is not the one
-// reviewed.
-var reviewedBumpSettings = []string{"enable_seqscan=off", "enable_bitmapscan=off"}
+// reviewed. Each bump runs as its owner (20261206023403_row_security_question_version_revisions), so
+// it pins its search_path last, as reviewedOwnerRunSettings does.
+var reviewedBumpSettings = []string{"enable_seqscan=off", "enable_bitmapscan=off", "search_path=pg_catalog, public"}
+
+// reviewedOwnerRunSettings are the settings of graph_nodes_question_revisions, which runs as its
+// owner (20261206023403_row_security_question_version_revisions): its search_path pinned to
+// pg_catalog, public, so a writer's search_path cannot hand it a table or a bump of another schema.
+var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
 
 // reviewedBlockSchemaChanged is block_schema_changed's source as 20261109051232_graph_supertags
 // created it, the body both of its triggers run: one notification on one channel with no payload,
@@ -283,7 +289,7 @@ end $$`); err != nil {
 	// migration could make it. The triggers and their function stay as reviewed, and the
 	// comparison must name the bump's source as well, and not its settings.
 	if _, err := store.Pool.Exec(ctx, `create or replace function question_document_bump(bump_artifact_id uuid) returns void language plpgsql
-  set enable_seqscan = off set enable_bitmapscan = off as $$
+  security definer set enable_seqscan = off set enable_bitmapscan = off set search_path = pg_catalog, public as $$
 begin
   insert into question_document_revisions (artifact_id, weight)
   select $1, 1 + coalesce(sum(r.weight), 0) from question_document_revisions r where r.artifact_id = $1;

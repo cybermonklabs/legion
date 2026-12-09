@@ -1235,9 +1235,10 @@ func TestCensusExemptsTheDropOfTheSentDeliveriesIndexAtAnyTableSize(t *testing.T
 // 20261204071104 and 20261204071105 build embeddings_vector_model and embeddings_dead_model, the
 // two indexes the coverage pass's check for rows of another identity reads (embedqueue's
 // foreignRows). Each is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the
-// census admits over embeddings at any size: over a database at 20261203101734, the version before
-// them, with the limit at one byte, both are pending, each touches embeddings alone, which is over
-// the limit, and neither refuses, each carrying the concurrent index exemption. Only their entries
+// census admits over embeddings at any size. Over a database at 20261203101734, a version before
+// them, not the one just before: this branch's 20261203101735 to 20261203222830 sit between. With
+// the limit at one byte, both are pending, each touches embeddings alone, which is over the limit,
+// and neither refuses, each carrying the concurrent index exemption. Only their entries
 // are read, never the verdict of the whole set, for the reason
 // TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
 func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
@@ -1272,14 +1273,17 @@ func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
 	}
 }
 
-// The census a deploy takes before the two migrations of a project's delivery-rank setting admits
-// both and finds neither touching projects, whose reads production's serving release holds almost
-// always, so a migration that locks projects above a reader's ACCESS SHARE waits behind them
+// The census a deploy takes before the two migrations of a project's delivery-rank setting and the
+// three that wait for their table (the owner lookup of that table, its row security and the final
+// role migration, which grants the lookup's direct call) admits all five and finds none touching
+// projects, whose reads production's serving release holds almost always, so a migration that
+// locks projects above a reader's ACCESS SHARE waits behind them
 // (TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects). Over production's
 // database (openBeforeTheRankOrderSetting, first false), holding projects, the census of the whole
 // embedded set, under the options store.Census gives (pgmigrate.CensusOptions{}), holds exactly
-// those two pending, neither refused, and no table any pending entry touches is projects. The
-// first text of 20261201141645, an ALTER TABLE of projects, touches it.
+// those five pending, in version order (the table, the carry, the lookup, the policy and the role
+// migration), none refused, and no table any pending entry touches is projects. The first text of
+// 20261201141645, an ALTER TABLE of projects, touches it.
 func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1306,7 +1310,7 @@ func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.
 			}
 		}
 	}
-	if want := []int{rankOrderVersion, rankOrderCarryVersion}; !slices.Equal(pending, want) {
+	if want := []int{rankOrderVersion, rankOrderCarryVersion, rankOrderLookupVersion, rankOrderPolicyVersion, rankOrderRoleVersion}; !slices.Equal(pending, want) {
 		t.Fatalf("the census holds %v pending, want exactly %v; report:\n%s", pending, want, text)
 	}
 }

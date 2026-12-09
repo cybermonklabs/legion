@@ -383,6 +383,13 @@ for name in DISPATCH_SERVED_ORIGINS DISPATCH_FORMER_ORIGINS; do
   fi
 done
 
+# Only a fixture that starts its own server as an admin names DISPATCH_E2E_ADMINS.
+# The shared stack leaves it unset, and the sweep below removes any inherited DISPATCH_ADMINS.
+admins_env=()
+if [ -n "${DISPATCH_E2E_ADMINS:-}" ]; then
+  admins_env=(DISPATCH_ADMINS="$DISPATCH_E2E_ADMINS")
+fi
+
 # Meaning search's embedder, read before the sweep below. The file-store block above gives this
 # process the AWS SDK's own variables so it can reach the stack's S3 server, and Bedrock - the
 # default place DISPATCH_EMBEDDER names - takes those same static keys as its credentials and the
@@ -509,6 +516,7 @@ if [ -n "$rum_application_id" ]; then
   export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
 fi
 exec "${listen[@]}" env \
+  "${admins_env[@]}" \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \

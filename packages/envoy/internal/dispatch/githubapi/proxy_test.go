@@ -123,9 +123,15 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	return client, fake
 }
 
+// seesEveryRepository is the gate of a person who sees every repository of a deployment with no
+// private project, whose reads are not held.
+func seesEveryRepository(string, string) (Gate, error) { return Gate{}, nil }
+
+// proxy answers a request through ProxyREST for a person who sees every repository
+// (seesEveryRepository).
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, seesEveryRepository)
 	return response
 }
 
@@ -400,7 +406,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, cache)
+		proxyREST(w, r, client, seesEveryRepository, cache)
 	})
 }
 
@@ -553,5 +559,42 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	}
 	if got := cacheRequest(client, cache, "repos/acme/web/pulls/1"); got.Code != http.StatusOK {
 		t.Fatalf("installed repository beside it: status %d body %s, want 200", got.Code, got.Body.String())
+	}
+}
+
+// A read held to its repository takes nothing a read that is not held kept: GitHub redirects an
+// old name to the repository as it is now, a read that is not held follows that redirect and keeps
+// the redirected repository's answer under the old name's path, and a held read of that path in
+// the same fresh window asks GitHub itself, refuses the redirect and answers as a repository the
+// App is not installed on (responseKey.held).
+func TestProxyHeldReadTakesNoAnswerARedirectedReadKept(t *testing.T) {
+	client, fake := newProxyRig(t)
+	fake.installations["acme/old"] = 11
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		if rest, renamed := strings.CutPrefix(r.URL.Path, "/repos/acme/old/"); renamed {
+			http.Redirect(w, r, "/repos/acme/new/"+rest, http.StatusMovedPermanently)
+			return
+		}
+		answering(`{"state":"open","title":"Read at acme/new"}`)(w, r)
+	}
+	now := time.Now()
+	cache := clockedCache(&now)
+	read := func(gate func(string, string) (Gate, error)) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		proxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/old/pulls/1", nil), client, gate, cache)
+		return response
+	}
+	if followed := read(seesEveryRepository); followed.Code != http.StatusOK || !strings.Contains(followed.Body.String(), "Read at acme/new") {
+		t.Fatalf("a read of acme/old that is not held: status %d body %s, want acme/new's 200 through the redirect: the row proves nothing", followed.Code, followed.Body.String())
+	}
+	before := len(fake.seen())
+	held := read(func(string, string) (Gate, error) { return Gate{Held: true}, nil })
+	code, message := errorBody(t, held)
+	if held.Code != http.StatusServiceUnavailable || code != codeTokenUnavailable || !strings.Contains(message, "not installed on acme/old") {
+		t.Errorf("a held read of acme/old in the fresh window: status %d body %s, want 503 %s, the App not installed on acme/old", held.Code, held.Body.String(), codeTokenUnavailable)
+	}
+	reads := fake.seen()[before:]
+	if len(reads) != 1 || !strings.HasPrefix(reads[0], "GET /repos/acme/old/pulls/1 ") {
+		t.Errorf("the held read sent GitHub %q, want its own read of acme/old alone, whose redirect it does not follow", reads)
 	}
 }

@@ -34,6 +34,7 @@ const SOURCE = import.meta.dir;
  *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
  *  member added to the union with a payload nobody listed here fails. */
 const PAYLOAD_TYPES = [
+  "AccessGroupEventPayload",
   "ArchitectureSourceUpdatedEventPayload",
   "ArchitectureSyncFailedEventPayload",
   "ArchitectureSyncedEventPayload",
@@ -122,7 +123,7 @@ const CONSTANT_LIST_TYPES = [
 ];
 
 /**
- * How many types of the contract are `z.output` of a schema: the payloads above, every shape
+ * The contract types that must stay `z.output` of a schema: the payloads above, every shape
  * they are built from down to the actor, and the HTTP Stop no-answer cause and response.
  * A type written by hand beside its schema must fail rather than spell the same shape twice.
  *
@@ -134,7 +135,86 @@ const CONSTANT_LIST_TYPES = [
  * moves one of those shapes fails the typecheck by that name; a new exception must pass that
  * assertion too.
  */
-const SCHEMA_DERIVATIONS = 77;
+const SCHEMA_DERIVATIONS = [
+  "AccessGroupEventPayload",
+  "ActorOrigin",
+  "AgentInterruptNoAnswerCause",
+  "AgentInterruptNoAnswerResponse",
+  "Anchor",
+  "AnchorPosition",
+  "ArchitectureSourceUpdatedEventPayload",
+  "ArchitectureSyncFailedEventPayload",
+  "ArchitectureSyncedEventPayload",
+  "ArtifactCreatedEventPayload",
+  "ArtifactHumanEditedEventPayload",
+  "ArtifactRemovedEventPayload",
+  "ArtifactRenamedEventPayload",
+  "ArtifactReviewEventPayload",
+  "ArtifactReviewKind",
+  "ArtifactVersionEventPayload",
+  "AskAnchorArtifact",
+  "AskAnsweredEventPayload",
+  "AskApprovalDocument",
+  "AskBlockArtifact",
+  "AskEditEventPayload",
+  "AskEventPayload",
+  "AskFollowerEventPayload",
+  "AskKind",
+  "AskOption",
+  "AskRewriteEventPayload",
+  "BlockInvalidEventPayload",
+  "BlockPathEntry",
+  "BlockRepairedEventPayload",
+  "CarriedBodyPayload",
+  "ChangedReference",
+  "CheckResultEventPayload",
+  "CheckResultRetractedEventPayload",
+  "CheckWhen",
+  "ChildEventPayload",
+  "ChildStatusEventPayload",
+  "CommentDeliveryEventPayload",
+  "CommentEventPayload",
+  "DecisionKeptEventPayload",
+  "DeployRecordedEventPayload",
+  "DispatchServerStartedPayload",
+  "DocumentRetiredEventPayload",
+  "DocumentRole",
+  "ExternalLink",
+  "HandoffRecordedPayload",
+  "InboundDispatchEvent",
+  "InboxDocument",
+  "IssueClaimEventPayload",
+  "IssueDeployedEventPayload",
+  "IssueEventChanges",
+  "IssueEventPayload",
+  "IssuePriority",
+  "IssuePullRequestAttributionEventPayload",
+  "IssuePullRequestClosedEventPayload",
+  "IssueReleasedEventPayload",
+  "IssueRoleHolderRecord",
+  "IssueRoleHoldersChangedEventPayload",
+  "MessageAcceptedEventPayload",
+  "MessageDeliveryEventPayload",
+  "MessageEventPayload",
+  "MessageWithdrawnEventPayload",
+  "PriorityUpdatedEventPayload",
+  "ProjectAccessChangedEventPayload",
+  "ProjectDefaultAssigneeUpdatedEventPayload",
+  "ReferenceChangesPayload",
+  "ReplyBlock",
+  "RepoProjectUpdatedEventPayload",
+  "RoleUndeliveredEventPayload",
+  "SpecSourceUpdatedEventPayload",
+  "SubscriptionRemovedEventPayload",
+  "Suggestion",
+  "ThreadFollowerEventPayload",
+  "ThreadLoginsPayload",
+  "UserAgentStateUpdatedEventPayload",
+  "UserStateUpdatedEventPayload",
+  "UserThreadStateUpdatedEventPayload",
+  "WrittenActor",
+  "WrittenActorAct",
+];
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -240,9 +320,17 @@ describe("every event payload is z.output of its own schema", () => {
     expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
   });
 
-  test(`the contract derives ${SCHEMA_DERIVATIONS} types from a schema`, () => {
-    const derived = SOURCES.match(/export type [A-Za-z0-9_]+ = z\.output</g) ?? [];
-    expect(derived).toHaveLength(SCHEMA_DERIVATIONS);
+  test("the contract derives the listed types from a schema", () => {
+    const listed = new Set(SCHEMA_DERIVATIONS);
+    const derived = new Set(
+      [...SOURCES.matchAll(/export type ([A-Za-z0-9_]+) = z\.output</g)].map(
+        (match) => match[1] as string
+      )
+    );
+    expect({
+      missing: SCHEMA_DERIVATIONS.filter((name) => !derived.has(name)),
+      unexpected: [...derived].filter((name) => !listed.has(name)).sort(),
+    }).toEqual({ missing: [], unexpected: [] });
   });
 });
 

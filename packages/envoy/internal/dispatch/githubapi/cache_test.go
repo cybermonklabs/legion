@@ -57,7 +57,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, "api")), client, cache)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, "api")), client, seesEveryRepository, cache)
 		}()
 		select {
 		case <-waiter.joined:
@@ -140,7 +140,7 @@ func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), "api"))
-	proxyREST(response, request, client, cache)
+	proxyREST(response, request, client, seesEveryRepository, cache)
 	return response
 }
 
@@ -625,7 +625,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	leaderDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, seesEveryRepository, cache)
 		leaderDone <- response
 	}()
 	select {
@@ -637,7 +637,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, seesEveryRepository, cache)
 		waiterDone <- response
 	}()
 	select {

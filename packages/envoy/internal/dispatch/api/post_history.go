@@ -105,7 +105,7 @@ func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body 
 // delete ended the attempt and nothing about whether a frame reached the session: a sender whose
 // claim the delete settled after its frame left (queueDeletedPostSettlement) never learns which,
 // and one that learns it before its send sends nothing (deliverResolvedCommentMention,
-// deliverMessageResuming).
+// deliverMessageWith).
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
 
 // deleteContendedRetryAfter is the Retry-After, in whole seconds, that a delete's 409

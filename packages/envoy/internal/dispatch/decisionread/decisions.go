@@ -28,11 +28,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Node names one node Decisions reads: Kind and ID as graph_nodes keys it. A `decision` block
@@ -54,6 +56,10 @@ func TextSum(text string) string {
 // visibility predicate of the registry (refs.VisibleRow, refs.VisibleKind), so a node, or a spec
 // node a decision shaped, that who may not see is absent. Each answer names its node in NodeKind
 // and NodeID, which no wire shape carries, so a caller that asked for several finds each one.
+// The explicit credential predicate is still required: refs.VisibleRow/VisibleKind enforce
+// visibility=author against made_by (refs/visibility.go), while dispatch_node_visible enforces
+// project/party access, not author reservation. The request-role transaction enforces the latter
+// independently, including when those author predicates are removed in the regression control.
 //
 // A node is read as a decision when it is a block node of the `decision` supertag the store holds
 // present, at any state but gone (the spec's R12), or an ask node with an `asks` row.
@@ -210,8 +216,8 @@ func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, deci
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select w.n, (select max(v.number) from artifact_versions v
-		             where v.artifact_id = w.artifact_id::uuid and v.created_at <= w.at)
+		select w.n, (select max(v.number) from (select w.artifact_id::uuid as artifact_id offset 0) document
+		             join artifact_versions v on v.artifact_id = document.artifact_id where v.created_at <= w.at)
 		from unnest($1::text[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
 	`, documents, times)
 	if err != nil {
@@ -293,12 +299,14 @@ func nodesRead() string {
 	        where g.kind = '` + refs.BlockNodeKind + `' and k.artifact_id = doc.id and k.block_id = place.block_id)
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join asks q on g.kind = '` + graphstore.KindAsk + `'
-		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
+	left join lateral (select ` + store.CanonicalUUID("g.id") + ` as id offset 0) ask_address on true
+	left join asks q on g.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 		union all
-		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(g.id, '#', 1)
+		select a.* from (select split_part(g.id, '#', 1) as ref_key offset 0) addressed
+		join artifacts a on a.ref_key = addressed.ref_key
+		where g.kind = '` + refs.BlockNodeKind + `'
 	) doc on true
 	left join lateral (
 		select b.artifact_id, b.block_id, b.changed_version from document_blocks b
@@ -370,11 +378,13 @@ func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (
 	rows, err := q.Query(ctx, `
 		select w.n, f.kind, f.to_kind, f.to_id, f.at, f.seq
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
-		cross join lateral (`+graphstore.CurrentTupleRead(
+		cross join lateral ((`+graphstore.CurrentTupleRead(
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.at, t.seq, t.asserted`,
-		`t.from_kind = w.kind and t.from_id = w.id and t.kind = any($3::text[])`)+`
-		) f
+		`t.from_kind = w.kind and t.from_id = w.id and t.kind = any($3::text[]) and t.kind <> '`+graphstore.TupleDecidedBy+`'`)+`)
+		  union all
+		  select '`+graphstore.TupleDecidedBy+`', actor.kind, actor.id, null::timestamptz, null::bigint, true
+		  from public.dispatch_decision_actor_relations(w.kind, w.id, '`+graphstore.TupleDecidedBy+`') actor) f
 		where f.asserted
 		order by w.n, f.kind, f.seq
 	`, kinds, ids, factKinds)
@@ -386,9 +396,20 @@ func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (
 	for rows.Next() {
 		var n int64
 		var held fact
-		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &held.at, &held.seq); err != nil {
+		// The identity lookup already selects the newest standing decider and returns only its
+		// kind/id. Its unused ordering metadata is null; ordinary facts keep their real at/seq.
+		var at pgtype.Timestamptz
+		var seq pgtype.Int8
+		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &at, &seq); err != nil {
 			return nil, fmt.Errorf("read a decision node's value: %w", err)
 		}
+		if at.Valid {
+			if at.InfinityModifier != pgtype.Finite {
+				return nil, fmt.Errorf("read a decision node's value: infinite tuple time")
+			}
+			held.at = at.Time
+		}
+		held.seq = seq.Int64
 		facts[int(n)-1] = append(facts[int(n)-1], held)
 	}
 	return facts, rows.Err()
@@ -416,7 +437,10 @@ func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		left join lateral (
+			select d.* from (select split_part(s.to_id, '#', 1) as ref_key offset 0) addressed
+			join artifacts d on d.ref_key = addressed.ref_key
+		) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
@@ -474,13 +498,7 @@ func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds
 // 1 the document's artifact.created or the issue.created that seeded the issue's spec, the newest
 // where more than one matches, and null where none does.
 func versionEventRead(doc, number string) string {
-	return `(select e.id from events e
-		        where (e.issue_key = ` + doc + `.issue_key or e.artifact_id = ` + doc + `.id)
-		          and (e.type = 'artifact.version' and e.payload->>'artifact_id' = ` + doc + `.id::text
-		               and e.payload->'version'->>'number' = ` + number + `::text
-		               or ` + number + ` = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = ` + doc + `.id::text
-		               or ` + number + ` = 1 and e.type = 'issue.created' and e.issue_key = ` + doc + `.issue_key and ` + doc + `.is_primary)
-		        order by e.id desc limit 1)`
+	return `(select found.id from public.dispatch_document_version_event(` + doc + `.id, ` + number + `) found)`
 }
 
 // textChangedAfterTie is R5's rule for one link (H1), its ChangedSinceTie: the target's text

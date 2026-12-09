@@ -38,6 +38,9 @@ func (startup *startupState) startOutbox() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	// The outbox starts before registration and waits for the API's refresh callback. Until it is
+	// bound, a send that needs a fresh listener list remains pending.
+	refreshListenerRecord := &startup.refreshListenerRecord
 	if natsClient != nil {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
@@ -65,7 +68,15 @@ func (startup *startupState) startOutbox() {
 			},
 			PublishFailures:  outboxPublishFailures,
 			RoleForwardsHeld: outboxRoleForwardsHeld,
-			Metrics:          met,
+			RefreshListenerRecord: func(ctx context.Context) bool {
+				refresh := refreshListenerRecord.Load()
+				if refresh == nil {
+					return false
+				}
+				(*refresh)(ctx)
+				return true
+			},
+			Metrics: met,
 		})
 		outboxStopped = make(chan struct{})
 		go func() {

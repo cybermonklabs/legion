@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"sync"
@@ -60,6 +61,33 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 		now = time.Now
 	}
 	return &reconnectErrThrottle{now: now}
+}
+
+// refusalThrottle lets the first line for each subject through, and then one per
+// privateFormsWarnEvery of its clock for that subject: on a connection, the lines of its server's
+// refusals of a request of the private forms (refusedPrivateForm), which a client asks for again
+// for as long as the grant refuses them, on the connection's reconnectErrThrottle's clock; on a
+// client, the line of a refused update that adds the private forms (warnPrivateFormsRefused), on
+// the keeper's clock. An entry that old lets its next line through as a missing one does, so each
+// line let through drops every such entry, and a grant that refuses ever new subjects does not
+// grow the map without bound.
+type refusalThrottle struct {
+	mu   sync.Mutex
+	now  func() time.Time
+	last map[string]time.Time
+}
+
+// allow reports whether this refusal of subject is logged.
+func (t *refusalThrottle) allow(subject string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	at := t.now()
+	if last, ok := t.last[subject]; ok && at.Sub(last) < privateFormsWarnEvery {
+		return false
+	}
+	maps.DeleteFunc(t.last, func(_ string, seen time.Time) bool { return at.Sub(seen) >= privateFormsWarnEvery })
+	t.last[subject] = at
+	return true
 }
 
 // WithSilentCutDetection uses silentCutPingInterval by default and always uses
@@ -386,9 +414,11 @@ type connectCallbacks struct {
 // so does a bucket call a caller bounds by its deadline (Bounded, BoundedOn). A send that fails was
 // not sent, and one nats.go refused while reconnecting fails as ErrReconnecting (Reconnecting),
 // never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the line of each
-// error the connection reports on its own and then hands the error to callbacks.asyncErr, where the
-// client reads the server's refusal of its core subscription (onAsyncError). Every line goes
-// through lines to its logger.
+// error the connection reports on its own, at ERROR but for a watcher's missed heartbeats and a
+// refusal of a request of the private forms (refusedPrivateForm), each a WARN, the refusal's line
+// once a privateFormsWarnEvery for each subject (refusalThrottle), and then hands the error to
+// callbacks.asyncErr, where the client reads the server's refusal of its core subscription
+// (onAsyncError). Every line goes through lines to its logger.
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
 	// connectTrying calls options for every dial attempt of its loop and only the attempt that
@@ -396,6 +426,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	// throttle and a second client's first failure is never swallowed by this one's minute. The
 	// writer is not built here: every attempt of one connect hands its lines to the same lines.
 	throttle := newReconnectErrThrottle(now)
+	privateRefusals := &refusalThrottle{now: throttle.now, last: map[string]time.Time{}}
 	// note tells callbacks.state of each event, so a caller that reads the flag it keeps reads
 	// what the last event of this connection said.
 	note := func(nc *nats.Conn, up bool) {
@@ -508,7 +539,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			}
 			return
 		}
-		level := slog.LevelError
+		level, logged := slog.LevelError, true
 		if errors.Is(err, nats.ErrConsumerNotActive) {
 			// Every consumer Envoy runs with idle heartbeats is a KV watcher's ordered consumer,
 			// which reports missed heartbeats only while the connection is not connected; once it
@@ -517,13 +548,22 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// as long as cmd/listener's startListenerSubscription bound it, since that refuses one that
 			// does; a replaced connection binds the same durable again without that check.
 			level = slog.LevelWarn
+		} else if subject, private := refusedPrivateForm(err); private {
+			// A refusal of a request of the private forms (privateFormRequest) is what every hub
+			// whose grants predate them answers - the bucket's open, the private role lanes'
+			// subscribe, which the role lane sends again at each self-health probe - and what the
+			// client reads as no project being private: no fault, so
+			// a WARN, and one a privateFormsWarnEvery for each refused subject.
+			level, logged = slog.LevelWarn, privateRefusals.allow(subject)
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted
 		// from what the server sent, or any other, by a fixed class.
-		if sub != nil {
+		switch {
+		case !logged:
+		case sub != nil:
 			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
-		} else {
+		default:
 			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
 		}
 		if callbacks.asyncErr != nil {

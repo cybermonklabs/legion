@@ -168,12 +168,14 @@ func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string
 // crossProjectCheckHeld runs one check whose write is a question (crossProjectInput) on a direct
 // server on deps, whose clock the case holds (clocktest.Held through testServerOptions.clock), so
 // no bound of the check ends on its own and the meaning stage's answer decides what the check
-// offers. It reads the answer through the shared wait: a check that never answers fails the case
-// by name short of the test binary's deadline (testwait.Receive).
+// offers. It runs under alice's viewer, as the create's request runs it. It reads the answer
+// through the shared wait: a check that never answers fails the case by name short of the test
+// binary's deadline (testwait.Receive).
 func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *model.Suggestions {
 	t.Helper()
+	srv := directServer(deps)
 	return testwait.Receive(t, "the related-item check of "+project+" to answer",
-		crossProjectCheckOnTheSide(context.Background(), directServer(deps), project))
+		crossProjectCheckOnTheSide(asPerson(t, srv, "alice"), srv, project))
 }
 
 // checkStart is where the fake clock of a case that moves the check's clock stands when the check
@@ -724,8 +726,10 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		record      relatedRecord
 	}
 	answered := make(chan checked, 1)
+	// The check a create of alice's runs, under the viewer she resolves to.
+	viewed := asPerson(t, silent, "alice")
 	go func() {
-		suggestions, record := silent.runRelatedCheck(context.Background(), crossProjectInput("XQUIET"), checkStart)
+		suggestions, record := silent.runRelatedCheck(viewed, crossProjectInput("XQUIET"), checkStart)
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)
@@ -968,7 +972,8 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 
 	called, release := embedder.hold()
 	t.Cleanup(release)
-	marked := context.WithValue(context.Background(), heldReadKey{}, true)
+	// The check a create of alice's runs, under the viewer she resolves to.
+	marked := context.WithValue(asPerson(t, srv, "alice"), heldReadKey{}, true)
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)
 	// The check arms its meaning deadline before it starts the stage that calls the embedder, so

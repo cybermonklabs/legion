@@ -794,10 +794,11 @@ func newRelayBench(b *testing.B) *relayBench {
 		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
+		privateProjects:     allPublicView(),
 	})
 	delivery, err := connectSessionDelivery([]string{url},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger, heldClient(b)...)
+		client, cfg.privateProjects, sessions, logger, heldClient(b)...)
 	if err != nil {
 		b.Fatalf("open the session-consumer connection: %v", err)
 	}

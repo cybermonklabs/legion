@@ -103,8 +103,10 @@ const storeStepWait = 20 * time.Second
 // event.
 func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	rig := newStoreWriterRig(t)
+	// alice's viewer, under which the delivery steps the rig calls directly run, as her request's
+	// detached sends run them.
+	ctx := asPerson(t, rig.direct, "alice")
 	for _, writer := range []storeWriter{
 		rig.commentCreate("createCommentFor on an issue", "/api/v1/issues/"+rig.issue+"/comments",
 			ownerLockStep(store.IssueOwner(rig.issue))),
@@ -206,6 +208,9 @@ type storeWriter struct {
 	// projectOwner says the path's owner is its project, whose row it writes: the issue's create,
 	// which numbers the issue on it.
 	projectOwner bool
+	// onSystem says the path runs on the rig's system store's one connection (callSystem), as a
+	// document service's settlement does, rather than on the request store's (callStore).
+	onSystem bool
 }
 
 // storeWriterRun is one run of a write path.
@@ -228,7 +233,9 @@ const (
 	// through graphstore.QueueNodes and the block index through BlockIndexing.Queue.
 	nodeWriteStatement = "insert into graph_nodes ("
 	// armsStatement is graphstore.WriteArms spliced into a statement of its own, as QueueAuthored
-	// and QueueSessionRecorded queue it: the node arm and the tuple arms after it, in one statement.
+	// and QueueSessionRecorded queue it, and as asks' follow of an ask by its write's own session
+	// queues the session's node before the follower row (queueActorFollowerNode): the node arm and
+	// the tuple arms after it, in one statement.
 	armsStatement = "with graph_nodes_written as ("
 	// commentInsertStatement writes a comments row, a comment's or a reply's.
 	commentInsertStatement = "insert into comments ("
@@ -240,9 +247,6 @@ const (
 	// plainTupleAppendStatement is graphstore's tuple append for a write that wrote no nodes, a
 	// plain insert with nothing to move onto the cause (queueAppend).
 	plainTupleAppendStatement = "insert into graph_tuples ("
-	// followStatement is asks' follow statement: the follower row, with the store's node arm
-	// spliced in after it (graphstore.WriteArms, WriteArmsUncaused).
-	followStatement = "with followed as ("
 	// versionStatement is a document version's insert (docs.RenderStampHead), whose trigger
 	// (document_block_versions_owe, migration 0122) writes the document's document_block_versions
 	// row: the revision fence's row, which the block index's queueStand takes again later in the
@@ -1041,8 +1045,9 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 }
 
 // askFollow is the follower route following the rig's ask for a session no write has recorded
-// (changeAskFollower). It takes the event's owner lock (LockOwners), follows the ask - the
-// follower row and the session's node in one statement, the node marked for its cause - and in
+// (changeAskFollower), which names itself the follower. It takes the event's owner lock
+// (LockOwners), follows the ask - the session's node, written as the owner in a statement of its
+// own (asks' queueActorFollowerNode) and marked for its cause, and then the follower row - and in
 // one batch appends ask.follower_added and then moves the node onto that event and appends its
 // two base attributes under it (appendCausingEvent, graphstore.QueueCaused).
 func (r *storeWriterRig) askFollow() storeWriter {
@@ -1069,14 +1074,16 @@ func (r *storeWriterRig) askFollow() storeWriter {
 }
 
 // askCreate is an ask's create by a session no write has recorded (createAskFor). It takes its
-// owner's lock, and in its write phase writes the ask's node and its asker's in one write, at the
-// sentinel and before the asks row (graphstore.AskFacts, which states the ask's author beside it
-// through AuthorFacts, queued through graphstore.QueueNodes), writes the ask, follows it for its
-// asker, whose node that follow finds there (asks.PlanFollowAuthor), appends ask.opened, and
-// then moves both nodes onto that event and appends what their write stated under it
-// (graphstore.QueueCaused). The ask's id is drawn inside its own transaction, so its node and its
-// row are not held; the session is new, so its node is held as a row another transaction inserted
-// and has not committed, which the node write reaches after the ask's in ascending (kind, id).
+// owner's lock, and in its write phase writes the ask's node and then its asker's, the asker's as
+// the owner (graphstore.PlanAuthored), each at the sentinel and before the asks row
+// (graphstore.AskFacts, which states the ask's author beside it through AuthorFacts, queued through
+// graphstore.QueueNodes), writes the ask, follows it for its asker, whose node that follow finds
+// there (asks.PlanFollowNewAsk, its node written again as the owner in a statement of its own),
+// appends ask.opened, and then moves both nodes onto that event and appends what their write
+// stated under it, the asker's as the owner (graphstore.QueueCaused). The ask's id is drawn inside
+// its own transaction, so its node and its row are not held; the session is new, so its node is
+// held as a row another transaction inserted and has not committed, which the asker's node write
+// reaches after the ask's, in ascending (kind, id).
 func (r *storeWriterRig) askCreate() storeWriter {
 	return storeWriter{
 		name: "createAskFor",
@@ -1181,8 +1188,9 @@ func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
 // (docs.MoveApprovalAsk). A session no write has recorded then asks for the approval again: the
 // renewal takes its owner's lock, appends ask.handed_back (handBackApprovalAsk), and follows the
 // request for that session caused by that event, which states the node and its two base
-// attributes under the event in the follow's own statement (asks.Follow over graphstore.WriteArms).
-// Its node step is therefore also a step whose tuples carry the event, and it comes after it.
+// attributes under the event in the follow's statement of the session's node, written as the
+// owner before the follower row (asks' queueActorFollowerNode over graphstore.WriteArms). Its node
+// step is therefore also a step whose tuples carry the event, and it comes after it.
 func (r *storeWriterRig) approvalHandBack() storeWriter {
 	return storeWriter{
 		name: "renewApprovalAsk handing the request back",
@@ -1191,7 +1199,7 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 			eventAppendStep(),
 			{
 				name: "the requester's node", order: nodeStep, caused: true,
-				hold: holdNewNode, at: followStatement,
+				hold: holdNewNode, at: armsStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
 			},
 		},
@@ -1416,13 +1424,14 @@ func authorNodeStep() storeStep {
 	}
 }
 
-// followNodeStep is asks.Follow for a session no write has recorded, with its cause to come: the
-// follower row and the session's node in one statement, the node made at the sentinel with no
-// base attribute of its own (graphstore.WriteArmsUncaused), so the statement writes no tuple.
+// followNodeStep is asks.Follow for a session no write has recorded, which follows as its write's
+// own actor, with its cause to come: the session's node in a statement of its own, written as the
+// owner before the follower row (asks' queueActorFollowerNode), made at the sentinel with no base
+// attribute of its own (graphstore.WriteArmsUncaused), so the statement writes no tuple.
 func followNodeStep(name string) storeStep {
 	return storeStep{
 		name: name, order: nodeStep,
-		hold: holdNewNode, at: followStatement,
+		hold: holdNewNode, at: armsStatement,
 		takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 	}
 }
@@ -1592,7 +1601,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		run := writer.ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := rig.callBackend(t, ctx, writer)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
@@ -1693,14 +1702,17 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 type storeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
-	// call serves the routes, and direct calls the delivery steps, on callStore's one connection.
-	call      http.Handler
-	direct    *server
-	callStore *store.Store
-	project   string
-	issue     string
-	spec      string
-	document  string
+	// call serves the routes, and direct calls the delivery steps, on callStore's one connection:
+	// the request store over callSystem, a system store of one connection, which a document
+	// service the rig settles in runs on.
+	call       http.Handler
+	direct     *server
+	callStore  *store.Store
+	callSystem *store.Store
+	project    string
+	issue      string
+	spec       string
+	document   string
 	// mentioned is the comment whose mention attempt the comment delivery's settle settles, and
 	// message the message whose attempt the message delivery's settle settles.
 	mentioned string
@@ -1738,7 +1750,10 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
-	rig.callStore = storetest.SingleConnection(t, database)
+	// The routes' request store over one connection: storetest.Request opens it no larger than
+	// the pool beside it, so every statement of a write runs on that one backend.
+	rig.callSystem = storetest.SingleConnection(t, database)
+	rig.callStore = testDeps(t, rig.callSystem).Store
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()
@@ -1769,16 +1784,19 @@ func (r *storeWriterRig) fresh(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, r.named)
 }
 
-// callBackend is the backend of callStore's one connection, which the next write under test runs
-// on. It is read before each run, so a connection the pool replaced in between is never watched.
-func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
+// callBackend is the backend of the one connection writer's next run is on: the request store's
+// (callStore), or the system store's (callSystem) for a path that runs there (storeWriter.onSystem).
+// It is read before each run, so a connection the pool replaced in between is never watched.
+func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context, writer storeWriter) uint32 {
 	t.Helper()
-	conn, err := r.callStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
+	if !writer.onSystem {
+		return requestBackend(t, r.callStore)
 	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
+	var backend int32
+	if err := r.callSystem.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatalf("read the system store's backend: %v", err)
+	}
+	return uint32(backend)
 }
 
 // beginHolder opens a transaction to hold a step in, and the call that lets it go. The release

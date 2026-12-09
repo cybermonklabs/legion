@@ -248,6 +248,9 @@ type heldDurable struct {
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the
 	// durable until past Run's ctx's end.
 	boundHook func()
+	// refusals, when not nil, is how this durable waits out its grant's refusal of a take-over
+	// call (WithRefusalWait, refused). It is nil for the two intakes here.
+	refusals *refusalWait
 	// bindEvery, when not zero, is how often run polls in place of durableBindInterval. It is zero
 	// outside tests; worstPhasePoll (intake_takeover_lost_test.go) says why a row sets it.
 	bindEvery time.Duration
@@ -340,9 +343,10 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 //
 // At once and each durableBindInterval while it delivers nothing, it tries for the hold and the
 // durable (attempt), and again the moment a hold an attempt found held live lapses, by the time
-// that attempt's read left it; each intakeHoldRenew while it delivers, it checks the durable still
-// delivers to it (check); and the moment its hold is lost it stops delivering. The tries, the lapse
-// timer and the checks run on the hold's clock (holdClock): the tries and the checks each on a
+// that attempt's read left it, unless WithRefusalWait is waiting out its grant's refusal
+// (waitsOutRefusal); each intakeHoldRenew while it delivers, it checks the durable still delivers
+// to it (check); and the moment its hold is lost it stops delivering. The tries, the lapse timer
+// and the checks run on the hold's clock (holdClock): the tries and the checks each on a
 // clock.Ticker whose next tick is armed once the work for the one before is done.
 //
 // A test's hook on the tuning, when one is set, runs once a try (attempted) or a check (checked) has
@@ -383,7 +387,7 @@ func (d *heldDurable) run(ctx context.Context) {
 	// attempt tries for the hold and the durable while this intake delivers nothing, arming or
 	// stopping the lapse timer by what the try found, and reports whether it tried.
 	attempt := func() bool {
-		if d.subject != "" {
+		if d.subject != "" || d.waitsOutRefusal() {
 			return false
 		}
 		if d.attemptHook != nil {
@@ -469,6 +473,9 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		}
 	}
 	info, err := d.lookupDurable(ctx)
+	if d.refused("look up NATS consumer", err) {
+		return
+	}
 	if err == nil && d.boundElsewhere(info) {
 		return 0
 	}
@@ -547,6 +554,48 @@ func (d *heldDurable) boundElsewhere(info *natsgo.ConsumerInfo) bool {
 // not passed (duty.Hold.Deadline), read on the hold's clock (holdClock).
 func (d *heldDurable) holds() bool {
 	return d.hold != nil && d.holdClock.Now().Before(d.hold.Deadline())
+}
+
+// refusalWaitFor is how long a held durable built WithRefusalWait waits after its grant refused a
+// take-over call before its next attempt, and how often at most it logs RefusedDurableLine. A
+// grant changes when its hub's operator renders it again, not from one minute to the next.
+const refusalWaitFor = time.Minute
+
+// RefusedDurableLine is the line of a held durable built WithRefusalWait whose grant refused a
+// take-over call, at WARN, at once and then at most once per refusalWaitFor (refused). It names
+// the durable, the call refused (step), the wait (retry_in) and the server's refusal (error).
+const RefusedDurableLine = "dispatch delivery: the NATS user may not use this durable; its next attempt waits a minute"
+
+// refusalWait is a held durable's wait after its grant's refusal (WithRefusalWait): until, the
+// moment on now before which it makes no attempt, and logged, when it last logged
+// RefusedDurableLine. The run loop owns both, since the attempt, its take-over and each step of
+// that take-over run on it.
+type refusalWait struct {
+	now           func() time.Time
+	until, logged time.Time
+}
+
+// refused reports whether err is the grant's refusal (bus.ErrPublishDenied) of the take-over call
+// step, for a durable built WithRefusalWait, and records it: the next attempt waits refusalWaitFor
+// (waitsOutRefusal), and the refusal is logged at WARN unless one was logged within
+// refusalWaitFor. For any other durable or error it reports false and records nothing.
+func (d *heldDurable) refused(step string, err error) bool {
+	if d.refusals == nil || !errors.Is(err, bus.ErrPublishDenied) {
+		return false
+	}
+	now := d.refusals.now()
+	d.refusals.until = now.Add(refusalWaitFor)
+	if d.refusals.logged.IsZero() || !now.Before(d.refusals.logged.Add(refusalWaitFor)) {
+		d.refusals.logged = now
+		d.tuning.log.Warn(RefusedDurableLine, "name", d.name, "step", step, "retry_in", refusalWaitFor, "error", err)
+	}
+	return true
+}
+
+// waitsOutRefusal reports whether this durable's next attempt is not due yet: it was built
+// WithRefusalWait and its grant refused a take-over call less than refusalWaitFor ago (refused).
+func (d *heldDurable) waitsOutRefusal() bool {
+	return d.refusals != nil && d.refusals.now().Before(d.refusals.until)
 }
 
 // durableDeliversElsewhere is the line of an intake whose durable no longer delivers to its

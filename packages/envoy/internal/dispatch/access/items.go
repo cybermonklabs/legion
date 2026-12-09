@@ -56,13 +56,18 @@ func MessagePartiesSQL(idExpr string) string {
 // MessageClause passes the messages row alias names: one on an issue when the viewer sees the
 // issue's project, and one on no issue when the viewer may read its conversation (PartyClause
 // over MessagePartiesSQL, which holds each session party to SessionContentClause too, since a
-// session's messages can hold what it read). A conversation whose parties were never stated, a
-// message whose node Dispatch does not hold or whose node names no party, passes an open viewer
-// alone while no project is private, as every conversation did before a project could be, and no
-// viewer but the server's once one is.
+// session's messages can hold what it read) and, where the message carries a project's text, also
+// sees that project (ProjectClause over the row's source_project): a Rewrite's side question and
+// every reply in its thread stay its conversation's, and a party that no longer sees the project
+// no longer reads them. The source comes from this row, not another read that its SQL role could
+// hide, and ProjectClause uses the explicit viewerParam rather than connection settings. A
+// conversation whose parties were never stated, a message whose node Dispatch does not hold or
+// whose node names no party, passes an open viewer alone while no project is private, as every
+// conversation did before a project could be, and no viewer but the server's once one is.
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` and
+			(`+alias+`.source_project is null or `+ProjectClause(alias+`.source_project`, viewerParam)+`) end)`)
 }
 
 // BroadcastClause passes the broadcast idExpr names (its uuid) - one person's message to many
@@ -79,7 +84,7 @@ func BroadcastClause(idExpr, viewerParam string) string {
 	return clause("BroadcastClause", fmt.Sprintf(`exists (
 		select 1 from broadcasts clause_broadcast
 		where clause_broadcast.id = (%[1]s)
-			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = %[3]s))
+			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and dispatch_canonical_login(clause_broadcast.author->>'id') = %[3]s))
 			and not exists (
 				select 1 from messages clause_broadcast_copy
 				where clause_broadcast_copy.broadcast_id = clause_broadcast.id

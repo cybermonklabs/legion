@@ -9,12 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -95,6 +97,24 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// Access notifications share this process's LISTEN connection. The callbacks signal sockets
+	// or clear memory without blocking the hub. Session access writes do not clear reach memory,
+	// since that would make each reach write undo its own remembered result.
+	accessChanged := func() {
+		documentService.AccessChanged()
+		if recheck := startup.liveSocketsAccessChanged.Load(); recheck != nil {
+			(*recheck)()
+		}
+	}
+	projectAccessChanged := func() {
+		if forget := startup.forgetSessionReach.Load(); forget != nil {
+			(*forget)()
+		}
+		accessChanged()
+	}
+	listenerHub.Handle(store.AccessChangedChannel, func(string) { projectAccessChanged() })
+	listenerHub.Handle(events.SessionAccessChannel, func(string) { accessChanged() })
+	listenerHub.OnConnected(projectAccessChanged)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,

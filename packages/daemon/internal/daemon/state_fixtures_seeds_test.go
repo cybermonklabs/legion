@@ -108,16 +108,19 @@ func seedLastPause(s *seeding) composition {
 	s.must("the pause", err)
 	_, _, err = pauseService(s, cfg, ended.EndedAt).Resume(s.ctx, ended.EndedBy)
 	s.must("the resume", err)
-	// A daemon that holds a pause runs a workflow, whose three durable consumers are caught up and
-	// whose store holds state events (seeding.published).
+	// The workflow's seven consumers are caught up, and the store holds state events.
 	caughtUp := ended.EndedAt.Add(19 * time.Minute)
 	s.published(cfg.Project, caughtUp)
 	return composition{cfg: cfg, now: ended.EndedAt.Add(20 * time.Minute), startedAt: startedAt,
 		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{
 			{Name: "legion-go-LEGION-dispatch", LastHandledAt: caughtUp},
+			{Name: "legion-go-LEGION-project"},
 			{Name: "legion-go-LEGION-github", LastHandledAt: caughtUp},
 			{Name: "legion-go-LEGION-wake", LastHandledAt: caughtUp},
+			{Name: "legion-go-LEGION-private-dispatch"},
+			{Name: "legion-go-LEGION-private-project"},
+			{Name: "legion-go-LEGION-private-wake"},
 		}}
 }
 
@@ -220,8 +223,7 @@ func seedDaemonController(s *seeding) composition {
 	if !registered {
 		s.t.Fatal("seed the controller's registration: the store did not register it")
 	}
-	// The daemon booted and its image passed the probe, and a daemon with a workflow opens three
-	// durable consumers, which are caught up, and its store holds state events (seeding.published).
+	// The workflow's seven consumers are caught up, and the store holds state events.
 	caughtUp := admitted.Add(50 * time.Second)
 	s.published(cfg.Project, caughtUp)
 	// LEGION-210 waits on an issue, so LEGION-211 alone waits for a slot.
@@ -231,8 +233,12 @@ func seedDaemonController(s *seeding) composition {
 		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{
 			{Name: "legion-go-LEGION-dispatch", LastHandledAt: caughtUp},
+			{Name: "legion-go-LEGION-project"},
 			{Name: "legion-go-LEGION-github", LastHandledAt: caughtUp},
 			{Name: "legion-go-LEGION-wake", LastHandledAt: caughtUp},
+			{Name: "legion-go-LEGION-private-dispatch"},
+			{Name: "legion-go-LEGION-private-project"},
+			{Name: "legion-go-LEGION-private-wake"},
 		}}
 }
 

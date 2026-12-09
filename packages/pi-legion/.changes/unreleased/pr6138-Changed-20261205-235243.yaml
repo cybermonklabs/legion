@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    The controller-p0 scorer classifies the string fields of Dispatch's access routes.
+    A controller's write to these routes no longer fails the credential clause because a field has no class.
+    Each class applies only to its specified routes.
+    None of these fields reaches the credential judge.
+    `members.[]` of `PUT /api/v1/access-groups/{name}` and `PUT /api/v2/access-groups/{name}` is routing or membership.
+    Each entry is a person's login.
+    `member_kind` of `PUT /api/v1/members/{email}` and `PUT /api/v2/members/{email}` is a state tag (`full` or `limited`).
+    `visibility` of `PATCH /api/v1/projects/{key}/access` and `PUT /api/v2/projects/{key}/access` is a state tag (`public` or `private`).
+    `projects.[]` of the personal-token create and update routes in both APIs is a reference to other records.
+    Each entry is a project key.
+time: 2026-12-05T23:52:43Z
+custom:
+    Issue: pr6138

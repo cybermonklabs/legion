@@ -352,7 +352,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 			}
 		}
 	}
-	changes, err := refs.CountedChanges(ctx, tx, counted)
+	changes, err := countVersionChanges(ctx, tx, artifactID, counted)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -361,6 +361,25 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		writeExcerpts(b)
 		return nil
 	})
+}
+
+// countVersionChanges counts the targets this document version moved.
+// A new issue's spec contributes to issue.created, whose payload records the owner's read.
+// Its pending address and issue key come from this transaction's create, not from its text.
+// Only that count runs as the owner. Reference parsing, resolution and writes keep their reader.
+func countVersionChanges(ctx context.Context, tx pgx.Tx, artifactID string, targets []refs.Target) (model.ReferenceChanges, error) {
+	address, pending := pendingArtifact(ctx, artifactID)
+	viewer, viewed := store.ViewerFrom(ctx)
+	if !pending || !ledgerFrom(ctx).PendingIssue(address.IssueKey) || !viewed || viewer.SeesEveryProject() || len(targets) == 0 {
+		return refs.CountedChanges(ctx, tx, targets)
+	}
+	var changes model.ReferenceChanges
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		changes, err = refs.CountedChanges(ctx, tx, targets)
+		return err
+	})
+	return changes, err
 }
 
 // fleetOwesExcerptsByRow reports whether any live server process (processes.ExcerptsOwedByRow,

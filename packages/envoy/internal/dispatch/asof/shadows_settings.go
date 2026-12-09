@@ -24,19 +24,13 @@ const (
 // defaultAssigneeTypes the event of its default assignee's change: the events of a project's own
 // settings that projectsShadow and projectRankOrdersShadow read. The predicate of the partial
 // index events_project_setting names exactly projectSettingTypes, in this order, so that the
-// planner can prove that the index serves each read of them, which names one of the two lists: a
-// change here needs a new index.
+// planner can prove that the index serves each read of them, which names one of the two lists
+// (the owner lookups dispatch_project_settings_at and dispatch_project_default_assignee_at,
+// migration 20261129182417): a change here needs a new index and new lookups.
 var (
 	projectTypes         = []string{"project.created", "project.updated"}
 	defaultAssigneeTypes = []string{"settings.project_default_assignee.updated"}
 	projectSettingTypes  = slices.Concat(projectTypes, defaultAssigneeTypes)
-)
-
-// projectList and defaultAssigneeList are projectTypes and defaultAssigneeTypes as SQL lists
-// (sqlList), each quoted once.
-var (
-	projectList         = sqlList(projectTypes)
-	defaultAssigneeList = sqlList(defaultAssigneeTypes)
 )
 
 // ProjectSettingTypes are the event types projectsShadow and projectRankOrdersShadow read a
@@ -65,67 +59,55 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     the setting appends project.updated with the row, api/project_proven_sessions.go), false in
 //     a payload written before the column existed, when no project had it on; else the present
 //     value when no such event is later than the cut; else false.
-//   - owner, visibility, slack_channels and slack_channels_changed_at: the row's, as they stand
-//     now. They decide who may see the project and where its credentials may post, and no event
-//     records them (project.access_changed names the change and no value). Who may see what is
-//     read as it stands now at a cut, as graph_nodes' visibility is (CutReadTables), so an answer
-//     at a cut gives nothing its reader may not see today. No read at a cut reads them yet.
+//   - owner, visibility, closing_since, closing_seen_at, private_since, slack_channels and
+//     slack_channels_changed_at: the row's, as they stand now. They govern project access, which
+//     tokens can list a project, the form a project's messages are stored in, and where its
+//     credentials may post. No event records their values (project.access_changed names the
+//     change). Who may see what is read as it stands now at a cut, as graph_nodes' visibility is
+//     (CutReadTables), so an answer at a cut gives nothing its reader may not see today.
+//     No read at a cut reads them yet.
 //
 // Each column read from events is a scalar subquery of the select list, so a statement that
 // joins a project for its key alone reads none of its events.
+//
+// It reads the project's row under the viewer's row security, and its events through owner-run
+// functions given the project's key alone (plan D6, form F2): dispatch_project_issues_created_after,
+// dispatch_project_last_seq_at, dispatch_project_default_assignee_at and
+// dispatch_project_settings_at, which answers one row of the project's newest settings at the
+// cut, the newest made at or after projectDefaultRepoBegan, and whether any is later than the cut.
 func projectsShadow(cut string) string {
+	settings := `public.dispatch_project_settings_at(p.key, ` + projectDefaultRepoBegan + `, ` + cut + `) x`
 	return `select p.key as key,
 		p.name as name,
 		p.next_number - (
-			select count(*) from public.events e
-			where e.type = 'issue.created' and e.created_at > ` + cut + ` and e.payload->>'project' = p.key
+			select c.created from public.dispatch_project_issues_created_after(p.key, ` + cut + `) c
 		)::integer as next_number,
 		p.created_at as created_at,
-		coalesce((select e.seq from public.events e where e.project_key = p.key and e.created_at <= ` + cut + `
-			order by e.seq desc limit 1), 0) as last_seq,
-		coalesce(
-			(select e.payload->>'assignee' from public.events e
-				where e.project_key = p.key and e.type in ` + defaultAssigneeList + ` and e.created_at <= ` + cut + `
-				order by e.seq desc limit 1),
-			case when ` + cut + ` >= ` + projectDefaultsRecordedFrom + ` and not exists (
-				select from public.events e
-				where e.project_key = p.key and e.type in ` + defaultAssigneeList + ` and e.created_at > ` + cut + `)
-			then p.default_assignee end) as default_assignee,
-		coalesce(
-			(select ` + textArray(`e.payload->'gated_steps'`) + ` from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
-				order by e.seq desc limit 1),
-			case when not exists (
-				select from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
-			then p.gated_steps else '{}'::text[] end) as gated_steps,
+		coalesce((select l.seq from public.dispatch_project_last_seq_at(p.key, ` + cut + `) l), 0) as last_seq,
+		(select coalesce(x.assignee,
+				case when ` + cut + ` >= ` + projectDefaultsRecordedFrom + ` and not x.later then p.default_assignee end)
+			from public.dispatch_project_default_assignee_at(p.key, ` + cut + `) x) as default_assignee,
+		(select coalesce(
+				case when x.newest is not null then ` + textArray(`x.newest->'gated_steps'`) + ` end,
+				case when not x.later then p.gated_steps else '{}'::text[] end)
+			from ` + settings + `) as gated_steps,
 		p.owner as owner,
 		p.visibility as visibility,
 		p.slack_channels as slack_channels,
 		p.slack_channels_changed_at as slack_channels_changed_at,
-		case
-			when exists (
-				select from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
-					and e.created_at >= ` + projectDefaultRepoBegan + `)
-			then (select e.payload->>'default_repo' from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
-					and e.created_at >= ` + projectDefaultRepoBegan + `
-				order by e.seq desc limit 1)
-			when ` + cut + ` >= ` + projectDefaultRepoBegan + ` and not exists (
-				select from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
-			then p.default_repo
-			else null::text
-		end as default_repo,
-		coalesce(
-			(select coalesce((e.payload->>'proven_sessions')::boolean, false) from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
-				order by e.seq desc limit 1),
-			case when not exists (
-				select from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
-			then p.proven_sessions else false end) as proven_sessions
+		(select case
+				when x.newest_since is not null then x.newest_since->>'default_repo'
+				when ` + cut + ` >= ` + projectDefaultRepoBegan + ` and not x.later then p.default_repo
+				else null::text
+			end
+			from ` + settings + `) as default_repo,
+		(select coalesce(
+				case when x.newest is not null then coalesce((x.newest->>'proven_sessions')::boolean, false) end,
+				case when not x.later then p.proven_sessions else false end)
+			from ` + settings + `) as proven_sessions,
+		p.closing_since as closing_since,
+		p.closing_seen_at as closing_seen_at,
+		p.private_since as private_since
 	from public.projects p
 	where p.created_at <= ` + cut
 }
@@ -147,25 +129,20 @@ func projectsShadow(cut string) string {
 // null or been missing then: the event carries what SettingColumn read, and such a project reads
 // priority_first through SettingColumn either way. The rows come from projects, so a row whose key
 // names no project (the table has no foreign key) has no row here; no read joins it, since
-// deliveryrank.SettingJoin reads the table from a project. A lateral join reads each project's
-// newest such event once, for the select list and the where clause alike, and a subquery checks
-// for a later one; events_project_setting serves both, as it serves the projects shadow's
-// subqueries.
+// deliveryrank.SettingJoin reads the table from a project. Only the project row reads under the
+// caller's row security. The lateral owner lookup dispatch_project_rank_order reads its present
+// setting by that visible project's bare text key (F2), retaining a missing row and a null value
+// as different cases. No computed key needs F1's offset 0 barrier. dispatch_project_settings_at
+// reads each visible project's newest event and whether a later one exists; events_project_setting
+// serves those probes, as it serves the projects shadow.
 func projectRankOrdersShadow(cut string) string {
 	return `select p.key as project_key,
-		coalesce(newest.rank_order,
-			case when not exists (
-				select from public.events e
-				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
-			then r.rank_order end) as rank_order
+		coalesce(newest.newest->>'rank_order',
+			case when not newest.later then r.rank_order end) as rank_order
 	from public.projects p
-	left join public.project_rank_orders r on r.project_key = p.key
-	left join lateral (
-		select e.payload->>'rank_order' as rank_order from public.events e
-		where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
-		order by e.seq desc limit 1
-	) newest on true
-	where p.created_at <= ` + cut + ` and (r.project_key is not null or newest.rank_order is not null)`
+	left join lateral public.dispatch_project_rank_order(p.key) r on true
+	cross join lateral public.dispatch_project_settings_at(p.key, ` + projectDefaultRepoBegan + `, ` + cut + `) newest
+	where p.created_at <= ` + cut + ` and (r.project_key is not null or newest.newest->>'rank_order' is not null)`
 }
 
 // priorityTuplesShadow is each tuple written at or before the cut. The log is append-only, and

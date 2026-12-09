@@ -96,6 +96,12 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
+//
+// The tag hashes an author and a deleter by kind and id alone, which is all a reader that sees
+// every project needs of them. A reader whose sight is bound (sightBound) reads an actor of a
+// session it does not see as its kind and id alone, and that sight moves with no write the tag
+// reads (a session acts in a project the reader does not see), so such a reader's answer is
+// reduced before it is encoded and goes out under a tag of its own bytes (writeSightBoundAnswer).
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -108,11 +114,35 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.resolve()
+	answer := model.ReferenceTargets{Targets: targets}
+	if sightBound(r) {
+		s.writeSightBoundAnswer(w, r, answer)
+		return
+	}
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// writeSightBoundAnswer writes answer, read fresh for a reader whose sight is bound (sightBound),
+// as writeSightBoundListAnswer writes a list: each actor of a session the reader does not see
+// reduced before the bytes are encoded (maskedRead), under a validator of those bytes, so a held
+// tag stops matching once the reader's sight of a session the answer names moves, and still
+// matches while the answer stands.
+func (s *server) writeSightBoundAnswer(w http.ResponseWriter, r *http.Request, answer any) {
+	masked, err := maskedRead(r.Context(), s.maskPool(), answer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	encoded, err := encodeListAnswer(masked)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeSightBoundListAnswer(w, r, encoded, wantsDisplayTrees(r))
 }
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its

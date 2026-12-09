@@ -469,6 +469,9 @@ exports_files(
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
+# The daemon's runs take the in-process hooked server's rows (internal/testnats) and the durable
+# names' rows (internal/intake), whose readers close a generation's connection while an open of
+# the same consumer runs.
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
 # listener durable's (cmd/listener), with go test's -timeout at 12 minutes, since every row of
@@ -491,12 +494,15 @@ harness_test(
         "-C",
         "packages/daemon",
         "./internal/testnats/",
+        "./internal/intake/",
     ],
     checkout = True,
     data = [
         ":files",
+        ":forced_order_daemon_go_srcs",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
@@ -517,12 +523,15 @@ harness_test(
         "-server",
         "2.15.3",
         "./internal/testnats/",
+        "./internal/intake/",
     ],
     checkout = True,
     data = [
         ":files",
+        ":forced_order_daemon_go_srcs",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
@@ -655,6 +664,14 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
+)
+
+# The daemon's runs also compile the durable names' forced-order tests.
+# keep
+go_srcs(
+    name = "forced_order_daemon_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS

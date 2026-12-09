@@ -475,7 +475,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	srv.deps.Embedder = embedder
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
-	request, cancel := context.WithCancel(t.Context())
+	request, cancel := context.WithCancel(aliceAsking(t, srv))
 	defer cancel()
 	// Start the check's meaning allowance before the fake's present so it ends before
 	// embedQuery's own timeout, which starts when the embedder is called.
@@ -539,9 +539,17 @@ func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan
 	return answered
 }
 
+// aliceAsking is the test's context carrying alice's viewer, resolved on srv's system store: the
+// context a case hands a check it runs directly, whose statements run on the request store under
+// their caller's viewer. A goroutine's call takes one made before the goroutine starts.
+func aliceAsking(t *testing.T, srv *server) context.Context {
+	t.Helper()
+	return store.WithViewer(t.Context(), personViewer(t, srv.deps.System, "alice"))
+}
+
 func awaitRelatedCheck(t *testing.T, srv *server, input relatedInput) *model.Suggestions {
 	t.Helper()
-	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, t.Context(), input))
+	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, aliceAsking(t, srv), input))
 }
 
 func relatedArcVector(angle float64) []float32 { return angledVector(math.Cos(angle), 1) }
@@ -582,12 +590,16 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	seedRelatedVectors(t, database, embedder, mine, [][]float32{relatedArcVector(0.8)})
 	own := mine[0]
 
-	indexStore := storetest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
+	// Reopened from the system store, the one a pool is reopened from; the request store is opened
+	// over the reopened pool below.
+	indexStore := storetest.Reopened(t, deps.System, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
 		config.ConnConfig.RuntimeParams["enable_sort"] = "off"
 	})
 	indexDeps := deps
-	indexDeps.Store = indexStore
+	// The request store over the index-preferring pool, which copies its planner settings, with
+	// that pool as the system store beside it.
+	indexDeps.Store, indexDeps.System = testDeps(t, indexStore).Store, indexStore
 	indexDeps.Embedder = embedder
 
 	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text})
@@ -619,7 +631,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
-	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
+	answered := checkOnTheSide(srv, aliceAsking(t, srv), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
@@ -661,7 +673,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
-	answered := checkOnTheSide(srv, t.Context(), relatedInput{
+	answered := checkOnTheSide(srv, aliceAsking(t, srv), relatedInput{
 		project: "STUCK", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -710,7 +722,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
-	request, endRequest := context.WithCancel(context.Background())
+	request, endRequest := context.WithCancel(asPerson(t, srv, "alice"))
 	defer endRequest()
 	answered := checkOnTheSide(srv, request, relatedInput{
 		project: "GONE", text: "Zymurgy ledger totals drift",
@@ -771,8 +783,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
+	asked := aliceAsking(t, srv)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"})
+		answered <- srv.decisionBlockChecks(asked, artifact, blocks, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
@@ -864,10 +877,12 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 // expireRelatedRecord drives the check and its first record attempt to their separate deadlines
 // on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
+// The check runs under alice's viewer; the inserts waiting on asks are read on the system store,
+// which reads pg_locks with no viewer.
 func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
 	t.Helper()
-	database := srv.deps.Store
-	answered := checkOnTheSide(srv, t.Context(), input)
+	database := srv.deps.System
+	answered := checkOnTheSide(srv, aliceAsking(t, srv), input)
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	recordEnd := checkEnd.Add(relatedRecordTimeout)
@@ -1204,7 +1219,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
-	ctx := testwait.Context(t)
+	ctx := store.WithViewer(testwait.Context(t), personViewer(t, fixture.srv.deps.System, "alice"))
 	suggestions := model.Suggestions{}
 	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
 	states := make(map[string]string, 2)
@@ -1469,11 +1484,11 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 	askID := openRelatedAsk(t, handler, key, question)
 	refreshTermStats(t, database, "DOCROW")
 
-	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
+	picked, err := recallPick(asPerson(t, srv, "alice"), srv, "DOCROW", text, "", "")
 	if err != nil {
 		t.Fatalf("pick the check's terms: %v", err)
 	}
-	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked)
+	rows, err := recallNewSearch(asPerson(t, srv, "alice"), srv, "DOCROW", picked)
 	if err != nil {
 		t.Fatalf("run the check's keyword statement: %v", err)
 	}
@@ -1561,11 +1576,11 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
 	refreshTermStats(t, database, "TWODOC")
 
-	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
+	picked, err := recallPick(asPerson(t, srv, "alice"), srv, "TWODOC", text, "", "")
 	if err != nil {
 		t.Fatalf("pick the check's terms: %v", err)
 	}
-	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked)
+	rows, err := recallNewSearch(asPerson(t, srv, "alice"), srv, "TWODOC", picked)
 	if err != nil {
 		t.Fatalf("run the check's keyword statement: %v", err)
 	}
@@ -1660,7 +1675,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions model.Suggestions
-			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
+			srv.fillRelatedItems(asPerson(t, srv, "alice"), relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)

@@ -26,8 +26,9 @@ var censusAuthorKinds = []string{
 // held the registry to the kinds the store resolves, on the store seedStoreThroughItsWriters
 // wrote, so a kind the registry does not hold fails there, named, before anything here is written.
 //
-// It writes, through the store's own writer (graphstore.Write, the write the reasoning routes and
-// the going POST of api both wrap), one node of each of lens, lens_block, risk and constraint at
+// It writes, through the store's own writer (graphstore.Write, which runs QueueWrite as a batch
+// of its own: the write the going POST of api wraps, and the node write api's reasoning write
+// queues first in its batch), one node of each of lens, lens_block, risk and constraint at
 // `project` and one at `author`, under the census issue the seed wrote, and one run, whose
 // interaction node InteractionFacts always reserves for its author. It reads each node through
 // Node as a second person and as its author, and each node of those kinds the seed's writers

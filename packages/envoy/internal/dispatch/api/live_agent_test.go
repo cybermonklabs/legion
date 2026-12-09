@@ -486,7 +486,7 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 			source := agentstream.NewMemory()
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := newGatedStream()
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(asPerson(t, served, "alice"), stream, "agent", plannerSessionID)
 			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -515,7 +515,7 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	source := agentstream.NewMemory()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 	stream := newGatedStream()
-	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+	running := served.startAgentSubscription(asPerson(t, served, "alice"), stream, "agent", plannerSessionID)
 	t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 	waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -982,7 +982,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 			// A timer of the server's own due at the same moment would answer a wait for one armed
 			// there, so the wait counts the view's retry past those armed before the view started.
 			before := armedCountAt(fake, retry)
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(asPerson(t, served, "alice"), stream, "agent", plannerSessionID)
 			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)
 			// The view waits out its retry having let go of the session's frames and sent nothing.

@@ -104,14 +104,14 @@ func (w *workflowRuntime) oweListedWrites(owed map[string]listedWriteOwed) {
 }
 
 // owesListedWrites says whether the retry after the boot owes any issue a read: the cause of the
-// refresher's eighth job (refreshRepositories).
+// refresher's seventh job (refreshRepositories).
 func (w *workflowRuntime) owesListedWrites() bool {
 	w.listedWritesMu.Lock()
 	defer w.listedWritesMu.Unlock()
 	return len(w.listedWritesOwed) != 0
 }
 
-// retryListedWritesOnce is the refresher's eighth job, the retry the daemon owns of each recorded
+// retryListedWritesOnce is the refresher's seventh job, the retry the daemon owns of each recorded
 // issue a listing left out of admission on a read of the write of its listed status that failed on
 // Dispatch's side (listedWriteLeftOut). The boot's listing leaves such an issue out, and a pass of
 // this retry can leave it out again; without the retry, its record and its identity would stand

@@ -1,5 +1,8 @@
 {
   "properties": {
+    "admin": {
+      "type": "boolean"
+    },
     "kind": {
       "enum": [
         "user"
@@ -7,6 +10,13 @@
       "type": "string"
     },
     "login": {
+      "type": "string"
+    },
+    "member_kind": {
+      "enum": [
+        "full",
+        "limited"
+      ],
       "type": "string"
     },
     "origins": {
@@ -29,7 +39,9 @@
   "required": [
     "kind",
     "login",
-    "scopes"
+    "scopes",
+    "admin",
+    "member_kind"
   ],
   "type": "object"
 }

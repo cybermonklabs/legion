@@ -489,6 +489,10 @@ const mainsAppliedSequence = 20261121170714
 // the release before 20261123212127 writes them, and the upgrade empties the ready claim's and
 // keeps the failed one's (migration_20261123212127_test.go).
 //
+// No commit of either holds the selection records of the daemon's durable consumers
+// (20261121001600, intakeConsumersVersion), numbered below every newest here, so each database
+// lacks it and each upgrade applies it, an empty table no earlier release reads.
+//
 // Each database is built from the migrations numbered up to its own newest alone, less those it
 // lacks, so a migration added after this test still finds the database that release left, and the
 // upgrade applies it too.
@@ -521,6 +525,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	const claimSuspendedByControllerVersion = 20261115060739
 	// 20261120210000_issue_release_committed.up.sql, which no test file of its own declares.
 	const issueReleaseCommittedVersion = 20261120210000
+	// 20261121001600_intake_consumers.up.sql, which no test file of its own declares.
+	const intakeConsumersVersion = 20261121001600
 	for _, release := range []releaseDatabase{
 		{
 			name:   "main at 4a8d82bfd090",
@@ -529,7 +535,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
 				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
 				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
-				issueReleaseCommittedVersion,
+				issueReleaseCommittedVersion, intakeConsumersVersion,
 			},
 			seed:  queueMainsKinds,
 			check: queueBasisSeeds,
@@ -542,7 +548,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
 				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
 				issueReleaseCommittedVersion, basisSeedsVersion, readmittedApprovalArtifactVersion,
-				keepsNoWorkspaceVersion,
+				keepsNoWorkspaceVersion, intakeConsumersVersion,
 			},
 			seed:  queueMainsKinds,
 			check: queueBasisSeeds,
@@ -555,7 +561,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
 				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
 				issueReleaseCommittedVersion, basisSeedsVersion, readmittedApprovalArtifactVersion,
-				keepsNoWorkspaceVersion,
+				keepsNoWorkspaceVersion, intakeConsumersVersion,
 			},
 			seed:  queueMainsKinds,
 			check: queueBasisSeeds,
@@ -566,7 +572,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{
 				repositoryCorrectionVersion, deliveryResumeVersion, phaseEntryAwaitingVersion,
 				readmittedApprovalArtifactVersion, planTasksParentRefVersion, launchTotalsVersion,
-				backstopArmedAtVersion,
+				backstopArmedAtVersion, intakeConsumersVersion,
 			},
 			seed: queueMainsKinds,
 			check: func(t *testing.T, store *Store) {
@@ -585,7 +591,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at e0d5db543e06",
 			newest: claimLeftVersion,
 			// Main numbered the look id's migration below its newest after that commit.
-			lacks: []int{lookIDVersion},
+			lacks: []int{lookIDVersion, intakeConsumersVersion},
 			seed: func(t *testing.T, store *Store) {
 				queueMainsKinds(t, store)
 				for _, kind := range []string{"merge-holds-changed", "child-closed"} {
@@ -613,7 +619,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
 				dropControllerWakesVersion, issuePlansVersion, phaseEntryAwaitingVersion,
 				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion,
-				mainsAppliedSequence,
+				mainsAppliedSequence, intakeConsumersVersion,
 			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261121170714 names these columns and no other (record's
@@ -637,7 +643,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{
 				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
 				dropControllerWakesVersion, issuePlansVersion, phaseEntryAwaitingVersion,
-				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion,
+				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion, intakeConsumersVersion,
 			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261117034837 names no step of a phases row.
@@ -665,7 +671,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{
 				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
 				dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
-				intakeFailuresVersion, issueReleaseCommittedVersion,
+				intakeFailuresVersion, issueReleaseCommittedVersion, intakeConsumersVersion,
 			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261123165139 names these seven columns of a draw and no other
@@ -695,7 +701,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
 				dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				intakeFailuresVersion, issueReleaseCommittedVersion, readmittedApprovalArtifactVersion,
-				keepsNoWorkspaceVersion,
+				keepsNoWorkspaceVersion, intakeConsumersVersion,
 			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261123212127 keeps a claim's start failure through every later

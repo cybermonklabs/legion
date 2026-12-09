@@ -18,20 +18,23 @@ import (
 // both from there.
 
 // loadAskEditsByAsk reads every rewording of each listed ask back from its ask.edited events,
-// oldest first, keyed by ask id; an ask never edited gets an empty slice. It reads the events
-// askEventsSource gives, so a read at a cut reads each ask's events through that ask's own index.
+// oldest first, keyed by ask id; an ask never edited gets an empty slice. At the present it reads
+// askEditsStatement; at a cut, the events askEventsSource gives, so a read at a cut reads each
+// ask's events through that ask's own index.
 func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	from, filter := askEventsSource(ctx)
-	rows, err := q.Query(ctx, `
+	statement := askEditsStatement
+	if from, atCut := askEventsSource(ctx); atCut {
+		statement = `
 		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
-		from `+from+`
-		where e.type = 'ask.edited' and `+filter+`
-		order by e.payload->>'id', e.id
-	`, askIDs)
+		from ` + from + `
+		where e.type = 'ask.edited'
+		order by e.payload->>'id', e.id`
+	}
+	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
@@ -54,6 +57,18 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 	}
 	return edits, nil
 }
+
+// askEditsStatement is loadAskEditsByAsk's read at the present, $1 the asks' ids (text[]): the
+// asks are read under row security, and their ask.edited events through dispatch_ask_edit_events,
+// an owner lookup given each ask's id alone (plan D6, form F2), each event read by its id, each
+// ask keyed by its canonical id.
+const askEditsStatement = `
+		select k.id::text, e.payload->'previous', e.payload->'edited_by', e.created_at
+		from asks k
+		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
+		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
+		where k.id = any($1::text[]::uuid[])
+		order by k.id::text, edit.id`
 
 // askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
 // replaced, who edited, and when.

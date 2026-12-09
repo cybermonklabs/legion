@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
@@ -164,7 +165,8 @@ func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 
 // The probe says what the hub answered: a session's own channel served, another session's refused
 // in the server's own words, a connection with no credential not admitted, and a service's grant
-// served.
+// served: a daemon written with * is answered natsgrant.DaemonAnswer, which subscribes its own
+// account's reply prefix (natsgrant.InboxPrefix) and not _INBOX.>.
 //
 // The service's clocktest.Fake holds the stub broker's and service token's stamps, the auth
 // service's checks of them (Deps.Now), and each request's decision budget and the heartbeat
@@ -224,6 +226,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	}
 	getenv := func(name string) string { return environment[name] }
 	serviceFile := write("service-token", platformToken(daemonAccount, at, time.Hour))
+	ownInbox := natsgrant.InboxPrefix(daemonAccount) + ".probe"
 	const wait = time.Second
 	for _, row := range []struct {
 		name   string
@@ -240,8 +243,8 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 			[]string{"connected as session/ses_a", `refused: Permissions Violation for Subscription to "notifications.envoy.deliver.ses_b"`}, nil},
 		{"no credential", []string{"--no-credential", "--subscribe", "notifications.envoy.deliver.ses_a"}, exitNotAdmitted,
 			[]string{"not admitted: Authorization Violation"}, nil},
-		{"a service's grant", []string{"--service-token-file", serviceFile, "--subscribe", "_INBOX.probe"}, exitServed,
-			[]string{"connected as service " + daemonAccount, "served _INBOX.probe"}, tokens.lastDecision},
+		{"a service's grant", []string{"--service-token-file", serviceFile, "--subscribe", ownInbox}, exitServed,
+			[]string{"connected as service " + daemonAccount, "served " + ownInbox}, tokens.lastDecision},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, variant := range []struct {

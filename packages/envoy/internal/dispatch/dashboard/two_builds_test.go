@@ -29,11 +29,12 @@ import (
 var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 
 // newAssetRouter is a Dispatch process serving the build at distDir, with assets behind it for a
-// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as cmd/dispatch
-// wires them (startup_services.go) after it publishes its own build (startup_database.go). A
-// caller signs in by naming itself in identity.UserHeader (identity.HeaderIdentity), which
-// records the person.
-func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets routes.AssetStore) http.Handler {
+// file that build does not hold and requestAssets behind the API's source-map read:
+// routes.AppContext's WebDistDir and AssetStore, and AppContextOptions.RequestAssetStore, as
+// cmd/dispatch wires them (startup_services.go) after it publishes its own build
+// (startup_database.go). A caller signs in by naming itself in identity.UserHeader
+// (identity.HeaderIdentity), which records the person.
+func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets, requestAssets routes.AssetStore) http.Handler {
 	t.Helper()
 	people := store.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
 	caller := identity.HeaderIdentity{People: people}
@@ -47,14 +48,15 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 		}
 	})
 	ctx, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey: twoBuildsSigningKey,
-		WebDistDir: distDir,
-		AssetStore: assets,
-		People:     people,
-		Identity:   caller,
-		Docs:       documents,
-		Events:     broker,
-		Lifetime:   t.Context(),
+		SigningKey:        twoBuildsSigningKey,
+		WebDistDir:        distDir,
+		AssetStore:        assets,
+		RequestAssetStore: requestAssets,
+		People:            people,
+		Identity:          caller,
+		Docs:              documents,
+		Events:            broker,
+		Lifetime:          t.Context(),
 	})
 	if err != nil {
 		t.Fatalf("build app context for %s: %v", distDir, err)
@@ -116,13 +118,13 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 			name:    "the process serving the first build",
 			dist:    firstDist,
 			files:   firstFiles,
-			handler: newAssetRouter(t, pool, firstDist, assets),
+			handler: newAssetRouter(t, pool, firstDist, assets, nil),
 		},
 		{
 			name:    "the process serving the second build",
 			dist:    secondDist,
 			files:   secondFiles,
-			handler: newAssetRouter(t, pool, secondDist, assets),
+			handler: newAssetRouter(t, pool, secondDist, assets, nil),
 		},
 	}
 	builds := []struct {
@@ -176,13 +178,19 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 
 // Each build's source map answers 200 with its own bytes from either process, whichever build that
 // process serves, to a signed-in caller: GET /api/v2/source-maps/{file} reads it from the store both
-// builds published into (Publish, NewStore), through the router's adapter of that store (apiAssets
-// in routes.BuildAppContext), and never from the process's own dist, which holds its own build's
-// map alone. A well-formed name no build stored is 404 SOURCE_MAP_NOT_FOUND, the store's miss
-// (routes.ErrAssetNotFound) as that adapter answers it to the API, and a request with no credential
-// is 401 NO_IDENTITY.
+// builds published into (Publish, NewStore), on the request pool, through the router's adapter of
+// that store (apiAssets in routes.BuildAppContext, from AppContextOptions.RequestAssetStore), and
+// never from the process's own dist, which holds its own build's map alone. A well-formed name no
+// build stored is 404 SOURCE_MAP_NOT_FOUND, the store's miss (routes.ErrAssetNotFound) as that
+// adapter answers it to the API, and a request with no credential is 401 NO_IDENTITY.
+//
+// The routers have no system store, so the API resolves no caller's sight and reads every request
+// under a viewer that sees no project (api's withViewer), as restricted as a reader can be, and the
+// request pool runs the read as dispatch_app under it. The static handler's store is left out, so
+// a map can come from the request pool's store alone.
 func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
-	pool := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	pool := database.Pool
 	ctx := context.Background()
 	maps := map[string][]byte{
 		"index-a1.js.map": []byte(`{"version":3,"file":"index-a1.js","sources":["packages/dispatch/web/src/main.tsx"],"mappings":"AAAA"}`),
@@ -204,10 +212,10 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		}
 	}
 
-	assets := NewStore(pool)
+	requestAssets := NewStore(storetest.Request(t, database).Pool)
 	// serve is a process serving the build at dist, behind a server the test closes as it ends.
 	serve := func(dist string) *httptest.Server {
-		server := httptest.NewServer(newAssetRouter(t, pool, dist, assets))
+		server := httptest.NewServer(newAssetRouter(t, pool, dist, nil, requestAssets))
 		t.Cleanup(server.Close)
 		return server
 	}
