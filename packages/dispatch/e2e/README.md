@@ -391,18 +391,6 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the timeout diagnostics of two bounded rows: the generic bounded child and the public leg's T5 relay hold.
-Each row then names its own forced timeout, so its result does not rely on machine load.
-Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
-At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-Before it runs the tests, the script copies three files from the head into the base: the two test files and `e2e/__tests__/outside-agent-fixture.ts`.
-The public test imports that fixture.
-The script copies no `e2e/__tests__/bounded-subprocess.ts`.
-The fixture runs no leg and imports no `bounded-subprocess.ts`.
-So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
-It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
-
 The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
 `k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
 `e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
