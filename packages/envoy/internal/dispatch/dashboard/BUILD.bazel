@@ -34,6 +34,40 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
 )
