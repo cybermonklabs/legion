@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -169,5 +170,63 @@ func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	Execute(context.Background(), shellTool(), env, changes)
 	if classOf(t, env, "head", "a.sh") != "shell" || len(batches) != before {
 		t.Fatalf("a second pass ran classify %d more times, want 0", len(batches)-before)
+	}
+}
+
+func TestClassesStopWhenTheReportIsCanceled(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": "*.sh quality-class=shell\n",
+		"cached.sh":      "echo cached\n",
+		"unread.sh":      "echo unread\n",
+	})
+	rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env, err := NewEnv(ctx, repo, rev, rev, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := classOf(t, env, "head", "cached.sh"); got != "shell" {
+		t.Fatalf("the class before cancellation = %q, want shell", got)
+	}
+	cancel()
+	if got := classOf(t, env, "head", "cached.sh"); got != "shell" {
+		t.Fatalf("the cached class after cancellation = %q, want shell", got)
+	}
+	got, err := env.Classes("head", []string{"unread.sh"})
+	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("Classes after report cancellation = %v, %v; want a cancellation error", got, err)
+	}
+	if got != nil {
+		t.Fatalf("Classes after report cancellation returned %v, want no classes", got)
+	}
+}
+
+func TestConfigSourceStopsWhenTheReportIsCanceled(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".cached.json": "{}\n",
+		".unread.json": "{\"unread\": true}\n",
+	})
+	rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env, err := NewEnv(ctx, repo, rev, rev, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, cachedHead, err := env.ConfigSource(".cached.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if path, headCopy, err := env.ConfigSource(".cached.json"); err != nil || path != cached || headCopy != cachedHead {
+		t.Fatalf("the cached configuration after cancellation = %q, %v, %v; want %q, %v, nil", path, headCopy, err, cached, cachedHead)
+	}
+	path, headCopy, err := env.ConfigSource(".unread.json")
+	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("ConfigSource after report cancellation = %q, %v, %v; want a cancellation error", path, headCopy, err)
+	}
+	if path != "" || headCopy {
+		t.Fatalf("ConfigSource after report cancellation = %q, %v; want no configuration copy", path, headCopy)
 	}
 }

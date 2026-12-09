@@ -153,6 +153,10 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f, getenv, client, all, selected)
 		defer stop()
+		// Env's memoized Git reads own the original report context. End it when the job's
+		// narrower context ends too; that context keeps its own deadline status and cause.
+		stopCancel := context.AfterFunc(ctx, cancel)
+		defer stopCancel()
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
 			r.Notes = append(r.Notes, note)

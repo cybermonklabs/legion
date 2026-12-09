@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
 // output is what a finished command printed, and its exit status.
@@ -36,7 +38,7 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 		return output{}, err
 	}
 	defer removeCapture(stderr)
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := process.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
@@ -44,9 +46,6 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err = cmd.Run()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return output{}, ctxErr
-	}
 	var exitErr *exec.ExitError
 	exit := 0
 	switch {

@@ -445,6 +445,63 @@ func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 	}
 }
 
+// TestReportJobDeadlineCancelsMemoizedGitReads: Env is made before jobLimits narrows the
+// report's context, but an uncached class or configuration read must stop at the job's deadline.
+func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		read func(run.Env) error
+	}{
+		{"classes", func(env run.Env) error {
+			_, err := env.Classes("head", []string{"README.md"})
+			return err
+		}},
+		{"configuration", func(env run.Env) error {
+			_, _, err := env.ConfigSource("README.md")
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			readErr := make(chan error, 1)
+			block := func(ctx context.Context, env run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+				<-ctx.Done()
+				readErr <- c.read(env)
+				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					t.Errorf("the narrowed context ended with %v, want deadline exceeded", ctx.Err())
+				}
+				return run.Result{}, ctx.Err()
+			}
+			useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
+			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
+			stubWorker(t, jobStarted, nil)
+			atJobMinute(t, 27)
+			clock := nowFunc
+			nowFunc = func() time.Time { return clock().Add(-time.Second) }
+			failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !failedRow {
+				t.Fatal("the report did not fail at the job's deadline")
+			}
+			select {
+			case err := <-readErr:
+				if err == nil {
+					t.Fatal("an uncached Git read succeeded after the job's deadline")
+				}
+			default:
+				t.Fatal("the memoized Git read did not return before the report ended")
+			}
+			for _, tool := range []string{census.ShellCheck, census.Ryl} {
+				row := rowOf(t, r, tool)
+				if row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 1s deadline passed, what the job's 30m limit leaves less 3m") {
+					t.Errorf("%s row %+v, want FAILED naming the narrowed job deadline", tool, row)
+				}
+			}
+		})
+	}
+}
+
 // TestReportWithNoJobStartSkipsTheWholeTreeTools: with neither the job's record nor its
 // Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools are
 // skipped and the others run.
