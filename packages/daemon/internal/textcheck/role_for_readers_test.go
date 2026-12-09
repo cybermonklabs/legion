@@ -122,7 +122,8 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role of the step at a task's place, of the phase's role on a run with no plan rows: what
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
-	// of admitted names no role (noticeFor), the role a return out of awaiting_children starts
+	// of admitted names no role (noticeFor), the role whose completion names the report and the commit
+	// that move's end takes (endOfTransition), the role a return out of awaiting_children starts
 	// (Engine.goBack), the role of the step a freed agent starts (Engine.handOn), the role a restart
 	// starts at a task's first step (Engine.startAtFirstStep) and the role of the first step of each
 	// task whose needs are done (Engine.startReady), none of which is admitted's, the role whose
@@ -151,7 +152,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
-	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

@@ -691,9 +691,12 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // it into to with handoff as the completion's row: endOf's result, the place of the step at to on
 // w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
 // row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
-// stops), and the handoff record handoff names when its role is the role of from's phase. Its
-// callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
-// it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
+// stops), and the handoff record handoff names when its role is the role whose step the move of
+// w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
+// a role the deployment or the plan defines, and elsewhere the role of from's phase. Its callers
+// name it for the step they found the issue in, on the walk as it stood before the move wrote it:
+// nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
+// a step, and a completion of no role names no report.
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
@@ -708,7 +711,7 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 	if into, ok := placeOnWalk(w, to); returns && ok {
 		end.ReturnedTo = new(into.place.Place)
 	}
-	if handoff.Role == phase.RoleFor(from) {
+	if handoff.Role == w.endingRole(from) {
 		end.Report, end.Commit = handoff.HandoffRecord, handoff.HandoffCommit
 	}
 	if reviewed := reviewedCommitOf(trigger, handoff); reviewed != "" {

@@ -793,9 +793,11 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 // An issue at admitted runs no step: the architect works that phase (phase.RoleFor), and the
 // task's first step is planning. So an end and a start of the step an issue at admitted stands in
 // write nothing, and the opening of its gate (StartFirstPhase) writes the start of planning and no
-// end. It is what the three readers of phase.RoleFor in steps.go answer for admitted
-// (internal/textcheck's roleForReaders): startAgent and upgradedStart are never asked there, and
-// endOfTransition's answer is read by no end.
+// end. It is what the readers of the phase's role in steps.go answer for admitted: upgradedStart
+// reads phase.RoleFor (internal/textcheck's roleForReaders), and startAgent and endOfTransition
+// read the walk's ending role (Walk.endingRole), which is RoleFor everywhere but a stored plan's
+// step. startAgent and upgradedStart are never asked there, and endOfTransition's answer is read
+// by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
