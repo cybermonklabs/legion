@@ -33,7 +33,9 @@ import { ProvidersSlot } from "./slots/providers";
 import { AppProviders } from "./slots/stage-fixtures";
 import { coverageRead } from "./spec-filter/spec-fixtures";
 import { blockNodeId } from "./statement-rules";
+import { nodeRowSelectorOf } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
+import type { SOURCE_LINES } from "./tree-read-state";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
@@ -223,14 +225,7 @@ interface SourceCase {
   readonly named?: ReferenceTarget;
   readonly query: QueryKey;
   readonly row: { readonly id: string; readonly words: string };
-  readonly source:
-    | "asks"
-    | "blocks"
-    | "comments"
-    | "coverage"
-    | "decisions"
-    | "messages"
-    | "results";
+  readonly source: keyof typeof SOURCE_LINES | "blocks";
 }
 
 /** Answers every source read, the case's own with its row's answer and each other one empty
@@ -282,7 +277,7 @@ function renderBodyAndReads(issue: IssueDetails, client: QueryClient, held: Held
 /** The case's row, visible with its source's words. A folded or unfocused row draws its first
  *  line, not `data-node-words`, so the words are read from the whole row. */
 function expectRow(container: HTMLElement, row: SourceCase["row"]): void {
-  const drawn = container.querySelector<HTMLElement>(`[data-node-row][data-node-id="${row.id}"]`);
+  const drawn = container.querySelector<HTMLElement>(nodeRowSelectorOf(row.id));
   if (drawn === null) throw new Error(`the Conversation outline drew no row ${row.id}`);
   expect(drawn).toBeVisible();
   expect(drawn).toHaveTextContent(row.words);
@@ -441,7 +436,7 @@ test("each missing source draws its own failure and Retry, keeps its alert while
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(held.second?.readsHeld, entry.line).toBe(false);
       expect(
-        drawn.container.querySelector(`[data-node-row][data-node-id="${entry.row.id}"]`),
+        drawn.container.querySelector(nodeRowSelectorOf(entry.row.id)),
         `${entry.line} drew a row it never read`
       ).toBeNull();
       const alert = drawn.getByRole("alert");

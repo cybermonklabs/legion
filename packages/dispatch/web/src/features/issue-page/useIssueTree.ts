@@ -14,7 +14,7 @@ import {
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import {
   buildIssueTree,
   type DocumentBlocks,
@@ -375,15 +375,18 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         artifactId: documentIds[index] ?? "",
         blocks: answer.data ?? [],
       })),
+      // A document's line is built only for a read that stands failed: its words look the
+      // document up in the issue.
       failed: failedLines(
-        answers.map((answer, index) => {
+        answers.flatMap((answer, index) => {
+          if (!standsFailed(answer)) return [];
           const id = documentIds[index] ?? "";
           const line = {
             bringsQuestions: false,
             key: blocksKey(id),
             message: blocksUnreadable(issue, id),
           };
-          return [answer, line] as const;
+          return [[answer, line] as const];
         })
       ),
       held: answers.every((answer) => answer.data !== undefined),
@@ -414,8 +417,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // always enabled, so each ends in an answer or an error and none of them holds the names for
   // good. Nothing waits on the names: until they land the tree draws with each chip naming its
   // target's address.
-  // Every read the rows come from has answered, with its data or its failure
-  // (`IssueTreeView.readsSettled`); the names wait on the reader's login as well.
   const readsSettled = !own.pending && !documents.pending;
   const treeRead = readsSettled && !who.isPending;
   // The last answer stands while the next one loads and after it fails, because the key is the
