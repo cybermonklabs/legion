@@ -147,7 +147,7 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 
 // emptyIndexBaseWrites is every write emptyIndexWrites (role_withdrawal_parity_test.go) stored
 // at the measured commit, by stream and subject, with a takeover record's own id written <id>.
-// Measured commit: ecd205863fe5f5778b4f87bb82027163b295f310.
+// Measured commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad.
 // The same file measured them there, overlaid on that checkout, not at the first head sample.
 func emptyIndexBaseWrites(reader, state string) map[string]int {
 	const old, next, role = "ses_parity_old", "ses_parity_new", "write-parity"

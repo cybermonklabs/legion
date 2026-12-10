@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Measured at ecd205863fe5f5778b4f87bb82027163b295f310, the reader pull request's merge base, for
+// Measured at db3dc1a40c24cf7cae401d611683e515de2ca8ad, the reader pull request's merge base, for
 // both paths at lengths 0/60/600 and ages 0/59/61 minutes, through the same client-wire observer
 // (role_withdrawal_observer_test.go over internal/testnats/proxy.go, both overlaid byte for byte
 // on that checkout, with no product file replaced). KeptAt has the same vector. The legacy-late
