@@ -549,7 +549,7 @@ const EDITED_BLOCKS = [
   { defined: "harbour crane", landsAfter: "the tide", stored: "the tidexyz turns." },
   { defined: "night pilot", landsAfter: "the barge", stored: "the bargexyz past" },
 ] as const;
-
+// SLOW(>=2s): a seeded spec, two definitions, Escape, clicks and stored typing across two blocks.
 test("after Escape closes Define in the editable live spec, one click puts the caret where it lands and typing goes there, in two blocks", async ({
   page,
 }) => {
