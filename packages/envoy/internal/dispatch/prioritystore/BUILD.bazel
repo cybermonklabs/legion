@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

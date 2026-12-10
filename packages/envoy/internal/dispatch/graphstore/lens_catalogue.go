@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -75,13 +76,16 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 // node, its source and one tuple, and no code changes.
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
-// written. The read of it takes a transaction lock on the id first, so two adds of one id at once
-// run one after the other, and the second reads the first's node and is refused.
+// written. The read of it takes the id's lock (LensKindKey) first, so two adds of one id at once
+// run one after the other, and the second reads the first's node and is refused. The lock is the
+// transaction's first, so its caller holds LensKindKey before the transaction begins
+// (store.Pool.BeginHolding, cmd/dispatch's addLensKind) and the lock here is granted at once.
 func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (string, error) {
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
+	key := LensKindKey(kind.ID)
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
 	}
 	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {
@@ -119,6 +123,21 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		return "", err
 	}
 	return source, nil
+}
+
+// lensKindLock is the argument of the lock of one lens kind's id, the id its one parameter.
+const lensKindLock = `hashtext('lens-kind:' || $1)`
+
+// LensKindKey is the lock AddLensKind takes on id, in the spellings a hold takes it in
+// (store.Pool.BeginHolding).
+func LensKindKey(id string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "lens kind " + id,
+		Session: `select pg_advisory_lock(` + lensKindLock + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + lensKindLock + `)`,
+		Unlock:  `select pg_advisory_unlock(` + lensKindLock + `)`,
+		Args:    []any{id},
+	}
 }
 
 // checkLensKind refuses a kind the catalogue cannot hold (ErrLensKindMalformed), naming each

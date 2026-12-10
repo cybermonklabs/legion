@@ -614,12 +614,16 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // closeAsk applies transition to the ask id names (an open ask, or an answered one whose answer
 // the transition changes), for actor, in a transaction of its own (closeAskTx), and commits it;
 // readBack reads on that transaction what the route answers of the ask once the write phase has
-// written the transition and before the commit (askReadBack.commit).
+// written the transition and before the commit (askReadBack.commit). An approval's answer takes
+// the lock of each root's list of terms it judges against inside the transaction, so it only
+// tries it (withSpecTermsTry): where another transaction holds it, the transaction rolls back,
+// the answer waits for the lock with no transaction open (waitForSpecTerms), and it is made again,
+// for as long as ctx lasts.
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	var ask model.Ask
-	err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+	err := s.withPreparedWrite(ctx, nil, func(ctx context.Context) error {
 		var err error
-		ask, err = s.closeAskPrepared(ctx, id, actor, transition, readBack)
+		ask, err = s.closeAskPrepared(withSpecTermsTry(ctx), id, actor, transition, readBack)
 		return err
 	})
 	return ask, err

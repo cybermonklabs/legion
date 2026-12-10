@@ -769,13 +769,13 @@ func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login st
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
 }
 
-// formKept is a form gate that finds no break. This package's tests of the carry give it to the
-// services they build, so each carry decides by the carry's rules alone: the form is judged by
-// the api package's form (api.SpecForm, whose gate api.NewSpecForm sets), which these tests do
-// not build.
-func formKept(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
+// formKept is a form gate that finds no break and holds nothing. This package's tests of the carry
+// give it to the services they build, so each carry decides by the carry's rules alone: the form is
+// judged by the api package's form (api.SpecForm, whose gate api.NewSpecForm sets), which these
+// tests do not build.
+var formKept = FormGate{Breaks: func(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
 	return false, nil
-}
+}}
 
 // regionSpec is the one-block document the repeated-block-id carry tests decide and then repeat:
 // a single ask under the block id region.
@@ -803,13 +803,13 @@ func seededRegionDocument(t *testing.T) (*store.Store, *Service, string) {
 }
 
 // seededRegionDocumentGated is seededRegionDocument with gate as the service's form gate, and no
-// gate at all when gate is nil.
+// gate at all when gate is the zero FormGate.
 func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, regionSpec)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
-	if gate != nil {
+	if gate.Breaks != nil {
 		service.SetFormGate(gate)
 	}
 	testcleanup.Add(t, func() {
@@ -1470,8 +1470,149 @@ func TestAServiceBuiltWithNoFormGateCarriesNoApproval(t *testing.T) {
 	})
 	t.Run("with no gate", func(t *testing.T) {
 		t.Parallel()
-		if reviews, approvals := run(t, nil); reviews != 1 || approvals != 0 {
+		if reviews, approvals := run(t, FormGate{}); reviews != 1 || approvals != 0 {
 			t.Fatalf("with no gate: reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
 		}
 	})
+}
+
+// heldCarryKey is the lock the carry-hold rows below give their gate's Hold, spelled as the api
+// package's lock of a root's list of terms is.
+func heldCarryKey(root string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the list of terms of " + root,
+		Session: `select pg_advisory_lock(hashtext('spec-terms:' || $1))`,
+		Xact:    `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`,
+		Unlock:  `select pg_advisory_unlock(hashtext('spec-terms:' || $1))`,
+		Args:    []any{root},
+	}
+}
+
+// TestTheCarrysWaitForItsHoldWaitsOutsideAnyTransaction: a transaction that met ErrFormGateBusy
+// waits for the carry's lock with no transaction open (waitForCarryHold), in tries of
+// store.SessionLockTry. Another session holds the lock for storetest.HeldWaitSpan once the wait's
+// backend queues behind it; every sample of that backend shows no transaction older than
+// storetest.HeldWaitTransactionBound and a wait on the hold's statement, and once the lock is given
+// back the wait answers nil, holding nothing: no advisory lock of the backend's, its connection
+// back, and the lock free for another session. A service with no gate, and a gate that judges the
+// document by no root, wait for nothing.
+func TestTheCarrysWaitForItsHoldWaitsOutsideAnyTransaction(t *testing.T) {
+	// Not parallel: it checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over a hold
+	// of 5.5 s.
+	ctx := context.Background()
+	database := storetest.Open(t)
+	key := heldCarryKey("ACME-1")
+	gate := FormGate{Breaks: formKept.Breaks, Hold: func(context.Context, *store.Pool, string) (store.HoldStep, error) {
+		return store.HoldKeys(key), nil
+	}}
+	waiter := storetest.SingleConnection(t, database)
+	service := New(Deps{Store: waiter, Events: events.NewBroker()})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	if err := service.waitForCarryHold(ctx, "a-document"); err != nil {
+		t.Fatalf("the wait with no gate: %v", err)
+	}
+	service.SetFormGate(FormGate{Breaks: formKept.Breaks, Hold: func(context.Context, *store.Pool, string) (store.HoldStep, error) {
+		return store.HoldKeys(), nil
+	}})
+	if err := service.waitForCarryHold(ctx, "a-document"); err != nil {
+		t.Fatalf("the wait of a gate that judges by no root: %v", err)
+	}
+	service.SetFormGate(gate)
+	var pid uint32
+	if err := waiter.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, key.Xact, key.Args...); err != nil {
+		t.Fatalf("hold the carry's lock: %v", err)
+	}
+	answered := make(chan error, 1)
+	go func() { answered <- service.waitForCarryHold(ctx, "a-document") }()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+		t.Fatalf("the wait answered %v before it queued behind the held lock", err)
+	}
+	stop := storetest.SampleHeldWait(t, database, pid)
+	timer := time.NewTimer(storetest.HeldWaitSpan)
+	<-timer.C
+	samples := stop()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the carry's wait to answer", answered); err != nil {
+		t.Fatalf("the carry's wait after the hold: %v", err)
+	}
+	samples.RequireOutside(t, key.Session)
+	var locks int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from pg_locks
+		where locktype = 'advisory' and pid = $1
+			and database = (select oid from pg_database where datname = current_database())
+	`, pid).Scan(&locks); err != nil || locks != 0 {
+		t.Fatalf("the wait's backend holds %d advisory locks (%v) once it answered, want none", locks, err)
+	}
+	if acquired := waiter.Pool.Stat().AcquiredConns(); acquired != 0 {
+		t.Fatalf("the wait left %d connections of its pool out", acquired)
+	}
+	var free bool
+	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_lock(hashtext('spec-terms:' || $1)) and pg_advisory_unlock(hashtext('spec-terms:' || $1))`, "ACME-1").Scan(&free); err != nil || !free {
+		t.Fatalf("the carry's lock is held once the wait answered (taken %t, %v)", free, err)
+	}
+}
+
+// TestACarryTriesOnlyUnderWithCarryTry: the gate reads whether its transaction may roll back and be
+// made again from the context alone (CarryTries), which WithCarryTry marks and nothing else does.
+func TestACarryTriesOnlyUnderWithCarryTry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	if CarryTries(ctx) {
+		t.Fatal("an unmarked context tries the carry's lock, want it to wait for the lock as before")
+	}
+	marked := WithCarryTry(ctx)
+	if !CarryTries(marked) || !CarryTries(context.WithoutCancel(marked)) {
+		t.Fatal("a context marked WithCarryTry, or one made from it, does not try the carry's lock")
+	}
+}
+
+// TestABusyCarryNamesItsDocumentForTheWait: a version write whose carry's gate finds the lock of
+// the list of terms held (ErrFormGateBusy) ends its transaction with an error that is
+// ErrFormGateBusy and names the document, so its caller, once the transaction has rolled back,
+// waits for that document's lock (waitForBusyCarry) and makes it again. An error of any other kind
+// asks for no wait, and no carry is written.
+func TestABusyCarryNamesItsDocumentForTheWait(t *testing.T) {
+	t.Parallel()
+	busy := FormGate{Breaks: func(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
+		return false, ErrFormGateBusy
+	}}
+	database, service, artifactID := seededRegionDocumentGated(t, busy)
+	approveStoredVersion(t, database, artifactID, 1, "alice")
+	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+	var written error
+	ctx := WithCarryTry(context.Background())
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinedCtx, ledger := service.Join(ctx, tx)
+	_, written = service.NamedVersion(joinedCtx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+	ledger.Discard()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(written, ErrFormGateBusy) {
+		t.Fatalf("the version write under a busy gate answered %v, want ErrFormGateBusy", written)
+	}
+	waited, err := service.waitForBusyCarry(ctx, written)
+	if !waited || err != nil {
+		t.Fatalf("the wait for the busy carry = %t, %v; want a wait of the document's lock, which no gate hold names", waited, err)
+	}
+	if waited, err := service.waitForBusyCarry(ctx, errors.New("another failure")); waited || err != nil {
+		t.Fatalf("the wait for an error that is no busy carry = %t, %v; want no wait", waited, err)
+	}
+	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
+		t.Fatalf("the busy carry left reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone", reviews, approvals)
+	}
 }

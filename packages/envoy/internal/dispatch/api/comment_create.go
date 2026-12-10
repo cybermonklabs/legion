@@ -821,9 +821,10 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 // route that moved in between leaves the resolution unusable, so the write is resolved once more
 // rather than suppressing the wrong session's fan-out. The owner's lock is held before the
 // transaction begins, and for a comment anchored to a document, anchorDocument, that document's
-// flush, writer slot and room after it (docs.ReserveLiveWrite), in the order the anchor's write
-// takes them. With no anchorDocument (commentDocuments) the transaction refuses the anchor, or
-// takes the slot inside, as before.
+// flush, writer slot, room and the lock of the list of terms its approval's carry judges against
+// after it (docs.ReserveLiveWrite), in the order the anchor's write takes them. With no
+// anchorDocument (commentDocuments) the transaction refuses the anchor, or takes the slot inside,
+// as before.
 func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchorDocument string, resolved commentResolution, write closedWrite) (commentWrite, error) {
 	var reservation *docs.LiveWriteReservation
 	if anchorDocument != "" {
@@ -842,7 +843,12 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchorDocum
 			panic(recovered)
 		}
 	}()
-	tx, err := s.beginHolding(ctx, append([]store.HoldStep{owner.hold()}, reservation.Steps()...)...)
+	steps, err := reservation.Steps(ctx)
+	if err != nil {
+		reservation.Release()
+		return commentWrite{}, err
+	}
+	tx, err = s.beginHolding(ctx, append([]store.HoldStep{owner.hold()}, steps...)...)
 	if err != nil {
 		reservation.Release()
 		return commentWrite{}, err
@@ -953,7 +959,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // (commentDocuments).
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	anchorDocument, prepare := s.commentDocuments(r.Context(), owner, input)
-	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
+	if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
 		return s.writeCommentPrepared(w, r.WithContext(ctx), owner, input, anchorDocument)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1105,7 +1111,7 @@ func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, ow
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
-		if errors.Is(err, docs.ErrPreparationStale) {
+		if documentWriteRetry(err) {
 			return err
 		}
 		s.writeHandlerError(w, r, err)

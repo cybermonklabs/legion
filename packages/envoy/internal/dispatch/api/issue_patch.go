@@ -253,6 +253,11 @@ type issueWriteResult struct {
 // write names became an issue (errDependencyHoldMoved), or an issue under the written one that the
 // hold did not hold now takes its priority from it (store.ErrHoldIncomplete). Each such attempt
 // rolled back before any wait, and it answers the last of dependencyHoldAttempts.
+//
+// A reopen's follow of the versions a settlement wrote while the issue was closed can carry an
+// approval (docs.FollowClosedIssueVersions), which takes the lock of a root's list of terms: each
+// attempt runs under withPreparedWrite, so that lock is only tried inside the transaction, and a
+// held lock is waited for with no transaction open before the attempt runs again.
 func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -261,7 +266,7 @@ func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall
 	return store.RetryHeld(ctx, pool, func() (issueWriteResult, error) {
 		var written issueWriteResult
 		for attempt := 1; ; attempt++ {
-			err := s.deps.Docs.WithPrepared(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
+			err := s.withPreparedWrite(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
 				var err error
 				written, err = s.writeIssue(ctx, call)
 				return err

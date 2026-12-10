@@ -139,32 +139,152 @@ const carriedReasonEnd = ", were the whole change since it."
 // approval was carried to, as restoreCarriedReason names the version whose text is restored.
 const carriedChainReasonEnd = ", were the whole change since version %d, which that approval was carried to."
 
-// FormGate is the form gate of The Spec (R49) as a carry asks it: whether the approval the carry
-// would write in the person's name - of document, at its version, answering request, the approval
-// request open on it, or nil when none is - breaks the form. An approval that answers a request
-// covers each document the request names, so the gate judges each of them, as it judges the
-// person's own Approve of that request. The API package's form is the one implementation
-// (api.SpecForm, whose gate api.NewSpecForm sets): one function gives the documents an approval
-// covers and judges each, and it reads nothing more for a document that no root of The Spec
-// covers. A carry writes no approval in the person's name, and answers no open request with
-// Approve, when the gate finds a break: the person's own Approve then gets the gate's refusal.
-type FormGate func(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error)
+// FormGate is the form gate of The Spec (R49) as a carry asks it, and the hold the gate's lock
+// needs before the transaction that may carry begins.
+//
+// Breaks answers whether the approval the carry would write in the person's name - of document, at
+// its version, answering request, the approval request open on it, or nil when none is - breaks
+// the form. An approval that answers a request covers each document the request names, so the
+// gate judges each of them, as it judges the person's own Approve of that request. The API
+// package's form is the one implementation (api.SpecForm, whose gate api.NewSpecForm sets): one
+// function gives the documents an approval covers and judges each, and it reads nothing more for a
+// document that no root of The Spec covers. A carry writes no approval in the person's name, and
+// answers no open request with Approve, when the gate finds a break: the person's own Approve then
+// gets the gate's refusal. Breaks takes the lock of the list of terms it judges against inside the
+// carry's transaction: it waits for it there, as it always has, unless the transaction's context is
+// marked WithCarryTry, when it only tries it and answers an error that is ErrFormGateBusy where
+// another transaction holds it.
+//
+// Hold is the step that holds that lock before the transaction begins, read through pool for the
+// document artifactID: the lock of the list of terms of the root whose form the gate judges the
+// document by, or no lock where the gate judges none. A caller can take it only as the last step
+// of the original lock prefix, after owner, room and copies (LiveWriteReservation.Steps);
+// otherwise it runs under WithCarryTry and retries the transaction after Breaks finds the lock
+// busy.
+//
+// TryHold tries the lock of the document's current root inside the transaction, resolving the root
+// there, under the document's owner lock. A transaction that changes its document's live room before
+// it carries (a settlement's stamp and repairs) calls it, under WithCarryTry, before the first such
+// change, so a hold that was stale or never taken retries while the room is as it was. It never
+// waits and answers ErrFormGateBusy where another transaction holds the lock, as Breaks does.
+type FormGate struct {
+	Breaks  func(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error)
+	Hold    func(ctx context.Context, pool *store.Pool, artifactID string) (store.HoldStep, error)
+	TryHold func(ctx context.Context, tx pgx.Tx, artifactID string) error
+}
+
+// ErrFormGateBusy is FormGate.Breaks under WithCarryTry, or FormGate.TryHold, finding the lock of
+// the list of terms it judges against held by another transaction: the carry's transaction rolls
+// back, and its caller waits for the lock outside any transaction (waitForCarryHold) and makes it
+// again.
+var ErrFormGateBusy = errors.New("another transaction holds the lock of the list of terms the carry judges against")
+
+type carryTryKey struct{}
+
+// WithCarryTry is ctx for a transaction that may carry an approval and can roll back and be made
+// again from its start: its carry's gate (FormGate.Breaks) only tries the lock of the list of
+// terms, and answers ErrFormGateBusy rather than wait for it inside the transaction. Its caller
+// answers that error by rolling the whole transaction back, waiting for the lock with no
+// transaction open (waitForCarryHold, or the api package's own wait for its root), and making the
+// transaction again.
+func WithCarryTry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, carryTryKey{}, true)
+}
+
+// CarryTries reports whether ctx is marked WithCarryTry: what the gate reads.
+func CarryTries(ctx context.Context) bool {
+	tries, _ := ctx.Value(carryTryKey{}).(bool)
+	return tries
+}
 
 // SetFormGate is the gate each carry of this service's version writes asks before it writes an
-// approval (writeCarriedReview). A service built without one carries no approval at all. Its one
-// caller is api.NewSpecForm: the server's boot sets the gate before its restoration settles a
-// document, and each backfill command sets it on the service it writes through, so each of their
-// settlements carries an approval through the same gate.
+// approval (writeCarriedReview), and the hold every transaction that may carry takes last
+// (carryHold). A service built without one carries no approval at all. Its one caller is
+// api.NewSpecForm: the server's boot sets the gate before its restoration settles a document, and
+// each backfill command sets it on the service it writes through, so each of their settlements
+// carries an approval through the same gate.
 func (s *Service) SetFormGate(gate FormGate) {
 	s.formGate.Store(&gate)
 }
 
-// gate is the form gate SetFormGate set, or nil, with which no carry writes anything.
+// gate is the form gate SetFormGate set, or the zero FormGate, with which no carry writes anything
+// and no transaction holds anything for one.
 func (s *Service) gate() FormGate {
 	if gate := s.formGate.Load(); gate != nil {
 		return *gate
 	}
-	return nil
+	return FormGate{}
+}
+
+// carryHold is the last hold step of a transaction that may carry an approval of artifactID: the
+// gate's lock of the list of terms the carry judges against (FormGate.Hold), read on the service's
+// pool, or no step without a gate.
+func (s *Service) carryHold(ctx context.Context, artifactID string) ([]store.HoldStep, error) {
+	gate := s.gate()
+	if gate.Hold == nil {
+		return nil, nil
+	}
+	step, err := gate.Hold(ctx, s.store.Pool, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the form hold of document %s: %w", artifactID, err)
+	}
+	return []store.HoldStep{step}, nil
+}
+
+// tryCarryHold is the gate's TryHold of artifactID in tx, nil without a gate: the try a transaction
+// that changes its document's live room before it carries makes before that change.
+func (s *Service) tryCarryHold(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	gate := s.gate()
+	if gate.TryHold == nil {
+		return nil
+	}
+	return gate.TryHold(ctx, tx, artifactID)
+}
+
+// waitForCarryHold waits, with no transaction of the caller's open, until the lock a carry of
+// artifactID judges against is free (carryHold): it holds that lock before an empty transaction
+// begins (store.Pool.BeginHolding), in tries of store.SessionLockTry, each an implicit transaction
+// of its own, for as long as ctx lasts, and rolls the transaction back, which gives the lock back.
+// A caller whose transaction met ErrFormGateBusy calls it once that transaction has rolled back,
+// and then makes the transaction again. With no gate, or a document the gate judges by no root, it
+// waits for nothing.
+func (s *Service) waitForCarryHold(ctx context.Context, artifactID string) error {
+	hold, err := s.carryHold(ctx, artifactID)
+	if err != nil || len(hold) == 0 {
+		return err
+	}
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold...)
+	if err != nil {
+		return fmt.Errorf("wait for the form hold of document %s: %w", artifactID, err)
+	}
+	return tx.Rollback(ctx)
+}
+
+// carryBusyError is a carry of artifactID's approval whose gate found the lock of the list of
+// terms it judges against held (ErrFormGateBusy, under WithCarryTry): it names the document, so
+// the transaction's caller waits for that document's lock (waitForBusyCarry). It is ErrFormGateBusy,
+// and the gate's own error, to errors.Is and errors.As.
+type carryBusyError struct {
+	artifactID string
+	err        error
+}
+
+func (e *carryBusyError) Error() string {
+	return fmt.Sprintf("carry the approval of document %s: %v", e.artifactID, e.err)
+}
+
+func (e *carryBusyError) Unwrap() error { return e.err }
+
+// waitForBusyCarry answers whether err is a carry's busy gate (carryBusyError) and, where it is,
+// waits for the lock of the document it names with no transaction open (waitForCarryHold) and
+// answers that wait's error: a caller whose transaction ended with err, rolled back, makes it again
+// where this answers true and nil.
+func (s *Service) waitForBusyCarry(ctx context.Context, err error) (bool, error) {
+	var busy *carryBusyError
+	if !errors.As(err, &busy) {
+		return false, nil
+	}
+	return true, s.waitForCarryHold(ctx, busy.artifactID)
 }
 
 // errApprovalCarriedTwice is the refusal a carry returns when the transaction it runs in has
@@ -623,7 +743,7 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 // that breaks the form carries nothing, and nothing is written or queued in anyone's name. With
 // no gate, nothing is carried either.
 func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, origins text.Origins, sink func(model.Event)) error {
-	if gate == nil {
+	if gate.Breaks == nil {
 		return nil
 	}
 	var askID *string
@@ -637,7 +757,11 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if open != nil {
 		request = open.Approval
 	}
-	if breaks, err := gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number}); err != nil || breaks {
+	breaks, err := gate.Breaks(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number})
+	if errors.Is(err, ErrFormGateBusy) {
+		return &carryBusyError{artifactID: artifactID, err: err}
+	}
+	if err != nil || breaks {
 		return err
 	}
 	artifact, spec, err := reviewedArtifact(ctx, tx, artifactID)

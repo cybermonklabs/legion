@@ -334,17 +334,20 @@ func isQueueReviewWriter(function *ast.FuncDecl) bool {
 // docsApprovalCallee is the entry of approvalCallers that call, in the docs package, makes, or "":
 // a write of a review whose kind can be a person's (personsReview), through QueueReview, a ledger's
 // QueueReview (Ledger.QueueReview), or the queueReview both hand on to, which a carry calls with
-// its service's logger, and a call of the form gate a carry holds (gate).
+// its service's logger, and a call of the form gate a carry holds (gate.Breaks, FormGate.Breaks).
 func docsApprovalCallee(call *ast.CallExpr) string {
 	var name string
 	switch function := call.Fun.(type) {
 	case *ast.Ident:
 		name = function.Name
 	case *ast.SelectorExpr:
-		// A ledger's QueueReview: the docs package holds no other method of the name, so the
-		// receiver need not be read.
-		if function.Sel.Name == "QueueReview" {
+		// A ledger's QueueReview, and the gate's Breaks: the docs package holds no other method
+		// or field of either name, so the receiver need not be read.
+		switch function.Sel.Name {
+		case "QueueReview":
 			name = function.Sel.Name
+		case "Breaks":
+			name = "gate"
 		}
 	}
 	switch name {

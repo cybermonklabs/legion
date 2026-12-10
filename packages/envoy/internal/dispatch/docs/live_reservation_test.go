@@ -188,7 +188,11 @@ func joinedTransactionAge(t *testing.T, ctx context.Context, tx pgx.Tx) time.Dur
 func reservedEdit(ctx context.Context, service *Service, artifactID string, ops []model.EditOp) (time.Duration, error) {
 	reservation := service.ReserveLiveWrite(artifactID)
 	defer reservation.Release()
-	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+	steps, err := reservation.Steps(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, steps...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -399,7 +403,7 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 
 	t.Run("released before any write took it", func(t *testing.T) {
 		reservation := service.ReserveLiveWrite(artifactID)
-		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reservation.Steps(ctx))...)...)
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
 		}
@@ -417,7 +421,7 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 	t.Run("taken over by the transaction's write and rolled back", func(t *testing.T) {
 		reservation := service.ReserveLiveWrite(artifactID)
 		defer reservation.Release()
-		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reservation.Steps(ctx))...)...)
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
 		}
@@ -452,7 +456,7 @@ func reservedTransaction(t *testing.T, ctx context.Context, service *Service, ar
 	t.Helper()
 	reservation := service.ReserveLiveWrite(artifactID)
 	testcleanup.Add(t, reservation.Release)
-	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reservation.Steps(ctx))...)...)
 	if err != nil {
 		t.Fatalf("begin holding the document's owner and its reservation: %v", err)
 	}
@@ -570,7 +574,7 @@ func TestARefusedReservationLeavesAWarmRoomAsItWas(t *testing.T) {
 
 	ctx := store.WithTransactionTracking(context.Background())
 	reservation := service.ReserveLiveWrite(artifactID)
-	tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+	tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reservation.Steps(ctx))...)...)
 	if err != nil {
 		t.Fatalf("begin holding: %v", err)
 	}
@@ -617,7 +621,7 @@ func TestSeveralDocumentsReservationsRefuseTheHoldOnARoomThatGivesNoSlot(t *test
 	}
 	begin := func() (pgx.Tx, *LiveWriteReservations, error) {
 		reserved := service.ReserveLiveWrites([]string{first, second})
-		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reserved.Steps()...)...)
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reserved.Steps(ctx))...)...)
 		return tx, reserved, err
 	}
 	for _, unavailable := range []struct {
@@ -657,5 +661,17 @@ func TestSeveralDocumentsReservationsRefuseTheHoldOnARoomThatGivesNoSlot(t *test
 	defer tx.Rollback(ctx)
 	if !held(first) || !held(second) {
 		t.Fatalf("the hold holds the first slot %t and the second %t, want both", held(first), held(second))
+	}
+}
+
+// stepsOf answers a reservation's hold steps (LiveWriteReservation.Steps) and fails t where the read
+// of their form hold failed.
+func stepsOf(t testing.TB) func([]store.HoldStep, error) []store.HoldStep {
+	return func(steps []store.HoldStep, err error) []store.HoldStep {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("read the reservation's hold steps: %v", err)
+		}
+		return steps
 	}
 }

@@ -488,15 +488,33 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
-	tx, err := s.beginArtifactHolding(r.Context(), r.PathValue("id"))
+	// An approval takes the lock of each root's list of terms it judges against inside the
+	// transaction, after the owner and the reads before it, so it only tries it (withSpecTermsTry):
+	// where another transaction holds it, the attempt rolls back, the write waits for the lock with
+	// no transaction open (waitForSpecTerms), and it is made again, for as long as the request lasts.
+	if err := s.retryingSpecTerms(r.Context(), func(ctx context.Context) error {
+		return s.recordReviewAttempt(w, r.WithContext(ctx), actor, state, reason, readVersion)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// recordReviewAttempt is one transaction of recordReview. It answers the request, or, where an
+// approval found the lock of a root's list of terms held (documentWriteRetry), returns that error
+// without answering once it has rolled back and discarded its ledger.
+func (s *server) recordReviewAttempt(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, state string, reason *string, readVersion *int,
+) (retry error) {
+	ctx := withSpecTermsTry(r.Context())
+	tx, err := s.beginArtifactHolding(ctx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	// The answer of the open approval request and the review are this route's writes, queued on
 	// the ledger in the order it makes them and sent as one batch by Commit.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
@@ -565,16 +583,14 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}))
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		appended = append(appended, answeredEvents...)
 		askID = &answered.ID
 	}
 	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	appended = append(appended, reviewEvents...)
 	if err := ledger.Commit(r.Context()); err != nil {
@@ -589,6 +605,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
 	WriteJSON(w, http.StatusCreated, *review)
+	return nil
 }
 
 // queueApprovalReviews queues state on every document a review of document covers

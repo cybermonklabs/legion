@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // passState is a repository's row of merge_window_passes as a pass reads it. watched is its
@@ -110,22 +111,42 @@ func passBackoff(failures int) time.Duration {
 	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
 }
 
+// postBudgetLockClass is the first key of an installation's check-write budget lock ("MWRT"), its
+// second the hashtext of the installation.
+const postBudgetLockClass int32 = 0x4d575254
+
+// postBudgetKey is installation's check-write budget lock in the spellings a hold takes it in. It
+// is reservePost's first lock, which reservePost waits for before its transaction begins
+// (store.Pool.BeginHolding), and its Xact is the statement that transaction then runs, granted at
+// once.
+func postBudgetKey(installation string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the check-write budget of installation " + installation,
+		Session: `select pg_advisory_lock($1,hashtext($2))`,
+		Xact:    `select pg_advisory_xact_lock($1,hashtext($2))`,
+		Unlock:  `select pg_advisory_unlock($1,hashtext($2))`,
+		Args:    []any{postBudgetLockClass, installation},
+	}
+}
+
 // reservePost serializes a rolling budget on the installation, not on a token, repository or
 // process: it reserves an attempt while the installation's attempts of the last minute are fewer
 // than perMinute and those of the last hour fewer than perHour, PostsPerMinute and PostsPerHour for
 // every post but a patch of a cap wait's numbers, which gets half of each (CapWaitPostsPerMinute,
-// CapWaitPostsPerHour). Its transaction ends before HTTP. Ambiguous transport failures keep the
+// CapWaitPostsPerHour). It waits for the installation's budget lock before its transaction begins,
+// as long as ctx lasts, and its transaction ends before HTTP. Ambiguous transport failures keep the
 // reservation.
 func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time, perMinute, perHour int) (int64, time.Time, error) {
 	if installation == "" {
 		return 0, time.Time{}, fmt.Errorf("check-write token has no installation scope")
 	}
-	tx, err := e.Pool.Begin(ctx)
+	budget := postBudgetKey(installation)
+	tx, err := e.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(budget))
 	if err != nil {
 		return 0, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation); err != nil {
+	if _, err = tx.Exec(ctx, budget.Xact, budget.Args...); err != nil {
 		return 0, time.Time{}, err
 	}
 	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -53,8 +54,21 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // definition in it is refused. It is the single-key form, keyed as the api package's other
 // transaction locks are (lockProjectRankAllocation), and runs specTermsKey's Xact, so a
 // transaction that began holding the key (specTermsHoldOfMove) is granted it at once.
+//
+// Under withSpecTermsTry it waits for nothing: it tries the lock, and answers *specTermsBusy where
+// another transaction holds it.
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
 	key := specTermsKey(root)
+	if tries, _ := ctx.Value(specTermsTryKey{}).(bool); tries {
+		var taken bool
+		if err := q.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+specTermsLock+`)`, key.Args...).Scan(&taken); err != nil {
+			return fmt.Errorf("try the lock of the list of terms of %s: %w", root, err)
+		}
+		if !taken {
+			return &specTermsBusy{root: root}
+		}
+		return nil
+	}
 	if err := q.QueryRow(ctx, key.Xact, key.Args...).Scan(nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
@@ -74,6 +88,144 @@ func specTermsKey(root string) store.AdvisoryKey {
 		Unlock:  `select pg_advisory_unlock(` + specTermsLock + `)`,
 		Args:    []any{root},
 	}
+}
+
+// specTermsTryKey marks a context under which lockSpecTerms only tries the lock (withSpecTermsTry).
+type specTermsTryKey struct{}
+
+// withSpecTermsTry is ctx for a transaction that must not wait for the lock of a root's list:
+// a person's approval that can roll back and be made again from its start - a review
+// (recordReview) and an answer to an approval request (closeAsk) - and the carry of an approval in
+// a transaction marked docs.WithCarryTry (carryBreaksForm), and the carry's try (tryCarryHold). The
+// approval takes the lock of each root's list after the owner's lock and the reads before it, and a
+// build before this one waits for it holding them, so the approval tries it (lockSpecTerms): where
+// another transaction holds it, the caller rolls back, waits for the lock with no transaction open
+// (waitForSpecTerms), and makes the approval again.
+func withSpecTermsTry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, specTermsTryKey{}, true)
+}
+
+// specTermsBusy is lockSpecTerms' answer under withSpecTermsTry where another transaction holds
+// the lock of root's list. It is docs.ErrFormGateBusy to the document service, whose carry's
+// caller makes its transaction again.
+type specTermsBusy struct{ root string }
+
+func (b *specTermsBusy) Error() string {
+	return "another transaction holds the lock of the list of terms of " + b.root
+}
+
+func (b *specTermsBusy) Is(target error) bool { return target == docs.ErrFormGateBusy }
+
+// carryHold is the hold of the lock of the list of terms the carry of an approval of artifactID
+// judges against (docs.FormGate.Hold), read through pool: the lock of the document's root where the
+// gate judges the document (specScopeOf, inScope), which is the root of every document the carry's
+// judgment reads, the documents an approval request names being of one issue; no key for a
+// document the gate does not judge or no row holds, and none where the setting names no root.
+func (f SpecForm) carryHold(ctx context.Context, pool *store.Pool, artifactID string) (store.HoldStep, error) {
+	root, err := f.carryRoot(ctx, pool, artifactID)
+	if err != nil || root == "" {
+		return store.HoldKeys(), err
+	}
+	return store.HoldKeys(specTermsKey(root)), nil
+}
+
+// tryCarryHold is the gate's try (docs.FormGate.TryHold): the lock of the list of terms of the root
+// whose form judges artifactID, the root read in tx, taken without waiting, answering specTermsBusy
+// (docs.ErrFormGateBusy) where another transaction holds it and nothing for an unjudged document. A
+// transaction that changes its document's live room before it carries makes it before that change;
+// the gate's own lock call later in the same transaction is granted at once.
+func (f SpecForm) tryCarryHold(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	root, err := f.carryRoot(ctx, tx, artifactID)
+	if err != nil || root == "" {
+		return err
+	}
+	return lockSpecTerms(withSpecTermsTry(ctx), tx, root)
+}
+
+// carryRoot is the root whose form judges artifactID, or "" for an unjudged or absent document.
+func (f SpecForm) carryRoot(ctx context.Context, q queryer, artifactID string) (string, error) {
+	if len(f.roots) == 0 {
+		return "", nil
+	}
+	artifact, err := artifactMetadata(ctx, q, artifactID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	scope, err := f.specScopeOf(ctx, q, artifact)
+	if err != nil {
+		return "", err
+	}
+	if !scope.inScope() || scope.root == nil {
+		return "", nil
+	}
+	return *scope.root, nil
+}
+
+// waitForSpecTerms waits, with no transaction of the caller's open, until the lock of root's list
+// of terms is free: it holds the lock before an empty transaction begins (store.Pool.BeginHolding),
+// in tries of store.SessionLockTry, each an implicit transaction of its own, for as long as ctx
+// lasts, and rolls that transaction back, which gives the lock back. Every way the wait ends gives
+// back the lock and the connection (BeginHolding).
+func (s *server) waitForSpecTerms(ctx context.Context, root string) error {
+	tx, err := s.beginHolding(ctx, store.HoldKeys(specTermsKey(root)))
+	if err != nil {
+		return err
+	}
+	return tx.Rollback(ctx)
+}
+
+// retryingSpecTerms runs attempt, a transaction that may take the lock of a root's list of terms
+// and can roll back and be made again from its start, under docs.WithCarryTry, so a carry of an
+// approval in it only tries that lock (carryBreaksForm), as a person's approval under
+// withSpecTermsTry does. Each time the attempt finds the lock held (specTermsBusy), it returns that
+// error without answering, having rolled back and discarded its ledger and reservations, and the
+// write waits for the lock with no transaction open (waitForSpecTerms) before it runs the attempt
+// again. The wait has no bound but ctx. A busy legacy owner row is no concern of this loop: an HTTP
+// attempt answers it through writeHandlerError, where the request's replay waits for the row and
+// serves the request again, and a caller outside that replay wraps this in store.RetryHeld or
+// replayHeldAttempt.
+func (s *server) retryingSpecTerms(ctx context.Context, attempt func(context.Context) error) error {
+	ctx = docs.WithCarryTry(ctx)
+	for {
+		err := attempt(ctx)
+		var terms *specTermsBusy
+		if !errors.As(err, &terms) {
+			return err
+		}
+		if err := s.waitForSpecTerms(ctx, terms.root); err != nil {
+			return err
+		}
+	}
+}
+
+// withPreparedWrite is retryingSpecTerms of attempt, a prepared document transaction
+// (docs.Service.WithPrepared): after a wait for the lock the attempt is prepared again. The wait
+// consumes none of the preparation's stale-input attempts.
+func (s *server) withPreparedWrite(ctx context.Context, documents []string, attempt func(context.Context) error) error {
+	return s.retryingSpecTerms(ctx, func(ctx context.Context) error {
+		return s.deps.Docs.WithPrepared(ctx, documents, attempt)
+	})
+}
+
+// documentWriteRetry is an error that a prepared attempt returns without answering: its
+// preparation was stale (docs.ErrPreparationStale), which WithPrepared runs it again for, or the
+// lock of a root's list of terms was held (specTermsBusy), which withPreparedWrite waits for.
+func documentWriteRetry(err error) bool {
+	var terms *specTermsBusy
+	return errors.Is(err, docs.ErrPreparationStale) || errors.As(err, &terms)
+}
+
+// documentWriteError returns a retryable error (documentWriteRetry) without answering, and answers
+// every other error as before, which ends the attempt.
+func (s *server) documentWriteError(w http.ResponseWriter, r *http.Request, err error) error {
+	if documentWriteRetry(err) {
+		return err
+	}
+	s.writeHandlerError(w, r, err)
+	return nil
 }
 
 // approvedSpec is what the approved covered documents under a root hold that a judgment reads: the

@@ -587,7 +587,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			prepare = []string{*anchored}
 		}
 	}
-	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
+	if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
 		return s.commentActionIn(w, r.WithContext(ctx), actor, action, writer)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -804,7 +804,7 @@ func (s *server) commentActionIn(w http.ResponseWriter, r *http.Request, actor m
 		// transactional apply never schedules a settle (R30), so this is the only version write.
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
 		named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
-		if errors.Is(err, docs.ErrPreparationStale) {
+		if documentWriteRetry(err) {
 			return err
 		}
 		if err != nil {

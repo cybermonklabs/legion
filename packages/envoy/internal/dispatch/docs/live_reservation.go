@@ -85,16 +85,21 @@ func (s *Service) ReserveLiveWrites(artifactIDs []string) *LiveWriteReservations
 // would leave every document after it to be flushed, reserved and locked inside the transaction,
 // and a room that reloads or recovers before the transaction reaches it lets the transaction on
 // to those documents, to wait for their rooms inside it. Nothing begins; the caller answers the
-// refusal, as the write it stands for answers it.
-func (r *LiveWriteReservations) Steps() []store.HoldStep {
+// refusal, as the write it stands for answers it. A read of a document's form hold that fails
+// (LiveWriteReservation.Steps) answers that failure, and no step.
+func (r *LiveWriteReservations) Steps(ctx context.Context) ([]store.HoldStep, error) {
 	if r == nil {
-		return nil
+		return nil, nil
 	}
-	steps := make([]store.HoldStep, 0, 2*len(r.order))
+	steps := make([]store.HoldStep, 0, 3*len(r.order))
 	for _, reservation := range r.order {
-		steps = append(steps, reservation.Steps()...)
+		reserved, err := reservation.Steps(ctx)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, reserved...)
 	}
-	return steps
+	return steps, nil
 }
 
 // Context is ctx carrying every reservation of r, for the transaction's document operations
@@ -117,20 +122,25 @@ func (r *LiveWriteReservations) Release() {
 }
 
 // Steps is the hold steps that follow the document owner's in a live write's order: the flush and
-// the writer slot, then the document room's lock; none for no reservation. A room that is
-// reloading, or failed, or a document the service is shutting down, gives its slot to no one
-// outside a transaction: a reservation of one document then takes nothing and ends the hold at the
-// owner (store.ErrHoldEnds), and the transaction's write flushes, refuses or takes the slot, and
-// locks the room, inside, as one with no reservation does; one of several documents
-// (LiveWriteReservations) refuses the hold instead (LiveWriteReservations.Steps).
-func (r *LiveWriteReservation) Steps() []store.HoldStep {
+// the writer slot, then the document room's lock, then the lock of the list of terms a carry of the
+// document's approval judges against (Service.carryHold, read on the pool through ctx); none for no
+// reservation. A room that is reloading, or failed, or a document the service is shutting down,
+// gives its slot to no one outside a transaction: a reservation of one document then takes nothing
+// and ends the hold at the owner (store.ErrHoldEnds), and the transaction's write flushes, refuses
+// or takes the slot, and locks the room, inside, as one with no reservation does; one of several
+// documents (LiveWriteReservations) refuses the hold instead (LiveWriteReservations.Steps).
+func (r *LiveWriteReservation) Steps(ctx context.Context) ([]store.HoldStep, error) {
 	if r == nil {
-		return nil
+		return nil, nil
 	}
-	return []store.HoldStep{
+	carry, err := r.service.carryHold(ctx, r.artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]store.HoldStep{
 		store.HoldKeys().Then(r.flushAndReserve),
 		store.HoldKeys(store.RoomKey(r.artifactID)),
-	}
+	}, carry...), nil
 }
 
 // flushAndReserve is the reservation's check: the flush of the other processes' rooms, on the held

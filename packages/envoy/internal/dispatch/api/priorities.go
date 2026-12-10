@@ -26,6 +26,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -227,15 +229,16 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		writeError(w, r, apicode.PriorityInput, refusal)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	// The new priority takes the last place of the one order. RankAt with neither neighbour
+	// named answers the key after the last one, under the allocation lock, so two creates at once
+	// write two keys rather than one (prioritystore.RankAt). That lock is the transaction's first,
+	// so the create waits for it before the transaction begins, and RankAt's own is granted at once.
+	tx, err := s.beginHolding(r.Context(), store.HoldKeys(prioritystore.RankAllocationKey()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// The new priority takes the last place of the one order. RankAt with neither neighbour
-	// named answers the key after the last one, under the allocation lock it takes first, so two
-	// creates at once write two keys rather than one (prioritystore.RankAt).
 	order, err := prioritystore.RankAt(r.Context(), tx, id, "", "")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -431,58 +434,134 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		}
 	}
 	id := r.PathValue("id")
-	tx, err := s.begin(r.Context())
+	write := priorityPatch{
+		id: id, actor: actor, patch: patch, expected: expected, rank: input.Rank != nil,
+		before: before, after: after, description: input.Description,
+	}
+	for held := false; ; {
+		switch s.patchPriorityAttempt(w, r, write, held) {
+		case patchAnswered:
+			return
+		case patchRankBusy:
+			held = true
+		case patchNodeBusy:
+			held = false
+			pool, err := s.readyPool()
+			if err == nil {
+				err = prioritystore.AwaitNode(r.Context(), pool, id)
+			}
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
+}
+
+// priorityPatch is what one PATCH of a priority writes, as patchPriorityFrom read it from the
+// body: the attributes, what the writer's edit may write over, and the move its rank names.
+type priorityPatch struct {
+	id, before, after string
+	actor             model.Actor
+	patch             prioritystore.AttributesPatch
+	expected          map[string][]string
+	rank              bool
+	description       *string
+}
+
+// patchAttempt is how one attempt of a PATCH of a priority ended: it answered the request, or it
+// rolled back because the order's allocation lock or the priority's node row was held.
+type patchAttempt int
+
+const (
+	patchAnswered patchAttempt = iota
+	patchRankBusy
+	patchNodeBusy
+)
+
+// patchPriorityAttempt makes one transaction of a PATCH and answers it, or rolls it back and says
+// which lock another transaction held, for the next attempt (patchPriorityFrom).
+//
+// No attempt waits for a lock inside its transaction. Each takes the priority's node row first
+// without waiting (prioritystore.LockNodeNowait): where another transaction holds it, the attempt
+// rolls back and the PATCH waits for the row outside any transaction (prioritystore.AwaitNode)
+// before the next. A move tries the order's allocation lock where it has always taken it
+// (prioritystore.Move): where another transaction holds it, the attempt rolls back and the next
+// one waits for the lock before it begins (beginHolding with held set), for as long as the request
+// lasts, as the wait inside the transaction did. So every attempt takes the row before the lock,
+// and a build before this one, which waits inside its transaction for the lock holding the row or
+// for the row holding the lock, never waits on this PATCH while it waits on that build.
+func (s *server) patchPriorityAttempt(w http.ResponseWriter, r *http.Request, write priorityPatch, held bool) patchAttempt {
+	ctx, id := r.Context(), write.id
+	var tx pgx.Tx
+	var err error
+	if held {
+		tx, err = s.beginHolding(ctx, store.HoldKeys(prioritystore.RankAllocationKey()))
+	} else {
+		tx, err = s.begin(ctx)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return patchAnswered
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
+	switch err := prioritystore.LockNodeNowait(ctx, tx, id); {
+	case errors.Is(err, prioritystore.ErrNodeBusy):
+		return patchNodeBusy
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+		return patchAnswered
+	}
 	at := s.clock().Now().UTC()
-	if len(expected) > 0 {
-		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
+	if len(write.expected) > 0 {
+		stored, err := prioritystore.ReadForWrite(ctx, tx, id)
 		if err != nil {
 			s.refusePriorityWrite(w, r, id, err)
-			return
+			return patchAnswered
 		}
-		if refusal := priorityChangedRefusal(id, stored, expected); refusal != "" {
+		if refusal := priorityChangedRefusal(id, stored, write.expected); refusal != "" {
 			writeError(w, r, apicode.PriorityChanged, refusal)
-			return
+			return patchAnswered
 		}
 	}
-	if err := prioritystore.SetAttributes(r.Context(), tx, id, patch, actor, at); err != nil {
+	if err := prioritystore.SetAttributes(ctx, tx, id, write.patch, write.actor, at); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
-		return
+		return patchAnswered
 	}
-	if input.Rank != nil {
-		if _, err := prioritystore.Move(r.Context(), tx, id, before, after, actor, at); err != nil {
+	if write.rank {
+		switch _, err := prioritystore.Move(ctx, tx, id, write.before, write.after, write.actor, at); {
+		case errors.Is(err, prioritystore.ErrRankAllocationBusy):
+			return patchRankBusy
+		case err != nil:
 			s.refusePriorityWrite(w, r, id, err)
-			return
+			return patchAnswered
 		}
 	}
-	node, held, err := prioritystore.Read(r.Context(), tx, id)
+	node, found, err := prioritystore.Read(ctx, tx, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return patchAnswered
 	}
-	if !held {
+	if !found {
 		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
-		return
+		return patchAnswered
 	}
-	event, err := s.appendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityChanged))
+	event, err := s.appendEvent(ctx, tx, priorityEvent(write.actor, id, model.PriorityChanged))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return patchAnswered
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return patchAnswered
 	}
-	s.publish(r.Context(), event)
+	s.publish(ctx, event)
 	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
-	if input.Description != nil {
-		s.storeDisplayTrees(r.Context(), id, *input.Description)
+	if write.description != nil {
+		s.storeDisplayTrees(ctx, id, *write.description)
 	}
 	WriteJSON(w, http.StatusOK, answer)
+	return patchAnswered
 }
 
 // patchExpected reads a patch's expected: for each attribute it names, the values the write may

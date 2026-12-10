@@ -196,7 +196,7 @@ const (
 	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
 	settleSite         = "asks/settle.go#Queue update asks.answer"
 	closeSite          = "api/ask_transitions.go#closeAskPrepared closeAskTx"
-	reviewSite         = "api/reviews.go#recordReview closeAskTx"
+	reviewSite         = "api/reviews.go#recordReviewAttempt closeAskTx"
 	commentSite        = "api/comment_create.go#writeCommentPrepared queueCommentRow"
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"

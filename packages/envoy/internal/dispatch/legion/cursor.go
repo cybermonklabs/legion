@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -719,8 +720,15 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 //     keeps. Its wake reads nothing, since the intake reads no project that has no setting, and a
 //     write after it is a new setting (before ""), which resets the cursor as a write of another
 //     URL does.
+//
+// It takes the cursor without waiting: where another transaction holds it, it answers
+// errPositionBusy, and the write of the setting rolls back and waits for it outside any transaction
+// (PutSettings, DeleteSettings, awaitPosition).
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
-	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
+	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery+" nowait", project))
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return errPositionBusy
+	}
 	if err != nil || !current.exists || (before == stateURL && current.readHolder != nil) {
 		return err
 	}
@@ -779,15 +787,15 @@ func (c cursor) reset(stateURL string) cursor {
 	return next
 }
 
-// readPosition reads project's setting and then its cursor (cursorColumns, scanCursor) through db,
-// the pool or a transaction: inside a transaction with the setting `for share` and the
-// cursor `for update` where locked is set (lockPosition), and outside any transaction with no lock
-// otherwise (position). found is false for a project with no setting.
-func readPosition(ctx context.Context, db store.Queryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
-	settingLock, query := "", cursorQuery
-	if locked {
-		settingLock, query = " for share", lockedCursorQuery
-	}
+// readPosition reads project's setting and then its cursor (cursorColumns, scanCursor) through db
+// outside any transaction with no lock (position). found is false for a project with no setting.
+func readPosition(ctx context.Context, db store.Queryer, project string) (stateURL string, current cursor, found bool, err error) {
+	return readPositionLocking(ctx, db, project, "", cursorQuery)
+}
+
+// readPositionLocking is readPosition with settingLock after the setting's read and query the
+// cursor's.
+func readPositionLocking(ctx context.Context, db store.Queryer, project, settingLock, query string) (stateURL string, current cursor, found bool, err error) {
 	switch err := db.QueryRow(ctx, `select state_url from legion_settings where project = $1`+settingLock, project).Scan(&stateURL); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", cursor{}, false, nil
@@ -806,38 +814,41 @@ func readPosition(ctx context.Context, db store.Queryer, project string, locked 
 // checks again under the locks it takes (recordWhole); found is false for a project with no
 // setting.
 func (in *Intake) position(ctx context.Context, project string) (setting Settings, current cursor, found bool, err error) {
-	stateURL, current, found, err := readPosition(ctx, in.pool, project, false)
+	stateURL, current, found, err := readPosition(ctx, in.pool, project)
 	if err != nil || !found {
 		return Settings{}, cursor{}, false, err
 	}
 	return Settings{Project: project, StateURL: stateURL}, current, true, nil
 }
 
-// lockPosition reads project's setting `for share` and its cursor `for update` inside tx
-// (readPosition), which is how each write of the project's observations opens (applyBatch,
-// recordWhole): a write of the setting (settingWritten) waits for the transaction, and so does
-// each other write of the cursor. found is false for a project with no setting.
+// lockPosition reads project's setting `for share` and its cursor `for update` inside tx, which is
+// how each write of the project's position opens (applyBatch, recordWhole, judgeCrowded): a write of
+// the setting (settingWritten) and each other write of the cursor wait for the transaction, outside
+// their own. It takes both without waiting, answering errPositionBusy where another transaction
+// holds either, and the write waits for them outside its transaction (writeObservations). found is
+// false for a project with no setting.
 func lockPosition(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
-	return readPosition(ctx, tx, project, true)
+	stateURL, current, found, err = readPositionLocking(ctx, tx, project, " for share nowait", lockedCursorQuery+" nowait")
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return "", cursor{}, false, errPositionBusy
+	}
+	return stateURL, current, found, err
 }
 
 // lockCursor is lockPosition for a write that needs the project's cursor row locked whether or not
 // the project has one yet (judgeCrowded, recordWhole). Where the project has a setting and no
-// cursor, it inserts one that follows no daemon (an empty state_url, as a write of the setting
-// leaves it), does nothing where another transaction inserted the row first, and locks the row
-// again. So two such writes of one project serialize on the row: neither computes what it writes
-// from no row while the other inserts one, so no write takes the place of the other.
+// cursor, it answers errCursorMissing and inserts nothing: the insert would wait for another
+// transaction's insert of the row, so the write inserts it, following no daemon (an empty
+// state_url, as a write of the setting leaves it), outside its transaction and is made again
+// (writeObservations, startCursor). So two such writes of one project serialize on the row: neither
+// computes what it writes from no row while the other inserts one, so no write takes the place of
+// the other.
 func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
 	stateURL, current, found, err = lockPosition(ctx, tx, project)
 	if err != nil || !found || current.exists {
 		return stateURL, current, found, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into legion_event_cursors (project, state_url) values ($1, '') on conflict (project) do nothing
-	`, project); err != nil {
-		return "", cursor{}, false, fmt.Errorf("start where the Legion events of %s stand: %w", project, err)
-	}
-	return lockPosition(ctx, tx, project)
+	return "", cursor{}, false, errCursorMissing
 }
 
 // afterRead is the cursor that read, made for owed, leaves (recordWhole). c is the cursor as the

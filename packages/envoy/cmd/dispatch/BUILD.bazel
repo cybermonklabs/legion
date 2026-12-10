@@ -220,6 +220,8 @@ go_test(
         "keyed_kill_multiprocess_test.go",
         "legion_facts_build_multiprocess_test.go",
         "lens_kind_add_test.go",
+        "lens_kind_hold_test.go",
+        "lens_kind_keys_test.go",
         "live_events_wait_test.go",
         "long_transactions_test.go",
         "main_test.go",

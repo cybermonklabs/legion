@@ -834,27 +834,35 @@ func (s *server) storeArtifact(
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
-	// The document an upload replaces is prepared before the transaction opens (docs.WithPrepared),
-	// as the edit route prepares its own: found by its name with no lock, as the transaction finds
-	// it again under its owner's lock, and read from the store there where no room holds it. A
-	// document discovered only under the lock is registered for the next outside-TX preparation.
-	var prepare []string
-	if kind == "doc" && s.deps.Store != nil && s.deps.Store.Pool != nil {
-		if existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name); err == nil && existing.Kind == "doc" {
-			prepare = []string{existing.ID}
+	// The upload's routes are left out of the request's replay, since their body is read once
+	// (keyedUploads), so the attempt that a busy legacy owner row ends is run again here, its
+	// input already read: the replay waits for the row with no transaction open, then runs the
+	// attempt again from its first read (replayHeldAttempt).
+	s.replayHeldAttempt(w, r, func(w http.ResponseWriter, r *http.Request) {
+		// The document an upload replaces is prepared before the transaction opens
+		// (docs.WithPrepared), as the edit route prepares its own: found by its name with no lock,
+		// as the transaction finds it again under its owner's lock, and read from the store there
+		// where no room holds it. A document discovered only under the lock is registered for the
+		// next outside-TX preparation.
+		var prepare []string
+		if kind == "doc" && s.deps.Store != nil && s.deps.Store.Pool != nil {
+			if existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name); err == nil && existing.Kind == "doc" {
+				prepare = []string{existing.ID}
+			}
 		}
-	}
-	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
-		return s.storeArtifactIn(w, r.WithContext(ctx), input, writer, kind, target, answer, sha, personScoped)
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-	}
+		if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
+			return s.storeArtifactIn(w, r.WithContext(ctx), input, writer, kind, target, answer, sha, personScoped)
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+	})
 }
 
 // storeArtifactIn is storeArtifact's transaction, once its file's object is written and its
 // document is prepared (docs.WithPrepared): it answers the upload itself, whatever it answers, and
-// returns nil, except where its document's preparation was stale (docs.ErrPreparationStale), which
-// it returns having answered nothing and rolled back, for WithPrepared to run it again.
+// returns nil, except where its document's preparation was stale (docs.ErrPreparationStale) or its
+// carry found the lock of its root's list of terms held (documentWriteRetry), which it returns
+// having answered nothing and rolled back, for WithPrepared or withPreparedWrite to run it again.
 func (s *server) storeArtifactIn(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1092,7 +1100,7 @@ func (s *server) storeArtifactIn(
 		// names none by design. A role file converted above has no live document tree to replace,
 		// so its text is seeded, as a new document's is.
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
-		if errors.Is(err, docs.ErrPreparationStale) {
+		if documentWriteRetry(err) {
 			return err
 		}
 		if err != nil {
@@ -1151,10 +1159,9 @@ func (s *server) storeArtifactIn(
 		// are as this transaction's own queued writes leave them, its own writes join the queue,
 		// and its events reach the ledger beside the move's.
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, s.deps.SpecForm.formGate(), artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
 		); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
 		if err != nil {
@@ -1907,7 +1914,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 			prepare = []string{found.ID}
 		}
 	}
-	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
+	if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
 		return s.nameVersionIn(w, r.WithContext(ctx), actor, summary, writer)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1949,12 +1956,8 @@ func (s *server) nameVersionIn(w http.ResponseWriter, r *http.Request, actor mod
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
-	if errors.Is(err, docs.ErrPreparationStale) {
-		return err
-	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	version := named.Version
 	diff, err := s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
@@ -2153,7 +2156,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// the transaction takes up what was prepared under the document's lock rather than loading the
 	// store while it holds the owner's lock. The transaction runs again, prepared again, where what
 	// was prepared no longer stands by then (docs.ErrPreparationStale).
-	if err := s.deps.Docs.WithPrepared(r.Context(), []string{artifact.ID}, func(ctx context.Context) error {
+	if err := s.withPreparedWrite(r.Context(), []string{artifact.ID}, func(ctx context.Context) error {
 		return s.applyEditsIn(w, r.WithContext(ctx), input, actor, personScoped, artifact, writer, release)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2170,7 +2173,12 @@ func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input edit
 	// the document owner's, then the flush, the writer slot and the room (docs.LiveWriteReservation).
 	reservation := s.deps.Docs.ReserveLiveWrite(artifact.ID)
 	defer reservation.Release()
-	tx, err := s.beginHolding(r.Context(), append([]store.HoldStep{ownerForArtifact(artifact).hold()}, reservation.Steps()...)...)
+	steps, err := reservation.Steps(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	tx, err := s.beginHolding(r.Context(), append([]store.HoldStep{ownerForArtifact(artifact).hold()}, steps...)...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2217,15 +2225,13 @@ func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input edit
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return s.documentWriteError(w, r, err)
 			}
 			written = &namedVersion
 		} else {
 			snapshot, err := s.deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return s.documentWriteError(w, r, err)
 			}
 			if snapshot.Wrote {
 				written = &snapshot

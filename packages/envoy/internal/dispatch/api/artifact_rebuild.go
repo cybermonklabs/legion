@@ -53,6 +53,18 @@ func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 // has read its body: the work of POST /api/v1/artifacts/{id}/rebuild (rebuildArtifact) and POST
 // /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2). It answers the rebuild's report 200.
 func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
+	if err := s.retryingSpecTerms(r.Context(), func(ctx context.Context) error {
+		return s.rebuildDocumentIn(w, r.WithContext(ctx), actor, input)
+	}); err != nil {
+		s.writeRebuildError(w, r, err)
+	}
+}
+
+// rebuildDocumentIn is one rebuild attempt. It answers the request, or, where the carry of the
+// document's approval found the lock of its root's list of terms held (documentWriteRetry),
+// returns that error without answering once its preparation, ledger and transaction have been
+// released, for retryingSpecTerms to wait for the lock and run it again.
+func (s *server) rebuildDocumentIn(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) (retry error) {
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -81,6 +93,9 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	defer ledger.Discard()
 	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
 	if err != nil {
+		if documentWriteRetry(err) {
+			return err
+		}
 		s.writeRebuildError(w, r, err)
 		return
 	}
@@ -99,6 +114,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	WriteJSON(w, http.StatusOK, report)
+	return nil
 }
 
 // writeRebuildError answers a refused or failed rebuild: 409 DOCUMENT_LIVE for a room that may

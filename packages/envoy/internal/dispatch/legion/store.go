@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,19 +66,19 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 
 // ObservationsLockKey is the first key of the observations' lock, the transaction advisory lock
 // (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
-// immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
-// read's (recordObservations), a batch of state events' (recordEvents) and a seeded history's
-// (legiontest's seeding.write). It is the change log's lock in shape (delivery's
-// lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
-// id this build draws is therefore drawn only once every row of this build below it has committed
-// or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
-// (legionfacts' readObservationPage), never meets a row of this build below one it has read.
-// Without it the intake's runners, one per project, insert at once, and a row of one project could
-// commit after a higher id of another project that a reader had already passed. That is true of
-// this build's writers alone: the previous release's intake takes no such lock, so while a process
-// of that release serves, one of its inserts can commit below an id the cursor has passed. The
-// Legion facts consumer covers it by reading each project whole once no live process serves
-// another stamped build (legionfacts' legionProjects).
+// immediately before it draws its ids, and holds to its commit (insertObservations,
+// QueueLockObservations): a whole read's (recordObservations), a batch of state events'
+// (recordEvents) and a seeded history's (legiontest's seeding.write). It is the change log's lock
+// in shape (delivery's lockChangesStatement, (6900, 0)) under the next key, which no other lock of
+// the module takes. An id this build draws is therefore drawn only once every row of this build
+// below it has committed or rolled back, so a reader that pages the table by id, the Legion facts
+// consumer's cursor (legionfacts' readObservationPage), never meets a row of this build below one
+// it has read. Without it the intake's runners, one per project, insert at once, and a row of one
+// project could commit after a higher id of another project that a reader had already passed. That
+// is true of this build's writers alone: the previous release's intake takes no such lock, so while
+// a process of that release serves, one of its inserts can commit below an id the cursor has
+// passed. The Legion facts consumer covers it by reading each project whole once no live process
+// serves another stamped build (legionfacts' legionProjects).
 //
 // After it a writer locks only what no transaction waiting for it holds, so the lock closes no
 // cycle: its project's legion_current rows (the insert's trigger), which nothing but an insert into
@@ -87,30 +88,188 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // either reaches this lock; FOR KEY SHARE on its projects row (its inserts' foreign keys), which
 // waits only for FOR UPDATE, a delete or a change of the key, none of which a writer takes; and the
 // notification queue's lock, which a transaction takes only as it commits.
+//
+// The intake's writers never wait for the lock inside their transaction (writeObservations): each
+// tries it in its place, and one that meets a holder rolls back and waits for it before it begins
+// again (ObservationsKey).
 const ObservationsLockKey int32 = 6901
+
+// ObservationsKey is the observations' lock (ObservationsLockKey) in the spellings a hold takes it
+// in (store.Pool.BeginHolding). Its Xact is the statement QueueLockObservations queues.
+func ObservationsKey() store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the Legion observations",
+		Session: `select pg_advisory_lock($1, 0)`,
+		Xact:    `select pg_advisory_xact_lock($1, 0)`,
+		Unlock:  `select pg_advisory_unlock($1, 0)`,
+		Args:    []any{ObservationsLockKey},
+	}
+}
 
 // QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
 // insert queued after it runs under it in the batch's one round trip and holds it to the commit of
-// the transaction the batch is sent in.
+// the transaction the batch is sent in. It waits for the lock: a writer that must not wait inside
+// its transaction takes it with insertObservations.
 func QueueLockObservations(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
+	key := ObservationsKey()
+	store.QueueExec(batch, "take the Legion observations' lock", key.Xact, key.Args...)
 }
 
+// errObservationsBusy is insertObservations' try of the observations' lock finding another
+// transaction holding it: its caller's transaction rolls back and is made again holding the lock
+// from before it begins (writeObservations).
+var errObservationsBusy = errors.New("another transaction holds the Legion observations' lock")
+
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock (QueueLockObservations), the two in one round trip, and answers how many
-// rows it inserted.
+// the observations' lock, and answers how many rows it inserted. It tries the lock in a statement
+// of its own first and sends the insert only once it holds it, answering errObservationsBusy where
+// another transaction holds it. A transaction that began holding ObservationsKey holds the lock
+// already, which the try is granted again.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
-	batch := &pgx.Batch{}
-	QueueLockObservations(batch)
-	var inserted int64
-	batch.Queue(insert, args...).Exec(func(tag pgconn.CommandTag) error {
-		inserted = tag.RowsAffected()
-		return nil
-	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	var taken bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1, 0)`, ObservationsLockKey).Scan(&taken); err != nil {
+		return 0, fmt.Errorf("try the Legion observations' lock: %w", err)
+	}
+	if !taken {
+		return 0, errObservationsBusy
+	}
+	tag, err := tx.Exec(ctx, insert, args...)
+	if err != nil {
 		return 0, err
 	}
-	return inserted, nil
+	return tag.RowsAffected(), nil
+}
+
+// errPositionBusy is a write of a project's position - of legion_observations, of the cursor, or
+// of the setting - finding the project's setting or cursor row held by another transaction
+// (lockPosition, writeSetting, resetCursor): it rolls back, waits for the rows outside any
+// transaction, and is made again (writeObservations, writeSettingRows).
+var errPositionBusy = errors.New("another transaction holds the Legion project's position")
+
+// errCursorMissing is a write of a project's position finding the project with no cursor row to
+// lock (lockCursor): it rolls back, inserts the row outside any transaction, and is made again
+// (writeObservations).
+var errCursorMissing = errors.New("the Legion project has no cursor row")
+
+// writeObservations makes write, a transaction of project that takes the project's position and
+// may insert into legion_observations (applyBatch, recordWhole), or only writes the cursor
+// (judgeCrowded), until it answers anything but a busy lock, and answers that. No attempt waits
+// for a lock inside its transaction:
+//
+//   - Each takes the project's setting and cursor rows as it begins (lockPosition), without
+//     waiting. Where another transaction holds either, the attempt rolls back and waits for them
+//     outside any transaction (awaitPosition), in tries of store.SessionLockTry each an implicit
+//     transaction of its own, and the next attempt is made in the transaction's own order. A
+//     writer of the same project, of this build or of one before it, holds them while it writes,
+//     and one of a build before this one also while it waits for the observations' lock.
+//   - A record that finds no cursor row (lockCursor) rolls back, inserts the row as a write of the
+//     setting leaves it, following no daemon, in tries outside any transaction (startCursor), and
+//     is made again: the insert inside the transaction would wait for another transaction's
+//     insert of the row.
+//   - Each tries the observations' lock where it inserts (insertObservations). Where another
+//     transaction holds it, the attempt rolls back and the next one waits for the lock before it
+//     begins (beginObservations with held set, store.Pool.BeginHolding), for as long as ctx lasts,
+//     as the wait inside the transaction did. That attempt holds the lock before the rows, the
+//     reverse of the transaction's own order, which is safe because it takes them without waiting
+//     too; where they are held it rolls back, freeing the lock, and waits for them as above.
+//
+// Every row the transaction locks after the project's position until the insert is a row of that
+// position (the cursor, the held parts) or no row at all, as ObservationsLockKey says of the rows
+// after the lock.
+func writeObservations[T any](ctx context.Context, pool *store.Pool, project string, write func(ctx context.Context, held bool) (T, error)) (T, error) {
+	held := false
+	for {
+		answer, err := write(ctx, held)
+		switch {
+		case errors.Is(err, errObservationsBusy):
+			held = true
+		case errors.Is(err, errPositionBusy):
+			held = false
+			if err := awaitPosition(ctx, pool, project, positionReadiness...); err != nil {
+				return answer, fmt.Errorf("wait for the position of %s: %w", project, err)
+			}
+		case errors.Is(err, errCursorMissing):
+			held = false
+			if err := awaitPosition(ctx, pool, project, startCursor); err != nil {
+				return answer, fmt.Errorf("start where the Legion events of %s stand: %w", project, err)
+			}
+		default:
+			return answer, err
+		}
+	}
+}
+
+// beginObservations begins the transaction of an attempt of writeObservations on pool: one that
+// holds the observations' lock from before it begins where held is set.
+func beginObservations(ctx context.Context, pool *store.Pool, held bool) (pgx.Tx, error) {
+	if held {
+		return pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(ObservationsKey()))
+	}
+	return pool.Begin(ctx)
+}
+
+// positionReadiness is what awaitPosition waits for before a write of legion_observations is made
+// again after its position was held: the project's setting for share and its cursor for update,
+// in the order the write takes them, each given back as the try's implicit transaction ends.
+var positionReadiness = []string{
+	`select 1 from legion_settings where project = $1 for share`,
+	`select 1 from legion_event_cursors where project = $1 for update`,
+}
+
+// startCursor inserts project's cursor row as lockCursor did inside the record's transaction: one
+// that follows no daemon (an empty state_url, as a write of the setting leaves it), where the
+// project has a setting and no row.
+const startCursor = `
+	insert into legion_event_cursors (project, state_url)
+	select $1, '' where exists (select from legion_settings where project = $1)
+	on conflict (project) do nothing`
+
+// positionTryBound sets a readiness try's bound, $1 milliseconds, as both its lock_timeout, which
+// bounds each lock wait apart, and its statement_timeout, which bounds the whole statement with its
+// table, tuple and transaction waits in turn. Both end with the try's implicit transaction.
+const positionTryBound = `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`
+
+// awaitPosition waits for each readiness statement in turn, in the order the write takes their
+// rows, each in tries of its own: every try is one implicit transaction, bounded whole
+// (positionTryBound) by store.SessionLockTry, or what is left before ctx's deadline where that is
+// less, so a try ends at its own bound, never at ctx's, and neither sequential statements nor
+// sequential locks within one statement add up in one transaction. Readiness keeps no row: the
+// real attempt takes them again in its own order. A try that ends at either bound (55P03, 57014)
+// is followed by the next while ctx lasts.
+func awaitPosition(ctx context.Context, pool *store.Pool, project string, statements ...string) error {
+	deadline, bounded := ctx.Deadline()
+	for _, statement := range statements {
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			bound := store.SessionLockTry
+			if bounded {
+				left := time.Until(deadline)
+				if left <= 0 {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				bound = min(bound, left)
+			}
+			try := &pgx.Batch{}
+			try.Queue(positionTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+			try.Queue(statement, project)
+			err := pool.SendBatch(ctx, try).Close()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // scanSettings decodes one settingsColumns row.
@@ -170,94 +329,224 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 // (settingWritten), by the rule resetCursor holds whole, which says too when the intake then reads
 // the daemon whole. The write reads the URL the setting named before it under a lock of its row
 // (writeSetting), a new setting's included, so two writes of one project take turns and each
-// compares its URL with the one the write before it left.
+// compares its URL with the one the write before it left. It waits for no lock inside that
+// transaction (writeSettingRows): where another transaction holds the setting's or the cursor's
+// row, or is inserting the project's first setting, the attempt rolls back, the write waits for
+// that transaction with no transaction of its own open, and it is made again, for as long as ctx
+// lasts.
 func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor) (Settings, error) {
 	createdBy, err := json.Marshal(actor)
 	if err != nil {
 		return Settings{}, fmt.Errorf("encode the Legion setting's author: %w", err)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return Settings{}, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
+	return writeSettingRows(ctx, pool, project, createdBy, func(ctx context.Context) (Settings, error) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return Settings{}, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		settings, before, err := writeSetting(ctx, tx, project, stateURL, createdBy)
+		if err != nil {
+			return Settings{}, err
+		}
+		if err := settingWritten(ctx, tx, project, before, stateURL); err != nil {
+			return Settings{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Settings{}, fmt.Errorf("commit the Legion setting of %s: %w", project, err)
+		}
+		return settings, nil
+	})
+}
+
+// errSettingInserted is a first write of a project's setting finding another transaction inserting
+// that project's setting, which it does not wait for inside its transaction (insertSetting): it
+// rolls back and waits for that insert outside it (awaitSettingInsert).
+var errSettingInserted = errors.New("another transaction is inserting the Legion project's setting")
+
+// settingReadiness is what a write of a project's setting waits for outside its transaction before
+// it is made again after it found the setting's row or the cursor's held: the setting's row as the
+// write locks it, `for update`, and then the cursor's, in the order the write takes them, each given
+// back as its try's implicit transaction ends (awaitPosition).
+var settingReadiness = []string{
+	`select 1 from legion_settings where project = $1 for update`,
+	`select 1 from legion_event_cursors where project = $1 for update`,
+}
+
+// writeSettingRows makes write, a transaction that writes project's setting (PutSettings,
+// DeleteSettings), until it answers anything but a row it could not take without waiting, and
+// answers that: where the setting's or the cursor's row was held (errPositionBusy), it waits for
+// them outside any transaction (awaitPosition, settingReadiness); where another transaction was
+// inserting the project's first setting (errSettingInserted), it waits for that insert to end
+// outside its own transaction (awaitSettingInsert). createdBy is the author a probe of the insert
+// writes, the write's own.
+func writeSettingRows[T any](ctx context.Context, pool *store.Pool, project string, createdBy []byte, write func(context.Context) (T, error)) (T, error) {
+	for {
+		answer, err := write(ctx)
+		switch {
+		case errors.Is(err, errPositionBusy):
+			if err := awaitPosition(ctx, pool, project, settingReadiness...); err != nil {
+				return answer, fmt.Errorf("wait for the Legion setting of %s: %w", project, err)
+			}
+		case errors.Is(err, errSettingInserted):
+			if err := awaitSettingInsert(ctx, pool, project, createdBy); err != nil {
+				return answer, fmt.Errorf("wait for the Legion setting of %s: %w", project, err)
+			}
+		default:
+			return answer, err
+		}
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	settings, before, err := writeSetting(ctx, tx, project, stateURL, createdBy)
-	if err != nil {
-		return Settings{}, err
-	}
-	if err := settingWritten(ctx, tx, project, before, stateURL); err != nil {
-		return Settings{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Settings{}, fmt.Errorf("commit the Legion setting of %s: %w", project, err)
-	}
-	return settings, nil
 }
 
 // writeSetting writes project's setting naming stateURL inside tx, and answers the row as it
 // stands and before, the URL the setting named before the write, "" for a new setting. It reads
-// before under the lock of the setting's row (`for update`), and writes the row while it holds that
+// before under the lock of the setting's row (`for update`), taken without waiting
+// (errPositionBusy where another transaction holds it), and writes the row while it holds that
 // lock. A project with no setting has no row to lock, so the write inserts one and holds the lock
-// of the row it inserted. Where another transaction inserted the row meanwhile, the insert waits
-// for it and does nothing, and writeSetting reads that row again under its lock. So no write takes
-// a setting another write left as new: two first writes of one URL take turns, and the second
-// finds the URL the first wrote.
+// of the row it inserted (insertSetting), or answers errSettingInserted where another transaction
+// is inserting the row meanwhile: the next attempt, once that insert has ended, finds the row that
+// insert left. So no write takes a setting another write left as new: two first writes of one URL
+// take turns, and the second finds the URL the first wrote.
 func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, string, error) {
-	for {
-		var before string
-		err := tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update`, project).Scan(&before)
-		if err == nil {
-			settings, err := scanSettings(tx.QueryRow(ctx, `
-				update legion_settings set state_url = $2, updated_at = now() where project = $1
-				returning `+settingsColumns, project, stateURL))
-			if err != nil {
-				return Settings{}, "", fmt.Errorf("write the Legion setting of %s: %w", project, err)
-			}
-			return settings, before, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return Settings{}, "", fmt.Errorf("read the Legion setting of %s before writing it: %w", project, err)
-		}
+	var before string
+	err := tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update nowait`, project).Scan(&before)
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return Settings{}, "", errPositionBusy
+	}
+	if err == nil {
 		settings, err := scanSettings(tx.QueryRow(ctx, `
-			insert into legion_settings (project, state_url, created_by, updated_at)
-			values ($1, $2, $3, now())
-			on conflict (project) do nothing
-			returning `+settingsColumns, project, stateURL, createdBy))
-		if err == nil {
-			return settings, "", nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+			update legion_settings set state_url = $2, updated_at = now() where project = $1
+			returning `+settingsColumns, project, stateURL))
+		if err != nil {
 			return Settings{}, "", fmt.Errorf("write the Legion setting of %s: %w", project, err)
 		}
+		return settings, before, nil
 	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Settings{}, "", fmt.Errorf("read the Legion setting of %s before writing it: %w", project, err)
+	}
+	settings, err := insertSetting(ctx, tx, project, stateURL, createdBy)
+	if err != nil {
+		return Settings{}, "", err
+	}
+	return settings, "", nil
+}
+
+// insertSettingStatement inserts project $1's first setting, naming $2, by $3, and returns its
+// row; it inserts nothing where the row stands already.
+const insertSettingStatement = `
+	insert into legion_settings (project, state_url, created_by, updated_at)
+	values ($1, $2, $3, now())
+	on conflict (project) do nothing
+	returning ` + settingsColumns
+
+// insertSetting inserts project's first setting inside tx without waiting for another
+// transaction's insert of the same row: Postgres has no NOWAIT form of the insert, so it runs under
+// a lock_timeout of 1 ms, local to tx, and restores the transaction's own setting after it, both in
+// statements of their own. An insert another transaction holds back, or one that finds the row
+// stands (a row committed since the read above), answers errSettingInserted, and the attempt is made
+// again once that transaction has ended.
+func insertSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, error) {
+	if _, err := tx.Exec(ctx, `select set_config('legion.setting_lock_timeout', current_setting('lock_timeout'), true), set_config('lock_timeout', '1ms', true)`); err != nil {
+		return Settings{}, fmt.Errorf("bound the insert of the Legion setting of %s: %w", project, err)
+	}
+	settings, err := scanSettings(tx.QueryRow(ctx, insertSettingStatement, project, stateURL, createdBy))
+	if pgErr := (*pgconn.PgError)(nil); errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "55P03") {
+		return Settings{}, errSettingInserted
+	}
+	if err != nil {
+		return Settings{}, fmt.Errorf("write the Legion setting of %s: %w", project, err)
+	}
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', current_setting('legion.setting_lock_timeout'), true)`); err != nil {
+		return Settings{}, fmt.Errorf("restore the lock bound of the Legion setting of %s: %w", project, err)
+	}
+	return settings, nil
+}
+
+// awaitSettingInsert waits, with no transaction of the caller's open, until no other transaction
+// is inserting project's first setting: in tries each of one probe transaction that runs the same
+// insert under a lock_timeout and a statement_timeout of store.SessionLockTry, or what is left
+// before ctx's deadline where that is less, and always rolls back, never writing. A try that ends
+// at either bound (55P03, 57014) is followed by the next while ctx lasts; one that ends otherwise
+// answers.
+func awaitSettingInsert(ctx context.Context, pool *store.Pool, project string, createdBy []byte) error {
+	deadline, bounded := ctx.Deadline()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bound := store.SessionLockTry
+		if bounded {
+			left := time.Until(deadline)
+			if left <= 0 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			bound = min(bound, left)
+		}
+		err := probeSettingInsert(ctx, pool, project, createdBy, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") {
+			continue
+		}
+		return err
+	}
+}
+
+// probeSettingInsert is one try of awaitSettingInsert: a transaction of its own, bounded by timeout
+// milliseconds, that runs the insert of project's first setting and rolls back.
+func probeSettingInsert(ctx context.Context, pool *store.Pool, project string, createdBy []byte, timeout string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, positionTryBound, timeout); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, insertSettingStatement, project, "", createdBy)
+	return err
 }
 
 // DeleteSettings removes a project's setting and reports whether it had one. The project's reads
 // and observations stay: they are what was observed, and nothing re-reads them. The delete reads
-// the URL the setting named as it deletes the row, under the row's lock, and where it had one it
-// resets the project's cursor in the same transaction (settingWritten), by the rule resetCursor and
-// cursor.reset hold whole (read-rule-cases row 6.5).
+// the URL the setting named under the row's lock, taken without waiting, deletes the row, and where
+// it had one it resets the project's cursor in the same transaction (settingWritten), by the rule
+// resetCursor and cursor.reset hold whole (read-rule-cases row 6.5). Where another transaction
+// holds the setting's or the cursor's row, the attempt rolls back and the delete waits for them
+// outside any transaction before it is made again (writeSettingRows).
 func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var before string
-	err = tx.QueryRow(ctx, `delete from legion_settings where project = $1 returning state_url`, project).Scan(&before)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("delete the Legion setting of %s: %w", project, err)
-	}
-	if err := settingWritten(ctx, tx, project, before, ""); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit the delete of the Legion setting of %s: %w", project, err)
-	}
-	return true, nil
+	return writeSettingRows(ctx, pool, project, nil, func(ctx context.Context) (bool, error) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return false, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var before string
+		err = tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update nowait`, project).Scan(&before)
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return false, errPositionBusy
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the Legion setting of %s before deleting it: %w", project, err)
+		}
+		if _, err := tx.Exec(ctx, `delete from legion_settings where project = $1`, project); err != nil {
+			return false, fmt.Errorf("delete the Legion setting of %s: %w", project, err)
+		}
+		if err := settingWritten(ctx, tx, project, before, ""); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, fmt.Errorf("commit the delete of the Legion setting of %s: %w", project, err)
+		}
+		return true, nil
+	})
 }
 
 // settingWritten is what every write of project's setting, a delete included, does in its own

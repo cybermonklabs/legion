@@ -102,7 +102,19 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // (cursor.afterRead). A project with no cursor yet, whose starting read is queued and has not
 // begun, is given one that follows no daemon (lockCursor), so the read it owes is recorded; a read
 // gives its project a cursor before it calls the daemon (Intake.readWhole).
+//
+// The judgement takes the project's position without waiting (lockCursor): where
+// another transaction holds the setting's or the cursor's row, or the project has no cursor row
+// yet, the attempt rolls back and writeObservations waits for the rows, or inserts the cursor row,
+// outside any transaction before it is made again. An attempt that rolls back has written nothing.
 func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (outcome, error) {
+	return writeObservations(ctx, in.pool, attempt.message.Project, func(ctx context.Context, _ bool) (outcome, error) {
+		return in.judgeCrowdedAttempt(ctx, attempt)
+	})
+}
+
+// judgeCrowdedAttempt is one attempt of judgeCrowded's transaction.
+func (in *Intake) judgeCrowdedAttempt(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	message := attempt.message
 	project := message.Project
 	tx, err := in.pool.Begin(ctx)

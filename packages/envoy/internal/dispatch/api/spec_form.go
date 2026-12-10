@@ -91,8 +91,15 @@ func NewSpecForm(specRoots string, origins text.Origins, documents docs.API) (Sp
 		return SpecForm{}, err
 	}
 	form := SpecForm{roots: roots, origins: origins}
-	documents.SetFormGate(form.carryBreaksForm)
+	documents.SetFormGate(form.formGate())
 	return form, nil
+}
+
+// formGate is the form's gate of the carry of an approval and the hold its lock needs
+// (docs.FormGate): what NewSpecForm sets on the document service, and what the upload hands
+// docs.CarryUploadedApproval.
+func (f SpecForm) formGate() docs.FormGate {
+	return docs.FormGate{Breaks: f.carryBreaksForm, Hold: f.carryHold, TryHold: f.tryCarryHold}
 }
 
 // parseSpecRoots reads DISPATCH_SPEC_ROOTS: issue keys separated by commas, each trimmed, a key
@@ -531,12 +538,20 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 	return documents, nil
 }
 
-// carryBreaksForm is the form gate of the carry of an approval (docs.FormGate): whether the
+// carryBreaksForm is the form gate of the carry of an approval (docs.FormGate.Breaks): whether the
 // approval that the carry would write in the person's name - of document, at its version, which
 // answers request when one is open - is refused (approvalDocuments), as her own Approve of the
 // same request is. A document that no root covers reads nothing more. NewSpecForm sets it as the
-// gate of the process's document service.
+// gate of the process's document service, with carryHold as its hold and tryCarryHold as its try.
+// A carry under docs.WithCarryTry, whose transaction can roll back and be made again, only tries
+// the lock of the root's list (withSpecTermsTry), and answers docs.ErrFormGateBusy (specTermsBusy)
+// where another transaction holds it, which the carry's caller answers by waiting for the lock
+// outside any transaction and making its transaction again; any other carry waits for the lock
+// inside its transaction, as before.
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
+	if docs.CarryTries(ctx) {
+		ctx = withSpecTermsTry(ctx)
+	}
 	_, err := f.approvalDocuments(ctx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {

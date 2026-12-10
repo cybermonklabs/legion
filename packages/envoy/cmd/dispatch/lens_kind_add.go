@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,7 +67,7 @@ func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, er
 		fmt.Fprintln(errOut, "lens-kind-add: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.OpenServer(ctx, databaseURL, 0)
 	if err != nil {
 		fmt.Fprintf(errOut, "lens-kind-add: open the database: %v\n", err)
 		return 2
@@ -88,9 +90,11 @@ func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, er
 
 // addLensKind adds kind to the catalogue of database in one transaction of its own
 // (graphstore.AddLensKind), answering its source's constraint id: what the command runs once its
-// flags are read.
+// flags are read. The id's lock is the transaction's first, so the command waits for it before the
+// transaction begins (graphstore.LensKindKey), in tries of store.SessionLockTry outside any
+// transaction, and AddLensKind's own lock is granted at once.
 func addLensKind(ctx context.Context, database *store.Store, kind graphstore.LensKind) (string, error) {
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(graphstore.LensKindKey(kind.ID)))
 	if err != nil {
 		return "", fmt.Errorf("begin the write: %w", err)
 	}

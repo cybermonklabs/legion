@@ -273,7 +273,10 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // returns a stale preparation, its writer slots and rooms released as it returns, and
 // WithPrepared then gives back the preparation's reads and admission. Only then, holding nothing,
 // does the repair wait for the row, and it prepares and repairs again from nothing
-// (store.RetryHeld), bounded by the pass's deadline.
+// (store.RetryHeld), bounded by the pass's deadline. Its restoration can carry an approval, as a
+// reopen does (recordRestoredAsksTx), so each attempt runs under withPreparedWrite: the lock of a
+// root's list of terms is only tried inside the transaction, and a held one is waited for with no
+// transaction open.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -281,7 +284,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 	}
 	return store.RetryHeld(ctx, pool, func() (IssueAskRepair, error) {
 		var repaired IssueAskRepair
-		err := s.deps.Docs.WithPrepared(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
+		err := s.withPreparedWrite(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
 			var err error
 			repaired, err = s.repairIssueAsksPrepared(ctx, issueKey)
 			return err

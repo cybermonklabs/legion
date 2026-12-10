@@ -423,7 +423,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		`); err != nil {
 			t.Fatalf("write INFRA's cursor: %v", err)
 		}
-		_, current, found, err := readPosition(t.Context(), rig.database.Pool, "INFRA", false)
+		_, current, found, err := readPosition(t.Context(), rig.database.Pool, "INFRA")
 		if err != nil || !found {
 			t.Fatalf("read INFRA's cursor: found %v, %v", found, err)
 		}
