@@ -15,10 +15,7 @@
               "metric": {
                 "stream_name": "KV_envoy_dpop_proofs"
               },
-              "value": [
-                1796898654.824,
-                "172"
-              ]
+              "value": [1796898654.824, "172"]
             }
           ]
         }
@@ -35,10 +32,7 @@
               "metric": {
                 "stream_name": "KV_envoy_dpop_proofs"
               },
-              "value": [
-                1796898655.269,
-                "172"
-              ]
+              "value": [1796898655.269, "172"]
             }
           ]
         }

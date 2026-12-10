@@ -6,5 +6,21 @@
   "query": "count by (stream_name) (nats_stream_total_messages{namespace=\"envoy\"})",
   "evaluatedAtUnix": 1796866529,
   "evaluatedAt": "2026-12-10T01:35:29Z",
-  "response": {"status":"success","data":{"resultType":"vector","result":[{"metric":{"stream_name":"ENVOY_NOTIFICATIONS"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_ci_state"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_dpop_proofs"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_interests"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_known_sessions"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_roles"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_sessions"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_envoy_webhook_redelivery"},"value":[1796866529,"3"]},{"metric":{"stream_name":"KV_legion_agents"},"value":[1796866529,"3"]}]}}
+  "response": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": [
+        { "metric": { "stream_name": "ENVOY_NOTIFICATIONS" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_ci_state" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_dpop_proofs" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_interests" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_known_sessions" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_roles" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_sessions" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_envoy_webhook_redelivery" }, "value": [1796866529, "3"] },
+        { "metric": { "stream_name": "KV_legion_agents" }, "value": [1796866529, "3"] }
+      ]
+    }
+  }
 }

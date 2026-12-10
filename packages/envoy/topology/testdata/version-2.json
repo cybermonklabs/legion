@@ -43,9 +43,7 @@
       "name": "KV_envoy_dpop_proofs",
       "config": {
         "name": "KV_envoy_dpop_proofs",
-        "subjects": [
-          "$KV.envoy_dpop_proofs.>"
-        ],
+        "subjects": ["$KV.envoy_dpop_proofs.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -70,9 +68,7 @@
       "name": "KV_legion_agents",
       "config": {
         "name": "KV_legion_agents",
-        "subjects": [
-          "$KV.legion_agents.>"
-        ],
+        "subjects": ["$KV.legion_agents.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -97,9 +93,7 @@
       "name": "KV_legion_tasks",
       "config": {
         "name": "KV_legion_tasks",
-        "subjects": [
-          "$KV.legion_tasks.>"
-        ],
+        "subjects": ["$KV.legion_tasks.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -124,9 +118,7 @@
       "name": "ENVOY_MEASURE",
       "config": {
         "name": "ENVOY_MEASURE",
-        "subjects": [
-          "envoy-measure.>"
-        ],
+        "subjects": ["envoy-measure.>"],
         "retention": "limits",
         "max_consumers": 0,
         "max_msgs": 0,
@@ -148,9 +140,7 @@
       "backed_up": true,
       "config": {
         "name": "ENVOY_CI_EVENTS",
-        "subjects": [
-          "notifications.ci.>"
-        ],
+        "subjects": ["notifications.ci.>"],
         "retention": "limits",
         "max_consumers": 0,
         "max_msgs": 0,
@@ -172,9 +162,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_interests",
-        "subjects": [
-          "$KV.envoy_interests.>"
-        ],
+        "subjects": ["$KV.envoy_interests.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -200,9 +188,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_sessions",
-        "subjects": [
-          "$KV.envoy_sessions.>"
-        ],
+        "subjects": ["$KV.envoy_sessions.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -228,9 +214,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_known_sessions",
-        "subjects": [
-          "$KV.envoy_known_sessions.>"
-        ],
+        "subjects": ["$KV.envoy_known_sessions.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -256,9 +240,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_roles",
-        "subjects": [
-          "$KV.envoy_roles.>"
-        ],
+        "subjects": ["$KV.envoy_roles.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -283,9 +265,7 @@
       "name": "ENVOY_CI_REVISIONS",
       "config": {
         "name": "ENVOY_CI_REVISIONS",
-        "subjects": [
-          "envoy.ci.revisions.>"
-        ],
+        "subjects": ["envoy.ci.revisions.>"],
         "retention": "interest",
         "max_consumers": 0,
         "max_msgs": 0,
@@ -318,9 +298,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_ci_state",
-        "subjects": [
-          "$KV.envoy_ci_state.>"
-        ],
+        "subjects": ["$KV.envoy_ci_state.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -346,9 +324,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_webhook_redelivery",
-        "subjects": [
-          "$KV.envoy_webhook_redelivery.>"
-        ],
+        "subjects": ["$KV.envoy_webhook_redelivery.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -421,10 +397,7 @@
       "name": "OBJ_envoy_intake_bodies",
       "config": {
         "name": "OBJ_envoy_intake_bodies",
-        "subjects": [
-          "$O.envoy_intake_bodies.C.>",
-          "$O.envoy_intake_bodies.M.>"
-        ],
+        "subjects": ["$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>"],
         "retention": "limits",
         "max_consumers": 0,
         "max_msgs": 0,
@@ -446,9 +419,7 @@
       "name": "KV_envoy_intake_held",
       "config": {
         "name": "KV_envoy_intake_held",
-        "subjects": [
-          "$KV.envoy_intake_held.>"
-        ],
+        "subjects": ["$KV.envoy_intake_held.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -473,10 +444,7 @@
       "name": "ENVOY_INTAKE_CI_PENDING",
       "config": {
         "name": "ENVOY_INTAKE_CI_PENDING",
-        "subjects": [
-          "envoy.intake.ci-pending.github.*.*.*",
-          "envoy.intake.ci-pending.fence"
-        ],
+        "subjects": ["envoy.intake.ci-pending.github.*.*.*", "envoy.intake.ci-pending.fence"],
         "retention": "interest",
         "max_consumers": 0,
         "max_msgs": 1600000,
@@ -535,9 +503,7 @@
       "name": "KV_envoy_intake_state",
       "config": {
         "name": "KV_envoy_intake_state",
-        "subjects": [
-          "$KV.envoy_intake_state.>"
-        ],
+        "subjects": ["$KV.envoy_intake_state.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -562,9 +528,7 @@
       "name": "KV_envoy_listener",
       "config": {
         "name": "KV_envoy_listener",
-        "subjects": [
-          "$KV.envoy_listener.>"
-        ],
+        "subjects": ["$KV.envoy_listener.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -589,9 +553,7 @@
       "name": "KV_envoy_last_seen",
       "config": {
         "name": "KV_envoy_last_seen",
-        "subjects": [
-          "$KV.envoy_last_seen.>"
-        ],
+        "subjects": ["$KV.envoy_last_seen.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -617,9 +579,7 @@
       "backed_up": true,
       "config": {
         "name": "KV_envoy_session_consumers",
-        "subjects": [
-          "$KV.envoy_session_consumers.>"
-        ],
+        "subjects": ["$KV.envoy_session_consumers.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
@@ -645,9 +605,7 @@
       "name": "KV_envoy_private_projects",
       "config": {
         "name": "KV_envoy_private_projects",
-        "subjects": [
-          "$KV.envoy_private_projects.>"
-        ],
+        "subjects": ["$KV.envoy_private_projects.>"],
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
