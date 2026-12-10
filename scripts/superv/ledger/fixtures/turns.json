@@ -1,0 +1,33 @@
+{
+  "messages": [
+    {"session_id":"session-1","ts":"2026-12-10 12:38:25.099","role":"user","kind":"user"},
+    {"session_id":"session-1","ts":"2026-12-10 13:56:22.097","role":"user","kind":"user"},
+    {"session_id":"session-1","ts":"2026-12-10 15:10:21.881","role":"user","kind":"user"},
+    {"session_id":"session-1","ts":"2026-12-10 16:23:23.600","role":"user","kind":"user"},
+    {"session_id":"session-1","ts":"2026-12-10 17:37:31.314","role":"user","kind":"user"}
+  ],
+  "calls": [
+    {"session_id":"session-1","call_id":"call-0","started_at":"2026-12-10 12:38:56.271","ended_at":"2026-12-10 12:39:15.828","exit_code":0,"is_error":false,"command":"cd /work && jj log -T 'commit_id'"},
+    {"session_id":"session-1","call_id":"call-1","started_at":"2026-12-10 12:39:32.974","ended_at":"2026-12-10 12:39:51.386","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-2","started_at":"2026-12-10 12:40:05.369","ended_at":"2026-12-10 12:40:05.497","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-3","started_at":"2026-12-10 12:40:19.598","ended_at":"2026-12-10 12:40:19.663","exit_code":0,"is_error":false,"command":"git show HEAD; echo 'commit message'"},
+    {"session_id":"session-1","call_id":"call-4","started_at":"2026-12-10 12:40:37.762","ended_at":"2026-12-10 12:40:37.796","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-5","started_at":"2026-12-10 12:40:54.780","ended_at":"2026-12-10 12:40:54.823","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-6","started_at":"2026-12-10 12:41:05.235","ended_at":"2026-12-10 12:41:05.278","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-7","started_at":"2026-12-10 12:41:30.752","ended_at":"2026-12-10 12:41:30.820","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-8","started_at":"2026-12-10 12:42:02.376","ended_at":"2026-12-10 12:42:07.130","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-9","started_at":"2026-12-10 12:42:32.135","ended_at":"2026-12-10 12:42:34.245","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-10","started_at":"2026-12-10 12:42:49.398","ended_at":"2026-12-10 12:42:50.511","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-11","started_at":"2026-12-10 12:43:05.600","ended_at":"2026-12-10 12:43:05.608","exit_code":null,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-12","started_at":"2026-12-10 12:43:23.288","ended_at":"2026-12-10 12:43:23.296","exit_code":null,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-13","started_at":"2026-12-10 13:56:45.340","ended_at":"2026-12-10 13:56:58.467","exit_code":0,"is_error":false,"command":"cd /work && jj log -T 'commit_id'"},
+    {"session_id":"session-1","call_id":"call-14","started_at":"2026-12-10 13:57:05.709","ended_at":"2026-12-10 13:57:26.213","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-15","started_at":"2026-12-10 15:10:42.635","ended_at":"2026-12-10 15:10:55.219","exit_code":0,"is_error":false,"command":"cd /work && jj log -T 'commit_id'"},
+    {"session_id":"session-1","call_id":"call-16","started_at":"2026-12-10 15:11:02.483","ended_at":"2026-12-10 15:11:13.284","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-17","started_at":"2026-12-10 16:23:44.563","ended_at":"2026-12-10 16:23:56.297","exit_code":0,"is_error":false,"command":"cd /work && jj log -T 'commit_id'"},
+    {"session_id":"session-1","call_id":"call-18","started_at":"2026-12-10 16:24:03.819","ended_at":"2026-12-10 16:24:22.845","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-19","started_at":"2026-12-10 17:37:53.356","ended_at":"2026-12-10 17:38:06.248","exit_code":0,"is_error":false,"command":"cd /work && jj log -T 'commit_id'"},
+    {"session_id":"session-1","call_id":"call-20","started_at":"2026-12-10 17:38:12.896","ended_at":"2026-12-10 17:38:27.561","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-21","started_at":"2026-12-10 17:38:34.103","ended_at":"2026-12-10 17:38:34.219","exit_code":0,"is_error":false,"command":"echo read"}
+  ]
+}
