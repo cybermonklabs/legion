@@ -32,9 +32,10 @@ import { expect, test } from "./test";
 // migration 20261209152803), which no foreign key ties to an issue: before the reset it gives the
 // issue a spec, a count of the spec's version 1 and that count's stamp, and after the reset the
 // table has to hold no row. It then writes the same issue key with the same spec version again,
-// with a count an earlier reading rule took of it and no stamp, and wakes the server's
-// reconciliation as an event commit does: the server has to count that version again and stamp
-// it, which it would never do were a stamp the reset left still vouching for the count.
+// with a count an earlier reading rule took of it and no stamp, and waits for the server's
+// reconciliation, which every e2e server ticks every five seconds (e2e/run-server.sh): the server
+// has to count that version again and stamp it, which it would never do were a stamp the reset
+// left still vouching for the count.
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's four groups (the comment above
@@ -228,13 +229,9 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"
     ).toEqual([]);
     // The same issue key and spec version written again, with the count an earlier reading rule
-    // took of that version and no stamp, and the wake an event commit sends (dispatch_events): a
-    // stamp the reset left would vouch for that count, and the server would leave it standing.
-    await sql(
-      ...pairsStatements.slice(0, 2),
-      ...taskCountStatements(2, 3),
-      "select pg_notify('dispatch_events', '')"
-    );
+    // took of that version and no stamp, which the server's next reconciliation tick counts again:
+    // a stamp the reset left would vouch for that count, and the server would leave it standing.
+    await sql(...pairsStatements.slice(0, 2), ...taskCountStatements(2, 3));
     await expect
       .poll(() => sql(issueCountAndStamp), {
         message:
