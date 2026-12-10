@@ -19,6 +19,11 @@ export interface EngineTree {
   readonly items: readonly Item[];
   /** The text of each paragraph, in document order, as the `<p>` the schema draws holds it. */
   readonly paragraphs: readonly string[];
+  /** The lines of each paragraph whose words go on past a hard break, in document order: the
+   *  text before each break and after the last, whitespace kept. A final run of breaks parts off
+   *  no line: Markdown has no form for a break at a paragraph's end, so a reload holds none.
+   *  Absent where no paragraph holds a break that words follow. */
+  readonly lines?: readonly (readonly string[])[];
   /** How many list items stand in a quote: the `blockquote li` of the editor's DOM. */
   readonly quoted: number;
   /** How many rules the tree holds: the `hr` of the editor's DOM. */
@@ -45,6 +50,25 @@ function wordsOf(item: DocumentJSON): string {
   return paragraph === undefined ? "" : textOf(paragraph);
 }
 
+/** The lines `paragraph`'s hard breaks part, as the editor draws them: a hard break draws a
+ *  `<br>`, but an inline one, which draws a space. Each line's text is its text nodes', and the
+ *  empty lines a final run of breaks parts off are left out, so a paragraph with no break that
+ *  words follow is one line. */
+function linesOf(paragraph: DocumentJSON): string[] {
+  const lines = [""];
+  const visit = (node: DocumentJSON): void => {
+    if (node.type === "hardbreak" && node.attrs?.isInline !== true) {
+      lines.push("");
+      return;
+    }
+    lines[lines.length - 1] += node.type === "hardbreak" ? " " : (node.text ?? "");
+    for (const child of node.content ?? []) visit(child);
+  };
+  for (const child of paragraph.content ?? []) visit(child);
+  while (lines.length > 1 && lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
 const blockSchema = JSON.parse(
   readFileSync(
     new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
@@ -56,13 +80,18 @@ const doc: DocumentJSON = engine.parseMarkdown(readFileSync(0, "utf8")).toJSON()
 
 const items: Item[] = [];
 const paragraphs: string[] = [];
+const lines: string[][] = [];
 let quoted = 0;
 let rules = 0;
 let code = 0;
 /** Walks `node` in document order, under the list item `owner` (null at the top), in a quote or
  *  not. */
 function walk(node: DocumentJSON, owner: DocumentJSON | null, inQuote: boolean): void {
-  if (node.type === "paragraph") paragraphs.push(textOf(node));
+  if (node.type === "paragraph") {
+    paragraphs.push(textOf(node));
+    const parted = linesOf(node);
+    if (parted.length > 1) lines.push(parted);
+  }
   if (node.type === "hr") rules++;
   if (node.type === "code_block") code++;
   const children = node.content ?? [];
@@ -85,6 +114,7 @@ const tree: EngineTree = {
   blocks: (doc.content ?? []).map((block) => block.type),
   code,
   items,
+  ...(lines.length > 0 ? { lines } : {}),
   paragraphs,
   quoted,
   rules,

@@ -1,8 +1,9 @@
-/** A list or a quote edited in the Proof editor keeps its shape through a save and a reload, in
- *  the Markdown each writer stores: Go's renderer for an issue's spec, and the editor's own
- *  `getMarkdown` for a priority's description. That Markdown holds no thematic break, no code
- *  block and no backslash at the end of a paragraph's words, and the headless engine and Go each
- *  read it back as the tree the editor showed.
+/** A list, a quote or a paragraph edited in the Proof editor keeps its shape through a save and a
+ *  reload, in the Markdown each writer stores: Go's renderer for an issue's spec, and the editor's
+ *  own `getMarkdown` for a priority's description. That Markdown holds no thematic break, no code
+ *  block and no backslash that ends a paragraph, it keeps a hard break that only a space follows
+ *  and that space, and the headless engine and Go each read it back as the tree the editor
+ *  showed.
  *  @stack real an issue's live spec, which Go's renderer stores, and a priority's description,
  *  which stores what the editor writes, against a local Dispatch and PostgreSQL */
 import { execFileSync } from "node:child_process";
@@ -16,10 +17,12 @@ import { type Item, listItems, selectionInEditor } from "./list-items";
 import { expect, type Locator, type Page, test } from "./test";
 
 /** What a reader sees of a document in the Proof editor, in the terms `EngineTree` reads stored
- *  Markdown in: its list items as `listItems` reads them, each paragraph's words, how many list
- *  items stand in a quote, and how many rules and code blocks it draws. No word ends in
- *  whitespace: Markdown takes it off a paragraph's end, so a line feed typed at the end of a text
- *  is no part of what a reload shows. */
+ *  Markdown in: its list items as `listItems` reads them, each paragraph's words, the lines of
+ *  each paragraph whose words go on past a hard break, how many list items stand in a quote, and
+ *  how many rules and code blocks it draws. No word ends in whitespace: Markdown takes it off a
+ *  paragraph's end, so a line feed typed at the end of a text is no part of what a reload shows.
+ *  A paragraph's lines keep theirs: a space after a hard break is part of what a reload shows
+ *  where its writer writes it as a character reference. */
 type Shown = Omit<EngineTree, "blocks">;
 
 /** One step of an edit, made with the keyboard, and what the issue's stored spec holds once the
@@ -67,10 +70,12 @@ interface Run {
 
 const NO_BLOCK = { code: 0, quoted: 0, rules: 0 } as const;
 
-// One run for each list or quote shape whose stored Markdown can read back as another document:
-// list markers alone on a line, which can read as a rule; words and a hard break typed into an
-// empty outer item in a quote; an empty sub-item under the item Enter splits off; and a hard break
-// at the end of a quote's paragraph, which a backslash would turn into text.
+// One run for each list, quote or paragraph shape whose stored Markdown can read back as another
+// document: list markers alone on a line, which can read as a rule; words and a hard break typed
+// into an empty outer item in a quote; an empty sub-item under the item Enter splits off; a hard
+// break at the end of a quote's paragraph, which a backslash would turn into text; and a hard break
+// that only a space follows at the end of a paragraph, whose space alone on its line would end the
+// paragraph and turn the break's backslash into text.
 const RUNS: readonly Run[] = [
   {
     property:
@@ -183,7 +188,54 @@ const RUNS: readonly Run[] = [
     edited: { ...NO_BLOCK, items: [], paragraphs: ["Zed"] },
     blocks: ["blockquote"],
   },
+  {
+    property:
+      "Shift+Enter and a space after a paragraph's words keep the break and the space in the stored Markdown, and the reload shows both",
+    seed: "one-paragraph",
+    anchor: "Zed",
+    seeded: { ...NO_BLOCK, items: [], paragraphs: ["Zed"] },
+    caret: { edge: "after", quote: "Zed", at: ["Zed", 3] },
+    // The space stands alone on the line the break opens, which would be blank were the space
+    // written as it is, so each writer writes it as a character reference. Go writes the break
+    // alone, a final break, as nothing, so only the document's token shows the first step; the
+    // second waits on the token too, not on how Go spells the space.
+    steps: [
+      { keys: (page) => page.keyboard.press("Shift+Enter"), lands: null },
+      { keys: (page) => page.keyboard.type(" "), lands: null },
+    ],
+    rewrites: true,
+    edited: { ...NO_BLOCK, items: [], lines: [["Zed", " "]], paragraphs: ["Zed"] },
+    blocks: ["paragraph"],
+  },
 ];
+
+/** The lines of each paragraph of `paragraphs` whose words go on past a hard break, as
+ *  `EngineTree` reads them: the text before each `<br>` the editor draws for a hard break and after
+ *  the last, whitespace kept, without the non-editable chrome `documentTexts` leaves out. The
+ *  `<br>` ProseMirror adds after a break that ends its textblock, which carries
+ *  `ProseMirror-trailingBreak`, draws no break, and the empty lines a final run of breaks parts off
+ *  are left out, as a reload holds none. */
+function paragraphLines(paragraphs: Locator): Promise<string[][]> {
+  return paragraphs.evaluateAll((elements) =>
+    elements
+      .map((paragraph) => {
+        const lines = [""];
+        const visit = (node: Node): void => {
+          if (node instanceof HTMLBRElement) {
+            if (!node.classList.contains("ProseMirror-trailingBreak")) lines.push("");
+            return;
+          }
+          if (node instanceof Element && node.getAttribute("contenteditable") === "false") return;
+          if (node instanceof Text) lines[lines.length - 1] += node.data;
+          for (const child of node.childNodes) visit(child);
+        };
+        for (const child of paragraph.childNodes) visit(child);
+        while (lines.length > 1 && lines.at(-1) === "") lines.pop();
+        return lines;
+      })
+      .filter((lines) => lines.length > 1)
+  );
+}
 
 async function shown(editor: Locator): Promise<Shown> {
   const items = (await listItems(editor)).map(
@@ -193,9 +245,11 @@ async function shown(editor: Locator): Promise<Shown> {
       ...number,
     ]
   );
+  const lines = await paragraphLines(editor.locator("p"));
   return {
     code: await editor.locator("pre").count(),
     items,
+    ...(lines.length > 0 ? { lines } : {}),
     paragraphs: (await documentTexts(editor.locator("p"))).map((text) => text.trimEnd()),
     quoted: await editor.locator("blockquote li").count(),
     rules: await editor.locator("hr").count(),
@@ -338,12 +392,23 @@ async function editTheDescription(page: Page, run: Run): Promise<string> {
   return written ?? stored?.description ?? "";
 }
 
+/** A backslash after `Zed` that ends its paragraph, which CommonMark then reads as text: the last
+ *  character of its line but spaces and tabs, before the end of the Markdown, a blank line or a
+ *  line that opens with a list marker, which the list shapes of these runs put after a paragraph,
+ *  each line with whatever quote markers and indentation stand before it. Before a line that goes
+ *  on with the paragraph, as one holding a space written as a character reference does, the
+ *  backslash is a hard break. */
+const BACKSLASH_ENDING_A_PARAGRAPH =
+  /Zed\\[ \t]*(?:$|\n[ \t>]*(?:$|\n|(?:[-*+]|\d+[.)])(?:[ \t\n]|$)))/;
+
 /** Asserts a stored Markdown, `what`, is free of the three flaws: a thematic break, and a
- *  backslash after `Zed`, which reads back as text where a paragraph ends. A code block holding a
- *  marker line shows in each reading's tree. */
+ *  backslash after `Zed` that ends its paragraph (`BACKSLASH_ENDING_A_PARAGRAPH`), which reads
+ *  back as text. A code block holding a marker line shows in each reading's tree. */
 function expectNoFlaw(markdown: string, what: string): void {
   expect.soft(thematicBreaks(markdown), `${what} holds a thematic break:\n${markdown}`).toEqual([]);
-  expect.soft(markdown, `${what} holds a backslash after Zed`).not.toMatch(/Zed\\/);
+  expect
+    .soft(markdown, `${what} holds a backslash that ends the paragraph of Zed`)
+    .not.toMatch(BACKSLASH_ENDING_A_PARAGRAPH);
 }
 
 /** Asserts each reader reads `markdown`, which a writer stored for `run`'s edit, as the editor

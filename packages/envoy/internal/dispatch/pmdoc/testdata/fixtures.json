@@ -68282,6 +68282,40 @@
     }
   },
   {
+    "name": "one-paragraph",
+    "markdown": "Zed\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Zed"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQQBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEDWmVkKAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "Zed\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Zed"
+        }
+      ]
+    }
+  },
+  {
     "name": "ordered-list-prefixes",
     "markdown": "1\\. not a list\n2\\) also not a list\n\n- A tight item.\n  >\n  > 2. Quoted, numbered from two.\n- Another.\n  >\n  > > 3. Two quotes down.\n- An empty item.\n  >\n  > -\n\nA paragraph line\n01. that no list interrupts.\n\nAnother\n001) likewise.\n\nAnd one\n1. that a list interrupts.\n\n> Quoted\n> 01. text.\n\nIn a definition[^o]:\n\n> [^o]: a\n>     01. b\n",
     "pm_json": {
