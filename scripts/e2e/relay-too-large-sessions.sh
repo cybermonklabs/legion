@@ -615,7 +615,7 @@ consumer_read() {
     fail "nats consumer info $stream ${consumer[$1]} failed ($2): $(tail -n 3 "$out/$1/$2.stderr" | tr '\n' ' ')"
   jq -e --arg c "${consumer[$1]}" --arg s "$stream" '.name == $c and .stream_name == $s' "$out/$1/$2.json" >/dev/null ||
     fail "$1/$2.json is no consumer info of $stream ${consumer[$1]}"
-  mset "$(mpath clients "$1" consumer "$2")" "$(jq -nc --arg json "$1/$2.json" --arg err "$1/$2.stderr" \
+  mset "$(mpath clients "$1" consumer_reads "$2")" "$(jq -nc --arg json "$1/$2.json" --arg err "$1/$2.stderr" \
     '{json: $json, stderr: $err, command: $ARGS.positional}' --args -- "${nats_argv[@]}" "${args[@]}")"
 }
 stored_seq="" stored_data_bytes="" stored_header_bytes=""
