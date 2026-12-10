@@ -237,6 +237,7 @@ func TestJudgeTierSecretCLI(t *testing.T) {
 		})
 	})
 	t.Run("removed-flag", func(t *testing.T) {
+		const named = "--judge is gone; use --tier judge with --guidance and --max-grant"
 		onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 			for _, args := range [][]string{
 				{"create", "KEY", "--owner", "shared", "--tier", "judge", "--judge", "900"},
@@ -246,8 +247,8 @@ func TestJudgeTierSecretCLI(t *testing.T) {
 			} {
 				before := store.calls()
 				_, stderr, code := runSecretOn(t, store.stores(), args...)
-				if code != exitUsageError || store.calls() != before {
-					t.Fatalf("removed flag %v: exit %d stderr %q; store calls %d, want %d", args, code, stderr, store.calls(), before)
+				if code != exitUsageError || store.calls() != before || !strings.Contains(stderr, named) {
+					t.Fatalf("removed flag %v: exit %d stderr %q; store calls %d, want %d, and a usage error naming the flag and its replacement, %q", args, code, stderr, store.calls(), before, named)
 				}
 			}
 		})

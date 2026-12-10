@@ -198,7 +198,8 @@ type createRequestResponse struct {
 	// whole.
 	DecisionMode string `json:"decision_mode,omitempty"`
 	// Each key of the request, with its own decision: the session made the request, so it sees
-	// every key. Absent for a request decided whole.
+	// every key. Absent for a request decided whole, and for a per-key request whose keys the broker
+	// could not read.
 	Keys []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
@@ -281,12 +282,14 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeInternal(w, "create request", err)
 		return
 	}
-	// The request is committed; a failed read of its key summary is the store's failure, which
-	// the session reads as retryable, and its next GET /v1/requests/{id} answers the request whole.
+	// The request is committed, so a failed read of its key summary still answers it: its id, its
+	// state and its decision mode, with no keys and no approver, and a WARN line naming the record
+	// and the error, as nativeRequestView answers a record whose chain does not verify. The session
+	// holds the id, and its GET /v1/requests/{id} reads the keys again.
 	mode, keys, err := s.nativeRequestView(r.Context(), &req)
 	if err != nil {
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the created request's keys", err)
-		return
+		slog.Warn("broker: a created per-key request's keys could not be read, so its answer leaves out its keys", "record_id", *req.RecordID, "error", err)
+		mode = "per-key"
 	}
 	writeJSON(w, http.StatusOK, createRequestResponse{
 		RequestID:       req.ID,
@@ -485,6 +488,8 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
 		return
 	}
+	// A failed read of the key summary answers 503: the session holds the request's id and reads
+	// it again, and a read that succeeds answers the request whole.
 	mode, keys, err := s.nativeRequestView(r.Context(), &req)
 	if err != nil {
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the request's keys", err)

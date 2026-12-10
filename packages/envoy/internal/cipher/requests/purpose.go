@@ -17,19 +17,23 @@ const (
 	PurposeRootPRApproval Purpose = "root-pr-approval"
 )
 
-// Purposes is every Purpose, ordinary first. The judge's answer schema builds its enum from it
-// (judge.finalSchema); the judge's reading of an answer (judge.Model.Ask), its handover cause
-// (judge.Runner.finish) and this package's reading of a result (normalKeyResult) read it through
-// Known and IsReserved. So a purpose added here reaches all four, and is reserved unless it is
-// ordinary. Two places name the same three by hand, and a new purpose must be written into each:
-// the migration's CHECK on request_secrets.judge_purpose, and the judge's system prompt
-// (judge.systemPrompt in judge/model.go), in its definition of each purpose and in its list "one
-// of ordinary, seed-approval and root-pr-approval".
-var Purposes = []Purpose{PurposeOrdinary, PurposeSeedApproval, PurposeRootPRApproval}
+// purposes is every Purpose, ordinary first, as a fixed array no other package can write. The
+// judge's answer schema builds its enum from it through Purposes (judge.finalSchema); the judge's
+// reading of an answer (judge.Model.Ask), its handover cause (judge.Runner.finish) and this
+// package's reading of a result (normalKeyResult) read it through Known and IsReserved. So a
+// purpose added here reaches all four, and is reserved unless it is ordinary. Two places name the
+// same three by hand, and a new purpose must be written into each: the migration's CHECK on
+// request_secrets.judge_purpose, and the judge's system prompt (judge.systemPrompt in
+// judge/model.go), in its definition of each purpose and in its list "one of ordinary,
+// seed-approval and root-pr-approval".
+var purposes = [...]Purpose{PurposeOrdinary, PurposeSeedApproval, PurposeRootPRApproval}
+
+// Purposes is a copy of every Purpose, ordinary first, so no caller's write to it changes the set.
+func Purposes() []Purpose { return slices.Clone(purposes[:]) }
 
 // Known reports whether p is one of Purposes. A missing or unknown purpose is no answer of the
 // judge's, and decides nothing.
-func (p Purpose) Known() bool { return slices.Contains(Purposes, p) }
+func (p Purpose) Known() bool { return slices.Contains(purposes[:], p) }
 
 // IsReserved reports whether p is a reserved approval act: a known purpose other than ordinary,
 // which the broker hands to the key's person whatever the judge's verdict.

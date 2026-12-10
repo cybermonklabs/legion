@@ -180,17 +180,17 @@ Answer with the required object and nothing else: reason, a sentence or two sayi
 // the three members in that order, and the system prompt lists them so. Ask reads the reply by
 // key and refuses one that names a member twice (repeatedMember), so no order changes what it
 // reads. The purpose enum is requests.Purposes, in its order (answerSchema).
-var finalSchema = answerSchema(requests.Purposes)
+var finalSchema = answerSchema()
 
 // ReplySchema is a copy of the schema each model call holds its reply to (finalSchema), for a
 // stand-in's test that drives the judge's own reply form over the wire it writes on
 // (proxyrules/proxyrulestest).
 func ReplySchema() json.RawMessage { return slices.Clone(finalSchema) }
 
-// answerSchema is finalSchema with purposes as the purpose member's enum.
-func answerSchema(purposes []requests.Purpose) json.RawMessage {
+// answerSchema is finalSchema, with requests.Purposes as the purpose member's enum.
+func answerSchema() json.RawMessage {
 	// A list of strings always encodes.
-	enum, _ := json.Marshal(purposes)
+	enum, _ := json.Marshal(requests.Purposes())
 	return json.RawMessage(`{
 	"additionalProperties": false,
 	"properties": {

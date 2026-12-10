@@ -1948,14 +1948,14 @@ check_a6() {
 			! grep -qE -e "^  ${removed_flag#-}( |\$)" <<<"$help" &&
 			! grep -qE -e "${removed_flag}([^-[:alnum:]_]|\$)" <<<"$help" || help_ok=1
 	done
-	# The refusal must be flagSet.Parse's own for an argument that names no flag of the form, which
-	# comes before the judge-tier usage error this command line would meet were the flag defined.
+	# The refusal names the removed flag and what replaces it, before flagSet.Parse reads the
+	# arguments, and is a usage error (exit 2).
 	agent-secrets secret create A6_BAD --owner "$AIRLOCK_APPROVER" --tier judge "$removed_flag" 600 >"$WORK_DIR/a6-badflag.out" 2>&1
-	local badflag_rc=$? badflag_said
-	badflag_said="$(grep -m1 -F 'not a flag of this form' "$WORK_DIR/a6-badflag.out" || head -n1 "$WORK_DIR/a6-badflag.out")"
-	[ "$badflag_rc" != 0 ] && grep -qF 'an argument that is not a flag of this form' "$WORK_DIR/a6-badflag.out" || help_ok=1
+	local badflag_rc=$? badflag_said badflag_names="$removed_flag is gone; use --tier judge with --guidance and --max-grant"
+	badflag_said="$(grep -m1 -F 'is gone; use --tier judge' "$WORK_DIR/a6-badflag.out" || head -n1 "$WORK_DIR/a6-badflag.out")"
+	[ "$badflag_rc" = 2 ] && grep -qF -- "$badflag_names" "$WORK_DIR/a6-badflag.out" || help_ok=1
 	observe "a6 $help_seen; secret create $removed_flag 600 exited $badflag_rc: '$badflag_said'"
-	assert "$help_ok" "secret create/retag --help list --tier judge, --guidance, --max-grant and omit the removed numeric flag" \
+	assert "$help_ok" "secret create/retag --help list --tier judge, --guidance, --max-grant and omit the removed numeric flag, and secret create refuses that flag with exit 2, naming --tier judge, --guidance and --max-grant" \
 		"badflag_exit=$badflag_rc"
 
 	# --- Negative controls ---

@@ -8,15 +8,14 @@ import (
 
 // TestNormalKeyResultReadsThePurposesFromTheSet: the machine's reading of a judge key's result
 // (normalKeyResult) keeps a purpose of Purposes and takes a verdict only from an ordinary one with
-// no error; a purpose outside the set is kept as none. A purpose added to the set is then kept as
-// written and, being reserved (IsReserved), decides nothing, as a reserved one does.
+// no error; a purpose outside the set is kept as none.
 func TestNormalKeyResultReadsThePurposesFromTheSet(t *testing.T) {
-	// Not parallel: it adds a purpose to Purposes, a package variable every reader of a purpose reads.
-	const added Purpose = "added-purpose"
+	t.Parallel()
+	const unlisted Purpose = "unlisted-purpose"
 	read := func(purpose string) (string, string) {
 		return normalKeyResult(JudgeKeyResult{Model: "model-1", Purpose: purpose, Verdict: "grant"})
 	}
-	for _, p := range Purposes {
+	for _, p := range Purposes() {
 		verdict, purpose := read(string(p))
 		want := "none"
 		if p == PurposeOrdinary {
@@ -26,17 +25,24 @@ func TestNormalKeyResultReadsThePurposesFromTheSet(t *testing.T) {
 			t.Errorf("purpose %s reads as verdict %q, purpose %q, reserved %t; want %q, %q, reserved %t", p, verdict, purpose, p.IsReserved(), want, p, p != PurposeOrdinary)
 		}
 	}
-	if verdict, purpose := read(string(added)); verdict != "none" || purpose != "" || added.Known() {
-		t.Fatalf("a purpose outside the set reads as verdict %q, purpose %q, known %t; want none, no purpose, unknown", verdict, purpose, added.Known())
+	if verdict, purpose := read(string(unlisted)); verdict != "none" || purpose != "" || unlisted.Known() {
+		t.Fatalf("a purpose outside the set reads as verdict %q, purpose %q, known %t; want none, no purpose, unknown", verdict, purpose, unlisted.Known())
 	}
+}
 
-	before := Purposes
-	t.Cleanup(func() { Purposes = before })
-	Purposes = append(slices.Clone(before), added)
-	if verdict, purpose := read(string(added)); verdict != "none" || purpose != string(added) || !added.IsReserved() {
-		t.Errorf("a purpose added to the set reads as verdict %q, purpose %q, reserved %t; want none, %q, reserved", verdict, purpose, added.IsReserved(), added)
+// TestPurposesIsACopyOfTheFixedSet: Purposes answers the three purposes, ordinary first, and a
+// caller that writes to its answer changes nothing Known, IsReserved or a later Purposes reads.
+func TestPurposesIsACopyOfTheFixedSet(t *testing.T) {
+	t.Parallel()
+	want := []Purpose{PurposeOrdinary, PurposeSeedApproval, PurposeRootPRApproval}
+	got := Purposes()
+	if !slices.Equal(got, want) {
+		t.Fatalf("Purposes is %v; want %v", got, want)
 	}
-	if verdict, _ := read(string(PurposeOrdinary)); verdict != "grant" {
-		t.Errorf("beside an added purpose an ordinary grant reads as %q; want grant", verdict)
+	const written Purpose = "written-purpose"
+	got[0], got[1] = written, written
+	if again := Purposes(); !slices.Equal(again, want) || !PurposeOrdinary.Known() || !PurposeSeedApproval.IsReserved() || written.Known() {
+		t.Fatalf("after a caller wrote %s into its copy, Purposes is %v, ordinary known %t, seed-approval reserved %t, the written purpose known %t; want %v, true, true, false",
+			written, again, PurposeOrdinary.Known(), PurposeSeedApproval.IsReserved(), written.Known(), want)
 	}
 }

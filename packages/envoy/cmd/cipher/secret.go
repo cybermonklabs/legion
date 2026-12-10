@@ -94,6 +94,10 @@ func secretFormNames() string {
 // tier.
 const sharedRetagRefused = "a shared secret's owner and tier are an administrator's to change"
 
+// removedJudgeFlag names a flag no secret form takes: a key's judge tier, with its guidance and its
+// max-grant (--tier judge, --guidance and --max-grant), holds what it set.
+const removedJudgeFlag = "judge"
+
 // cmdSecret dispatches the secret forms, each opening its store with each store's production
 // collaborators (the zero options of every store) and running every child it starts through
 // runChild.
@@ -127,6 +131,12 @@ func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stder
 		flagName, _, _ := strings.Cut(a, "=")
 		if strings.HasPrefix(flagName, "-") && strings.TrimLeft(flagName, "-") == policy.LegacyTypeTag {
 			fmt.Fprintf(stderr, "agent-secrets secret: flag provided but not defined: -%s; use --type on secret create or retag\n", policy.LegacyTypeTag)
+			return exitUsageError
+		}
+		// A form given the removed judge flag (removedJudgeFlag) is a usage error naming what
+		// holds its place, as the legacy type tag's is.
+		if strings.HasPrefix(flagName, "-") && strings.TrimLeft(flagName, "-") == removedJudgeFlag {
+			fmt.Fprintf(stderr, "agent-secrets secret: --%s is gone; use --tier judge with --guidance and --max-grant on secret create or retag\n", removedJudgeFlag)
 			return exitUsageError
 		}
 		if a == "--profile" || strings.HasPrefix(a, "--profile=") {

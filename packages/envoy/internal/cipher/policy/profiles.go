@@ -1100,9 +1100,8 @@ func (p Profiles) kindAllowForm(name string) string {
 
 // digestOf fingerprints a profile's entry and served authority. Legacy and dpop proxy blocks
 // retain the fixed "judge":null byte sequence, including unrelated minted results entries.
-// No numeric judge value is stored or read. Profiles behind a named kind fingerprint the
-// effective kind rather than its spelling in the file. The effective tier and max-grant of a
-// judge key are authority; guidance is not. Existing non-judge profiles retain their bytes.
+// Profiles behind a named kind fingerprint the effective kind rather than its spelling in the
+// file. The effective tier and max-grant of a judge key are authority; guidance is not.
 func digestOf(profile Profile, served servedAs) string {
 	type digestProxy struct {
 		ProxyBlock

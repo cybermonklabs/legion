@@ -722,7 +722,8 @@ func (f *fakeRequests) ApplyJudgeKeyResult(ctx context.Context, claim requests.J
 	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
 	var admission error
-	if result.Verdict == Grant && result.Purpose == "ordinary" && result.Error == "" {
+	verdict := result.KeyVerdict()
+	if verdict == Grant {
 		phase, stop := requests.JudgeDispatchOn(ctx, standInClock(clk), runEnd(ctx))
 		if !standInWait(phase, clk, reads) {
 			admission = fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, phase.Err())
@@ -751,13 +752,14 @@ func (f *fakeRequests) ApplyJudgeKeyResult(ctx context.Context, claim requests.J
 	if f.state != "pending" || k.Controller != "judge" || k.Result != "pending" || k.Verdict != "" {
 		return requests.KeyDecision{}, requests.ErrTerminal
 	}
-	k.Model, k.Purpose, k.Reason, k.Error, k.Verdict = result.Model, result.Purpose, result.Reason, result.Error, "none"
-	if result.Error == "" && result.Purpose == "ordinary" && (result.Verdict == Grant || result.Verdict == Deny) {
-		k.Verdict = result.Verdict
+	// The verdict the machine takes the result for is the machine's own rule
+	// (requests.JudgeKeyResult.KeyVerdict), read there rather than copied here.
+	k.Model, k.Purpose, k.Reason, k.Error, k.Verdict = result.Model, result.Purpose, result.Reason, result.Error, verdict
+	if verdict != "none" {
 		if admission != nil {
 			k.Error = admission.Error()
 		} else {
-			k.Result = map[string]string{Grant: "granted", Deny: "denied"}[result.Verdict]
+			k.Result = map[string]string{Grant: "granted", Deny: "denied"}[verdict]
 			k.RecordID, k.Actor = "record-"+claim.Name, "judge:"+result.Model
 		}
 	}
@@ -790,10 +792,7 @@ func (f *fakeRequests) SaveJudgeKeyEvidence(ctx context.Context, claim requests.
 	if f.state != "pending" || k.Controller != "judge" || k.Result != "pending" || k.Verdict != "" {
 		return requests.KeyDecision{}, requests.ErrTerminal
 	}
-	k.Model, k.Purpose, k.Reason, k.Error, k.Verdict = result.Model, result.Purpose, result.Reason, failure, "none"
-	if result.Error == "" && result.Purpose == "ordinary" && (result.Verdict == Grant || result.Verdict == Deny) {
-		k.Verdict = result.Verdict
-	}
+	k.Model, k.Purpose, k.Reason, k.Error, k.Verdict = result.Model, result.Purpose, result.Reason, failure, result.KeyVerdict()
 	f.keys[claim.Name] = k
 	detail := maps.Clone(result.Detail)
 	detail["applied"], detail["verdict"] = false, k.Verdict

@@ -229,39 +229,37 @@ func TestOneKeysGuidanceCannotGrantAnotherKey(t *testing.T) {
 	}
 }
 
+// TestReservedPurposesHandOverRegardlessOfVerdict: the runner forwards each answer's word and
+// purpose to the machine unchanged, hands a key the machine left with no verdict for a reserved
+// purpose to its person once, naming the purpose, and hands over nothing for an ordinary one.
+// What the machine makes of each result is requests' TestReservedPurposesHandOverRegardlessOfVerdict.
 func TestReservedPurposesHandOverRegardlessOfVerdict(t *testing.T) {
 	for _, purpose := range []string{"ordinary", "seed-approval", "root-pr-approval"} {
 		for _, word := range []string{Grant, Deny} {
 			t.Run(purpose+"/"+word, func(t *testing.T) {
 				dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, purposeReply(word, "permissive guidance", purpose)), newRequests()
 				New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
-				k := savedKey(t, machine, testSecret)
 				if got := machine.received[testSecret]; got.Purpose != purpose || got.Verdict != word {
 					t.Fatalf("runner erased valid raw model output: %+v", got)
 				}
-				if k.Purpose != purpose {
-					t.Fatalf("persisted purpose = %+v", k)
-				}
 				if purpose == "ordinary" {
-					if k.Result != map[string]string{Grant: "granted", Deny: "denied"}[word] || machine.handovers != 0 {
-						t.Fatalf("ordinary control = %+v", k)
+					if machine.handovers != 0 {
+						t.Fatalf("ordinary control handed %v over in %d handovers", machine.moved, machine.handovers)
 					}
-				} else if k.Verdict != "none" || k.Result != "pending" || k.Controller != "person" || machine.handovers != 1 || !strings.Contains(k.HandoverReason, purpose) {
-					t.Fatalf("reserved purpose did not reach its person: %+v", k)
+				} else if k := savedKey(t, machine, testSecret); machine.handovers != 1 || !slices.Equal(machine.moved, []string{testSecret}) || k.Controller != "person" || !strings.Contains(k.HandoverReason, "reserved purpose "+purpose) {
+					t.Fatalf("reserved purpose did not reach its person: %d handovers of %v, key %+v", machine.handovers, machine.moved, k)
 				}
 			})
 		}
 	}
 }
 
-// TestAnUnknownPurposeComesBackAsDeny: Ask reads a purpose outside requests.Purposes as no verdict,
-// Deny with its error as every other answer that is none, and never as the model's own word, even
-// where the schema the call carried let the model answer it.
+// TestAnUnknownPurposeComesBackAsDeny: Ask reads an answer whose purpose is outside
+// requests.Purposes, which the schema the call carried does not offer, as no verdict: Deny with
+// its error as every other answer that is none, with the raw answer kept, and never as the
+// model's own word.
 func TestAnUnknownPurposeComesBackAsDeny(t *testing.T) {
-	// Not parallel: it swaps finalSchema, a package variable every model call reads.
-	schema := finalSchema
-	t.Cleanup(func() { finalSchema = schema })
-	finalSchema = answerSchema(append(slices.Clone(requests.Purposes), "unlisted-purpose"))
+	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, purposeReply(Grant, "yes", "unlisted-purpose")), newRequests()
 	verdict, _, raw, err := testOptions(t, dispatch, model, machine).Model.Ask(t.Context(), tokenData())
 	if err == nil || verdict.Word != Deny || verdict.Purpose != "" || !strings.Contains(raw, "unlisted-purpose") {
@@ -269,49 +267,29 @@ func TestAnUnknownPurposeComesBackAsDeny(t *testing.T) {
 	}
 }
 
-// TestANewPurposeReachesEveryReaderOfThePurposes: the reply schema's purpose enum is
-// requests.Purposes, and a purpose added to that set reaches the schema, Ask's reading of the
-// answer, which takes it with no error, and the run's handover, which names it reserved, as the
-// machine's reading of the result (requests.JudgeKeyResult.KeyVerdict) leaves it no verdict.
-func TestANewPurposeReachesEveryReaderOfThePurposes(t *testing.T) {
-	// Not parallel: it adds a purpose to requests.Purposes and rebuilds finalSchema, package variables every model call reads.
-	enum := func(schema json.RawMessage) []requests.Purpose {
-		var read struct {
-			Properties struct {
-				Purpose struct {
-					Enum []requests.Purpose `json:"enum"`
-				} `json:"purpose"`
-			} `json:"properties"`
-		}
-		if err := json.Unmarshal(schema, &read); err != nil {
-			t.Fatal(err)
-		}
-		return read.Properties.Purpose.Enum
+// TestTheReplySchemasPurposeEnumIsThePurposeSet: the reply schema's purpose enum is
+// requests.Purposes, in its order.
+func TestTheReplySchemasPurposeEnumIsThePurposeSet(t *testing.T) {
+	t.Parallel()
+	var read struct {
+		Properties struct {
+			Purpose struct {
+				Enum []requests.Purpose `json:"enum"`
+			} `json:"purpose"`
+		} `json:"properties"`
 	}
-	if got := enum(finalSchema); !slices.Equal(got, requests.Purposes) {
-		t.Fatalf("the reply schema's purpose enum is %v; want requests.Purposes, %v", got, requests.Purposes)
+	if err := json.Unmarshal(finalSchema, &read); err != nil {
+		t.Fatal(err)
 	}
-	const added requests.Purpose = "added-purpose"
-	purposes, schema := requests.Purposes, finalSchema
-	t.Cleanup(func() { requests.Purposes, finalSchema = purposes, schema })
-	requests.Purposes = append(slices.Clone(purposes), added)
-	finalSchema = answerSchema(requests.Purposes)
-	if got := enum(finalSchema); !slices.Equal(got, requests.Purposes) {
-		t.Fatalf("the reply schema's purpose enum is %v; want the set with the added purpose, %v", got, requests.Purposes)
-	}
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, purposeReply(Grant, "permissive guidance", string(added))), newRequests()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
-	got := machine.received[testSecret]
-	if got.Purpose != string(added) || got.Verdict != Grant || got.Error != "" || got.KeyVerdict() != "none" {
-		t.Fatalf("the machine received %+v, read as verdict %q; want the added purpose and grant with no error, read as none", got, got.KeyVerdict())
-	}
-	if k := savedKey(t, machine, testSecret); k.Result != "pending" || k.Controller != "person" || !strings.Contains(k.HandoverReason, "reserved purpose "+string(added)) {
-		t.Fatalf("the key is %+v; want it pending with its person, handed over for the reserved purpose %s", k, added)
+	if got, want := read.Properties.Purpose.Enum, requests.Purposes(); !slices.Equal(got, want) {
+		t.Fatalf("the reply schema's purpose enum is %v; want requests.Purposes, %v", got, want)
 	}
 }
 
 // An adapter returning an unknown word without an error must not manufacture a
-// grant or a final refusal, even beside a key already durably granted.
+// grant or a final refusal, even beside a key already durably granted: the runner forwards the
+// word unchanged and hands that one key to its person, once, as no ordinary grant or denial.
+// What the machine makes of the word is requests' TestCombineHandsAnUnknownWordToThePerson.
 func TestCombineHandsAnUnknownWordToThePerson(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "unused")), newRequests()
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
@@ -328,7 +306,8 @@ func TestCombineHandsAnUnknownWordToThePerson(t *testing.T) {
 		runner.writeKey(t.Context(), pending(), claim, verdictRow{asked: true, verdict: Verdict{Word: row.word, Purpose: "ordinary", Reason: "the adapter returned no error"}})
 	}
 	runner.finish(t.Context(), pending())
-	if machine.state != "pending" || savedKey(t, machine, testSecret).Result != "granted" || savedKey(t, machine, shortJudgeSecret).Controller != "person" || machine.received[shortJudgeSecret].Verdict != "maybe" || machine.handovers != 1 || !slices.Equal(machine.moved, []string{shortJudgeSecret}) {
+	moved := savedKey(t, machine, shortJudgeSecret)
+	if moved.Controller != "person" || moved.HandoverReason != shortJudgeSecret+": no ordinary grant or denial" || machine.received[shortJudgeSecret].Verdict != "maybe" || machine.handovers != 1 || !slices.Equal(machine.moved, []string{shortJudgeSecret}) {
 		t.Fatalf("unknown word became authority: %+v", machine.keys)
 	}
 }
