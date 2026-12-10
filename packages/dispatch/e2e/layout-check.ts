@@ -474,6 +474,22 @@ function diagBox(): unknown {
         rect: el.getBoundingClientRect().toJSON(),
       }))
       .filter(({ rect }) => rect.bottom > window.innerHeight - 240 && rect.height > 0),
+    column: (() => {
+      const column = document.querySelector('[data-testid="issue-column"]');
+      const frame = document.querySelector("[data-body-frame]")?.getBoundingClientRect();
+      const walk = (el: Element, depth: number): string[] =>
+        [...el.children].flatMap((child) => {
+          const rect = child.getBoundingClientRect();
+          const style = getComputedStyle(child);
+          const attrs = [...child.attributes]
+            .filter(({ name }) => name.startsWith("data-") || name === "aria-label" || name === "role")
+            .map(({ name, value }) => `${name}=${value.slice(0, 24)}`)
+            .join(" ");
+          const line = `${"  ".repeat(depth)}<${child.tagName.toLowerCase()} ${attrs}> y=${Math.round(rect.top - (frame?.top ?? 0))} h=${Math.round(rect.height)} pos=${style.position} order=${style.order} mt=${style.marginTop} pb=${style.paddingBottom}`;
+          return depth < 2 ? [line, ...walk(child, depth + 1)] : [line];
+        });
+      return column === null ? [] : walk(column, 0);
+    })(),
     rootProps: ["--foot-page-inset", "--foot-float-inset", "--issue-composer-height"].map(
       (name) => `${name}=${getComputedStyle(document.documentElement).getPropertyValue(name)}`
     ),
@@ -513,6 +529,13 @@ export function judgeIssuePair(
   console.log(
     `DIAG_PAIR ${placeText(place, String(place.state))} ${open.elements.length}/${reference.elements.length}\n  ${diffs.join("\n  ")}`
   );
+  // DIAG ONLY: the last 14 elements of each load, with their parents, around Referenced by.
+  const tail = (snapshot: IssueSnapshot) =>
+    snapshot.elements
+      .slice(-14)
+      .map((entry, at) => `#${snapshot.elements.length - 14 + at} ${entry.selector} parent=${entry.parent} ${boxText(entry.box)}`)
+      .join("\n    ");
+  console.log(`DIAG_TAIL candidate\n    ${tail(open)}\n  reference\n    ${tail(reference)}`);
   const { open: a, reference: b } = difference;
   const how =
     difference.kind === "list"
