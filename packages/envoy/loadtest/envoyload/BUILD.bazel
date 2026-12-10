@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "envoyload",
     srcs = [
+        "api_audit.go",
+        "api_subjects.go",
         "auth.go",
         "brokerstandin.go",
         "build.go",
@@ -61,6 +63,7 @@ go_library(
 go_test(
     name = "envoyload_test",
     srcs = [
+        "api_audit_test.go",
         "auth_test.go",
         "brokerstandin_test.go",
         "build_test.go",
@@ -92,6 +95,7 @@ go_test(
     data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [
         # keep
         "README.md",
+        "api_audit.go",
         "profiles.go",
         "profiles.yaml",
         "reads.go",
