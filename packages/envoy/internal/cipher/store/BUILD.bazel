@@ -23,6 +23,7 @@ go_library(
         "session_lock.go",
         "signin_status.go",
         "store.go",
+        "token_issuer.go",
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
     # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
@@ -83,6 +84,7 @@ go_test(
         "project_standing_test.go",
         "signin_status_test.go",
         "store_test.go",
+        "token_issuer_test.go",
         "workpool_test.go",
     ],
     # The writer source invariant reads sibling fixture test files.
@@ -92,6 +94,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/ciphertest/pgrelay",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/advisory",

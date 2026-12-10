@@ -7,16 +7,21 @@ import (
 
 // TokenLogin is the launcher_credential.token_login row of a token login that issued or moved
 // launcher credential CredentialID: the service and subject it proved, the pod and the person it
-// runs for when it names them, the key it signs with, and when the credential and the token
-// expire. It names no enrollment, request or grant. Expires and TokenExpires are rendered by the
-// database (Row.Times).
+// runs for when it names them, the issuer whose token it verified when it names one, the key it
+// signs with, and when the credential and the token expire. It names no enrollment, request or
+// grant. Expires and TokenExpires are rendered by the database (Row.Times).
 type TokenLogin struct {
 	Actor            string `source:"broker"`
 	CredentialID     string `source:"broker"`
 	Service, Subject string `source:"broker"`
-	// PodUID and Operator are left out of the detail when empty.
-	PodUID        string `source:"broker"`
-	Operator      string `source:"operator"`
+	// PodUID, Operator and Issuer are left out of the detail when empty.
+	PodUID   string `source:"broker"`
+	Operator string `source:"operator"`
+	// Issuer is the URL of the BROKER_K8S_OIDC_ISSUER issuer that signed a Kubernetes
+	// ServiceAccount's token: the broker's own answer to which of the issuers it trusts verified
+	// that token (enroll.Service.IssuerURL), never text the caller sent. A machine's login and a
+	// person's sign-in name none.
+	Issuer        string `source:"broker"`
 	KeyThumbprint string `source:"broker"`
 	Expires       time.Time
 	TokenExpires  time.Time
@@ -25,12 +30,13 @@ type TokenLogin struct {
 func (e TokenLogin) Row() (Row, error) {
 	detail := struct {
 		CredentialID  string `json:"credential_id"`
+		Issuer        string `json:"issuer,omitempty"`
 		KeyThumbprint string `json:"key_thumbprint"`
 		Operator      string `json:"operator,omitempty"`
 		PodUID        string `json:"pod_uid,omitempty"`
 		Service       string `json:"service"`
 		Subject       string `json:"subject"`
-	}{e.CredentialID, e.KeyThumbprint, e.Operator, e.PodUID, e.Service, e.Subject}
+	}{e.CredentialID, e.Issuer, e.KeyThumbprint, e.Operator, e.PodUID, e.Service, e.Subject}
 	return row(keys{kind: KindCredentialTokenLogin, actor: e.Actor}, []Kind{KindCredentialTokenLogin}, detail,
 		Time{"expires_at", e.Expires}, Time{"token_expires_at", e.TokenExpires})
 }

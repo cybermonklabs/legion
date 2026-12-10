@@ -30,8 +30,8 @@ const (
 var (
 	credentialShape = map[string]fieldRule{
 		"credential_id": ruleKeep, "enrollments": ruleKeep, "expires_at": ruleKeep, "host": ruleKeep,
-		"key_thumbprint": ruleKeep, "operator": ruleKeep, "pod_uid": ruleKeep, "service": ruleKeep,
-		"subject": ruleKeep, "token_expires_at": ruleKeep,
+		"issuer": ruleKeep, "key_thumbprint": ruleKeep, "operator": ruleKeep, "pod_uid": ruleKeep,
+		"service": ruleKeep, "subject": ruleKeep, "token_expires_at": ruleKeep,
 	}
 	enrollmentCreatedShape = map[string]fieldRule{
 		"claim": ruleKeep, "kind": ruleKeep, "runtime_id": ruleKeep, "slot": ruleKeep, "thumbprint": ruleKeep,
