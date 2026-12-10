@@ -55,12 +55,13 @@ const (
 )
 
 var (
-	// errClaudeExited answers each Envoy delivery Claude Code had not taken when it exited.
+	// errClaudeExited answers each Envoy delivery still waiting for its answer when Claude Code
+	// exited. It says only that Claude Code exited, not whether it took the delivery.
 	errClaudeExited = errors.New("Claude Code has exited")
 	// errNotTaken answers a delivery sent as a step whose result came with no re-emission of it:
-	// Claude Code dropped the message. Where no stop ended that step, one with a native UUID gets
-	// it only once a read of the transcript after that result holds no user row of it either
-	// (answerUnechoed).
+	// Claude Code dropped the message. One with a native UUID gets it only once a read of the
+	// transcript that started after that result has ended with no user row of it in the loaded
+	// snapshot (answerUnechoed, takeWritten).
 	errNotTaken = errors.New("Claude Code ended the step without taking the delivery")
 )
 
@@ -192,8 +193,8 @@ type bridge struct {
 // (framesHighWater): the loop still takes the shim's input, Envoy's deliveries, Claude Code's exit
 // and its own end. Nor does it wait on the native transcript's read (readNative), which it takes
 // as one more input once the read ends. Once Claude Code has exited and its stdout is read, every
-// Envoy delivery it has not taken is answered with an error, the inbox is removed, and Run returns
-// once the shim has read every frame queued for it.
+// Envoy delivery still waiting for its answer is answered with an error, the inbox is removed, and
+// Run returns once the shim has read every frame queued for it.
 //
 // Told to stop (ctx), the bridge returns within Grace + drainTimeout + inboxFlushTimeout +
 // flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout + inboxFlushTimeout; after its
@@ -944,10 +945,10 @@ func answerAll(deliveries []delivery, err error) {
 // A stop of the turn is settled at its end (settleStop), with what this result says of it. Where
 // what it withdraws waits for that read (awaitsTranscript), the turn's end is still told at once,
 // and the stop is settled once the read ends (reconciled). So is a stop whose step this result
-// ended without the echo of a delivery with a native UUID: that delivery is taken where a read of
-// the transcript that starts after this result records it, and only otherwise the stop's to
-// withdraw or answer not taken, so the stop waits for such a read (readFrom), which starts here
-// unless one is under way.
+// ended without the echo of a delivery with a native UUID: that delivery is taken where the loaded
+// snapshot records it once a read of the transcript that starts after this result has ended, and
+// only otherwise the stop's to withdraw or answer not taken, so the stop waits for such a read
+// (readFrom), which starts here unless one is under way.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step

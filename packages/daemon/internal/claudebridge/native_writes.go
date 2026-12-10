@@ -66,9 +66,10 @@ func (b *bridge) readNative() {
 // withdrawals waited for a read are settled next, in order, each unless its bound passed first: a
 // stop whose step ended a delivery with a native UUID unechoed waits for a read that started after
 // that step's end (readFrom), and keeps waiting in settling, the next read starting, until one
-// has. Where this read reaches it and succeeded, each such delivery the transcript records was
-// taken, so the stop neither withdraws it nor answers it not taken (takeWritten). Then the queue
-// goes on.
+// has. Where this read reaches it, each such delivery the loaded snapshot records was taken, so
+// the stop neither withdraws it nor answers it not taken (takeWritten), whether or not this read
+// succeeded: one that failed proves nothing by itself, but leaves the snapshot what the reads
+// before it and the echoes proved. Then the queue goes on.
 func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	b.reading = nil
 	if snapshot.err == nil {
@@ -82,7 +83,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	} else {
 		b.log.Printf("the read of the native transcript failed after %v: %v", snapshot.took, snapshot.err)
 	}
-	b.answerUnechoed(snapshot.err)
+	b.answerUnechoed()
 	kept := b.queue[:0]
 	for _, d := range b.queue {
 		switch {
@@ -108,7 +109,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		case <-p.bound:
 			b.abandonStop(p, "not_taken", nil)
 		default:
-			if p.readFrom != 0 && snapshot.err == nil {
+			if p.readFrom != 0 {
 				b.takeWritten(p)
 			}
 			b.settleStop(p)
@@ -122,13 +123,14 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 
 // answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
 // were there when it started and each redelivery that joined one of them: as taken where the
-// transcript records its UUID, since Claude Code wrote it, and errNotTaken where it does not. A
-// failed read, or one an error cut short, proves nothing, and answers each errNotTaken. Each
-// delivery whose step ended once the read was under way waits for the next read, which starts
-// here.
-func (b *bridge) answerUnechoed(err error) {
+// loaded snapshot records its UUID, since Claude Code wrote it, and errNotTaken where it does not.
+// A failed read, or one an error cut short, proves nothing by itself and adds nothing to the
+// snapshot, but the snapshot still holds what the reads before it and the echoes proved, so a
+// delivery it records is taken whatever this read found. Each delivery whose step ended once the
+// read was under way waits for the next read, which starts here.
+func (b *bridge) answerUnechoed() {
 	for _, d := range b.unechoed[:b.covered] {
-		if _, written := b.native[d.uuid]; err == nil && written {
+		if _, written := b.native[d.uuid]; written {
 			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
 			d.respond(nil)
 		} else {

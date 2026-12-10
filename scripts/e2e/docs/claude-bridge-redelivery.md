@@ -21,7 +21,8 @@ bash scripts/e2e/claude-bridge-redelivery.sh --legion "$TMPDIR/legion-head" --la
 The driver writes each delivery on one inbox connection, as the plugin's notifier does (`createInboxNotifier` in `packages/claude-envoy/src/legion-inbox.ts`), with an id and a native UUID that stay the same on every redelivery.
 It reads the answers in the order it wrote the lines.
 After each refusal it writes the same line again after the delay Envoy's listener asks the server for (`relayNakDelayFor` in `packages/envoy/cmd/listener/session_relay.go`): 1 s after a frame's first delivery, doubling with each delivery, up to 30 s.
-It watches each delivery for 30 s from its first send, which holds the first five of those redeliveries, and records every user message the bridge writes to Claude Code and every answer in that time.
+It watches each delivery for 30 s from its first send, which holds four of those redeliveries (five sends): their delays are 1, 2, 4, 8 and 16 s, so the sends come at about 0, 1, 3, 7 and 15 s, and the next at about 31 s.
+It records every user message the bridge writes to Claude Code and every answer in that time.
 
 The fake Claude Code is the driver run as `fake-claude`.
 For each user message but the seed's `/rename`, it appends a row of the message's own `uuid` (type `user`, role `user`) to the session's transcript under `CLAUDE_CONFIG_DIR`, in the layout the bridge's transcript reader reads, and then answers with an `init`, an assistant line and a `result`.
@@ -50,3 +51,6 @@ Keep the evidence out of the checkout.
 Run the same command with a `legion` built at a commit before the bridge answered an unechoed delivery from the transcript.
 There cases 1 and 3 fail: that bridge answers each delivery the step did not echo not taken, and the driver, as Envoy, delivers it again within the 30 s.
 Case 2 passes there too, since a delivery in neither the echo nor the transcript is not taken on both.
+
+Case 2's own control is a `legion` built from a head whose bridge answers taken every delivery a step did not echo, whatever the transcript holds (for example, one whose `answerUnechoed`, in `packages/daemon/internal/claudebridge/native_writes.go`, answers each such delivery taken).
+There case 2 fails on both of its checks: the driver's check that the delivery's first answer is "Claude Code ended the step without taking the delivery" fails, since that bridge answers it taken, and so does its check that the bridge wrote the delivery to Claude Code at least twice, since the driver, as Envoy, delivers again only a delivery that was refused.

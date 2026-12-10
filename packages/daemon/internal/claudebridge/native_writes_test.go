@@ -781,31 +781,110 @@ func TestAFailedReadAfterTheStepAnswersTheDeliveryNotTaken(t *testing.T) {
 	}
 }
 
-// A Stop whose turn ends while the read of the transcript after an earlier step is under way, and
-// that captured a person's delivery with a native UUID, waits for that same read, as it waits for
-// the first one (awaitsTranscript), and settles once it ends: the read answers the earlier
-// delivery taken, and the Stop withdraws the one it captured, which Claude Code never reads.
-func TestAStopThatWaitsForTheReadAfterAStepSettlesWhenItEnds(t *testing.T) {
-	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+// A failed read proves nothing by itself, but it takes back nothing a read before it proved. The
+// first delivery's step ends with neither its echo nor its row, which starts a read; the second
+// delivery, sent as the next step, has its row written before that read ends, and its step ends
+// without its echo once that read is under way, so it waits for the next read, which fails. The
+// read under way found its row, so the loaded snapshot records it and it is taken all the same:
+// with no Stop it is answered taken (answerUnechoed), and a Stop that aborted its step neither
+// withdraws it nor names it (takeWritten).
+//
+// The resumed session's transcript exists before the first read, as Claude Code's does. A read
+// lists the project directories once, as it starts (nativeWrites), so a transcript whose
+// directory only the second delivery's row made would be no file of the read under way.
+func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "its step ended by itself"},
+		{name: "a Stop aborted its step", stopped: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(nativeRow("an-earlier-native-turn")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			held := r.holdTranscriptIn("held")
+			turn := r.beginStopPrompt("wait r1")
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "dropped", UUID: "44444444-4444-4444-8444-444444444444", Content: "dropped say never taken"})
+			finishTranscript(t, r.transcriptRead(held), "")
+			// Once the snapshot is loaded, the prompt's result sends both deliveries as its next steps.
+			r.logged("bytes of the native transcript in")
+			pasted := "<bash-stdout>the person pasted this output</bash-stdout>"
+			if row.stopped {
+				pasted = toolStop + " " + pasted
+			}
+			inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: pasted})
+			r.logged("Envoy delivery pasted waits for the next step")
+			r.release("r1")
+			var c *inboxClient
+			if row.stopped {
+				// The model frame proves that the bridge has read the stopped step's init.
+				if got := r.nextRaw()["type"]; got != "legion_set_model" {
+					t.Fatalf("want the step's init before stop, got %s", got)
+				}
+				c = r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+				r.release("stop-result")
+			}
+			r.endPrompt("prompt", row.stopped)
+			// The read the first delivery's step end started lists the transcript's directory, and
+			// waits on the held transcript before it reads the one Claude Code appends to, from
+			// where the first read ended, so it finds the second delivery's row.
+			finishTranscript(t, r.transcriptRead(held), "")
+			if answer := inbox.answer(); answer != notTaken("dropped") {
+				t.Fatalf("the delivery Claude Code neither wrote nor echoed was answered %+v, want %+v", answer, notTaken("dropped"))
+			}
+			finishTranscript(t, r.transcriptRead(held), "{not a native row\n")
+			inbox.deliveryAnswer("pasted", "", "")
+			if row.stopped {
+				c.stopAnswer("stop", "stopped")
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+// A Stop whose turn ends while the read of the transcript after an earlier step is under way, once
+// a snapshot is loaded, settles at its result: deliver checked the person's delivery with a native
+// UUID it captured against that snapshot, so the read under way decides nothing the Stop withdraws
+// (awaitsTranscript). The Stop withdraws that delivery and names it while the read is still held,
+// Claude Code never reads it, and the read, once it ends, answers the earlier delivery taken.
+func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
 	finishTranscript(t, r.transcriptRead(held), "")
 	r.stepEnds()
-	inbox.noAnswer()
 	reading := r.transcriptRead(held)
 	turn := r.beginStopPrompt(toolStop)
-	inbox.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
+	// The inbox answers a connection's lines in the order they came, so the captured delivery has a
+	// connection of its own: the earlier delivery's answer waits for the held read.
+	person := r.dialInbox()
+	person.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
 	r.logged("Envoy delivery queued waits for the next step")
 	c := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("stop-result")
 	r.endPrompt("prompt", true)
-	c.noAnswer()
+	// The read is still held. A Stop that waited for it passes its bound here and is answered
+	// not_taken, withdrawing nothing; one that settled at its result has its answer already.
+	clock.raise(turnStopTimeout)
+	c.stopAnswer("stop", "stopped", "dispatch-queued")
+	person.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
 	finishTranscript(t, reading, "")
 	inbox.deliveryAnswer("pasted", "", "")
-	inbox.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
-	c.stopAnswer("stop", "stopped", "dispatch-queued")
 	r.quiet()
 	if recorded := r.recorded(); strings.Contains(recorded, "say must not run") || r.writes(dispatchUUID) != 1 {
 		t.Fatalf("Claude Code read the withdrawn delivery, or the earlier one twice:\n%s", recorded)
@@ -939,4 +1018,25 @@ func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	if n := r.writes(dispatchUUID); n != 1 {
 		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
 	}
+}
+
+// Claude Code exiting while a Stop waits for the read of the transcript after the step it stopped
+// leaves no read to settle the delivery that step ended without its echo, though Claude Code may
+// have written it, as here it did. The delivery is answered errClaudeExited, as each delivery
+// still waiting for a read then is (unechoed), and never errNotTaken; the Stop is answered
+// errClaudeExited too.
+func TestADeliveryAStopWaitsToSettleIsAnsweredThatClaudeCodeExitedWhenItExits(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
+	finishTranscript(t, r.transcriptRead(held), "")
+	_, c := r.stoppedStep(w)
+	// The read the Stop waits for is under way and stays held, and the clock is never raised, so
+	// neither that read nor the Stop's bound settles the Stop: only Claude Code's exit does.
+	r.transcriptRead(held)
+	r.stopped()
+	inbox.deliveryAnswer("pasted", errClaudeExited.Error(), "")
+	c.deliveryAnswer("stop", errClaudeExited.Error(), "")
 }

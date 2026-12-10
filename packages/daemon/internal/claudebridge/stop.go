@@ -149,7 +149,7 @@ func (b *bridge) dropStop(outcome string, err error) {
 // and the turn ends there instead. A turn Claude Code started by itself ends there with or without
 // the stop, and its queue starts the next turn, so the stop is nothing and the queue stays as it
 // is. The taking deliveries the stop does not withdraw were never taken: the read p waited for
-// took out those the transcript records (takeWritten).
+// took out those the loaded snapshot records (takeWritten).
 func (b *bridge) settleStop(p *turnStop) {
 	outcome := "nothing"
 	var withdrawn []string
@@ -177,17 +177,20 @@ func (b *bridge) takeWritten(p *turnStop) {
 
 // awaitsTranscript is whether settling p, whose result has come, must wait for a read of the
 // native transcript. It must where its result ended a delivery with a native UUID unechoed
-// (readFrom): the delivery is taken where a read after that result records it. It must also wait
-// for the read under way where a delivery that read has yet to reconcile decides it: a captured
+// (readFrom): the delivery is taken where the loaded snapshot records it once a read that started
+// after that result ends. It must also wait for the first read, the one under way while no
+// snapshot is loaded, where a delivery that read has yet to reconcile decides it: a captured
 // person's delivery, which the stop withdraws only where the transcript does not record it, or,
 // for a step of the bridge's that ended by itself, a queue of such deliveries alone, which is a
-// next step only where one of them is unwritten. While the read is under way, every queued
-// delivery with a native UUID is one it has yet to reconcile.
+// next step only where one of them is unwritten. Until that read ends, every queued delivery
+// with a native UUID is one it has yet to reconcile. Once a snapshot is loaded, each queued
+// delivery has been checked against it (answeredNatively), as deliver took it or as the read
+// that loaded it ended, so the stop waits for no later read.
 func (b *bridge) awaitsTranscript(p *turnStop) bool {
 	if p.readFrom != 0 {
 		return true
 	}
-	if b.reading == nil {
+	if b.reading == nil || b.native != nil {
 		return false
 	}
 	if slices.ContainsFunc(b.captured(p), func(d delivery) bool { return d.uuid != "" && d.message != "" }) {
@@ -200,11 +203,12 @@ func (b *bridge) awaitsTranscript(p *turnStop) bool {
 // passed first (not_taken), or Claude Code is done (err). Every delivery it captured keeps its
 // place. The taking deliveries its result ended are no longer the stop's: where its bound passed,
 // each is what any step that ended without its echo leaves (awaitUnechoed), and where Claude Code
-// is done, none was taken.
+// is done, no read will settle it, so each is answered err, as Run answers each delivery in
+// unechoed then.
 func (b *bridge) abandonStop(p *turnStop, outcome string, err error) {
 	for _, d := range p.taking {
 		if err != nil {
-			d.respond(errNotTaken)
+			d.respond(err)
 		} else {
 			b.awaitUnechoed(d)
 		}
