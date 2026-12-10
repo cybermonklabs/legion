@@ -23,9 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// CutRouteCluster gives each directed route its own proxy, so cutting one
-// member leaves the other two connected and the isolated member's client socket
-// intact. No discovered route may bypass these explicit, non-advertised routes.
+// CutRouteCluster gives each pair of members one proxy for all their routes,
+// dialed by just one member. Cutting one member leaves the other two connected
+// and the isolated member's client socket intact. No discovered route may bypass
+// these explicit, non-advertised routes.
 type CutRouteCluster struct {
 	Servers []*natsserver.Server
 	routes  [3][3]*testnats.Proxy
@@ -48,19 +49,18 @@ func StartCutRouteCluster(t *testing.T) *CutRouteCluster {
 		}
 	}
 	for i := range 3 {
-		for j := range 3 {
-			if i == j {
-				continue
-			}
-			target := net.JoinHostPort(options[j].Cluster.Host, strconv.Itoa(options[j].Cluster.Port))
-			proxy := testnats.StartProxy(t, "nats://"+target)
-			c.routes[i][j] = proxy
-			route, err := url.Parse(proxy.URL())
-			if err != nil {
-				t.Fatal(err)
-			}
-			options[i].Routes = append(options[i].Routes, route)
+		// The triangle has one dial per pair and one configured route per
+		// member (JetStream requires one to start). This avoids duplicate-route
+		// teardown after the metadata group first becomes current.
+		j := (i + 1) % 3
+		target := net.JoinHostPort(options[j].Cluster.Host, strconv.Itoa(options[j].Cluster.Port))
+		proxy := testnats.StartProxy(t, "nats-route://"+target)
+		c.routes[i][j] = proxy
+		route, err := url.Parse(proxy.URL())
+		if err != nil {
+			t.Fatal(err)
 		}
+		options[i].Routes = append(options[i].Routes, route)
 	}
 	for _, opts := range options {
 		srv, err := natsserver.NewServer(opts)
@@ -75,9 +75,10 @@ func StartCutRouteCluster(t *testing.T) *CutRouteCluster {
 	return c
 }
 
-// AwaitReady waits until all three members know the same metadata leader and
-// have applied its state, at startup or after restoring the routes, until each
-// member holds every member's JetStream statistics online (statisticsHeld), and
+// AwaitReady waits until each member has all pooled and system-account routes
+// to both peers, all three members know the same metadata leader and have applied
+// its state, and each member holds every member's JetStream statistics online
+// (statisticsHeld), at startup or after restoring the routes, and
 // until each member has JetStream enabled for the account and answers a
 // JetStream account info through its own client port, so a create or a read
 // sent to any member is served rather than refused as temporarily unavailable
@@ -105,7 +106,7 @@ func (c *CutRouteCluster) AwaitReady(t *testing.T) {
 			acc, err := srv.LookupAccount("$G")
 			enabled := err == nil && acc.JetStreamEnabled()
 			states = append(states, fmt.Sprintf("%s routes=%d current=%v leader=%v peers=%v metadata=%s account=%v", srv.Name(), srv.NumRoutes(), current, leader, peers, view, enabled))
-			ready = ready && current && enabled && view != "" && view == metadataLeader
+			ready = ready && srv.NumRemotes() == 2 && srv.NumRoutes() == 2*(natsserver.DEFAULT_ROUTE_POOL_SIZE+1) && current && enabled && view != "" && view == metadataLeader
 			if leader {
 				leaders++
 				ready = ready && len(peers) == 3
@@ -129,7 +130,7 @@ func (c *CutRouteCluster) Isolate(t *testing.T, member int) {
 	t.Helper()
 	for i := range 3 {
 		for j := range 3 {
-			if i != j && (i == member || j == member) {
+			if c.routes[i][j] != nil && (i == member || j == member) {
 				c.routes[i][j].Cut()
 			}
 		}
@@ -143,7 +144,7 @@ func (c *CutRouteCluster) Isolate(t *testing.T, member int) {
 func (c *CutRouteCluster) Restore() {
 	for i := range 3 {
 		for j := range 3 {
-			if i != j {
+			if c.routes[i][j] != nil {
 				c.routes[i][j].Restore()
 			}
 		}

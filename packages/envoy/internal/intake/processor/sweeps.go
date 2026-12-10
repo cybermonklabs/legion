@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/lease"
@@ -33,7 +35,7 @@ func (p *Processor) openSweeps(planned []hooks.Hook, transport http.RoundTripper
 		}
 		swept, err := sweep.New(sweep.Config{
 			Hook:    hook,
-			GitHub:  transport,
+			GitHub:  &pacedSweepTransport{base: transport, clock: p.config.Clock},
 			APIBase: p.config.GitHubAPI,
 			Lease:   held,
 			State:   p.buckets.state,
@@ -47,6 +49,38 @@ func (p *Processor) openSweeps(planned []hooks.Hook, transport http.RoundTripper
 		p.sweeps = append(p.sweeps, swept)
 	}
 	return nil
+}
+
+// sweepRequestPace counts listing GETs as well as redelivery POSTs in the
+// sweep's one request a second: with ten reads and two reconcile calls this
+// keeps the processor within thirteen, including the first second of a pass.
+const sweepRequestPace = time.Second
+
+type pacedSweepTransport struct {
+	base  http.RoundTripper
+	clock clock.Clock
+	mu    sync.Mutex
+	next  time.Time
+}
+
+func (p *pacedSweepTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	for {
+		p.mu.Lock()
+		now := p.clock.Now()
+		wait := p.next.Sub(now)
+		if wait <= 0 {
+			p.next = now.Add(sweepRequestPace)
+			p.mu.Unlock()
+			return p.base.RoundTrip(r)
+		}
+		p.mu.Unlock()
+		if err := p.clock.Sleep(r.Context(), wait); err != nil {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			return nil, err
+		}
+	}
 }
 
 // gate makes the hand-over the sweeps, the reconcile and the reads wait for (handover.Await),

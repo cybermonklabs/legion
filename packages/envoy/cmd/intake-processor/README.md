@@ -63,7 +63,8 @@ A processor given no such transport sweeps no hook, and writes `intake sweep: no
 One process at a time runs the sweep, under the lease `lease.sweep.app.<webhook id>` of `envoy_intake_state`, with a one-minute term.
 A pass every two minutes lists the App's deliveries and asks GitHub again for each failed one that is due, until GitHub records an OK attempt for it or three days have passed since its first failed attempt.
 The next request for a delivery is due nine tenths of 2, 4, 8, 16 and 32 minutes after the one before, then of 60 minutes each time; every answer but a 202 and a rate limit is a refusal, asked again on the same schedule.
-Redelivery requests go out at most one a second.
+The processor sends at most one sweep request a second, counting listing GETs and redelivery POSTs together.
+With at most ten requests a second from the reads and two from the reconcile, all three callers together send at most thirteen, including at the start of a sweep.
 The sweep keeps its records, their index and its cursor in `envoy_webhook_redelivery` in the format Dispatch's sweep keeps them, written through the processor's marked handle, and writes no Dispatch table.
 A 429, a 403 that names a rate limit, a Retry-After, or an answer that leaves no request before `X-RateLimit-Reset` holds `backoff.app` of `envoy_intake_state`, `{"until": <time>}`, which every caller of the App's token reads before it calls GitHub.
 

@@ -176,6 +176,14 @@ func TestTheProcessorSweepsItsHookOnceTheHandOverLetsIt(t *testing.T) {
 	_, err = redelivery.Put(handover.MarkerKey, []byte(`{"replica":"dispatch-example","at":"2026-12-10T09:00:01Z"}`))
 	require.NoError(t, err)
 	clock.Advance(handOverPoll)
+	testwait.Until(t, "the sweep's listing request", func() ([]string, bool) {
+		calls := github.Calls()
+		return calls, slices.Contains(calls, "GET /app/hook/deliveries")
+	})
+	// Both the summary tick and the sweep's first redelivery wait for the
+	// next second: the listing GET spends the sweep's first request slot.
+	clock.AwaitArmedCountAt(t, "the summary tick and the first redelivery", clock.Now().Add(time.Second), 2)
+	clock.Advance(time.Second)
 	testwait.Until(t, "the sweep's redelivery request", func() ([]string, bool) {
 		calls := github.Calls()
 		return calls, slices.Contains(calls, "POST /app/hook/deliveries/"+sweepDeliveryID+"/attempts")

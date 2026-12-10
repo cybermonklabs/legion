@@ -17,8 +17,9 @@ import (
 // leaderState or knowledge of a leader. A cut-route former leader can answer a
 // message get from its stale store while the other two servers elect and commit.
 // This is the unbounded delayed-stepdown case, not a fabricated JetStream response.
-// The metadata loop is parked too, retaining its known leader, so the API
-// serves the stale stream read rather than refusing all work as leaderless.
+// Metadata stays an observer follower, retaining a known leader without campaigning.
+// Its mutex stays free: NATS's startup orphan check holds the JetStream mutex while
+// calling metadata.Healthy, so parking metadata's mutex would block every API read.
 // Like testnats' connection-lock fixture, it reads a dependency's private lock
 // through checked reflection and fails by name if that dependency changes.
 func HoldRaftViews(t *testing.T, srv *natsserver.Server, streams ...string) func() {
@@ -50,6 +51,26 @@ func HoldRaftViews(t *testing.T, srv *natsserver.Server, streams ...string) func
 		nodes := *(*map[string]natsserver.RaftNode)(unsafe.Pointer(nodesField.UnsafeAddr()))
 		node := nodes[group]
 		mu.RUnlock()
+		if node == nil {
+			t.Fatalf("no raft node of %s", stream)
+		}
+		if stream == metadataGroup {
+			observing := node.IsObserver()
+			node.SetObserver(true)
+			release := sync.OnceFunc(func() { node.SetObserver(observing) })
+			t.Cleanup(release)
+			releases = append(releases, release)
+			if node.Leader() {
+				if err := node.StepDown(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testwait.Until(t, "metadata to follow a leader on another member", func() (string, bool) {
+				leader := node.GroupLeader()
+				return leader, !node.Leader() && !node.Leaderless() && leader != node.ID()
+			})
+			continue
+		}
 		lock, ok := node.(interface {
 			TryLock() bool
 			Unlock()
