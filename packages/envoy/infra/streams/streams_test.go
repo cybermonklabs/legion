@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestMain(m *testing.M) { testnats.Main(m) }
@@ -109,7 +111,9 @@ func (h *hub) makeDeclared(t *testing.T, settings streamset.Settings) {
 // creates it. EnsureStreams then makes the rest of the protected streams and opens the copied
 // buckets as they are, and each other row of topology.Declared, ENVOY_CI_REVISIONS and the
 // listener state bucket, which EnsureStreams leaves to the operator's update, is made with its
-// row's configuration.
+// row's configuration. Then each store it made carries the topology stamps an update under
+// settings applies (stampDeclared), as an earlier update left them, so a test's update stamps only
+// what the test changed.
 func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext, settings streamset.Settings) {
 	t.Helper()
 	for _, stream := range streamset.Declared(settings) {
@@ -128,6 +132,36 @@ func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext
 		config := stream.Config
 		_, err := js.AddStream(&config)
 		require.NoError(t, err, "make %s", stream.Name)
+	}
+	stampDeclared(t, js, settings)
+}
+
+// stampDeclared sets on each declared store under settings that is there the topology stamps an
+// update under settings applies (streams.Update): topology.Version and topology.InputsDigest of
+// its session age, every other metadata key kept.
+func stampDeclared(t *testing.T, js natsgo.JetStreamContext, settings streamset.Settings) {
+	t.Helper()
+	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge})
+	for _, stream := range streamset.Declared(settings) {
+		if stream.Transient {
+			continue
+		}
+		info, err := js.StreamInfo(stream.Name)
+		if err != nil {
+			continue
+		}
+		config := info.Config
+		if config.Metadata[topology.VersionMetadataKey] == topology.Version && config.Metadata[topology.InputsMetadataKey] == inputs {
+			continue
+		}
+		config.Metadata = maps.Clone(config.Metadata)
+		if config.Metadata == nil {
+			config.Metadata = map[string]string{}
+		}
+		config.Metadata[topology.VersionMetadataKey] = topology.Version
+		config.Metadata[topology.InputsMetadataKey] = inputs
+		_, err = js.UpdateStream(&config)
+		require.NoError(t, err, "stamp %s's topology", stream.Name)
 	}
 }
 

@@ -2,8 +2,6 @@ package writerhold
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -65,7 +64,8 @@ each prepares and sets a hold of its own workflow (streams-update for update and
 streams-census), as hold set does; with --hold it runs in that hold, setting it first when its hold
 set is not done. The hold stays set: envoy-infra hold release --hold ID ends it. lower does not
 complete the hold: run update --hold ID next with the same settings, then hold release; update
-refuses a topology version or inputs digest other than lower's before it writes any store.
+refuses a topology version, inputs digest, replica count or stream byte limit other than lower's
+before it writes any store.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
 daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
@@ -434,7 +434,8 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 		return 0, err
 	}
 	if o.word == "lower" {
-		fmt.Fprintf(stdout, "streams lower does not complete hold %s: run envoy-infra streams update --hold %s with the same settings next, then envoy-infra hold release --hold %s\n", id, id, id)
+		fmt.Fprintf(stdout, "envoy-infra streams update --hold %s must run with the settings this lower ran with: it refuses another %s, %s, %s or %s before it writes any store\n",
+			id, topologyVersionKey, topologyInputsKey, replicasKey, streamMaxBytesKey)
 		return 0, nil
 	}
 	return w.result.ExitCode(), nil
@@ -552,6 +553,8 @@ func (w *heldWord) lower() HeldCommand {
 const (
 	topologyVersionKey = "topology_version"
 	topologyInputsKey  = "topology_inputs"
+	replicasKey        = "replicas"
+	streamMaxBytesKey  = "stream_max_bytes"
 )
 
 // lowerReadingPrefix begins the key of each store's reading in `streams lower`'s done entry:
@@ -559,37 +562,30 @@ const (
 const lowerReadingPrefix = "reading."
 
 // streamsBinding is the topology a streams run applies under settings, as its journal entries
-// record it: topology.Version under topologyVersionKey, and under topologyInputsKey the digest of
-// the inputs it applies, "sha256:" and the lowercase hex SHA-256 of their canonical JSON (sorted
-// keys): the deployment's settings as read (--replicas, --session-max-age, --stream-max-bytes) and
-// the inputs stamp of each row of topology.Declared that carries one (topology.InputsMetadataKey),
-// by its store. Two runs apply the same declared set only when both values are equal.
+// record it: topology.Version under topologyVersionKey; under topologyInputsKey the digest of the
+// table's one input, the session age the run's --session-max-age gives, topology.InputsDigest of
+// topology.Inputs, which is the inputs stamp every row declared for that age carries
+// (topology.InputsMetadataKey); and the two settings that pick the declared rows' copies and the
+// notification stream's byte limit (streamset.Declared), --replicas under replicasKey, 0 read as
+// the 1 it means, and --stream-max-bytes under streamMaxBytesKey, any value of 0 or less read as
+// the no limit it means. Both commands of one hold apply the same declared set only when every
+// value is equal.
 func streamsBinding(settings streamset.Settings) map[string]string {
-	stamps := map[string]string{}
-	for _, store := range topology.Declared() {
-		if stamp := store.Config().Metadata[topology.InputsMetadataKey]; stamp != "" {
-			stamps[store.Name()] = stamp
-		}
+	return map[string]string{
+		topologyVersionKey: topology.Version,
+		topologyInputsKey:  topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge}),
+		replicasKey:        strconv.Itoa(max(settings.Replicas, 1)),
+		streamMaxBytesKey:  strconv.FormatInt(max(settings.StreamMaxBytes, 0), 10),
 	}
-	canonical, err := json.Marshal(struct {
-		Replicas       int               `json:"replicas"`
-		SessionMaxAge  string            `json:"session_max_age"`
-		StreamMaxBytes int64             `json:"stream_max_bytes"`
-		Topology       map[string]string `json:"topology_inputs"`
-	}{settings.Replicas, settings.SessionMaxAge.String(), settings.StreamMaxBytes, stamps})
-	if err != nil {
-		panic(err) // numbers, strings and a map of strings always encode
-	}
-	sum := sha256.Sum256(canonical)
-	return map[string]string{topologyVersionKey: topology.Version, topologyInputsKey: "sha256:" + hex.EncodeToString(sum[:])}
 }
 
-// boundToLower refuses a `streams update` in hold holdID whose topology version or inputs digest
-// (w.binding) is not the one the hold's latest done `streams lower` entry records, before the update
-// sends any store write: both commands of the post-cut route apply one declared set. A done lower
-// that records neither is refused too, since its inputs cannot be compared. A hold with no done
-// lower, the update-only route, binds nothing. It reads the journal after the update's admission,
-// so no lower can be done between the read and the update.
+// boundToLower refuses a `streams update` in hold holdID whose binding (w.binding: its topology
+// version, inputs digest, copies and stream byte limit) differs from the one the hold's latest done
+// `streams lower` entry records, before the update sends any store write: both commands of the
+// post-cut route apply one declared set. A done lower that records none of a key is refused too,
+// since its inputs cannot be compared. A hold with no done lower, the update-only route, binds
+// nothing. It reads the journal after the update's admission, so no lower can be done between the
+// read and the update.
 func (w *heldWord) boundToLower(ctx context.Context, holdID string) error {
 	d, _, err := w.records.Journal(ctx, holdID)
 	if err != nil {
@@ -600,7 +596,7 @@ func (w *heldWord) boundToLower(ctx context.Context, holdID string) error {
 		return nil
 	}
 	var differ []string
-	for _, key := range []string{topologyVersionKey, topologyInputsKey} {
+	for _, key := range slices.Sorted(maps.Keys(w.binding)) {
 		if got, want := w.binding[key], lowered.Outputs[key]; got != want {
 			differ = append(differ, fmt.Sprintf("%s %q, and the done %s records %q", key, got, CommandStreamsLower, want))
 		}

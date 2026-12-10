@@ -26,12 +26,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Phase reads the hold row's phase, verified (the operator's hold client, holdrecord.Client.Row):
@@ -207,28 +210,58 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 }
 
 // Update makes every store of the declared set that is missing on conn, with the build's
-// configuration and the metadata its row declares (the topology stamps of a row of
-// topology.Declared), and raises each that is there (streamset.Ensure): its copies, and its byte,
-// message, per-subject message and age limits wherever the build's value raises them, on the
-// notification stream, the buckets and every other stream alike; the notification stream's
-// subjects only added and its envoy_stream_id kept; every other setting and metadata key of a
-// store kept. Before it sends any store create or update it reads every declared store that is
-// there and refuses, naming each store, the setting and both values, every limit the build's value
-// would lower, a limit of 0 or less being no limit, above every finite one, and every support flag
-// nats-server changes on no update (streamset.Lowerings): a refused run changes no store. A
-// missing copied bucket (streamset.Stream.Copied) it does not make: it reports it missing, naming
-// `envoy-infra buckets create`, and goes on, since only that command makes one, inside its own
-// held workflows. It stops, naming the stream and the setting, at the first stream with any other
-// difference (streamset.Difference), which only a census or a restore puts right. A missing stream
-// is read from the account's stream names (presentStreams). It runs as the operator inside a hold,
-// whose grant holds those creates and updates, and refuses to run unless phase reads the hold row
-// held (ErrWrongPhase). No grant outside a hold holds a stream create or update: a create or an
-// update carries a configuration of the caller's choosing, whose republish could write any
-// subject. The barrier is not its. A row that sets subject_delete_marker_ttl it refuses before it
-// sends any store create or update (markerFailures).
+// configuration and the topology stamps this run applies (stampedRows), and raises each that is
+// there (streamset.Ensure): its copies, and its byte, message, per-subject message and age limits
+// wherever the build's value raises them, on the notification stream, the buckets and every other
+// stream alike; the notification stream's subjects only added and its envoy_stream_id kept. Then it
+// stamps each store that is there and does not carry the applied stamps, a store that needed no
+// raise among them, with one update of its configuration as read, every other setting and metadata
+// key (envoy_stream_id among them) kept: envoy.topology.version (topology.VersionMetadataKey) is
+// topology.Version and envoy.topology.inputs (topology.InputsMetadataKey) the digest of the
+// session age settings gives (topology.InputsDigest), the pair `streams lower` and `streams update`
+// bind to (writerhold's streamsBinding). Before it sends any store create or update it reads every
+// declared store that is there and refuses, naming each store, the setting and both values, every
+// limit the build's value would lower, a limit of 0 or less being no limit, above every finite one,
+// and every support flag nats-server changes on no update (streamset.Lowerings): a refused run
+// changes no store. A missing copied bucket (streamset.Stream.Copied) it does not make: it reports
+// it missing, naming `envoy-infra buckets create`, and goes on, since only that command makes one,
+// inside its own held workflows. It stops, naming the stream and the setting, at the first stream
+// with any other difference (streamset.Difference), which only a census or a restore puts right. A
+// missing stream is read from the account's stream names (presentStreams). It runs as the operator
+// inside a hold, whose grant holds those creates and updates, and refuses to run unless phase reads
+// the hold row held (ErrWrongPhase). No grant outside a hold holds a stream create or update: a
+// create or an update carries a configuration of the caller's choosing, whose republish could write
+// any subject. The barrier is not its. A row that sets subject_delete_marker_ttl it refuses before
+// it sends any store create or update (markerFailures).
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
-	return update(ctx, conn, streamset.Declared(settings), phase)
+	return update(ctx, conn, stampedRows(streamset.Declared(settings), settings.SessionMaxAge), phase)
 }
+
+// stampedRows are rows, each but the transient barrier with the topology stamps an update under a
+// session age of sessionMaxAge applies in its configuration's metadata: topology.Version and
+// topology.InputsDigest of that age (an unset age the default's), every other metadata key of the
+// row kept. makeAndRaiseRefusing makes a missing store with them and stamps a store that is there
+// with them.
+func stampedRows(rows []streamset.Stream, sessionMaxAge time.Duration) []streamset.Stream {
+	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: sessionMaxAge})
+	for i := range rows {
+		if rows[i].Transient {
+			continue
+		}
+		metadata := maps.Clone(rows[i].Config.Metadata)
+		if metadata == nil {
+			metadata = map[string]string{}
+		}
+		metadata[topology.VersionMetadataKey] = topology.Version
+		metadata[topology.InputsMetadataKey] = inputs
+		rows[i].Config.Metadata = metadata
+	}
+	return rows
+}
+
+// topologyStampKeys are the metadata keys of a row's topology stamps, which makeAndRaiseRefusing
+// brings a store that is there to.
+var topologyStampKeys = []string{topology.VersionMetadataKey, topology.InputsMetadataKey}
 
 // update is Update over declared: after the phase check it refuses, naming each store and the
 // setting, every row of declared that sets subject_delete_marker_ttl (markerFailures), before it
@@ -250,7 +283,13 @@ func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Str
 }
 
 // makeAndRaiseRefusing is makeAndRaise with refused, the differences of a store that is there
-// which it refuses before it sends any store create or update.
+// which it refuses before it sends any store create or update. A missing bucket that is not copied
+// it makes with one create of its row's stream configuration, as nats.go makes a bucket's stream,
+// so the create carries the row's metadata, its topology stamps among it, which a bucket's own
+// open (bus.EnsureKeyValue) would not (makeOrRaise). After a store's make or raise, a store that
+// is there whose topology stamps (topologyStampKeys) differ from the ones its row's configuration
+// carries gets one update of its configuration as read with those stamps set (stamp); a row that
+// carries none stamps nothing.
 func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, refused func(streamset.Stream, streamset.Info) []streamset.Difference) (Report, error) {
 	js, err := conn.JetStream(nats.MaxWait(RequestWait))
 	if err != nil {
@@ -297,21 +336,85 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 				}
 				raise = append(raise, difference)
 			}
-			if len(raise) == 0 {
-				continue
-			}
 		}
-		if err := streamset.Ensure(ctx, conn, js, stream); err != nil {
+		if !found || len(raise) > 0 {
+			if err := makeOrRaise(ctx, conn, js, stream, found); err != nil {
+				report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: err.Error(), Err: err})
+				return report, nil
+			}
+			what := "made"
+			if found {
+				what = "raised: " + differences(raise)
+			}
+			report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
+		}
+		stamped, err := stamp(ctx, js, stream, info.Config, found && len(raise) == 0)
+		if err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: err.Error(), Err: err})
 			return report, nil
 		}
-		what := "made"
-		if found {
-			what = "raised: " + differences(raise)
+		if stamped != "" {
+			report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: stamped})
 		}
-		report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
 	}
 	return report, nil
+}
+
+// makeOrRaise makes stream when it is missing (found false) or raises it (streamset.Ensure). A
+// missing bucket that is not copied is made with one create of its row's stream configuration,
+// metadata and all, rather than by its open, which drops the metadata.
+func makeOrRaise(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream streamset.Stream, found bool) error {
+	if !found && stream.Bucket != nil && !stream.Copied {
+		config := stream.Config
+		config.Metadata = maps.Clone(stream.Config.Metadata)
+		_, err := js.AddStream(&config, nats.Context(ctx))
+		return err
+	}
+	return streamset.Ensure(ctx, conn, js, stream)
+}
+
+// stamp brings stream's store, there now, to the topology stamps its row's configuration carries
+// (topologyStampKeys): with read true, deployed is its configuration as read before this run, which
+// changed nothing of it; otherwise the store is read again, since this run made or raised it. When
+// a stamp differs it sends one update of that configuration with the row's stamps set, every other
+// setting and metadata key kept, and names what it set; it sends nothing, and answers "", for a
+// store that carries them already or a row that carries none.
+func stamp(ctx context.Context, js nats.JetStreamContext, stream streamset.Stream, deployed nats.StreamConfig, read bool) (string, error) {
+	want := map[string]string{}
+	for _, key := range topologyStampKeys {
+		if value := stream.Config.Metadata[key]; value != "" {
+			want[key] = value
+		}
+	}
+	if len(want) == 0 {
+		return "", nil
+	}
+	config := deployed
+	if !read {
+		info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
+		if err != nil {
+			return "", fmt.Errorf("read %s to stamp its topology: %w", stream.Name, err)
+		}
+		config = info.Config
+	}
+	var set []string
+	for _, key := range topologyStampKeys {
+		if value, ok := want[key]; ok && config.Metadata[key] != value {
+			set = append(set, fmt.Sprintf("metadata.%s is %q, want %q", key, config.Metadata[key], value))
+		}
+	}
+	if len(set) == 0 {
+		return "", nil
+	}
+	config.Metadata = maps.Clone(config.Metadata)
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	maps.Copy(config.Metadata, want)
+	if _, err := js.UpdateStream(&config, nats.Context(ctx)); err != nil {
+		return "", fmt.Errorf("stamp %s's topology: %w", stream.Name, err)
+	}
+	return "stamped: " + strings.Join(set, "; "), nil
 }
 
 // refusal is update's refusal of difference, a limit the build's value would lower or a support

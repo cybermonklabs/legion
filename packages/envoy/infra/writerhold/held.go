@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -51,7 +52,9 @@ type HeldCommand struct {
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
 // did, and its done entry. A step after the intent that fails writes a stop entry naming why when
 // the command is Stoppable, and else leaves its intent pending; either way the command's rerun is
-// admitted. The hold stays set: `envoy-infra hold release` ends it.
+// admitted. The hold stays set: `envoy-infra hold release` ends it once the record is complete, so
+// its done line names release only after a final command, and after any other the command that
+// completes the record (nextCommand).
 func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c HeldCommand, stdout io.Writer) (string, error) {
 	id := c.HoldID
 	if id == "" && c.Workflow == "" {
@@ -142,8 +145,31 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	if err := records.AppendDone(ctx, id, c.Command, outputs); err != nil {
 		return id, stop(err, describeChanges(changes))
 	}
-	fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s\n", c.Command, id, id)
+	if holdrecord.Final(d.Workflow, c.Command) {
+		fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s\n", c.Command, id, id)
+	} else if next := nextCommand(d.Workflow, c.Command); next != "" {
+		fmt.Fprintf(stdout, "%s done in hold %s, which it does not complete: run envoy-infra %s --hold %s next\n", c.Command, id, next, id)
+	} else {
+		fmt.Fprintf(stdout, "%s done in hold %s, which it does not complete\n", c.Command, id)
+	}
 	return id, nil
+}
+
+// nextCommand is the command that completes workflow w's record after command, which does not:
+// the first final command after it in w's table but hold abort, the way out of a failed command,
+// and "" when the table names none.
+func nextCommand(w holdrecord.Workflow, command string) string {
+	commands := holdrecord.Commands(w)
+	at := slices.Index(commands, command)
+	if at < 0 {
+		return ""
+	}
+	for _, next := range commands[at+1:] {
+		if next != holdrecord.CommandAbort && holdrecord.Final(w, next) {
+			return next
+		}
+	}
+	return ""
 }
 
 // Left is a held command's failure that names what the command changed before it failed, outside

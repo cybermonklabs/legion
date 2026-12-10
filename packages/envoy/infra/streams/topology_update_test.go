@@ -280,11 +280,12 @@ func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
 
 // held update, as the operator under natsgrant.Operator(OperatorPhaseHeld), makes the missing
 // ENVOY_CI_REVISIONS and listener state bucket with every setting their rows of topology.Declared
-// declare, at the deployment's copies, ENVOY_CI_REVISIONS with both topology stamps, and
-// ENVOY_MEASURE, one create each. It then raises ENVOY_CI_REVISIONS found at a finite byte limit
-// below its row's to the row's, with one update that keeps an envoy_stream_id and an unrelated
-// metadata key beside the stamps, and a third update finds nothing to make or raise and sends
-// nothing.
+// declare, at the deployment's copies, each with both topology stamps, and ENVOY_MEASURE, one
+// create each. A store that needs no raise and carries an older topology version, the notification
+// stream, it stamps with one update that keeps its envoy_stream_id and an unrelated metadata key.
+// It then raises ENVOY_CI_REVISIONS found at a finite byte limit below its row's to the row's, with
+// one update that keeps an envoy_stream_id and an unrelated metadata key beside the stamps, and a
+// third update finds nothing to make, raise or stamp and sends nothing.
 func TestHeldStreamsUpdateMakesTheTopologyStores(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	settings := streamset.Settings{}
@@ -292,6 +293,16 @@ func TestHeldStreamsUpdateMakesTheTopologyStores(t *testing.T) {
 	listener := "KV_" + topology.ListenerStateBucket
 	require.NoError(t, h.js.DeleteStream(topology.CIRevisionsStream))
 	require.NoError(t, h.js.DeleteStream(listener))
+	notifications, err := h.js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	older := notifications.Config
+	older.Metadata = maps.Clone(notifications.Config.Metadata)
+	older.Metadata[topology.VersionMetadataKey] = "1"
+	older.Metadata["owner"] = "operations"
+	streamID := older.Metadata[bus.StreamIDMetadataKey]
+	require.NotEmpty(t, streamID, "the fixture's notification stream carries no %s", bus.StreamIDMetadataKey)
+	_, err = h.js.UpdateStream(&older)
+	require.NoError(t, err)
 	conn := h.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -301,10 +312,20 @@ func TestHeldStreamsUpdateMakesTheTopologyStores(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 	require.Equal(t, []string{
+		"$JS.API.STREAM.UPDATE." + bus.Stream,
 		"$JS.API.STREAM.CREATE." + listener,
 		"$JS.API.STREAM.CREATE." + topology.CIRevisionsStream,
 		"$JS.API.STREAM.CREATE." + streamset.MeasureStream,
 	}, h.writes.Take(t))
+	require.Contains(t, strings.Join(report.Lines(), "\n"), fmt.Sprintf("CHANGED %s: stamped: metadata.%s is %q, want %q", bus.Stream, topology.VersionMetadataKey, "1", topology.Version))
+	stamped, err := h.js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	require.Equal(t, topology.Version, stamped.Config.Metadata[topology.VersionMetadataKey], "update left the notification stream's older version")
+	require.Equal(t, topology.InputsDigest(topology.DefaultInputs()), stamped.Config.Metadata[topology.InputsMetadataKey])
+	require.Equal(t, streamID, stamped.Config.Metadata[bus.StreamIDMetadataKey], "the stamp changed the stream id")
+	require.Equal(t, "operations", stamped.Config.Metadata["owner"], "the stamp dropped an unrelated metadata key")
+	require.True(t, notifications.Created.Equal(stamped.Created), "the stamp made the notification stream again")
+	require.Equal(t, notifications.Config.MaxBytes, stamped.Config.MaxBytes, "the stamp changed a limit")
 	declared := streamset.Declared(settings)
 	for _, store := range topology.Declared() {
 		row, ok := streamset.Find(declared, store.Name())
