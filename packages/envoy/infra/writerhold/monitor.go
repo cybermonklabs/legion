@@ -124,6 +124,40 @@ type Connz struct {
 	Connections []ConnInfo `json:"connections"`
 }
 
+// Jsz is the part of a server's /jsz?accounts=true&streams=true the recovery mode reads
+// (nats-server v2.15.3 server/monitor.go, JSInfo): the server's id, its JetStream meta group as the
+// server sees it, and each account's streams the server holds a copy of.
+type Jsz struct {
+	ServerID string       `json:"server_id"`
+	Meta     *JszMeta     `json:"meta_cluster"`
+	Accounts []JszAccount `json:"account_details"`
+}
+
+// JszMeta is the part of /jsz's meta_cluster the recovery mode reads: the meta group's leader, by
+// server name, which nats-server leaves out while the group has none.
+type JszMeta struct {
+	Leader string `json:"leader"`
+}
+
+// JszAccount is one account of /jsz's account_details, with its streams' stream_detail.
+type JszAccount struct {
+	Name    string      `json:"name"`
+	Streams []JszStream `json:"stream_detail"`
+}
+
+// JszStream is one stream of an account's stream_detail: its name and its group as this server sees
+// it.
+type JszStream struct {
+	Name    string     `json:"name"`
+	Cluster JszCluster `json:"cluster"`
+}
+
+// JszCluster is the part of a stream's cluster the recovery mode reads: its group's leader, by
+// server name, "" while the group has none.
+type JszCluster struct {
+	Leader string `json:"leader"`
+}
+
 // RaftzGroup is the part of one raft group of /raftz the hold reads.
 type RaftzGroup struct {
 	Term   uint64 `json:"term"`

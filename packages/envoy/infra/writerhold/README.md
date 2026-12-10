@@ -47,7 +47,9 @@ hold J7Ge6lY74jslyOppV9afTV: workflow buckets-create, record gen 3, complete fal
 Each entry is its command and its state, then the `inputs` its intent recorded or the `outputs`
 its done or stop entry recorded, each `key=value`, in key order. `hold set`'s intent records the
 probe it admitted (see "The probe's refusal" below), and its done entry each restarted server's
-id and how its old container exited.
+id and how its old container exited. In the recovery mode its intent records the recovery id
+(`recovery_id`) instead, and its done entry also each gated server's gate and release (see "The
+recovery mode" below).
 
 The row's phase is `released` (no hold), `prepare` (a hold being prepared, with its cohort
 record) or `held`.
@@ -58,6 +60,7 @@ record) or `held`.
 |---|---|
 | `hold prepare --workflow W --reason R` | Refuses a row that is not `released` (a second hold is refused), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it. |
 | `hold set (--hold ID \| --workflow W) --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
+| `hold set --recovery RID [--hold ID] --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | The recovery mode, the set of a hub that lost its quorum, its store or its region, in a `store-recovery` hold: see "The recovery mode" below. |
 | `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since a hub-restore abort connects to the hub to reconcile the daemon stores. |
 | `hold release --hold ID --reason R` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
@@ -83,13 +86,16 @@ Every command but `keygen`, `broker-check` and `selection-ttl-audit` takes `--br
 The hold reaches the hub's servers through a `Host` (`hub.go`). `KubeHub`, the one `envoy-infra`
 takes, reads the objects above, reaches each pod's monitoring and client ports through the API
 server's port-forward, restarts each pod by eviction under the disruption budget, and reads each
-claim's disk through the Compute API. A `Host` reads and acts and decides nothing: every check this
-document names is the hold's own, and a fact a `Host` cannot read is UNKNOWN. hub-restore records
-and compares each claim's disk id, so on a `Host` with no persistent disks (no `DiskHost`) a
-hub-restore `hold prepare` or `hold set --workflow`, `hold prove`, and hub-restore's `hold release`
-and `hold abort` are UNKNOWN before the row moves. `cmd/envoy-infra` routes `hold`, `streams` and
-`buckets` through `writerhold/heldcmd`, and `NewDeps` and `NewOperator` compose the same commands
-over another `Host`; `envoy-infra` has no flag that selects one.
+claim's disk through the Compute API. For the recovery mode it also reads each pod's start gate,
+deletes a pod and annotates one (`RecoveryHost`). A `Host` reads and acts and decides nothing:
+every check this document names is the hold's own, and a fact a `Host` cannot read is UNKNOWN.
+hub-restore records and compares each claim's disk id, so on a `Host` with no persistent disks (no
+`DiskHost`) a hub-restore `hold prepare` or `hold set --workflow`, `hold prove`, and hub-restore's
+`hold release` and `hold abort` are UNKNOWN before the row moves; on a `Host` that is no
+`RecoveryHost`, `hold set --recovery` is UNKNOWN before it writes an entry. `cmd/envoy-infra`
+routes `hold`, `streams` and `buckets` through `writerhold/heldcmd`, and `NewDeps` and
+`NewOperator` compose the same commands over another `Host`; `envoy-infra` has no flag that selects
+one.
 
 Every command that connects to the hub (`--nats`), `envoy-infra store restore|new-epoch --as
 operator` among them, connects as the operator, named `envoy-infra hold legion@<commit>
@@ -197,6 +203,59 @@ a released row admits `hold abort` only while the journal shows prepare
 (TestHoldEveryExitAfterAnIntentWritesItsStop,
 TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun).
 
+### The recovery mode: `hold set --recovery`
+
+`hold set` cannot run on a hub that lost its quorum, its store or its region: its preflight reads
+every server's `/varz`, its restart evicts through the disruption budget and waits for led
+groups, and its census and meta barrier need a meta leader. Such a hub's servers that lost their
+stores wait at the start gate, the init container `start-gate` (`docs/nats-hub.md`, "The start
+gate"), and must not start before no connection but the auth service's remains. `hold set
+--recovery <recovery id>` is the one way into the mode that sets such a hub's hold, in a
+`store-recovery` hold: with no `--hold` it prepares one, with `--hold` it sets that prepared hold,
+and any other workflow is refused (exit 1) before anything reaches the hub; `--recovery` beside
+another `--workflow`, or with an id that is empty or holds white space, is a usage error. It takes
+the hold's flags as `hold set` does, and dials neither `--nats` nor the probe: it reaches the hub
+through each server's monitoring port alone, since a hub whose servers are gated, or whose
+survivor is not Ready, has no pod behind its Service. Its steps:
+
+1. The preflight, which writes nothing: the render, then each declared server. A server runs when
+   its nats-server answers `/varz` through the port-forward, whatever its pod's Ready condition
+   says: a survivor restarted with no meta leader fails the chart's `/healthz` startup probe until
+   the release. A server that does not run is gated when its start gate's state proves it: its
+   init container `start-gate` runs, its pod holds no `envoy-start-gate-release` annotation, and
+   the hub's ConfigMap holds no `bootstrap-release` key. A server that neither runs nor is gated
+   is UNKNOWN, naming it. Then each running server's `/jsz?accounts=true&streams=true`: a hub with
+   a meta leader whose every protected stream exists and has a leader is refused (exit 1), naming
+   `hold set` without `--recovery`, whose evictions a healthy hub always takes; an absent protected
+   stream reads as one with no leader, so a new hub or one whose stores are all lost is held. Last,
+   the serving broker's read, as `hold set`'s.
+2. Its intent, recording `recovery_id`, then the row moved to `held`, so the auth service refuses
+   every client but the operator, then one authorization timeout.
+3. Each declared server in order. A running one is restarted by a pod delete, never an eviction,
+   and read until its new nats-server answers `/varz` with a new `server_id` and every running
+   server's routes, leafnodes and gateways pass step 1's checks of `hold set`; the new pod is not
+   awaited Ready. A gated one is recorded `gated`, its gate's state read again in place of the
+   restart; one whose gate no longer holds it (released by anyone else since the preflight) may
+   have started before the row was held, so the mode stops UNKNOWN, and its rerun restarts it if it
+   runs. It skips the probe, the led groups, the writer census and the meta barrier, which need a
+   meta leader.
+4. The connection list of every running server, read as `hold set`'s report reads it (`/connz`
+   paged past 1,024, read again an authorization timeout and a second later while a connection is
+   unresolved), with each server's routes, leafnodes and gateways. The mode holds no connection,
+   so every connection must be the auth service's; another one listed at two readings is refused
+   (exit 1), naming it, and no gated server is released. With no running server the list is empty.
+5. Each gated server released with the recovery id: its pod annotated
+   `envoy-start-gate-release=<recovery id>`, as `kubectl annotate` does. Then its done entry:
+   `server_id.<pod>` and `exit.<pod>` for each restarted server, `gated.<pod>` (its gate's state)
+   and `released.<pod>` (the recovery id) for each gated one.
+
+A refusal before its intent writes nothing; every exit after it writes `hold set`'s stop, so its
+rerun (`hold set --recovery <recovery id> --hold <hold id>`) or `hold abort` is admitted. A rerun
+whose set intent is pending must name the recovery id that intent recorded. The store's recovery
+then runs in the hold as the operator: `envoy-infra store new-epoch` or `store restore`, then
+`hold release`. The mode deletes and annotates the hub's pods, which the operator's Role must
+grant: `delete` and `patch` on the hub's pods, beside the gets it already holds.
+
 ### The probe's refusal
 
 Each dial of the probe, at `hold set`'s step 2 and at the proof of each restarted server in
@@ -261,9 +320,11 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 `store-recovery` is the hold of `envoy-infra store restore` and `envoy-infra store new-epoch` run
 `--as operator` (package `infra/store`). Its hold set expects every protected stream possibly
 absent, since a lost store or region loses them all and the restores bring them back one at a
-time. A command client or a broker built before the workflow refuses its commands ("the workflow
-does not admit this command"), so the broker that serves the hold routes must carry this table
-before a held restore runs in production.
+time. On a hub that lost its quorum, its store or its region, its set is the recovery mode (`hold
+set --recovery`, above), which prepares this workflow's hold. A command client or a broker built
+before the workflow refuses its commands ("the workflow does not admit this command"), so the
+broker that serves the hold routes must carry this table before a held restore runs in
+production.
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is

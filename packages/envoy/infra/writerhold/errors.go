@@ -19,6 +19,9 @@ const (
 	StepBarrier   = "barrier"
 	StepReport    = "report"
 	StepPostcheck = "postcheck"
+	// StepGate is the recovery mode's proof of a gated server by its start gate's state after the
+	// row is held, and its release of each gated server.
+	StepGate = "start gate"
 	// StepTTLAudit is the selection bucket's TTL audit, which `hold selection-ttl-audit` makes
 	// outside a hold and `hold selection-ttl-rewrite` again inside one.
 	StepTTLAudit = "selection-ttl audit"

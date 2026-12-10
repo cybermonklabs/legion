@@ -45,6 +45,12 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   prepare  --workflow W --reason R   (and the writer's options below)
   set      (--hold ID | --workflow W) --reason R (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
+  set      --recovery RID [--hold ID] --reason R (and the serving broker below): the recovery
+           mode, the one set of a hub that lost its quorum, its store or its region, in a
+           store-recovery hold. It refuses a hub with a meta leader whose every protected stream
+           has a leader, restarts each running server by a pod delete, records each server that
+           waits at its start gate as gated, and releases those with the recovery id RID once no
+           connection but the auth service's remains.
   abort    --hold ID --reason R --nats URL...
   release  --hold ID --reason R
   restore  [--bootstrap | --hold ID] --reason R
@@ -97,6 +103,11 @@ type options struct {
 	// cutoffRead and cutoffSwitchedAt are selection-ttl-rewrite's evidence of the writer cutoff:
 	// the final cutoff read's saved output and its --switched-at (readCutoffRead).
 	cutoffRead, cutoffSwitchedAt string
+	// recovery is set's recovery id, which selects the recovery mode (setRecovery), and
+	// recoveryGiven whether --recovery was given at all, so an empty one is refused rather than
+	// read as the ordinary set.
+	recovery      string
+	recoveryGiven bool
 }
 
 // KeyStore is the Secret Manager store of the operator's hold signing key: keygen writes its first
@@ -147,9 +158,11 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	o.broker.register(flags)
 	flags.StringVar(&o.cutoffRead, "cutoff-read", "", "selection-ttl-rewrite: the passing final cutoff read's standard output, saved whole")
 	flags.StringVar(&o.cutoffSwitchedAt, "cutoff-switched-at", "", "selection-ttl-rewrite: when BROKER_NATS_REQUIRE_SELECTION_TTL went on, the final cutoff read's --switched-at")
+	flags.StringVar(&o.recovery, "recovery", "", "set: the recovery mode, under this recovery id, which releases each gated server")
 	if code := flagerr.Parse(flags, args[1:], "hold", usage, stderr); code >= 0 {
 		return o, code
 	}
+	flags.Visit(func(f *flag.Flag) { o.recoveryGiven = o.recoveryGiven || f.Name == "recovery" })
 	if problem := o.usageProblem(); problem != "" {
 		fmt.Fprintf(stderr, "envoy-infra hold %s: %s\n%s", o.action, problem, usage)
 		return o, 2
@@ -173,6 +186,9 @@ func (o options) usageProblem() string {
 	}
 	if o.action != actionSelectionTTLRewrite && (o.cutoffRead != "" || o.cutoffSwitchedAt != "") {
 		add("--cutoff-read and --cutoff-switched-at are selection-ttl-rewrite's")
+	}
+	if o.action != actionSet && o.recoveryGiven {
+		add("--recovery is set's alone: hold set --recovery <recovery id> is the recovery mode")
 	}
 	if o.action == actionKeygen {
 		add(need("signing-key-secret", o.KeySecret))
@@ -211,11 +227,20 @@ func (o options) usageProblem() string {
 			add("--hold is not taken: prepare makes the hold's id")
 		}
 	case actionSet:
-		if o.holdID == "" && o.workflow == "" {
+		if o.holdID == "" && o.workflow == "" && !o.recoveryGiven {
 			add("--hold, for a prepared hold, or --workflow, for a hold with no prepare step, is required")
 		}
 		if o.holdID != "" && o.workflow != "" {
 			add("--hold and --workflow are not taken together: a prepared hold's workflow is in its record")
+		}
+		if o.recoveryGiven {
+			add(recoveryIDProblem(o.recovery))
+			if o.workflow != "" && o.workflow != string(holdrecord.WorkflowStoreRecovery) {
+				add(fmt.Sprintf("--recovery sets a %s hold, not a %s one", holdrecord.WorkflowStoreRecovery, o.workflow))
+			}
+			if len(o.restored) > 0 || len(o.snapshots) > 0 {
+				add("--restored and --snapshot are hub-restore's: the recovery mode takes neither")
+			}
 		}
 		problems = append(problems, o.HubFlags.Problems("")...)
 		problems = append(problems, o.broker.problems()...)
@@ -338,6 +363,9 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	case actionRelease:
 		return release(ctx, records, op, o, stdout)
 	case actionSet:
+		if o.recoveryGiven {
+			return setRecovery(ctx, records, op, o, d.servingBroker, stdout)
+		}
 		return set(ctx, records, op, o, d.servingBroker, stdout)
 	case actionProve:
 		return prove(ctx, records, op, o, stdout)
