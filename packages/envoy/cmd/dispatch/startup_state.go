@@ -100,6 +100,9 @@ type startupState struct {
 	ciInstance       *registeredInstance
 	reconciler       *cireconcile.Reconciler
 	reconcile        *delivery.Reconcile
+	// ciHeadBackfill is the CI head backfill startDelivery builds on the CI revisions reader's
+	// connection, which joinRegistry runs beside the registry prune; nil without NATS.
+	ciHeadBackfill *delivery.CIHeadBackfill
 
 	waitIntakes func()
 	waitFill    func()

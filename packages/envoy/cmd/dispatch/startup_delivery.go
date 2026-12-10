@@ -79,8 +79,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds the
 		// client's Close and why no fixed time bounds that Close. No other client of the server
 		// takes that deadline but the CI revisions reader's, which publishes only small answers
-		// too, since the publisher and the agent stream relay publish payloads a slow link can take
-		// longer than that to accept.
+		// and the CI head backfill's read requests, a few hundred bytes each, too, since the
+		// publisher and the agent stream relay publish payloads a slow link can take longer than
+		// that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -130,6 +131,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			defer close(revisionsDone)
 			delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).Run(ctx)
 		}()
+		// The CI head backfill asks intake's read for each head a results read enrolled and the
+		// copy holds no revision of, through Dispatch's one sender of the read request
+		// (delivery.CIHeadReads), on the reader's connection, so the answer to each put comes
+		// under the reader's inbox prefix too. The sender opens the CI store's handle at its first
+		// ask and never makes the store, so a store that is absent or that the grant does not let
+		// Dispatch open fails that ask, which the backfill logs and asks again at its next pass,
+		// while the server serves on. joinRegistry runs it once this process is registered, on the
+		// registry prune's goroutine and lease connection; once ctx ends it asks no more, so the
+		// reader's stop may close the connection.
+		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, delivery.NewCIHeadReads(revisionsConn).AskForBackfill, nil, nil)
 		stopRevisions := sync.OnceFunc(func() {
 			<-revisionsDone
 			closeNATSOnExit("ci-revisions", revisionsConn.Close)
@@ -140,7 +151,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopRevisions()
 		}
 	} else {
-		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI revisions reader are idle; the delivery reconcile alone still runs")
+		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake, the CI revisions reader and the CI head backfill are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes

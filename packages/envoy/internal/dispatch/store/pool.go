@@ -543,7 +543,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
 // after a pass whose safe horizon held an event back), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
-// intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
+// intake's legion-state-events) and the server process registry's prune (processes.PrunePass,
+// lease server-processes, with the CI head backfill beside it, below), the
 // embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
@@ -561,6 +562,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
+//
+// The CI head backfill (delivery.CIHeadBackfill.Run, lease ci-head-backfill) is leased and is no
+// caller of its own: it runs on the registry prune's goroutine and that caller's connection, each
+// tick taking the prune's lease and then, where a backfill pass is due, its own, one after the
+// other, so the two leases are one caller and the backfill takes no connection in this count.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:

@@ -92,9 +92,9 @@ const heartbeatTimeout = 2 * time.Second
 // files/backfill.go), and the two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
-// pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
-// PruneInterval however many serve the database.
-const pruneLease = "server-processes"
+// PruneLease is the duty.Exclusive lease each prune pass (PrunePass) runs under, so one process
+// prunes per PruneInterval however many serve the database.
+const PruneLease = "server-processes"
 
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
@@ -753,28 +753,36 @@ const deregisterStatement = `
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
-// RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, each with both registration rows (pruneStatement): what
-// processes that died without deregistering left behind.
-// Each pass runs under pruneLease, so one process prunes per period however many serve the
-// database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
-// then one each interval; the first tick a pass overran comes at once with the moment it was due,
-// and only the ones after it are dropped.
+// RunPrune runs PrunePass every PruneInterval until ctx ends: what processes that died without
+// deregistering left behind. Each pass runs under PruneLease, so one process prunes per period
+// however many serve the database. The ticks are duty.RunLeased's, a ticker's: the first one
+// interval after the call, then one each interval; the first tick a pass overran comes at once
+// with the moment it was due, and only the ones after it are dropped. A caller that runs the prune
+// beside a pass of its own on one lease connection drives PrunePass under PruneLease every
+// PruneInterval itself, on the same ticks.
 func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
-	duty.RunLeased(ctx, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
-		pruned, err := prune(ctx, pool)
-		if err != nil {
-			slog.Warn("dispatch: prune the server process registry", "error", err)
-		} else if pruned > 0 {
-			slog.Info("dispatch: pruned server processes gone without deregistering", "rows", pruned)
-		}
+	duty.RunLeased(ctx, leases, PruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
+		PrunePass(ctx, pool)
 	})
 }
 
-// pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and each pruned process's rows in both
-// registration tables, in one statement and so one transaction (deregisterStatement says why),
-// and answers how many processes it pruned.
+// PrunePass is one pass of the prune: it deletes the rows whose heartbeat is older than PruneAge
+// by the database's clock, each with both registration rows (pruneStatement), and logs a failure
+// at WARN and a pass that pruned rows at INFO. Its caller runs it under PruneLease every
+// PruneInterval (RunPrune).
+func PrunePass(ctx context.Context, pool *store.Pool) {
+	pruned, err := prune(ctx, pool)
+	if err != nil {
+		slog.Warn("dispatch: prune the server process registry", "error", err)
+	} else if pruned > 0 {
+		slog.Info("dispatch: pruned server processes gone without deregistering", "rows", pruned)
+	}
+}
+
+// pruneStatement is one pass of the prune (PrunePass): it deletes each server_processes row whose
+// heartbeat is older than $1 seconds of the database's now(), and each pruned process's rows in
+// both registration tables, in one statement and so one transaction (deregisterStatement says
+// why), and answers how many processes it pruned.
 const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
@@ -786,8 +794,8 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-// prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
-// holds.
+// prune is the statement of one pass of the prune (pruneStatement), on the shared pool or a
+// transaction its caller holds.
 func prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
