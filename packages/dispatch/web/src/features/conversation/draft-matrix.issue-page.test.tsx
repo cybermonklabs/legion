@@ -60,6 +60,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
   alice,
@@ -217,6 +218,9 @@ async function openIssuePage(
         : ownerRedirect && key === otherIssue.key
           ? [ownedComment]
           : []
+    ),
+    spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+      commentThreadPage(key === issue.key ? [commentA, commentB] : [])
     ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
