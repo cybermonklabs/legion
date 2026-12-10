@@ -28,6 +28,9 @@ go_test(
     name = "roundtrips_test",
     srcs = ["main_test.go"],
     embed = [":roundtrips_lib"],
+    # It reads the job's Postgres through DISPATCH_TEST_DATABASE_URL, so Bazel never serves its
+    # result from a cache (external).
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testpg",

@@ -84,6 +84,9 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],
+    # It reads the job's Postgres through DISPATCH_TEST_DATABASE_URL, so Bazel never serves its
+    # result from a cache (external).
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/benchtime",

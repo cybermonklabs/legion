@@ -78,6 +78,9 @@ go_test(
         "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",  # keep
     ],
     embed = [":graphstore"],
+    # It reads the job's Postgres through DISPATCH_TEST_DATABASE_URL, so Bazel never serves its
+    # result from a cache (external).
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

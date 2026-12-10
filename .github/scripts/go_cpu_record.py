@@ -22,12 +22,20 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
-`spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
+`spread` and `factors` count the nine `envoy-go` jobs (shares 1-5, alone, race-impossible, skip
 counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
 names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
 `success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
+
+A job recorded as a native leg, `envoy-go / envoy-go (leg n)`, is read under the name of
+`envoy-go / envoy-go (share n)`, which HISTORICAL_JOB_NAMES gives it, so a reader of one run finds
+that run's jobs. Leg n ran other packages than share n, so where the runs a command compares or
+pools hold both (the runs of spread, factors and roundtrips, gain's two arms, kept's base and head
+runs), each leg keeps its recorded name (group_across_runs): spread and factors give it a figure
+of its own, gain and roundtrips refuse it as missing evidence, and kept finds no base job of the
+share.
 
 `spread` and `factors` read, through gh, each run (`gh api repos/cybermonklabs/legion/actions/
 runs/<id>`: its head_sha, run_attempt and created_at) and every page of 30 of the jobs of its
@@ -330,11 +338,11 @@ UNKNOWN = "UNKNOWN"
 
 # The current job names, in the order the tables print them.
 COUNTED_JOBS = (
-    "envoy-go / envoy-go (leg 1)",
-    "envoy-go / envoy-go (leg 2)",
-    "envoy-go / envoy-go (leg 3)",
-    "envoy-go / envoy-go (leg 4)",
-    "envoy-go / envoy-go (leg 5)",
+    "envoy-go / envoy-go (share 1)",
+    "envoy-go / envoy-go (share 2)",
+    "envoy-go / envoy-go (share 3)",
+    "envoy-go / envoy-go (share 4)",
+    "envoy-go / envoy-go (share 5)",
     "envoy-go / envoy-go (alone share)",
     "envoy-go / envoy-go (race-impossible share)",
     "envoy-go / envoy-go (skip counter share)",
@@ -347,12 +355,20 @@ IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 # Compare historical runs under the current role names without changing their recorded jobs.
 HISTORICAL_JOB_NAMES = {
+    "envoy-go / envoy-go (leg 1)": COUNTED_JOBS[0],
+    "envoy-go / envoy-go (leg 2)": COUNTED_JOBS[1],
+    "envoy-go / envoy-go (leg 3)": COUNTED_JOBS[2],
+    "envoy-go / envoy-go (leg 4)": COUNTED_JOBS[3],
+    "envoy-go / envoy-go (leg 5)": COUNTED_JOBS[4],
     "envoy-go / envoy-go (alone)": ALONE_JOB,
     "envoy-go / envoy-go (race-impossible)": RACE_IMPOSSIBLE_JOB,
     "envoy-go / envoy-go (skip counter)": SKIP_COUNTER_JOB,
     "envoy-go / envoy-go (natslive)": NATSLIVE_JOB,
     "envoy-go-checks / envoy-go-checks": COUNTED_JOBS[-1],
 }
+# Leg n ran the packages .github/go-legs.yaml gave it, and share n runs a contiguous slice of the
+# sorted reached targets (bazel/bazel-select.sh), so a leg and a share are different jobs.
+NATIVE_LEGS = frozenset(name for name, role in HISTORICAL_JOB_NAMES.items() if role in COUNTED_JOBS[:5])
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
 # .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
@@ -646,6 +662,22 @@ def job_runs(
     return entries
 
 
+def group_across_runs(entries: list[dict]) -> None:
+    """Sets each entry's "group", the job a reader that compares or pools job-runs across runs
+    counts it under: its role name ("name"), but where the entries of one role hold both a job
+    recorded as a native leg (NATIVE_LEGS) and one recorded under another name, each native leg's
+    recorded name, so no figure or comparison takes a leg and a share for one job. Where every
+    entry of a role is on one side, each keeps its role name."""
+    sides = defaultdict(set)
+    for entry in entries:
+        if entry["job"] is not None:
+            sides[entry["name"]].add(entry["job"].get("name") in NATIVE_LEGS)
+    for entry in entries:
+        recorded = None if entry["job"] is None else entry["job"].get("name")
+        apart = recorded in NATIVE_LEGS and len(sides[entry["name"]]) > 1
+        entry["group"] = recorded if apart else entry["name"]
+
+
 def spread_of(entries: list[dict]) -> dict | None:
     """The successful job-runs' n, min, median, max and spread, with the job ids of the min and
     the max (the first of several that tie), or None where none succeeded."""
@@ -697,24 +729,26 @@ def set_title(runs: list[dict], sha: str) -> str:
 def spread_command(args: argparse.Namespace) -> int:
     runs, sha = read_set(args.runs)
     entries = job_runs(runs, first_attempt=True)
+    group_across_runs(entries)
     rows = []
     thin = []
-    for name in COUNTED_JOBS:
-        mine = [e for e in entries if e["name"] == name]
+    groups = [group for name in COUNTED_JOBS for group in dict.fromkeys(e["group"] for e in entries if e["name"] == name)]
+    for group in groups:
+        mine = [e for e in entries if e["group"] == group]
         others = Counter(e["conclusion"] for e in mine if e["conclusion"] != "success")
         not_counted = ", ".join(f"{conclusion} {count}" for conclusion, count in others.items()) or "-"
         stats = spread_of(mine)
         if stats is None:
-            rows.append([name, "0", "-", "-", "-", "-", "-", "-", not_counted])
+            rows.append([group, "0", "-", "-", "-", "-", "-", "-", not_counted])
         else:
             spread_text = "-" if stats["spread"] is None else f"{100 * stats['spread']:.1f} %"
             rows.append(
-                [name, str(stats["n"]), number(stats["min"]), number(stats["median"]), number(stats["max"]), spread_text]
+                [group, str(stats["n"]), number(stats["min"]), number(stats["median"]), number(stats["max"]), spread_text]
                 + [str(stats["min_job"]), str(stats["max_job"]), not_counted]
             )
         n = 0 if stats is None else stats["n"]
         if n < MIN_RUNS:
-            thin.append(f"{name} ({n})")
+            thin.append(f"{group} ({n})")
     table(
         f"spread: {set_title(runs, sha)}",
         ("job", "n", "min_s", "median_s", "max_s", "spread", "min_job", "max_job", "not_counted"),
@@ -723,7 +757,7 @@ def spread_command(args: argparse.Namespace) -> int:
     table(
         "job-runs",
         ("run", "job", "id", "conclusion", "wall_s"),
-        [[str(e["run"]["id"]), e["name"], number(e["id"], "-"), e["conclusion"], number(e["wall"])] for e in entries],
+        [[str(e["run"]["id"]), e["group"], number(e["id"], "-"), e["conclusion"], number(e["wall"])] for e in entries],
     )
     if thin:
         print(
@@ -846,7 +880,7 @@ def factor_rows(
             continue
         job = e["job"]
         ran = e["conclusion"] != "skipped"
-        row: dict = {"run": e["run"]["id"], "job": e["name"], "id": e["id"], "conclusion": e["conclusion"], "ran": ran}
+        row: dict = {"run": e["run"]["id"], "job": e["group"], "id": e["id"], "conclusion": e["conclusion"], "ran": ran}
         row["wall_s"] = e["wall"] if ran else None
         steps = step_facts(job)
         row["test_s"] = steps.get("test_s") if ran else None
@@ -872,7 +906,7 @@ def factor_rows(
         rows.append(row)
     for measure, d in (("wall_s", "d"), ("test_s", "d_test")):
         medians = {}
-        for name in COUNTED_JOBS:
+        for name in dict.fromkeys(r["job"] for r in rows):
             values = [r[measure] for r in rows if r["job"] == name and r[measure] is not None]
             medians[name] = statistics.median(values) if values else None
         for r in rows:
@@ -926,6 +960,7 @@ def factors_command(args: argparse.Namespace) -> int:
     packages = PostgresPackages(Path(args.root))
     runs, sha = read_set(args.runs)
     entries = job_runs(runs, first_attempt=True)
+    group_across_runs(entries)
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
         rows, unread, no_artifact = factor_rows(entries, packages, Path(scratch))
     table(
@@ -936,8 +971,8 @@ def factors_command(args: argparse.Namespace) -> int:
     table("logs not read", ("id", "why"), [[str(job), why] for job, why in unread])
     table("artifacts not read", ("id", "why"), [[str(job), why] for job, why in no_artifact])
     spreads = []
-    for name in COUNTED_JOBS:
-        stats = spread_of([e for e in entries if e["name"] == name])
+    for group in dict.fromkeys(e["group"] for e in entries):
+        stats = spread_of([e for e in entries if e["group"] == group])
         if stats is not None and stats["spread"] is not None:
             spreads.append(stats["spread"])
     median_spread = statistics.median(spreads) if spreads else None
@@ -2116,11 +2151,11 @@ def gain_invocations(artifact: Path, rows: list[tuple[str, dict]], entry: dict, 
     return walls, counts
 
 
-def gain_arm(ids: list[int], spreads: dict, keys: dict, module: str, scratch: Path) -> dict[str, list[dict]]:
+def gain_arm(ids: list[int], spreads: dict, keys: dict, module: str, scratch: Path) -> list[dict]:
     if len(set(ids)) != len(ids):
         raise Failure(f"run ids given more than once in one arm: {' '.join(map(str, ids))}")
-    by_job = defaultdict(list)
-    for entry in job_runs([{"id": id_} for id_ in ids], names=tuple(spreads)):
+    entries = job_runs([{"id": id_} for id_ in ids], names=tuple(spreads))
+    for entry in entries:
         job, run = entry["name"], entry["run"]["id"]
         label = f"run {run}, {job} ({entry['id']})"
         if entry["conclusion"] != "success" or entry["wall"] is None:
@@ -2134,8 +2169,7 @@ def gain_arm(ids: list[int], spreads: dict, keys: dict, module: str, scratch: Pa
             except (OSError, UnicodeError, MissingEvidence) as error:
                 raise MissingEvidence(f"{label}: {error}") from error
             entry["row_walls"], entry["control_counts"] = found["inspection"]
-        by_job[job].append(entry)
-    return by_job
+    return entries
 
 
 @functools.cache
@@ -2167,8 +2201,15 @@ def gain_command(args: argparse.Namespace) -> int:
     spreads = gain_spreads(args.spreads)
     keys = gain_keys(args.rows, spreads, package_moves(change_records(args.changes)))
     with tempfile.TemporaryDirectory(prefix="go-cpu-gain-") as scratch:
-        reference = gain_arm(args.ref_runs, spreads, keys, module, Path(scratch))
-        candidate = gain_arm(args.runs, spreads, keys, module, Path(scratch))
+        ref_arm = gain_arm(args.ref_runs, spreads, keys, module, Path(scratch))
+        run_arm = gain_arm(args.runs, spreads, keys, module, Path(scratch))
+    # Grouped across both arms, so neither arm's native leg is compared with the other's share.
+    group_across_runs(ref_arm + run_arm)
+    for entry in ref_arm + run_arm:
+        if entry["group"] not in spreads:
+            raise MissingEvidence(f"run {entry['run']['id']}, {entry['group']} ({entry['id']}): a native leg, "
+                                  f"which ran other packages than the {entry['name']} of the other runs")
+    reference, candidate = arm_jobs(ref_arm), arm_jobs(run_arm)
 
     table_rows = []
     failures = []
@@ -2648,8 +2689,17 @@ class KeptCache:
             self.jobs[run] = jobs_by_name(run)
         return self.jobs[run]
 
-    def log_at(self, run: int, job: dict, scratch: Path) -> tuple[KeptLog, str | None]:
-        self.used_jobs[run, HISTORICAL_JOB_NAMES.get(job["name"], job["name"])] = job
+    def group_runs(self) -> None:
+        """Keys every loaded run's jobs by their group across all the loaded runs
+        (group_across_runs), so a base job is compared only with a head job of its group."""
+        entries = [{"run": run, "name": name, "job": job} for run, jobs in self.jobs.items() for name, job in jobs.items()]
+        group_across_runs(entries)
+        for run in self.jobs:
+            self.jobs[run] = {entry["group"]: entry["job"] for entry in entries if entry["run"] == run}
+
+    def log_at(self, run: int, name: str, scratch: Path) -> tuple[KeptLog, str | None]:
+        job = self.jobs[run][name]
+        self.used_jobs[run, name] = job
         job_id = job["id"]
         if job_id not in self.logs:
             log = JobLog(job_id)
@@ -2766,7 +2816,7 @@ def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts,
             for step in job.get("steps", ())
         )):
             continue
-        log, why = cache.log_at(run, job, scratch)
+        log, why = cache.log_at(run, name, scratch)
         if why:
             verdicts.fail(f"run {run}, {name}: {why}")
             unread = True
@@ -2855,20 +2905,24 @@ def kept_command(args: argparse.Namespace) -> int:
     jobs = cache.jobs
 
     base_jobs = defaultdict(list)
-    all_base_jobs = {}
-    for run in args.base_runs:
-        all_base_jobs.update(cache.load_run(run))
-    for run in args.head_run:
+    for run in (*args.base_runs, *args.head_run):
         cache.load_run(run)
-    head_sources = {}
+    sources = []
     for source in args.head_job:
         target, equal, rhs = source.partition("=")
         run, colon, name = rhs.partition(":")
         if not equal or not colon or not run.isdecimal() or not name:
             raise Failure(f"--head-job {source!r}: expected <job>=<run id>:<job>")
-        run = int(run)
+        cache.load_run(int(run))
+        sources.append((source, target, int(run), name))
+    cache.group_runs()
+    all_base_jobs = {}
+    for run in args.base_runs:
+        all_base_jobs.update(jobs[run])
+    head_sources = {}
+    for source, target, run, name in sources:
         target = kept_job_name(all_base_jobs, target)
-        source_name = kept_job_name(cache.load_run(run), name)
+        source_name = kept_job_name(jobs[run], name)
         if not str(cache.metadata[run].get("head_sha", "")).startswith(args.head_sha):
             raise Failure(f"--head-job {source!r}: run {run} is not at H ({args.head_sha})")
         if target in head_sources:
@@ -2924,8 +2978,8 @@ def kept_command(args: argparse.Namespace) -> int:
                     if head_events is not None:
                         compare_go_tests(old, head_events, where, moves, verdicts)
                     if proof_job:
-                        compare_proofs(cache.log_at(base, jobs[base][name], scratch),
-                                       cache.log_at(head_run, jobs[head_run][head_name], scratch), where, verdicts)
+                        compare_proofs(cache.log_at(base, name, scratch),
+                                       cache.log_at(head_run, head_name, scratch), where, verdicts)
                     if head_events is None:
                         continue
                     compared += len(old.tests)
@@ -3376,10 +3430,12 @@ def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scra
         if mode not in PG_ARMS[arm]:
             raise MissingEvidence(f"{label}: mode {mode} not allowed in {arm_flag(arm)}")
         arms[arm] = entries
+    # Grouped across every arm's runs, so check_trip_inventory refuses a native leg beside a share.
+    group_across_runs([entry for entries in arms.values() for entry in entries])
     return arms
 
 
-def arm_trip_jobs(entries: list[dict]) -> dict[str, list[dict]]:
+def arm_jobs(entries: list[dict]) -> dict[str, list[dict]]:
     jobs = defaultdict(list)
     for entry in entries:
         jobs[entry["name"]].append(entry)
@@ -3387,15 +3443,19 @@ def arm_trip_jobs(entries: list[dict]) -> dict[str, list[dict]]:
 
 
 def check_trip_inventory(arms: dict[str, list[dict]]) -> None:
-    """Every comparable job-run must contribute the same set of stable row keys."""
-    reference = {entry["name"]: entry for entry in arms["runs"]
-                 if entry["run"] == arms["runs"][0]["run"]}
+    """Every comparable job-run must contribute the same set of stable row keys, and be of a group
+    the first run holds: a native leg and a share of its number are different jobs."""
+    first_run = arms["runs"][0]["run"]
+    reference = {entry["group"]: entry for entry in arms["runs"] if entry["run"] == first_run}
     for arm, entries in arms.items():
         for entry in entries:
-            job, trip = entry["name"], entry["trip"]
-            if arm == "alone_runs" and job != ALONE_JOB:
+            job, trip = entry["group"], entry["trip"]
+            if arm == "alone_runs" and entry["name"] != ALONE_JOB:
                 continue
-            expected = reference[job]
+            expected = reference.get(job)
+            if expected is None:
+                raise MissingEvidence(f"run {entry['run']['id']} (job {entry['id']}) versus run {first_run['id']}: "
+                                      f"{job} has no job-run there, which ran another job of the role {entry['name']}")
             first = expected["trip"]
             missing = sorted(first.rows.keys() - trip.rows.keys())
             extra = sorted(trip.rows.keys() - first.rows.keys())
@@ -3556,10 +3616,10 @@ def estimate_trip(job: str, key: str, row: TripRow, plain: list[dict], half: lis
 def estimate_trips(arms: dict[str, list[dict]], guards: dict[str, list[int]]) -> list[TripEstimate]:
     if "delay_runs" not in arms:
         return []
-    plain_jobs = arm_trip_jobs(arms["runs"])
-    full_jobs = arm_trip_jobs(arms["delay_runs"])
-    half_jobs = arm_trip_jobs(arms.get("half_delay_runs", []))
-    alone_entries = arm_trip_jobs(arms.get("alone_runs", [])).get(ALONE_JOB, [])
+    plain_jobs = arm_jobs(arms["runs"])
+    full_jobs = arm_jobs(arms["delay_runs"])
+    half_jobs = arm_jobs(arms.get("half_delay_runs", []))
+    alone_entries = arm_jobs(arms.get("alone_runs", [])).get(ALONE_JOB, [])
     estimates = []
     for job, plain in plain_jobs.items():
         full, half = full_jobs[job], half_jobs.get(job, [])
@@ -3590,7 +3650,7 @@ class TripMethodCheck:
 def trip_method(arms: dict[str, list[dict]], estimates: list[TripEstimate]) -> list[TripMethodCheck]:
     if "half_delay_runs" not in arms:
         return []
-    plain, half, full = (arm_trip_jobs(arms[arm]) for arm in ("runs", "half_delay_runs", "delay_runs"))
+    plain, half, full = (arm_jobs(arms[arm]) for arm in ("runs", "half_delay_runs", "delay_runs"))
     checks = []
 
     def record(name: str, where: str, figures: str, holds: bool) -> None:

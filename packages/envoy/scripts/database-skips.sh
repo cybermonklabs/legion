@@ -10,6 +10,7 @@
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...]
 #   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
+#   database-skips.sh --table-packages
 #
 # PACKAGE is a pattern under packages/envoy: `./dir/`, that package alone, or `./dir/...`, it
 # and every package under it. With none it counts DEFAULT_PACKAGES below, the broker's packages,
@@ -34,6 +35,11 @@
 # a run; a failure of theirs fails go test and so this script. A run whose PACKAGEs hold no
 # package of the table counts nothing, and says so: it prints `database_skips=NONE` and passes or
 # fails on go test's result alone. It needs a PACKAGE.
+# `--table-packages` alone prints the default table's module-relative package directories, one
+# per line, from the same go list expansion and DEFAULT_EXCEPT filter. It runs no tests and
+# requires no database variable. A failed listing or an empty table fails this mode too, and so
+# does a table package at the module root, since .github/scripts/envoy-go-leg-database-skips.sh
+# keeps only targets of packages under it (`//packages/envoy/<directory>:<name>`).
 # `--report FILE` reads FILE instead: it runs no test and writes no events. The five options
 # that shape a run of its own (--var, --race, --timeout, --skip, --count-table) are refused beside
 # it. Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote FILE took,
@@ -172,7 +178,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...])" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...], or --table-packages)" >&2
   exit 1
 }
 
@@ -212,6 +218,7 @@ skip=()
 selected=""
 timeout=""
 count_table=""
+table_packages=""
 from_report=""
 left_out=""
 packages=()
@@ -240,6 +247,10 @@ while [ $# -gt 0 ]; do
       count_table=yes
       shift
       ;;
+    --table-packages)
+      table_packages=yes
+      shift
+      ;;
     --report)
       [ -n "${2:-}" ] || usage "--report needs the go test -json report to read"
       case "$2" in
@@ -263,7 +274,14 @@ while [ $# -gt 0 ]; do
     *) usage "unknown argument $1: a package is a pattern under packages/envoy that starts with ./" ;;
   esac
 done
-if [ -n "$from_report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; }; then
+shapes_run=""
+if [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; then
+  shapes_run=yes
+fi
+if [ -n "$table_packages" ] && { [ -n "$shapes_run" ] || [ -n "$from_report" ] || [ -n "$selected" ] || [ -n "$left_out" ] || [ ${#packages[@]} -gt 0 ]; }; then
+  usage "--table-packages reads only the default table's packages, so it must be used alone"
+fi
+if [ -n "$from_report" ] && [ -n "$shapes_run" ]; then
   usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip and --count-table, which shape a run of its own, are refused beside it"
 fi
 if [ -z "$from_report" ] && { [ -n "$selected" ] || [ -n "$left_out" ]; }; then
@@ -272,9 +290,11 @@ fi
 if [ -n "$count_table" ] && [ ${#packages[@]} -eq 0 ]; then
   usage "--count-table counts the table's packages among the packages it is given, so it needs a PACKAGE"
 fi
-# The default table: the import paths go list prints for DEFAULT_PACKAGES under the run's own
-# flags, less DEFAULT_EXCEPT, which the go list and go test below take as they take a pattern.
-if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
+# default_table fills table with the default table: the import paths go list prints for
+# DEFAULT_PACKAGES under the run's own flags, less DEFAULT_EXCEPT, which the go list and go test
+# below take as they take a pattern. A run with no PACKAGE, --count-table and --table-packages
+# each read it. A failed go list or an empty table prints database_skips=UNKNOWN and exits 1.
+default_table() {
   go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
@@ -289,6 +309,27 @@ if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
     mapfile -t table <"$work/default"
   fi
   [ ${#table[@]} -gt 0 ] || unknown "DEFAULT_EXCEPT takes every package of ${DEFAULT_PACKAGES[*]} out, so no test ran"
+}
+if [ -n "$table_packages" ]; then
+  default_table
+  # Each package of the table matches one of DEFAULT_PACKAGES' ./ patterns, so it is a package of
+  # the module whose root is this directory, the module go.mod names.
+  module=$(awk '$1 == "module" { print $2; exit }' go.mod) || module=""
+  [ -n "$module" ] ||
+    unknown "go.mod names no module, so the table's package directories are unknown"
+  directories=()
+  for path in "${table[@]}"; do
+    path=${path#"$module"}
+    path=${path#/}
+    [ -n "$path" ] ||
+      unknown "the default table holds the module root's package $module, whose targets' labels (//packages/envoy:<name>) .github/scripts/envoy-go-leg-database-skips.sh does not keep"
+    directories+=("$path")
+  done
+  printf '%s\n' "${directories[@]}"
+  exit 0
+fi
+if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
+  default_table
 fi
 # runs is what is counted, and what the go list below is given: the patterns as written, the
 # default table, or with --count-table the table's packages among the patterns' (given is then

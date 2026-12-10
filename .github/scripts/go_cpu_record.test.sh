@@ -206,9 +206,9 @@ trap 'rm -rf "$work"' EXIT
 
 six=(46040397906 46040403701 46040410283 46040421210 46040426159 46040431439)
 sha=09bf0bc6aa0aaa1a1d208260d5d6447196db1d38
-leg1="envoy-go / envoy-go (leg 1)"
-leg2="envoy-go / envoy-go (leg 2)"
-leg4="envoy-go / envoy-go (leg 4)"
+leg1="envoy-go / envoy-go (share 1)"
+leg2="envoy-go / envoy-go (share 2)"
+leg4="envoy-go / envoy-go (share 4)"
 checks="envoy-go-checks / envoy-go-checks-share"
 skips="envoy-go / envoy-go (skip counter share)"
 
@@ -301,8 +301,18 @@ fixture() {
   cp "$fixtures/log-miss.hand-made.txt" "$1/logs/$miss.txt"
 }
 
+# k_change <file> <jq arguments>...: replace the file with jq's compact output.
+k_change() {
+  local path=$1
+  shift
+  jq -c "$@" "$path" > "$path.new"
+  mv "$path.new" "$path"
+}
+
 # leg2_of <run id>: the job id of leg 2 in that run's jobs fixture.
-leg2_of() { jq -r --arg name "$leg2" '.jobs[] | select(.name == $name) | .id' "$fixtures/jobs-$1"-p*.json; }
+# These captured jobs predate Bazel shares. Match their historical "(leg 2)" name, not today's
+# "(share 2)" display name, so the lookup continues to read the unchanged fixtures.
+leg2_of() { jq -r '.jobs[] | select(.name == "envoy-go / envoy-go (leg 2)") | .id' "$fixtures/jobs-$1"-p*.json; }
 
 # fixture_wall <job id>: completed_at − started_at of that job in the jobs fixtures, in seconds.
 fixture_wall() {
@@ -320,7 +330,7 @@ miss=$(leg2_of 46040410283)
 fixture "$work/fixture"
 
 run1=46131638614
-leg5="envoy-go / envoy-go (leg 5)"
+leg5="envoy-go / envoy-go (share 5)"
 alone="envoy-go / envoy-go (alone share)"
 leg5_job=140938293835
 leg2_job=140938293813
@@ -481,6 +491,26 @@ check "it read pages 1 to 4 of each run's jobs, 30 to a page, once each, and no 
 check "it exits 1" "$(is "$status" 1)"
 check "it names only the skip counter, not the former aggregator" \
   "$(is "$err" "go_cpu_record.py spread: fewer than five successful job-runs, too few for a spread to compare a change against: $skips (0)")"
+
+echo "case S6: runs of one commit whose legs half ran natively and half as shares give each side a figure of its own"
+# Case S4's six runs, with the last three's legs 1-5 named as the shares of their numbers. Share
+# n holds other packages than leg n, so spread counts leg 1's three job-runs and share 1's three
+# apart, each too few for a spread, and never as six job-runs of one job.
+moved_spread="$work/spread-moved"
+fixture "$moved_spread"
+for run in "${six[@]:3}"; do
+  for page in "$moved_spread/jobs-$run"-p*.json; do
+    k_change "$page" '.jobs |= map(.name |= sub("^envoy-go / envoy-go \\(leg (?<n>[1-5])\\)$"; "envoy-go / envoy-go (share \(.n))"))'
+  done
+done
+read_with "$moved_spread" spread --runs "${six[@]}"
+native1="envoy-go / envoy-go (leg 1)"
+check "leg 1's three job-runs are one figure and share 1's three another" \
+  "$(is "$(pick spread "job=$native1" n)|$(pick spread "job=$leg1" n)" '3|3')"
+check "each of the first three runs' leg 1 is listed under leg 1" \
+  "$(is "$(pick job-runs "job=$native1" run | tr '\n' ' ')" "${six[*]:0:3} ")"
+check "it exits 1, naming leg 1 and share 1 each with too few job-runs" \
+  "$(is "$status:$(contains "$err" "$native1 (3), $leg1 (3)")" 1:true)"
 
 read_run factors --runs "${six[@]}" --root "$module"
 factors_status=$status
@@ -967,7 +997,7 @@ rt="$work/roundtrips"
 captured="$work/roundtrips-captured"
 mkdir "$captured"
 python3 -m tarfile --filter data -e "$fixtures/roundtrips-captured.tar.xz" "$captured"
-rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (leg 4)" "envoy-go (leg 5)"
+rt_names=("envoy-go (share 1)" "envoy-go (share 2)" "envoy-go (share 3)" "envoy-go (share 4)" "envoy-go (share 5)"
   "envoy-go (alone share)" "envoy-go (race-impossible share)" "envoy-go (skip counter share)" "envoy-go (natslive share)")
 race="envoy-go / envoy-go (race-impossible share)"
 helper="$leg2:half-bound:internal/cipher/helper"
@@ -1765,14 +1795,6 @@ k_wall() {
   local dir=$1 run=$2 wall=$3 page="$1/jobs-$2-all-p1.json"
   k_change "$page" --argjson wall "$wall" '.jobs[0] |=
     (.started_at="2026-12-02T00:00:00Z" | .completed_at=(.started_at|fromdateiso8601|.+$wall|todateiso8601))'
-}
-
-# k_change <file> <jq arguments>...: replace the file with jq's compact output.
-k_change() {
-  local path=$1
-  shift
-  jq -c "$@" "$path" > "$path.new"
-  mv "$path.new" "$path"
 }
 
 # k_runs <events> <CPU row>: after the events' first event, at its time, a top-level run event for
@@ -2693,6 +2715,17 @@ bazel_head "$kept_variant" 93002 93025 test/test "$cpu_leg" "$router_target=PASS
 kept_read "$kept_variant" "$kept_changed_shell"
 check "a harness whose test.log the artifact does not hold fails once, naming why, with no case called absent" \
   "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $router: bazel-bep-test-test-1 holds no test.log of $router_target")"
+
+echo "case Kept6: a base run's native leg is no base job of the head run's share of its number"
+# Kept2's base and head jobs, both captured as leg 2, with the head's named share 2. Share 2 holds
+# other packages than leg 2, so kept finds no base job of share 2 and compares none of leg 2's
+# tests with share 2's.
+kept_moved="$work/kept-leg-to-share"
+cp -R "$kept_go" "$kept_moved"
+k_change "$kept_moved/jobs-93002-all-p1.json" '.jobs |= map(.name |= sub("\\(leg 2\\)$"; "(share 2)"))'
+kept_read "$kept_moved" "$kept_base"
+kept_expect "kept fails, naming share 2 as a job no base run ran" 1 'envoy-go / envoy-go (share 2): no base job ran (absent)'
+check "it compares none of leg 2's tests" "$(contains "$out" '^kept: 0 Go test executions compared')"
 
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"

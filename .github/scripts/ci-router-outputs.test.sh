@@ -135,7 +135,7 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
-native_outputs=(test envoy_go envoy_go_race_docs)
+native_outputs=(test)
 # A held-back output whose admission really reads the select step, unlike native fallbacks.
 graph_held=daemon_go_tests
 modelled_held=$((${#held[@]} - ${#native_outputs[@]}))
@@ -1401,8 +1401,6 @@ check "  and a step whose event term is gone skips there" \
 echo "case: the statement step says what decided each slow suite on such a dispatch"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
 check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
-check "  and envoy-go's says the labels run it" \
-  "$(contains "$said" '^envoy-go: runs on this head: it runs the complete native suite independently of graph reach, and the pull request this run selects as carries lane:envoy_go$')"
 
 echo "case: the input is refused where no pull request selects so, and where it names no list of labels"
 for refused in "--ref refs/heads/main" "--ref refs/tags/v1" "--ref refs/heads/feature --input every-job=true" \

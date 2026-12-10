@@ -6,6 +6,9 @@ go_test(
         "seed_test.go",
         "shape_file_test.go",
     ],
+    # It reads the job's Postgres through DISPATCH_TEST_DATABASE_URL, so Bazel never serves its
+    # result from a cache (external).
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",

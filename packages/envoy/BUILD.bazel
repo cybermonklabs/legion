@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin", "go_vet_linux")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -1085,6 +1085,14 @@ step_test(
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(name = "go_vet_darwin")
+
+# Job envoy-go-build (unit envoy-go-build/vet-linux): its step "Vet envoy for linux, its tagged and
+# race files included" (.github/workflows/ci-job-envoy-go-build.yaml), the vet a native go test runs
+# before a package's tests (bazel/go/defs.bzl, go_vet_linux). The unit passes the step's own
+# GOCACHE (--test_env=GOCACHE), the linux vet's build cache directory that the job's
+# go-envoy-linux-vet restore fills.
+# keep
+go_vet_linux(name = "go_vet_linux")
 
 # Job envoy-go-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-go-build.yaml),
 # which job envoy-infra-build's step of the same name repeats for packages/envoy/infra

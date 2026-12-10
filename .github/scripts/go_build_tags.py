@@ -21,8 +21,9 @@ the target platform and the set, says so, so Go's own constraint grammar, file-n
 and toolchain names decide every answer. This script only reads which names a constraint uses
 (constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
 prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the
-envoy-darwin-vet, envoy-infra and envoy-linux-vet fills of .github/workflows/ci-caches.yaml.
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its go_vet_linux
+target (in packages/envoy) and the envoy-darwin-vet, envoy-infra and envoy-linux-vet fills of
+.github/workflows/ci-caches.yaml.
 
 With --race first, it prints instead the -race vets the module needs beside those of the sets:
 race is the toolchain's to set (NOT_TAGS), so no set compiles a file only a -race build compiles,
@@ -35,8 +36,8 @@ whose constraint names race, which no set's vet compiles and no line took, such 
 without feature vets it), is then searched for as the sets are, but with -race: of the choices
 of its own tags over the rest, the first that is no set yet and under which -race compiles the
 file adds one more line, as above. Each such file is so vetted once, under the first set that
-compiles it, and nothing is printed when the module holds none. The linux vet of the
-envoy-linux-vet fill runs one `go vet -race` per line.
+compiles it, and nothing is printed when the module holds none. The go_vet_linux target and the
+linux vet of the envoy-linux-vet fill run one `go vet -race` per line.
 """
 
 import itertools

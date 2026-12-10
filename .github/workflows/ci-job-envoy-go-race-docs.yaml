@@ -1,8 +1,10 @@
 name: CI job envoy-go-race-docs
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-docs` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Every admitted call runs all
-# three native legs, independently of Bazel's answer.
+# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
+# whole `if:` that decides whether these steps run. With successful changes, the legs' own `if:`
+# reads their unit's presence in `bazel_units`. If changes did not succeed, all three shares run
+# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 # Keeping the steps here keeps ci.yaml within its size cap.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -28,22 +30,25 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # Each native leg runs the group listed in .github/go-legs/packages/envoy/internal/dispatch/docs.yaml.
-  # go_legs.py lists the current tests under -race, rejects duplicate membership, and assigns a
-  # newly added test to one group with a warning. Prepared Bazel targets do not select this job.
-  # Each leg retains the memory sampler and the cleanup detector.
+  # The document service's tests run in three legs, all at the same time, each over the targets of
+  # the package's test groups (packages/envoy/internal/dispatch/docs/test_groups.bzl, one
+  # go_test_part a group, the package's own docs_test the rest), so a test added later lands in
+  # docs_test with no edit. ci-ok reads the legs through ci.yaml's envoy-go-race-docs, which calls
+  # this file. Each leg runs its targets under the memory sampler (race_memory.py, its step's
+  # --run_under) and the cleanup detector (GODEBUG=checkfinalizers=1, the docs targets' own env).
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
-    name: envoy-go-race-docs (leg ${{ matrix.leg }})
+    name: envoy-go-race-docs (share ${{ matrix.leg }})
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-docs']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
-    # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
-    # then the step's own 60 minutes, which is 66 under this limit of 70.
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-docs']['legs'] }}
+    # The step's --test_timeout=3600, 60 minutes, must fire before the runner cancels the job, so a
+    # hung test prints the dump that names it: about 1 minute of setup, up to 5 minutes to compile
+    # the race binary, then the step's own 60 minutes, which is 66 under this limit of 70.
     timeout-minutes: 70
     services:
       postgres:
@@ -70,6 +75,12 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-go-race-docs/legs[3]
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/dispatch/docs:docs_group1_test
+        //packages/envoy/internal/dispatch/docs:docs_group2_test
+        //packages/envoy/internal/dispatch/docs:docs_test
+        //.github/ci/jobs:envoy-go-race-docs_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,7 +92,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # Restore the native race build's objects and modules, including the connection-sizing program.
+      # go-envoy-race, restored only, as envoy-go-race restores it: it holds the lane's modules and
+      # the ceiling step's objects, which this job's host go reads, and the lane's race objects,
+      # which this job's race tests, Bazel runs whose objects Bazel's caches hold, do not.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -101,15 +114,31 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # The sampler reads the native go test -json stream, records the tests at each memory sample,
-      # and fails above 8 GiB. The cleanup detector runs beside the race detector.
-      # go_legs.py lists the current package tests before assigning their anchored -run pattern.
-      # pipefail preserves a refused listing; xargs -r starts no test on empty output.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-race-docs
+          export-go-env: 'true'
+      # Under .github/scripts/race_memory.py via --run_under, with RACE_MEM_LIMIT_KB=8388608
+      # (8 GiB, half of a 16 GiB runner): it records the tests running at each memory sample and
+      # fails above that bound. GODEBUG=checkfinalizers=1 is in the docs targets' own env.
+      # What this run cannot judge, or judges only at a smaller size, envoy-go runs plain, under
+      # the cleanup detector as well: the room-memory bounds, the upload past the decode cap, the
+      # settlement that stamps more blocks than ygo's default queue, and the two render-reuse
+      # storms, which run in both at two sizes, in envoy-go-race-impossible's step "Test what the
+      # race build cannot run at all or at full size" (docs_norace_test), and the xid window rows
+      # in envoy-go-alone's step "Test the timing-sensitive and xid-window rows, alone"
+      # (docs_alone_test).
       - name: Race-test the document service
-        run: |
-          set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
-        working-directory: packages/envoy
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-race-docs
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=3600 --run_under=${{ github.workspace }}/.github/scripts/race_memory.py --test_env=RACE_MEM_LIMIT_KB=8388608
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
