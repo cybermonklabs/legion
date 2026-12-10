@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -620,12 +621,18 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic) *boot
 		}
 		return true
 	}) {
+		for i, socket := range sidecars {
+			if _, err := os.Stat(socket); err != nil {
+				t.Fatalf("setup: sidecar %d unix socket %q is unavailable after %s: %v", i, socket, time.Minute, err)
+			}
+		}
 		t.Fatalf("setup: waited %s for both sidecars to serve the broker's /healthz", time.Minute)
 	}
 	return b
 }
 
-// bootRoundRobin hands each connection to the origin to the sidecars in turn, as raw TCP.
+// bootRoundRobin forwards each TCP connection to the origin to a sidecar's unix socket in turn,
+// without terminating TLS.
 func bootRoundRobin(front net.Listener, sidecars []string) {
 	for next := 0; ; next++ {
 		connection, err := front.Accept()
@@ -634,7 +641,7 @@ func bootRoundRobin(front net.Listener, sidecars []string) {
 		}
 		go func(sidecar string) {
 			defer connection.Close()
-			upstream, err := net.DialTimeout("tcp4", sidecar, 5*time.Second)
+			upstream, err := net.DialTimeout("unix", sidecar, 5*time.Second)
 			if err != nil {
 				return
 			}
@@ -642,8 +649,8 @@ func bootRoundRobin(front net.Listener, sidecars []string) {
 			sent := make(chan struct{})
 			go func() {
 				_, _ = io.Copy(upstream, connection)
-				if tcp, ok := upstream.(*net.TCPConn); ok {
-					_ = tcp.CloseWrite()
+				if unix, ok := upstream.(*net.UnixConn); ok {
+					_ = unix.CloseWrite()
 				}
 				close(sent)
 			}()
@@ -656,22 +663,20 @@ func bootRoundRobin(front net.Listener, sidecars []string) {
 
 // nginx starts sidecar i in Docker, with the run's CPU quota and worker count
 // (BROKER_BOOT_RECOVERY_NGINX_CPU and _WORKERS) on the pinned image (_IMAGE), listening with TLS on
-// a loopback port of the host and proxying to upstream, and answers its address. It closes each
-// client connection after its answer (keepalive_timeout 0) and passes X-Forwarded-For through as
-// the caller sent it, as the deployed sidecar's trusted listener does. The test's end keeps its
-// log and removes it.
+// a unix socket mounted from a directory of the test's own and proxying to upstream, and answers
+// its host socket path. It closes each client connection after its answer (keepalive_timeout 0)
+// and passes X-Forwarded-For through as the caller sent it, as the deployed sidecar's trusted
+// listener does. The test's end keeps its log and removes it. The socket directory stays mode
+// 0700; nginx's root master makes its socket writable by the host user.
 func (b *bootInfrastructure) nginx(t *testing.T, dir, work string, i int, upstream string) string {
 	t.Helper()
 	cpu, workers, image := os.Getenv("BROKER_BOOT_RECOVERY_NGINX_CPU"), os.Getenv("BROKER_BOOT_RECOVERY_NGINX_WORKERS"), os.Getenv("BROKER_BOOT_RECOVERY_NGINX_IMAGE")
 	if cpu == "" || workers == "" || image == "" {
 		t.Fatal("setup: BROKER_BOOT_RECOVERY_NGINX_CPU, _WORKERS and _IMAGE are broker-boot-recovery.sh's to set")
 	}
-	probe, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.Addr().String()
-	_ = probe.Close()
+	const socketName = "nginx.sock"
+	socketDir := testtmp.Dir(t, socketName)
+	socket := filepath.Join(socketDir, socketName)
 	config := fmt.Sprintf(`worker_processes %s;
 error_log /dev/stderr warn;
 pid /tmp/nginx.pid;
@@ -682,7 +687,7 @@ http {
   log_format fixture '$remote_addr [$time_local] "$request_method $uri" $status $request_time "$http_x_forwarded_for"';
   access_log /dev/stdout fixture;
   server {
-    listen %s ssl;
+    listen unix:/sidecar/%s ssl;
     ssl_certificate /fixture/tls.crt;
     ssl_certificate_key /fixture/tls.key;
     keepalive_timeout 0;
@@ -694,12 +699,13 @@ http {
     }
   }
 }
-`, workers, address, upstream)
+`, workers, socketName, upstream)
 	name := fmt.Sprintf("nginx-%d.conf", i)
 	bootWriteFile(t, work, name, config)
 	bootWriteFile(t, dir, name, config)
 	container := fmt.Sprintf("%s-nginx-%d", os.Getenv("BROKER_BOOT_RECOVERY_CONTAINERS"), i)
 	run := exec.Command("docker", "run", "-d", "--name", container, "--network", "host", "--cpus", cpu, "--memory", "256m",
+		"--security-opt", "label=disable", "--mount", "type=bind,src="+socketDir+",dst=/sidecar",
 		"-v", work+":/fixture:ro", image, "nginx", "-c", "/fixture/"+name, "-g", "daemon off;")
 	if output, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("setup: start sidecar %d: %v: %s", i, err, output)
@@ -717,7 +723,7 @@ http {
 			t.Errorf("remove sidecar %d: %v: %s", i, err, output)
 		}
 	})
-	return address
+	return socket
 }
 
 // running says whether each sidecar's container is still running.
