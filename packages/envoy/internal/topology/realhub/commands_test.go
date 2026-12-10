@@ -3,7 +3,6 @@ package realhub_test
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -38,9 +38,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment())
 	version.want(t, 0, "nats-server: v2.15.3")
-	// Case (10) of rev-v-surface and its control are cases only where calloutd takes
+	// The operator-made case and its control exist only where calloutd takes
 	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
-	// takes that flag, and the change that brings the flag adds both cases.
+	// takes that flag, and the change that brings the flag adds both.
 	t.Run("step_10_owed_where_calloutd_takes_streams_operator_made", func(t *testing.T) {
 		if slices.Contains(calloutFlags(t, bin.callout), "streams-operator-made") {
 			t.Fatal("calloutd takes -streams-operator-made, so case (10) of rev-v-surface and its control are cases of this test, and both are missing")
@@ -88,8 +88,6 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
 		})
 	})
-	// Case (10) and its control are not here: step_10_owed_where_calloutd_takes_streams_operator_made,
-	// at the top of this test, fails where calloutd takes -streams-operator-made.
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
@@ -126,12 +124,12 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable that R1
-// names, by the names R1 gives them, and requires the settings R1 states. Those settings are
-// literals here, not values read from topology.Declared(), so a declaration that drifts from R1
-// fails this step. Only the revisions stream's byte limit is the head's declared value, since R2
-// sizes it from measured readings. topology.Declared() must name exactly these four streams and
-// this one durable, so a table that grows or shrinks fails here too.
+// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable by their
+// names, and requires their settings. Those settings are literals here, not values read from
+// topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
+// stream's byte limit is the declared value, since it is sized from measured readings in
+// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these four
+// streams and this one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -548,41 +546,15 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits on replication rather than sleeping between an apply and its first read.
+// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
-	admin := h.open(t, user("admin"))
-	var subjects []string
+	js, err := h.open(t, user("admin")).conn.JetStream()
+	require.NoError(t, err)
 	for _, row := range topology.Declared() {
-		subjects = append(subjects, jsAPI+"STREAM.INFO."+row.Name())
+		testnats.AwaitSettledStream(t, js, row.Name())
 	}
 	if withConsumer {
-		subjects = append(subjects, jsAPI+"CONSUMER.INFO."+topology.CIRevisionsStream+"."+topology.DispatchCIRevisionsDurable)
-	}
-	for _, subject := range subjects {
-		testwait.Until(t, subject+" holds a leader and two current followers", func() (string, bool) {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-			defer cancel()
-			msg, err := admin.conn.RequestWithContext(ctx, subject, nil)
-			if err != nil {
-				return err.Error(), false
-			}
-			t.Logf("$ NATS request as admin: %s\n%s", subject, msg.Data)
-			var info struct {
-				Cluster *nats.ClusterInfo `json:"cluster"`
-			}
-			if err := json.Unmarshal(msg.Data, &info); err != nil {
-				return err.Error(), false
-			}
-			if info.Cluster == nil || info.Cluster.Leader == "" || len(info.Cluster.Replicas) != 2 {
-				return string(msg.Data), false
-			}
-			for _, replica := range info.Cluster.Replicas {
-				if !replica.Current {
-					return string(msg.Data), false
-				}
-			}
-			return "", true
-		})
+		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
 	}
 }

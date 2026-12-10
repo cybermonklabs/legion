@@ -6,6 +6,9 @@ alias(
     actual = select({
         "@rules_go//go/platform:linux_amd64": "@nats_server_linux_amd64//:nats-server",
         "@rules_go//go/platform:linux_arm64": "@nats_server_linux_arm64//:nats-server",
+        # A host other than Linux resolves the alias only for analysis: the test is incompatible
+        # there and never runs this binary.
+        "//conditions:default": "@nats_server_linux_amd64//:nats-server",
     }),
 )
 
@@ -22,8 +25,6 @@ go_test(
         "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
         "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
         "-test.v",
-        # Leave cleanup time before the CI step's 600-second bound.
-        "-test.timeout=570s",
     ],  # keep
     data = [
         ":nats_server",
@@ -37,6 +38,8 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
+    target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
