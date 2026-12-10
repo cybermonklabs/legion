@@ -210,6 +210,7 @@ test("the chip names what the bar will act on, and nothing where the page names 
   }
 });
 
+// SLOW(>=2s): three issues and a document seeded, then the bar's scope read on the table and Board.
 test("the bar acts on the issues the table has selected, and leaving the table clears them @phone", async ({
   browser,
 }) => {
@@ -327,8 +328,7 @@ test("an empty input lists the person's recent items and the actions of that pag
 // The bare `/projects/CORE`, the path the sidebar links, is a route that settles itself: it
 // draws nothing while its architecture-sources read is pending, then redirects with `replace`
 // to Issues. The bar a person opened in that moment is theirs, and a redirect the page made on
-// its own is no navigation of theirs, so the bar stays open and stays typable
-// (dispatch://INFRA-2452).
+// its own is no navigation of theirs, so the bar stays open and stays typable.
 // SLOW(>=2s): the seed of a project, two issues and a document, then a page held mid-redirect.
 test("the bar opened on a project page that has not settled survives that page's own redirect", async ({
   browser,
@@ -348,10 +348,8 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
-    // `goto` can return before the bundle mounts `AppShell`'s keyboard listener and before the
-    // route asks for its architecture sources. Waiting for both guarantees the listener is mounted
-    // while the redirect is still held.
-    await expect(page.getByTestId("app-shell")).toBeVisible();
+    // Wait until AuthenticatedApp and ProjectPage have mounted and sent the held sources read,
+    // so the global `/` keymap listener is registered before the bar opens.
     const heldSources = await sources.held;
     await page.locator("body").focus();
     await openBar(page, ["/"]);

@@ -65,7 +65,9 @@ type issueResponse struct {
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
-	ExternalLinks          []IssueLink     `json:"external_links"`
+	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
+	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
+	ExternalLinks []IssueLink `json:"external_links"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
@@ -91,6 +93,7 @@ func (r issueResponse) issue() Issue {
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
+		LinksKnown:             r.ExternalLinks != nil,
 	}
 }
 
