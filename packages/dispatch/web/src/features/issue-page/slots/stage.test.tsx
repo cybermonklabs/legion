@@ -324,6 +324,72 @@ test("a superseded view never mounts, including a return to the view just left a
   }
 });
 
+// A switch keeps the view it leaves in the page, hidden and drawn no more, until the mount's task
+// takes it away with the box it was drawn in (`KeptSlot`): the click's commit draws the loading
+// line and leaves that view's unmount - here its effect's cleanup - to the mount. A focus on the
+// view goes to the page's body in the click's commit, as the view's removal sent it there. A
+// newer preset during the wait keeps the same view kept. The case holds the view's row across
+// the switch. With the view unmounted in the click's commit, the row leaves the page and the
+// cleanup runs at the first follow, and the case fails there.
+test("a switch keeps the view it leaves in the page, hidden and drawn no more, until its destination mounts", async () => {
+  const reads = stubReads();
+  const frames = framesByHand();
+  const drawn: string[] = [];
+  const cleaned: string[] = [];
+  function KeptView(): ReactNode {
+    const { pathname } = useLocation();
+    drawn.push(pathname);
+    useEffect(
+      () => () => {
+        cleaned.push(pathname);
+      },
+      [pathname]
+    );
+    return (
+      <div aria-label={CONTROL_LABELS.tree} role="tree">
+        <div aria-level={1} data-node-row="" role="treeitem" tabIndex={0}>
+          {pathname}
+        </div>
+      </div>
+    );
+  }
+  const spec = presetPath(KEY, "spec");
+  const decisions = presetPath(KEY, "decisions");
+  const stage = drawAtBrowserEntry(spec, issueDetails(), {
+    views: { ...raceViews([]), decisions: KeptView, spec: KeptView },
+  });
+  try {
+    const row = stage.getByRole("treeitem");
+    act(() => row.focus());
+    expect(row).toHaveFocus();
+    const drawnBefore = drawn.length;
+    stage.follow(presetPath(KEY, "plan"));
+    expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(row.isConnected, "the click's commit took the view it leaves off the page").toBe(true);
+    expect(row.closest("[hidden]"), "the view it leaves stands under no `hidden`").not.toBeNull();
+    expect(
+      stage.queryByRole("treeitem"),
+      "the view it leaves is still in the accessibility tree"
+    ).toBeNull();
+    expect(document.activeElement, "the focus stayed on the view it leaves").toBe(document.body);
+    stage.follow(decisions);
+    expect(row.isConnected, "a newer preset took the kept view off the page").toBe(true);
+    expect(drawn.slice(drawnBefore), "the kept view drew again during the wait").toEqual([]);
+    expect(cleaned, "the kept view's effect was cleaned up before the mount").toEqual([]);
+    await waitInAct(0, frames.runNow);
+    expect(row.isConnected, "the mount left the view it replaced in the page").toBe(false);
+    expect(cleaned, "the mount did not clean up the view it replaced").toEqual([spec]);
+    expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
+  } finally {
+    stage.unmount();
+    frames.restore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 // A switch mounts its destination a frame and a task after its loading line (`useViewMount`,
 // through `afterComponents`), and leaving the page cancels what that mount still waits on: before
 // the frame, the frame and the timer that bounds the wait for it (`FRAME_WAIT_MS`); once the

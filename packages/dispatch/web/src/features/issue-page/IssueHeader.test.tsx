@@ -47,6 +47,7 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import * as waitingItems from "../dashboard/useWaitingItems";
 import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
@@ -639,6 +640,43 @@ test("the count draws no control where nothing waits", async () => {
     restore();
   }
 });
+
+// A press of the view row changes the address alone, and the header's properties line reads none
+// of it: the count's press reads it in the count's own control (`WaitingCount`), and the hold of a
+// press whose focus is owed in a component of its own (`WaitingPressHold`), so a preset switch
+// draws neither the line nor the controls in it again. The case counts the line's draws by its
+// read of what waits on the reader (`useWaitingItems`), which it makes once in each draw and which
+// nothing else in the header makes. With the line reading the address itself, as it did through
+// `useWaitingPress`, the switch draws it again and the case fails.
+test("a preset switch draws the header's properties line no more", async () => {
+  const restore = stubThreadAndStaleApproval();
+  const queryClient = headerClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const draws = spyOn(waitingItems, "useWaitingItems");
+  const view = renderAtBrowserEntry(
+    "/issues/CORE-1/plan",
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <IssueScope />
+        <HeaderAlone />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const count = await screen.findByTestId("issue-whose-turn");
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const drawn = draws.mock.calls.length;
+    view.follow("/issues/CORE-1/spec");
+    expect(draws.mock.calls.length, "the preset switch drew the properties line again").toBe(drawn);
+    expect(screen.getByTestId("issue-whose-turn"), "the switch drew a new count").toBe(count);
+  } finally {
+    view.unmount();
+    draws.mockRestore();
+    restore();
+  }
+});
+
 test("the header keeps state actions available while approval awaits", async () => {
   // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({

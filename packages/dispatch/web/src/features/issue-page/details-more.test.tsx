@@ -87,6 +87,7 @@ import {
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import * as issueSubscribers from "./useIssueSubscribers";
 
 const KEY = "CORE-1";
 
@@ -957,6 +958,35 @@ test("each following of the collaborators' address opens their list, though the 
     view.unmount();
     getIssueSubscribers.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// The People rows read the address only as the following of the collaborators' address
+// (`DetailsPeople`), so a press of the view row, which changes the address alone, draws them no
+// more. The case counts the rows' draws by their read of the subscribed agents
+// (`useIssueSubscribers`), which they make once in each draw and nothing else here makes. With
+// the rows reading the address themselves, the switch draws them again and the case fails.
+test("a preset switch draws the People rows no more", async () => {
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const draws = spyOn(issueSubscribers, "useIssueSubscribers");
+  const client = readsHeld();
+  const view = renderAtBrowserEntry(
+    presetPath(KEY, "plan"),
+    <QueryClientProvider client={client}>
+      <DetailsPeople issue={issue} state={undefined} />
+    </QueryClientProvider>
+  );
+  try {
+    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const drawn = draws.mock.calls.length;
+    view.follow(presetPath(KEY, "spec"));
+    expect(draws.mock.calls.length, "the preset switch drew the People rows again").toBe(drawn);
+  } finally {
+    view.unmount();
+    draws.mockRestore();
+    getIssueSubscribers.mockRestore();
   }
 });
 

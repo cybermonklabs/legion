@@ -1,6 +1,7 @@
 import {
   type ReactNode,
   type RefObject,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -43,7 +44,9 @@ import { ViewVerificationSlot } from "./view-verification";
  * click or the frame's pre-paint callback. That mount commits in its task, with the view's
  * effects, so the view's stage runs its take of the focus there (`ViewStage`), before the next
  * frame, in which the chord that opened the view finds the view's tree (`reachPart`,
- * `useIssueKeymap.ts`).
+ * `useIssueKeymap.ts`). Until then the slot drawn before the change stays mounted, hidden and
+ * never drawn again (`KeptSlot`), and the mount's commit takes it away: the click's commit
+ * draws the loading line and the view row and leaves that slot's unmount to the mount's task.
  * The page's first view mounts in its first commit, with no loading line, and an outline already
  * drawn stays mounted where the next preset draws the outline too. Documents and the watch of the
  * reader's acts stay above this boundary throughout the switch.
@@ -115,7 +118,12 @@ export function StageSlot({
   const swapped = undrawn?.following === following;
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
-  const { actedBeforeMount, mounting } = useViewMount(preset, View === undefined, acts, viewBox);
+  const { actedBeforeMount, mounting, mounts } = useViewMount(
+    preset,
+    View === undefined,
+    acts,
+    viewBox
+  );
   const onAddressDrawn = useCallback(
     (drawn: boolean) => {
       if (!beside || told.current === following) return;
@@ -146,15 +154,18 @@ export function StageSlot({
         >
           {PRESET_NAMES[preset]} · {ANSWER_LINES.loading_view}
         </p>
-      ) : View === undefined ? (
-        <StageBox>
-          <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
-        </StageBox>
-      ) : (
-        <ViewStage acts={acts} box={viewBox} key={preset}>
-          <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
-        </ViewStage>
-      )}
+      ) : null}
+      <KeptSlot kept={mounting} key={`mount-${mounts}`}>
+        {mounting ? null : View === undefined ? (
+          <StageBox>
+            <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
+          </StageBox>
+        ) : (
+          <ViewStage acts={acts} box={viewBox} key={preset}>
+            <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
+          </ViewStage>
+        )}
+      </KeptSlot>
     </DocumentStages>
   );
 }
@@ -171,8 +182,13 @@ export function StageSlot({
  * (`reachPart`, `useIssueKeymap.ts`). Committed at normal priority, the mount would run them in a
  * later task of React's scheduler, which can come after that frame. A new preset or unmount
  * cancels the wait (the effect's cleanup). A task that runs after a newer preset's commit and
- * before that commit's effects cancel it mounts nothing: the state it sets names a preset the
- * address no longer opens, and the render replaces it.
+ * before that commit's effects cancel it mounts nothing: the state names that newer preset by
+ * then, and the task leaves it as it is.
+ *
+ * `mounts` counts the mounts its tasks made, and the stage keys the box it draws its slot in on
+ * it (`KeptSlot`): the box that held the slot drawn before the change, kept while `mounting`,
+ * goes in the mount's commit, the slot's unmount with it, and the destination mounts in a new
+ * one. So a press back to the view just left mounts that view anew, as a new preset does.
  *
  * It also answers whether the reader acted before the view mounted (`actedBeforeMount`): the
  * mount's task keeps the following's acts (`acts`) where the reader had acted by then, until the
@@ -184,12 +200,14 @@ function useViewMount(
   drawsBody: boolean,
   acts: RefObject<AbortController | undefined>,
   viewBox: RefObject<HTMLDivElement | null>
-): { actedBeforeMount: () => boolean; mounting: boolean } {
+): { actedBeforeMount: () => boolean; mounting: boolean; mounts: number } {
   const intervened = useRef<AbortController | undefined>(undefined);
   // Whether the last commit drew the outline (`BodySlot`), rather than a view or the line.
   const drewBody = useRef(false);
-  const [mount, setMount] = useState({ preset, ready: true });
-  if (mount.preset !== preset) setMount({ preset, ready: drewBody.current && drawsBody });
+  const [mount, setMount] = useState({ mounts: 0, preset, ready: true });
+  if (mount.preset !== preset) {
+    setMount({ mounts: mount.mounts, preset, ready: drewBody.current && drawsBody });
+  }
   const mounting = mount.preset !== preset || !mount.ready;
   useLayoutEffect(() => {
     drewBody.current = !mounting && drawsBody;
@@ -215,14 +233,18 @@ function useViewMount(
     if (!mounting) return;
     return afterComponents(() => {
       intervened.current = acts.current?.signal.aborted === true ? acts.current : undefined;
-      flushSync(() => setMount({ preset, ready: true }));
+      flushSync(() =>
+        setMount((last) =>
+          last.preset === preset ? { mounts: last.mounts + 1, preset, ready: true } : last
+        )
+      );
     });
   }, [acts, mounting, preset]);
   const actedBeforeMount = useCallback(
     () => intervened.current !== undefined && intervened.current === acts.current,
     [acts]
   );
-  return { actedBeforeMount, mounting };
+  return { actedBeforeMount, mounting, mounts: mount.mounts };
 }
 
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
@@ -445,6 +467,62 @@ function StageBox({
       </div>
     </FailedLineLeaves.Provider>
   );
+}
+
+/**
+ * The box the stage draws its slot in, which adds none (`display: contents`). While `kept` - a
+ * switch's destination waits to mount (`useViewMount`) - the slot drawn last stays mounted in
+ * it, hidden and drawn no more, and the mount's commit takes the box away with that slot, since
+ * the stage keys each box on its mount: the click's commit leaves the slot's unmount - its
+ * effects' cleanups, the reads its rows watch, its elements - to the mount's task.
+ *
+ * The box carries `hidden` while kept, so the slot is not drawn, is in no accessibility tree and
+ * takes no focus, and every reader of the page that passes over what stands under `[hidden]`
+ * passes over it: the chord's search for the view's tree (`reachPart`, `useIssueKeymap.ts`), the
+ * focus hand-offs (`focus-place.ts`) and the browser rows. A Suspense boundary holds the slot:
+ * its child suspends while kept (`HeldWhileKept`), and React then hides what the boundary drew
+ * and renders none of it again, so no row of the kept slot reads the new address, and the answer
+ * of a read it watches draws nothing, until it goes. Hiding it runs its layout effects' cleanups
+ * in the click's commit, as its unmount did; its passive effects run theirs in the mount's task.
+ * Nothing else under the boundary suspends: Dashboard holds its lazy part in a boundary of its
+ * own (`view-dashboard.tsx`).
+ *
+ * A focus inside the slot as it is kept goes to the page's body in the same commit, as the
+ * slot's removal sent it there, with the blur that removal fires in Chromium. Left on the hidden
+ * element until the browser moves it, it would take the reader's keys meanwhile, and a hold that
+ * keeps a focused row on screen as the page grows (`holdOnScreen`, `hold-where-it-stands.ts`)
+ * would read the row as still focused and scroll the page to a box that is no longer drawn.
+ */
+function KeptSlot({ children, kept }: { children: ReactNode; kept: boolean }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (kept && focused instanceof HTMLElement && box.current?.contains(focused) === true) {
+      focused.blur();
+    }
+  }, [kept]);
+  return (
+    <div className="contents" hidden={kept} ref={box}>
+      <Suspense fallback={null}>
+        <HeldWhileKept kept={kept}>{children}</HeldWhileKept>
+      </Suspense>
+    </div>
+  );
+}
+
+/** Draws `children`, and while `kept` suspends instead, on a promise that never settles, made
+ *  once for each box, so React's wait on it goes with the box. It throws the promise rather than
+ *  handing it to `use`: a unit test's `act` waits for a promise `use` suspends on to settle, and
+ *  this one never does. A kept box never draws again, since the next mount draws in a new box. */
+function HeldWhileKept({ children, kept }: { children: ReactNode; kept: boolean }): ReactNode {
+  const [never] = useState(neverSettling);
+  if (kept) throw never;
+  return children;
+}
+
+/** A promise that never settles (`HeldWhileKept`). */
+function neverSettling(): Promise<never> {
+  return new Promise<never>(() => {});
 }
 
 /** Puts the focus on `to` without scrolling to it, then brings it on screen on the next frame
