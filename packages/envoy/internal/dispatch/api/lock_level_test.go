@@ -48,9 +48,14 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // `for share` on its parent's row in the write phase, just before inserting the child, when the
 // parent-status rule is on. If the close updates first, the create waits and reads `done`. If
 // the create takes the share lock first, the close waits and sees the new child in its second read.
+// The boot fill of issue_last_event (store's fillIssueLastEventIDsBatch) takes its batch's issue
+// rows `for no key update skip locked` before it writes each one's row of issue_last_event, so it
+// never waits on a row a writer holds, holds the locks only for its short batch transaction, and
+// takes no other owner row's lock after them.
 var ownerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
-	"internal/dispatch/store/ownerlock.go":  {"QueueOwnerRow"},
+	"internal/dispatch/api/issue_create.go":            {"createIssueFrom"},
+	"internal/dispatch/store/issue_last_event_fill.go": {"fillIssueLastEventIDsBatch"},
+	"internal/dispatch/store/ownerlock.go":             {"QueueOwnerRow"},
 }
 
 var (

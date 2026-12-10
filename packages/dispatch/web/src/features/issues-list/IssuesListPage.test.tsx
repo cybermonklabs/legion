@@ -69,6 +69,7 @@ function issue(number: number, overrides: Partial<ListIssue> = {}): ListIssue {
     created_by: { kind: "user", id: "alice" },
     created_at: "2026-09-10T00:00:00Z",
     updated_at: "2026-09-10T00:00:00Z",
+    last_event_id: null,
     closed_at: null,
     ...overrides,
   };

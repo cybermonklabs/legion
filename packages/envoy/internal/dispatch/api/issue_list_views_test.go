@@ -25,7 +25,7 @@ import (
 // issueViewPage reads the envelope independently of the server's answer type, so a missing
 // visible_projects member cannot be hidden by a constructor shared with the test.
 type issueViewPage struct {
-	page[model.IssueSummary]
+	page[issueListItemV2]
 	VisibleProjects []string `json:"visible_projects"`
 }
 
@@ -44,8 +44,17 @@ func viewIssue(t *testing.T, handler http.Handler, project, title, assignee stri
 }
 
 func viewKeys(answer issueViewPage) []string {
-	keys := summaryKeys(answer.Items)
+	keys := itemKeys(answer.Items)
 	slices.Sort(keys)
+	return keys
+}
+
+// itemKeys is the keys of /api/v2 list items, in the order given.
+func itemKeys(items []issueListItemV2) []string {
+	keys := make([]string, len(items))
+	for index, item := range items {
+		keys[index] = item.Key
+	}
 	return keys
 }
 
@@ -304,10 +313,31 @@ var issueViewIndexedOrders = []struct{ sort, group, index string }{
 	{"-created", "status", "issues_group_status_created_order"},
 }
 
-// viewOrderRow is the fixture's independent order oracle, not decoded listing output.
+// issueViewLastEventOrders are the newest-update orders whose page walks issue_last_event
+// (updatedIssueListsV2, groupedIssueListsV2's group=project).
+var issueViewLastEventOrders = []struct{ sort, group string }{{"-updated", "none"}, {"-updated", "project"}}
+
+// issueViewResolvedOrders are the orders whose page of every project walks issue_resolved's
+// copies once their fill is done (issueResolvedOrders), each with its index;
+// TestTheResolvedOrdersAreIssueResolvedOrders holds the two lists to each other.
+var issueViewResolvedOrders = []struct{ sort, group, index string }{
+	{"priority", "none", "issue_resolved_priority_order"},
+	{"-priority", "none", "issue_resolved_priority_order"},
+	{"priority", "priority", "issue_resolved_priority_order"},
+	{"rank", "priority", "issue_resolved_priority_order"},
+	{"priority", "project", "issue_resolved_project_priority_order"},
+	{"priority", "status", "issue_resolved_status_priority_order"},
+	{"-created", "priority", "issue_resolved_priority_created_order"},
+	{"-updated", "status", "issue_resolved_status_last_event_order"},
+	{"-updated", "priority", "issue_resolved_priority_last_event_order"},
+}
+
+// viewOrderRow is the fixture's independent order oracle, not decoded listing output. lastEvent
+// is the largest id of the issue's events, read from events.
 type viewOrderRow struct {
 	key, project, status, rank string
 	created, updated           time.Time
+	lastEvent                  int64
 	priority                   int // 4 means no resolved priority, after P0 through P3.
 }
 
@@ -335,7 +365,7 @@ func compareViewRows(a, b viewOrderRow, sort, group string) int {
 	case "priority":
 		order = cmp.Compare(a.priority, b.priority)
 	case "updated":
-		order = a.updated.Compare(b.updated)
+		order = cmp.Compare(a.lastEvent, b.lastEvent)
 	case "created":
 		order = a.created.Compare(b.created)
 	}
@@ -407,6 +437,12 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		fixture = append(fixture, row)
+	}
+	// The newest event of each issue, read straight from events, orders sort=updated.
+	for index := range fixture {
+		if err := database.Pool.QueryRow(ctx, `select max(id) from events where issue_key = $1`, fixture[index].key).Scan(&fixture[index].lastEvent); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// joinsOverPages reads each route's pages of sort and group from handler, seven issues a page,
 	// and holds them joined to the fixture's issues of that route in the order compareViewRows
@@ -500,6 +536,20 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 					})
 				}
 			}
+			// The orders of issueResolvedOrders walk issue_resolved's copies above, the fill of the
+			// copies reading done on a fresh database; with its row owed they sort the filtered
+			// rows, read in the same statement as the page, and the pages joined are the same.
+			if _, err := database.Pool.Exec(ctx, `update issue_resolved_values_fill set done = false`); err != nil {
+				t.Fatal(err)
+			}
+			for _, order := range issueViewResolvedOrders {
+				t.Run("copies-owed/"+order.sort+"/"+order.group, func(t *testing.T) {
+					joinsOverPages(t, handler, order.sort, order.group)
+				})
+			}
+			if _, err := database.Pool.Exec(ctx, `update issue_resolved_values_fill set done = true`); err != nil {
+				t.Fatal(err)
+			}
 			// The fixture is a few dozen issues, whose pages the planner sorts rather than read an
 			// index for, so the orders whose page walks an index of its own (issueViewIndexedOrders)
 			// are read again under each plan mode through a server whose connections plan with
@@ -517,6 +567,16 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 					t.Fatalf("listing source %d under %s, want %d", got, mode, source)
 				}
 				for _, order := range issueViewIndexedOrders {
+					t.Run(mode+"/"+order.sort+"/"+order.group, func(t *testing.T) {
+						joinsOverPages(t, handler, order.sort, order.group)
+					})
+				}
+				for _, order := range issueViewLastEventOrders {
+					t.Run(mode+"/"+order.sort+"/"+order.group, func(t *testing.T) {
+						joinsOverPages(t, handler, order.sort, order.group)
+					})
+				}
+				for _, order := range issueViewResolvedOrders {
 					t.Run(mode+"/"+order.sort+"/"+order.group, func(t *testing.T) {
 						joinsOverPages(t, handler, order.sort, order.group)
 					})
@@ -701,10 +761,10 @@ func TestIssueListV2SeeksItsIndexFromAPosition(t *testing.T) {
 			if len(byOffset.Items) != limit+1 {
 				t.Fatalf("GET %s at offset %d answered %d issues of %d, want %d", list, deep, len(byOffset.Items), total, limit+1)
 			}
-			want := summaryKeys(byOffset.Items[1:])
+			want := itemKeys(byOffset.Items[1:])
 			target := fmt.Sprintf("%s&limit=%d&after=%s", list, limit, url.QueryEscape(issueRowPosition(t, byOffset.Items[0], order.sort, order.group)))
 			answer := decodeBody[issueViewPage](t, tracedRead(t, handler, trace, target))
-			got := summaryKeys(answer.Items)
+			got := itemKeys(answer.Items)
 			if !slices.Equal(got, want) || answer.Total != total || answer.Offset != 0 {
 				t.Fatalf("GET %s answered %v, total %d at offset %d, want %v, the rows after offset %d, total %d at offset 0",
 					target, got, answer.Total, answer.Offset, want, deep, total)
@@ -773,11 +833,12 @@ func requireSeekFromPosition(t *testing.T, plan analyzedNode, index string, boun
 	}
 }
 
-// issueRowPosition is issue's position in the order of sort and group of GET /api/v2/issues, as a
-// client writes it from the answer's own row: the row's value of each field the route declares
+// issueRowPosition is issue's position in the order of sort and group of GET /api/v2/issues, as
+// a client writes it from the answer's own row: the row's value of each field the route declares
 // for that order (issueListPositions), comma-joined, the project the key's own prefix, the
-// priority the resolved one or none, and each time as the answer writes it.
-func issueRowPosition(t *testing.T, issue model.IssueSummary, sort, group string) string {
+// priority the resolved one or none, each time as the answer writes it, and the last event id in
+// decimal, 0 where the row answers null.
+func issueRowPosition(t *testing.T, issue issueListItemV2, sort, group string) string {
 	t.Helper()
 	field := strings.TrimPrefix(sort, "-")
 	at := slices.IndexFunc(issueListPositions, func(position orderPosition) bool {
@@ -804,8 +865,12 @@ func issueRowPosition(t *testing.T, issue model.IssueSummary, sort, group string
 			values = append(values, issue.Rank)
 		case "created_at":
 			values = append(values, issue.CreatedAt.Format(time.RFC3339Nano))
-		case "updated_at":
-			values = append(values, issue.UpdatedAt.Format(time.RFC3339Nano))
+		case "last_event_id":
+			var id int64
+			if issue.LastEventID != nil {
+				id = *issue.LastEventID
+			}
+			values = append(values, strconv.FormatInt(id, 10))
 		case "key":
 			values = append(values, issue.Key)
 		default:
@@ -830,7 +895,9 @@ func TestIssueListV2RefusesAPositionItCannotRead(t *testing.T) {
 	}{
 		{"a time that is no time", "sort=created&after=yesterday,AA-1", "POSITION_INVALID", []string{"after", "created_at,key"}},
 		{"a field fewer than the order's", "after=backlog,U,AA-1", "POSITION_INVALID", []string{"after", "status,rank,created_at,key"}},
-		{"a field more than the order's", "sort=updated&after=" + at + ",AA-1,AA-2", "POSITION_INVALID", []string{"after", "updated_at,key"}},
+		{"a field more than the order's", "sort=updated&after=7,AA-1,AA-2", "POSITION_INVALID", []string{"after", "last_event_id,key"}},
+		{"an event id that is no id", "sort=-updated&after=-1,AA-1", "POSITION_INVALID", []string{"after", "last_event_id,key"}},
+		{"an event id written with a sign", "sort=-updated&after=%2B7,AA-1", "POSITION_INVALID", []string{"after", "last_event_id,key"}},
 		{"a status the lifecycle does not hold", "group=status&sort=status&after=shipped,shipped,U," + at + ",AA-1", "POSITION_INVALID", []string{"after", "status,status,rank,created_at,key"}},
 		{"a priority of no level", "sort=-priority&group=project&after=AA,4,U," + at + ",AA-1", "POSITION_INVALID", []string{"after", "project,priority,rank,created_at,key"}},
 		{"a project that is no project key", "group=project&sort=rank&after=lower,U," + at + ",AA-1", "POSITION_INVALID", []string{"after", "project,rank,created_at,key"}},

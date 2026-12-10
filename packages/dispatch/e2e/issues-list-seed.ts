@@ -31,10 +31,12 @@
  *
  *  **The reference order** (`expectedEntries`) is the client's own copy of the server's order and
  *  filters, computed from `GET /api/v1/issues` with no page bound as alice, who sees every
- *  project: group first (project key in byte order, status in the lifecycle order, priority 0 to 3
- *  then none), then the sort (`rank` in byte order, then `created_at` as a time, then key; the
- *  priority order is the resolved priority, none last, then the board order; `-updated` and
- *  `-created` are the exact reverse of their time, then key).
+ *  project, and each issue's `last_event_id` as `GET /api/v2/issues` answers it to her: group
+ *  first (project key in byte order, status in the lifecycle order, priority 0 to 3 then none),
+ *  then the sort (`rank` in byte order, then `created_at` as a time, then key; the priority order
+ *  is the resolved priority, none last, then the board order; `-created` is the exact reverse of
+ *  the creation time, then the key, and `-updated` the exact reverse of the issue's newest event
+ *  id, 0 for an issue with none, then the key in byte order).
  */
 
 import { sessionLabel } from "@legion/contracts/actor-label";
@@ -366,12 +368,16 @@ export function projectOf(key: string): string {
   return key.slice(0, key.lastIndexOf("-"));
 }
 
-/** One issue of the reference read, `GET /api/v1/issues`. */
-export type ReferenceIssue = IssueSummary;
+/** One issue of the reference read, `GET /api/v1/issues`, with the id of its newest event, which
+ *  that route does not answer, as `GET /api/v2/issues` answers it: `last_event_id`, null for an
+ *  issue with no event. */
+export type ReferenceIssue = IssueSummary & Pick<IssueListV2Item, "last_event_id">;
 
 /** The reference read: `GET /api/v1/issues` with no page bound and no project, as alice, who
- *  sees every project, C included (step 3 of c-server). It fails unless it holds C's issues, so a
- *  reference that leaves C out cannot pass for one that read it. */
+ *  sees every project, C included (step 3 of c-server), and each issue's `last_event_id` from
+ *  every page of `GET /api/v2/issues` as alice, read by offset with no filter. It fails unless it
+ *  holds C's issues, so a reference that leaves C out cannot pass for one that read it, and unless
+ *  the pages answer an id, or null, for every issue it holds. */
 export async function referenceIssues(seed: IssuesListSeed): Promise<ReferenceIssue[]> {
   const reference = await listIssues(undefined, { login: LIST_WRITER });
   const hidden = seed.issues.filter((issue) => issue.project === LIST_PROJECTS.c);
@@ -380,7 +386,22 @@ export async function referenceIssues(seed: IssuesListSeed): Promise<ReferenceIs
     hidden.filter((issue) => !read.has(issue.key)).map((issue) => issue.key),
     "the reference read holds every issue of C"
   ).toEqual([]);
-  return reference;
+  const lastEvents = new Map<string, IssueListV2Item["last_event_id"]>();
+  for (let offset = 0; ; ) {
+    const page = await listIssuesV2(
+      { limit: LIST_PAGE, offset, sort: "rank" },
+      { login: LIST_WRITER }
+    );
+    const items = page.items ?? [];
+    for (const item of items) lastEvents.set(item.key, item.last_event_id);
+    offset += items.length;
+    if (items.length === 0 || offset >= page.total) break;
+  }
+  expect(
+    reference.filter((issue) => !lastEvents.has(issue.key)).map((issue) => issue.key),
+    "the reference's newest event ids answer every issue it read"
+  ).toEqual([]);
+  return reference.map((issue) => ({ ...issue, last_event_id: lastEvents.get(issue.key) ?? null }));
 }
 
 /** One list, in the address's words: what a row opens, and what the reference computes. */
@@ -506,7 +527,7 @@ export async function readListPages(
 /** What the reference order reads of an issue: the fields the server orders and groups by. */
 type Ordered = Pick<
   ReferenceIssue,
-  "created_at" | "key" | "rank" | "resolved_priority" | "status" | "updated_at"
+  "created_at" | "key" | "last_event_id" | "rank" | "resolved_priority" | "status"
 >;
 
 /** Strings in byte order: the keys and ranks here are ASCII, where UTF-16 order is byte order. */
@@ -531,8 +552,9 @@ function boardOrder(left: Ordered, right: Ordered): number {
 const SORTS: Readonly<Record<ListSort, (left: Ordered, right: Ordered) => number>> = {
   "-created": (left, right) =>
     -(compareTimestamps(left.created_at, right.created_at) || byteOrder(left.key, right.key)),
+  // An issue with no event sorts as 0, which no event id is, so after every issue that has one.
   "-updated": (left, right) =>
-    -(compareTimestamps(left.updated_at, right.updated_at) || byteOrder(left.key, right.key)),
+    -((left.last_event_id ?? 0) - (right.last_event_id ?? 0) || byteOrder(left.key, right.key)),
   priority: (left, right) => priorityPlace(left) - priorityPlace(right) || boardOrder(left, right),
   rank: boardOrder,
 };

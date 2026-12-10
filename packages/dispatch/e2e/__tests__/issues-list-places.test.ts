@@ -31,10 +31,10 @@ function row(key: string, rank: string, created: string): IssueListV2Item {
   return {
     created_at: created,
     key,
+    last_event_id: 4242,
     rank,
     resolved_priority: 2,
     status: "todo",
-    updated_at: "2026-12-09T08:30:00.654321Z",
   } as IssueListV2Item;
 }
 
@@ -113,6 +113,6 @@ test("nextPosition is the position of the answer's next-to-last row, in the read
   const board = readUrl(listPageParameters(defaultListAddress, 0));
   expect(nextPosition(board, items)).toBe("b,2026-12-02T10:00:00.123456Z,BRAVO-2");
   const grouped = readUrl(listPageParameters(GROUPED, 0));
-  expect(nextPosition(grouped, items)).toBe("BRAVO,2026-12-09T08:30:00.654321Z,BRAVO-2");
+  expect(nextPosition(grouped, items)).toBe("BRAVO,4242,BRAVO-2");
   expect(nextPosition(board, items.slice(0, 1)), "one row leads to no position").toBeUndefined();
 });

@@ -194,14 +194,19 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) orders by lifecycle status, rank, creation time and key; "+
 	"sort=rank by rank in byte order, creation time and key; sort=priority by resolved priority P0 to P3 then none, "+
-	"rank, creation time and key; sort=updated by update time and key; sort=created by creation time and key. "+
+	"rank, creation time and key; sort=updated by last_event_id, the id of the issue's newest event (0 for an issue "+
+	"with none, so sort=-updated, newest first, lists those last), and key in byte order; sort=created by creation "+
+	"time and key. "+
 	"A - before any sort reverses its entire order, including tie breakers and priority's null placement. "+
 	"group=none (the default), project, status or priority puts that group's field first in fixed ascending order: "+
 	"project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never "+
 	"reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and "+
 	"sort=-created pages grouped by project or status that name no project walk an index held in their "+
-	"order; last-update and priority pages sort the filtered rows. "+
-	"Each is one row: its own fields (%s), its parent null where the reader may not read the parent (the "+
+	"order; sort=-updated pages without grouping, and grouped by project where they name no project, walk "+
+	"issue_last_event's index held in their order once its fill is done, and read the issues with no event "+
+	"after the walk; other last-update pages and priority pages sort the filtered rows. "+
+	"Each is one row: its own fields (%s), its last_event_id, the id of its newest event, null where it has none, "+
+	"its parent null where the reader may not read the parent (the "+
 	"issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending "+
 	"before the first one the reader may not read, so [] for a root and for an issue whose parent the reader "+
 	"may not read, and absent where the chain is not yet known, its route's reach (route_status, route_holder, "+
@@ -229,8 +234,9 @@ var issueListPositionText = func() string {
 	return "Position: after=<position> reads the page after a row, the row's value of each field of its order's " +
 		"position, comma-joined in that order with no escaping: " + orders.String() + ". A - before a sort reads " +
 		"the same fields. project is the issue's project key, status its lifecycle status, priority its " +
-		"resolved_priority, 0 to 3 or none, rank its rank, created_at and updated_at its times in RFC3339 as the " +
-		"answer writes them, to the microsecond, and key its key. That page holds the rows after the row in the " +
+		"resolved_priority, 0 to 3 or none, rank its rank, created_at its time in RFC3339 as the answer writes it, " +
+		"to the microsecond, last_event_id its last_event_id in decimal, 0 where that is null, and key its key. " +
+		"That page holds the rows after the row in the " +
 		"order, offset 0, and total still counts every issue the filters match, so the page after the last row is " +
 		"empty beside that total; a page of an order an index serves reads the index from the position, and " +
 		"another sorts the filtered rows after it. after beside an offset other than 0, or beside route_status, is " +
@@ -322,8 +328,28 @@ type projectIssuesV2Query struct {
 // beside it. access.Resolve always answers a caller's sorted Sees, even one seeing every project;
 // null is reserved for model.ServerViewer, whose All is true.
 type issueListPageV2 struct {
-	page[model.IssueSummary]
+	page[issueListItemV2]
 	VisibleProjects []string `json:"visible_projects"`
+}
+
+// issueListItemV2 is one row of GET /api/v2/issues and GET /api/v2/projects/{key}/issues:
+// model.IssueSummary beside last_event_id, the id of the issue's newest event, null where the
+// issue has none (INFRA-7548's member, an added one that older readers ignore). The orders by
+// last update sort by it (issueListOrdering.fields). model.IssueSummary and /api/v1's answers do
+// not change.
+type issueListItemV2 struct {
+	model.IssueSummary
+	LastEventID *int64 `json:"last_event_id"`
+}
+
+// issueListItemsV2 are issues as rows of the /api/v2 lists, each with the last_event_id its
+// statement read (listingRows.v2Columns).
+func issueListItemsV2(issues []model.IssueSummary) []issueListItemV2 {
+	items := make([]issueListItemV2, len(issues))
+	for index, issue := range issues {
+		items[index] = issueListItemV2{IssueSummary: issue, LastEventID: issue.LastEventID}
+	}
+	return items
 }
 
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
@@ -880,18 +906,23 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		// A Whole-subtree page reads the walk below the anchor by key in every order, rank's
 		// included (subtreeListingTextsV2).
 		texts = subtreeListingTextsV2(order)
-	case filters.Sort.Field == "rank" && filters.Group == "none":
-		scope, direction := rankScope(min(len(projects), int(rankScopeProjects))), 0
-		if filters.Sort.Descending {
-			direction = 1
-		}
+	case (filters.Sort.Field == "rank" || (filters.Sort.Field == "updated" && filters.Sort.Descending)) && filters.Group == "none":
+		// The board order and the newest update walk their own indexes in each rankScope.
+		scope := rankScope(min(len(projects), int(rankScopeProjects)))
 		switch scope {
 		case rankScopeAll:
 			arguments = arguments[1:]
 		case rankScopeOneProject:
 			arguments[0] = projects[0]
 		}
-		texts = rankIssueListsV2[direction][scope].present
+		switch {
+		case filters.Sort.Field == "updated":
+			texts = updatedIssueListsV2[scope]
+		case filters.Sort.Descending:
+			texts = rankIssueListsV2[1][scope].present
+		default:
+			texts = rankIssueListsV2[0][scope].present
+		}
 	default:
 		if indexed, held := groupedIssueListsV2[order]; held && len(projects) == 0 {
 			// The texts of every project name no project predicate, as rankScopeAll's do.
@@ -910,15 +941,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		arguments = append(arguments, filters.Limit, filters.Offset)
 		arguments = append(arguments, position...)
 	}
-	// Every /api/v2 text answers each row's cut ancestors in its trailing column, whatever its
-	// page (listingRows.ancestors).
+	// Every /api/v2 text answers each row's cut ancestors and its last_event_id in its trailing
+	// columns, whatever its page (listingRows.v2Columns).
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, true, routeStatus)
 	if !ok {
 		return
 	}
-	answer := newPage(issues, total, filters.pageQuery)
+	answer := newPage(issueListItemsV2(issues), total, filters.pageQuery)
 	if !inSQL {
-		answer = pageOf(issues, filters.pageQuery)
+		answer = pageOf(issueListItemsV2(issues), filters.pageQuery)
 	}
 	visibleProjects := seen
 	if viewer.All {

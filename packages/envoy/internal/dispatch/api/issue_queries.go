@@ -209,12 +209,16 @@ func (order issueListOrdering) ungroupedCreation() bool {
 
 // issueOrderField is one field of a /api/v2 listing order (issueListOrdering.fields): its name in
 // the order's position (issueListPositions, issuePositionValues), the expression the order sorts
-// by over the issue aliased i, whether it descends, and where a null sorts, empty for a field that
-// is never null.
+// by over the issue aliased i, whether it descends, where a null sorts, empty for a field that is
+// never null, and compareAs, a format of one %s that the position's bound value
+// (issuePositionValue.bound) is compared with the expression as, empty for the value itself: a
+// walk that sorts by an expression of its own over a field's value states it there
+// (resolvedWalkFields).
 type issueOrderField struct {
 	name, expression string
 	descending       bool
 	nulls            string
+	compareAs        string
 }
 
 // term is the field's term of an order over expression, the field's own or a column that holds
@@ -236,8 +240,10 @@ func (field issueOrderField) term(expression string) string {
 // (rankorder's TestEveryBoardOrderIsTheOneOrder), so every order that breaks a tie by rank breaks
 // its last by the key in the database's collation; a creation or update order breaks it by the
 // key in byte order (issueKeyByteOrder), as the project group orders project keys, and as
-// issues_created_order and the two grouped creation indexes hold it. fields runs as the texts are
-// built, never per read.
+// issues_created_order, the two grouped creation indexes and both indexes of issue_last_event hold
+// it. An update order sorts by the id of the issue's newest event, 0 for an issue with none
+// (issueLastEventOrder), so newest first is sort=-updated and an issue with no event is its last.
+// fields runs as the texts are built, never per read.
 func (order issueListOrdering) fields(priority string) []issueOrderField {
 	descending := order.sort.Descending
 	field := func(name, expression string) issueOrderField {
@@ -267,7 +273,7 @@ func (order issueListOrdering) fields(priority string) []issueOrderField {
 		}
 		return append(append(fields, sorted), rank...)
 	case "updated":
-		return append(fields, field("updated_at", "i.updated_at"), field("key", issueKeyByteOrder))
+		return append(fields, field("last_event_id", issueLastEventOrder), field("key", issueKeyByteOrder))
 	case "created":
 		return append(fields, field("created_at", "i.created_at"), field("key", issueKeyByteOrder))
 	}
@@ -277,6 +283,357 @@ func (order issueListOrdering) fields(priority string) []issueOrderField {
 // issueKeyByteOrder is the key of the issue aliased i in byte order, the last field of a /api/v2
 // creation or update order (issueListOrdering.fields), whatever the database's collation.
 const issueKeyByteOrder = `i.key collate "C"`
+
+// issueLastEventID is the id of the newest event of the issue aliased i, null where it has none,
+// the last_event_id every row of the /api/v2 lists answers: its row of issue_last_event, read by
+// key. A process of this build serves only after its boot filled the table
+// (store.FillIssueLastEventIDs, which exits the boot where it fails), and the triggers of
+// 20261203094525 and the append (events.Broker) keep each row at the issue's newest event id from
+// then on, so every issue with an event has its row and an issue with none has no row.
+const issueLastEventID = `(select l.last_event_id from issue_last_event l where l.key = i.key)`
+
+// issueLastEventOrder is what an update order sorts the issue aliased i by (issueListOrdering's
+// field last_event_id): issueLastEventID, and 0 for an issue with no event, which no event id is,
+// so the field is never null and a position past it is one row comparison an index can seek.
+const issueLastEventOrder = `coalesce(` + issueLastEventID + `, 0)`
+
+// issueLastEventTailEnd is an upper bound of the project keys of a grouped last-update page's
+// tail (lastEventPageRows) that no project key reaches: U+10FFFF in byte order, above every key
+// projectKeyPattern admits.
+const issueLastEventTailEnd = `chr(1114111) collate "C"`
+
+// orderColumns are fields as an indexed page's leaf selects them, each as seek_<n>, and as the
+// leaf orders by them, each with its direction and its nulls.
+func orderColumns(fields []issueOrderField) (selected, ordered string) {
+	selects, orders := make([]string, len(fields)), make([]string, len(fields))
+	for index, field := range fields {
+		direction := " asc"
+		if field.descending {
+			direction = " desc"
+		}
+		selects[index] = fmt.Sprintf("%s as seek_%d", field.expression, index+1)
+		orders[index] = field.expression + direction + field.nulls
+	}
+	return strings.Join(selects, ", "), strings.Join(orders, ", ")
+}
+
+// seekOrder is the order of rows, aliased alias, that select fields as orderColumns does, each as
+// its seek_<n>: the order of a union of leaves (alias seek), and of a walked page's rows as listed
+// carries them (issueListingQuery). A field that repeats an earlier one, as group=priority
+// sort=priority's walk repeats the priority (resolvedWalkFields), adds nothing to the order and is
+// left out of it: the planner cannot know two columns of a union equal, so it would sort rows a
+// leaf's index already holds in the order.
+func seekOrder(fields []issueOrderField, alias string) string {
+	terms := make([]string, 0, len(fields))
+	for index, field := range fields {
+		if slices.Contains(fields[:index], field) {
+			continue
+		}
+		terms = append(terms, field.term(fmt.Sprintf("%s.seek_%d", alias, index+1)))
+	}
+	return strings.Join(terms, ", ")
+}
+
+// anyOfSeeks is the condition of the filtered rows past a position, the union of seeks
+// (positionSeeks), appended to a where clause; none where there is no position.
+func anyOfSeeks(seeks []string) string {
+	if len(seeks) == 0 {
+		return ""
+	}
+	return "\n\t\t\t  and ((" + strings.Join(seeks, ")\n\t\t\t   or (") + "))"
+}
+
+// lastEventPageRows writes a last-update page of every project, of one or of several, or of every
+// project grouped by project (updatedIssueListsV2, groupedIssueListsV2), over filters, whose
+// project arm is pageProject, as issueListingQuery's indexed page reads it: terms, the WITH members
+// its page reads, each followed by a comma, the page, which selects each row's key and its seek
+// columns (orderColumns) in the order and cuts the limit and the offset itself, and the answer's
+// order over those columns as listed carries them. The rows come from two parts:
+//
+//   - The walk of issue_last_event in the order (lastEventWalkFields):
+//     issue_last_event_last_event_id backwards across projects, and
+//     issue_last_event_project_last_event_id for one project or grouped by project, each candidate
+//     tested against its issue, read by key, and the filters behind OFFSET 0 (fencedPageFilters'
+//     reason), so no plan joins the walk to every issue and sorts the join, one leaf for each seek
+//     of a position (positionSeeks' indexed), each with an order and a limit of its own, as the
+//     board order's seeks are (issueListingQuery). Every issue with an event has its row at its
+//     newest event id (issueLastEventID says why).
+//   - The tail: the issues with no row, which have no event, answer null and sort as 0
+//     (issueLastEventOrder), so newest first lists them after every issue of their group that
+//     has an event, by key in byte order (lastEventTailFields). last_event_walked counts the first
+//     limit plus offset rows of the walk, and last_event_tail reads, only where the walk falls
+//     short of them (or, grouped, where its rows pass the end of a project), whether a tail issue
+//     stands after the position among the issues the page could reach: every one where the walk
+//     falls short, and grouped by project, else, those of the projects from the position's to the
+//     last the walk reached, before it, an index range of issues by project key in byte order,
+//     empty while the walk stays in one project. The tail of the last project the walk reached
+//     comes after that project's rows the walk did not read, so it is past the page. A position
+//     in the tail, 0 and a key, holds the walk to no row (no stored id is 0) and the tail to the
+//     keys past the position's, the tail's seeks being positionSeeks over its own fields.
+//
+// The page is one of two alternatives, each gated by last_event_tail as a whole, which Postgres
+// tests before it runs any node below the gate: where no tail issue is owed, the walk's leaves
+// merged in the order; where one is, the walk's leaves and the tail merged in the order. The tail
+// is never a leaf of the walk's merge, since its last_event_id is a constant the planner leaves out
+// of its order, and a merge would then sort it, an empty sort that still runs. The walk and the
+// tail hold every issue with no other between them.
+func lastEventPageRows(order issueListOrdering, filters, pageProject, pinnedJoin string, after bool, parameter int) (terms, page, answered string) {
+	walkFields, tailFields := order.lastEventWalkFields(), order.lastEventTailFields()
+	limit := fmt.Sprintf("$%d::bigint + $%d::bigint", parameter, parameter+1)
+	walkSelected, walkOrder := orderColumns(walkFields)
+	tailSelected, tailOrder := orderColumns(tailFields)
+	walkSeeks, tailSeeks := []string{""}, []string{}
+	if after {
+		walkSeeks = positionSeeks(walkFields, parameter+2, true, pageProject == oneProjectPredicate)
+		tailSeeks = positionSeeks(tailFields, parameter+2, false, false)
+	}
+	walkWhere := "where " + lastEventWalkProject(pageProject) +
+		" and exists (select 1 from issues i\n\t\t\t" + strings.Replace(filters, "where "+pageProject, "where i.key = l.key", 1) + " offset 0)"
+	// A pinned page joins the reader's pinned rows to the walk by the candidate's key, as it
+	// joins them to the issues of every other page.
+	walkPinned := strings.Replace(pinnedJoin, "s.issue_key = i.key", "s.issue_key = l.key", 1)
+	walkLeaves := make([]string, 0, len(walkSeeks))
+	for _, seek := range walkSeeks {
+		where := walkWhere
+		if seek != "" {
+			where += "\n\t\t\t  and " + seek
+		}
+		walkLeaves = append(walkLeaves, fmt.Sprintf("(select l.key, %s\n\t\t\tfrom issue_last_event l%s\n\t\t\t%s\n\t\t\torder by %s\n\t\t\tlimit %s)",
+			walkSelected, walkPinned, where, walkOrder, limit))
+	}
+	merged := seekOrder(walkFields, "seek")
+	// The tail's range: grouped by project, the projects from the position's to the last the walk
+	// reached, before it (issueLastEventTailEnd where the walk falls short); across projects, every
+	// issue, where the walk falls short.
+	walkedColumns, tailRange := "count(*) < "+limit+" as short", "\n\t\t\t  and (select short from last_event_walked)"
+	if order.group == "project" {
+		walkedColumns += ", case when count(*) < " + limit + " then " + issueLastEventTailEnd + " else max(walked.seek_1) end as upper"
+		tailRange = "\n\t\t\t  and i.project_key collate \"C\" < (select upper from last_event_walked)"
+		if after {
+			tailRange += fmt.Sprintf("\n\t\t\t  and i.project_key collate \"C\" >= $%d::text", parameter+2)
+		}
+	}
+	tailWhere := filters + "\n\t\t\t  and not exists (select from issue_last_event l where l.key = i.key)" + tailRange + anyOfSeeks(tailSeeks)
+	terms = fmt.Sprintf(`last_event_walked as materialized (
+		select %s
+		from (select seek.* from (
+			%s
+		) seek
+		order by %s
+		limit %s) walked
+	), last_event_tail as materialized (
+		select exists (select 1 from issues i%s
+			%s) as owed
+	), `, walkedColumns, strings.Join(walkLeaves, "\n\t\t\tunion all\n\t\t\t"), merged, limit, pinnedJoin, tailWhere)
+	tail := fmt.Sprintf("(select i.key, %s\n\t\t\tfrom issues i%s\n\t\t\t%s\n\t\t\torder by %s\n\t\t\tlimit %s)",
+		tailSelected, pinnedJoin, tailWhere, tailOrder, limit)
+	paged := func(leaves []string) string {
+		return fmt.Sprintf("select seek.* from (\n\t\t\t%s\n\t\t) seek\n\t\torder by %s\n\t\tlimit $%d offset $%d",
+			strings.Join(leaves, "\n\t\t\tunion all\n\t\t\t"), merged, parameter, parameter+1)
+	}
+	page = fmt.Sprintf("(select walk_page.* from (%s) walk_page\n\t\twhere not (select owed from last_event_tail))\n\t\tunion all\n\t\t(select tail_page.* from (%s) tail_page\n\t\twhere (select owed from last_event_tail))",
+		paged(walkLeaves), paged(append(slices.Clip(walkLeaves), tail)))
+	return terms, page, seekOrder(walkFields, "listed")
+}
+
+// issueResolvedValuesFilled is true, in the statement that reads it, once the fill of
+// issue_resolved's copies of the list's order fields (store.FillIssueResolvedValues, writer 4) has
+// recorded itself done in its progress row (migration 20261210120003): from then on every row of
+// issue_resolved holds its issue's rank, created_at, project_key and status and its row of
+// issue_last_event's last_event_id, which writers 1 and 5 (20261210120001, 20261210120002) keep at
+// each commit, the fill of issue_resolved having recorded itself done before it (store's
+// issueResolvedValuesOwed). It is the one readiness source of the orders that walk the copies
+// (resolvedPageRows), read in the statement whose answer depends on it, never before it, so one
+// snapshot answers both the test and the rows.
+const issueResolvedValuesFilled = `coalesce((select f.done from issue_resolved_values_fill f), false)`
+
+// issueResolvedOrders are the orders of GET /api/v2/issues whose page of every project walks an
+// index of issue_resolved's copies (resolvedPageRows), each with the index (migrations
+// 20261210120004 to 20261210120009): the priority orders and the grouped orders by priority and,
+// newest update first, by status, whose sort fields all run one way after the group.
+var issueResolvedOrders = map[issueListOrdering]string{
+	{sort: querySort{Field: "priority"}, group: "none"}:                      "issue_resolved_priority_order",
+	{sort: querySort{Field: "priority", Descending: true}, group: "none"}:    "issue_resolved_priority_order",
+	{sort: querySort{Field: "priority"}, group: "priority"}:                  "issue_resolved_priority_order",
+	{sort: querySort{Field: "rank"}, group: "priority"}:                      "issue_resolved_priority_order",
+	{sort: querySort{Field: "priority"}, group: "project"}:                   "issue_resolved_project_priority_order",
+	{sort: querySort{Field: "priority"}, group: "status"}:                    "issue_resolved_status_priority_order",
+	{sort: querySort{Field: "created", Descending: true}, group: "priority"}: "issue_resolved_priority_created_order",
+	{sort: querySort{Field: "updated", Descending: true}, group: "status"}:   "issue_resolved_status_last_event_order",
+	{sort: querySort{Field: "updated", Descending: true}, group: "priority"}: "issue_resolved_priority_last_event_order",
+}
+
+// walksIssueResolved answers whether order's page of every project walks issue_resolved's copies
+// (issueResolvedOrders), whatever order.storedPriority says.
+func (order issueListOrdering) walksIssueResolved() bool {
+	_, walks := issueResolvedOrders[issueListOrdering{sort: order.sort, group: order.group}]
+	return walks
+}
+
+// resolvedPriorityOrder is the priority of the row of issue_resolved aliased r as its walk sorts
+// it: the resolved priority, 0 to 3 (0024's check), and 4 for none, so none sorts last where the
+// priority ascends and first where it descends, as the order's nulls do, and the field is never
+// null, so a position past it is one row comparison an index seeks. A position's priority, null
+// for none, compares with it as resolvedPriorityValue.
+const resolvedPriorityOrder = `coalesce(r.priority, 4)`
+
+// resolvedPriorityValue is the position's priority (issuePositionValues' priority) as a walk of
+// issue_resolved compares it with resolvedPriorityOrder (issueOrderField.compareAs).
+const resolvedPriorityValue = `coalesce(%s, 4)`
+
+// resolvedStatusOrder is the lifecycle order (issueStatusOrderSQL) over the copy of the status on
+// the row of issue_resolved aliased r.
+var resolvedStatusOrder = issueStatusOrderSQL("r.status")
+
+// resolvedWalkFields are order's fields (issueListOrdering.fields) as a walk of issue_resolved
+// aliased r reads them, by the same names in the same directions, so a position binds the same
+// values to both: each copy in place of the issue's own column, the key the row's issue_key in the
+// order's collation, the priority resolvedPriorityOrder and the last event's id the copy, 0 for
+// none, as issueLastEventOrder sorts it. Each is the expression of an index of
+// issueResolvedOrders, and none is null.
+func (order issueListOrdering) resolvedWalkFields() []issueOrderField {
+	fields := order.fields("")
+	for index := range fields {
+		field := &fields[index]
+		switch field.name {
+		case "project":
+			field.expression = `r.project_key collate "C"`
+		case "status":
+			field.expression = resolvedStatusOrder
+		case "priority":
+			field.expression, field.nulls, field.compareAs = resolvedPriorityOrder, "", resolvedPriorityValue
+		case "rank":
+			field.expression = "r.rank"
+		case "created_at":
+			field.expression = "r.created_at"
+		case "last_event_id":
+			field.expression = "coalesce(r.last_event_id, 0)"
+		case "key":
+			field.expression = strings.Replace(field.expression, "i.key", "r.issue_key", 1)
+		default:
+			panic("a walk of issue_resolved has no field " + field.name)
+		}
+	}
+	return fields
+}
+
+// resolvedPageRows writes the page of every project of an order of issueResolvedOrders over
+// filters, the version's filters with no project arm, as issueListingQuery's indexed page reads
+// it: terms, the WITH members its page reads, each followed by a comma, the page, which selects
+// each row's key and its seek columns (orderColumns) in the order and cuts the limit and the offset
+// itself, and the answer's order over those columns as listed carries them. The page is one of two
+// alternatives, and resolved_walk says, in the statement, which answers
+// (issueResolvedValuesFilled):
+//
+//   - Where the fill of the copies is done, the walk of the order's index of issue_resolved in the
+//     order (resolvedWalkFields), each candidate joined to its issue by key and tested against the
+//     filters behind OFFSET 0 (fencedPageFilters' reason), one leaf for each seek of a position
+//     (positionSeekLeaves' indexed), each with an order and a limit of its own
+//     (issueListingQuery's reason), merged in the order. A seek's test of the position's values
+//     alone is its leaf's limit, the page's where the test holds and 0 where it does not, so the
+//     leaf keeps its index order in every plan: a filter of a constant false, which a custom plan
+//     makes of the test, leaves a result of no rows with no order, which the merge would sort.
+//     Every issue has its row of issue_resolved (its insert's recompute writes it in the insert's
+//     commit, and the fill of issue_resolved is done), so the walk holds every issue and needs no
+//     tail.
+//   - Where it is not, a sort of the filtered rows by the order's own fields over priority, the
+//     priority each issue resolves to as the present sort reads it (issueListingQuery's
+//     pagePriority, attached by priorityJoin), which selects each priority as the walk does, 4 for
+//     none, so the two alternatives answer the same columns.
+//
+// The sort's gate is a filter of its sorted, cut rows, which Postgres keeps above the sort since a
+// filter cannot pass a limit, and tests before it runs the sort, so a page the walk answers sorts
+// no row. The sort is never a leaf of the walk's merge, which would sort its rows again wherever
+// the planner cannot read the merge's order from the sort's (a priority it selects 4 for none, a
+// newest event read by a subquery), an empty sort that still runs. The two alternatives answer the
+// same rows in the same order: the copies are the sources' present values, and issue_resolved's
+// priority is the walk's (migration 20261205103100). The answer keeps the page's order, the
+// copies' where the walk answers, since issueListingQuery orders it by the columns the page
+// selected.
+func resolvedPageRows(order issueListOrdering, filters, pinnedJoin, priority, priorityJoin string, after bool, parameter int) (terms, page, answered string) {
+	walkFields, sortFields := order.resolvedWalkFields(), order.fields(priority)
+	limit := fmt.Sprintf("$%d::bigint + $%d::bigint", parameter, parameter+1)
+	walkSelected, walkOrder := orderColumns(walkFields)
+	selectedFields := slices.Clone(sortFields)
+	for index := range selectedFields {
+		if selectedFields[index].name == "priority" {
+			selectedFields[index].expression = "coalesce(" + selectedFields[index].expression + ", 4)"
+		}
+	}
+	sortSelected, _ := orderColumns(selectedFields)
+	_, sortOrder := orderColumns(sortFields)
+	walkSeeks, sortSeeks := []positionSeek{{}}, []string{}
+	if after {
+		walkSeeks = positionSeekLeaves(walkFields, parameter+2, true, false)
+		sortSeeks = positionSeeks(sortFields, parameter+2, false, false)
+	}
+	walkWhere := "where (select ready from resolved_walk) and exists (select 1 " + filters + " offset 0)"
+	leaves := make([]string, 0, len(walkSeeks))
+	for _, seek := range walkSeeks {
+		where, leafLimit := walkWhere, limit
+		if seek.seek != "" {
+			where += "\n\t\t\t  and " + seek.seek
+		}
+		if seek.guard != "" {
+			leafLimit = fmt.Sprintf("case when %s then %s else 0 end", seek.guard, limit)
+		}
+		leaves = append(leaves, fmt.Sprintf("(select r.issue_key as key, %s\n\t\t\tfrom issue_resolved r\n\t\t\tjoin issues i on i.key = r.issue_key%s\n\t\t\t%s\n\t\t\torder by %s\n\t\t\tlimit %s)",
+			walkSelected, pinnedJoin, where, walkOrder, leafLimit))
+	}
+	terms = "resolved_walk as materialized (\n\t\tselect " + issueResolvedValuesFilled + " as ready\n\t), "
+	page = fmt.Sprintf("(select seek.* from (\n\t\t\t%s\n\t\t) seek\n\t\torder by %s\n\t\tlimit $%d offset $%d)\n\t\tunion all\n\t\t(select sorted.* from (select i.key, %s\n\t\t\tfrom issues i%s\n\t\t\t%s\n\t\t\t%s%s\n\t\t\torder by %s\n\t\t\tlimit $%d offset $%d) sorted\n\t\twhere not (select ready from resolved_walk))",
+		strings.Join(leaves, "\n\t\t\tunion all\n\t\t\t"), seekOrder(walkFields, "seek"), parameter, parameter+1,
+		sortSelected, pinnedJoin, priorityJoin, filters, anyOfSeeks(sortSeeks), sortOrder, parameter, parameter+1)
+	return terms, page, seekOrder(walkFields, "listed")
+}
+
+// lastEventWalkFields are order's fields (issueListOrdering.fields) as a walk of issue_last_event
+// aliased l reads them, by the same names in the same directions, so a position binds the same
+// values to both: the project key and the key in byte order, as the table's indexes hold them,
+// and the stored last_event_id, which is never null, in place of issueLastEventOrder.
+func (order issueListOrdering) lastEventWalkFields() []issueOrderField {
+	return order.lastEventFields(`l.project_key collate "C"`, "l.last_event_id", `l.key collate "C"`)
+}
+
+// lastEventTailFields are order's fields as the tail of a last-update page reads them over the
+// issues aliased i that have no row of issue_last_event (lastEventPageRows): each one's
+// last_event_id is 0, as issueLastEventOrder sorts an issue with no event.
+func (order issueListOrdering) lastEventTailFields() []issueOrderField {
+	return order.lastEventFields(`i.project_key collate "C"`, "0::bigint", issueKeyByteOrder)
+}
+
+// lastEventFields are order's fields, by the same names in the same directions, with the
+// expressions project, lastEvent and key in place of theirs.
+func (order issueListOrdering) lastEventFields(project, lastEvent, key string) []issueOrderField {
+	fields := order.fields("")
+	for index := range fields {
+		switch fields[index].name {
+		case "project":
+			fields[index].expression = project
+		case "last_event_id":
+			fields[index].expression = lastEvent
+		case "key":
+			fields[index].expression = key
+		default:
+			panic("a last-update walk has no field " + fields[index].name)
+		}
+	}
+	return fields
+}
+
+// lastEventWalkProject is the project predicate of a walk of issue_last_event aliased l for the
+// predicate pageProject of the issues of the same page: none for every project, the project key
+// in byte order for one, which issue_last_event_project_last_event_id seeks, and the projects
+// named for several, which the walk of issue_last_event_last_event_id filters.
+func lastEventWalkProject(pageProject string) string {
+	switch pageProject {
+	case noProjectPredicate:
+		return noProjectPredicate
+	case oneProjectPredicate:
+		return `l.project_key collate "C" = $1`
+	}
+	return strings.Replace(pageProject, "i.project_key", "l.project_key", 1)
+}
 
 // rankOrderFields are the fields of clause, an order of the issue aliased i the package declares
 // (issueRankOrder, issueRankOrderDesc): each term `i.<column> asc` or `i.<column> desc`, with an
@@ -349,21 +706,14 @@ type issuePositionValue struct {
 // issuePositionValues are the fields of every /api/v2 listing order's position, by name, each
 // written as the answer writes the row's own: project the issue's project key, status its
 // lifecycle status, priority its resolved_priority from 0 to 3 or none, rank its rank, created_at
-// and updated_at its times in RFC3339, to the microsecond the store holds, and key its key. No
+// its time in RFC3339, to the microsecond the store holds, last_event_id its last_event_id in
+// decimal, 0 for an issue whose last_event_id is null (issueLastEventOrder), and key its key. No
 // value holds a comma (a rank is base62, rank.go; a key, a project key and a status none), so a
 // position splits at each comma into exactly its fields. A time binds as a pointer, as every time
 // the listing binds does (store.MicrosecondCeiling).
 var issuePositionValues = func() map[string]issuePositionValue {
 	text := func(parameter string) string { return parameter + "::text" }
 	named := func(value string) (any, bool) { return value, value != "" }
-	at := issuePositionValue{
-		words: "an RFC3339 time",
-		parse: func(value string) (any, bool) {
-			when, err := time.Parse(time.RFC3339Nano, value)
-			return &when, err == nil
-		},
-		bound: func(parameter string) string { return parameter + "::timestamptz" },
-	}
 	return map[string]issuePositionValue{
 		"project": {
 			words: "a project key", bound: text,
@@ -387,10 +737,24 @@ var issuePositionValues = func() map[string]issuePositionValue {
 			},
 			bound: func(parameter string) string { return parameter + "::smallint" },
 		},
-		"rank":       {words: "a rank", parse: named, bound: text},
-		"created_at": at,
-		"updated_at": at,
-		"key":        {words: "an issue key", parse: named, bound: text},
+		"rank": {words: "a rank", parse: named, bound: text},
+		"created_at": {
+			words: "an RFC3339 time",
+			parse: func(value string) (any, bool) {
+				when, err := time.Parse(time.RFC3339Nano, value)
+				return &when, err == nil
+			},
+			bound: func(parameter string) string { return parameter + "::timestamptz" },
+		},
+		"last_event_id": {
+			words: "an event id, 0 for an issue with none",
+			parse: func(value string) (any, bool) {
+				id, err := strconv.ParseInt(value, 10, 64)
+				return id, err == nil && id >= 0 && strconv.FormatInt(id, 10) == value
+			},
+			bound: func(parameter string) string { return parameter + "::bigint" },
+		},
+		"key": {words: "an issue key", parse: named, bound: text},
 	}
 }()
 
@@ -420,14 +784,77 @@ var issuePositionValues = func() map[string]issuePositionValue {
 // rows the page reads first: past a position at the lowest rank, a descending one-project page
 // (oneProjectPredicate) then cost issues_rank_order, which holds the run alone and filters the
 // project, no more than issues_project_rank_order, which holds the project first.
+//
+// indexed also reads an order whose first two fields sort one expression one way, as
+// group=priority sort=priority's walk of issue_resolved does (resolvedWalkFields), as the order
+// without its second field: the row comparison of both would hold the expression twice, and an
+// index that holds it once reads only its first column from such a comparison, so a leaf would
+// walk the position's whole group to the position. With the two values x and y, every row past the
+// position is, where x = y, a row past the position without its second field; where x is past y, a
+// row whose expression is x or past it; and where y is past x, a row whose expression is past x.
+// Each case is the seeks of its own, behind a test of x and y alone that leaves out the leaves of
+// the other two cases, so a position from a row, whose two values are one, reads one seek. Each
+// condition is that test and the seek (positionSeekLeaves), and a page that reads them as leaves
+// makes the test the leaf's limit (resolvedPageRows).
 func positionSeeks(fields []issueOrderField, first int, indexed, inclusive bool) []string {
+	leaves := positionSeekLeaves(fields, first, indexed, inclusive)
+	seeks := make([]string, len(leaves))
+	for index, leaf := range leaves {
+		seeks[index] = leaf.seek
+		if leaf.guard != "" {
+			seeks[index] = leaf.guard + " and " + leaf.seek
+		}
+	}
+	return seeks
+}
+
+// positionSeek is one condition of positionSeeks as a leaf of an indexed page takes it: guard, the
+// test of the position's values alone that comes before the seek, empty where there is none, and
+// seek, the condition over the order's expressions. A leaf that makes guard its limit, the page's
+// where guard holds and 0 where it does not, keeps its index order in the plan made for a position
+// guard refuses, where a constant false beside the seek would leave the leaf's scan empty and its
+// order to a sort of no rows that still runs.
+type positionSeek struct{ guard, seek string }
+
+// positionSeekLeaves are positionSeeks' conditions, each its guard and its seek.
+func positionSeekLeaves(fields []issueOrderField, first int, indexed, inclusive bool) []positionSeek {
+	values := make([]string, len(fields))
+	for index, field := range fields {
+		values[index] = issuePositionValues[field.name].bound(fmt.Sprintf("$%d", first+index))
+		if field.compareAs != "" {
+			values[index] = fmt.Sprintf(field.compareAs, values[index])
+		}
+	}
+	if indexed && len(fields) > 1 && fields[0].nulls == "" && fields[1] == fields[0] {
+		past, through := " > ", " >= "
+		if fields[0].descending {
+			past, through = " < ", " <= "
+		}
+		expression, x, y := fields[0].expression, values[0], values[1]
+		seeks := positionSeeksOf(append(fields[:1:1], fields[2:]...), append(values[:1:1], values[2:]...), indexed, inclusive)
+		leaves := make([]positionSeek, 0, len(seeks)+2)
+		for _, seek := range seeks {
+			leaves = append(leaves, positionSeek{guard: x + " = " + y, seek: seek})
+		}
+		return append(leaves, positionSeek{guard: x + past + y, seek: expression + through + x}, positionSeek{guard: y + past + x, seek: expression + past + x})
+	}
+	seeks := positionSeeksOf(fields, values, indexed, inclusive)
+	leaves := make([]positionSeek, len(seeks))
+	for index, seek := range seeks {
+		leaves[index] = positionSeek{seek: seek}
+	}
+	return leaves
+}
+
+// positionSeeksOf are positionSeeks of fields, each compared with its value in values.
+func positionSeeksOf(fields []issueOrderField, values []string, indexed, inclusive bool) []string {
 	type positionRun struct {
 		field               issueOrderField
 		expressions, values []string
 	}
 	var runs []positionRun
 	for index, field := range fields {
-		value := issuePositionValues[field.name].bound(fmt.Sprintf("$%d", first+index))
+		value := values[index]
 		if last := len(runs) - 1; last >= 0 && field.nulls == "" && runs[last].field.nulls == "" && runs[last].field.descending == field.descending {
 			runs[last].expressions = append(runs[last].expressions, field.expression)
 			runs[last].values = append(runs[last].values, value)
@@ -482,8 +909,8 @@ var listingOrdersV2 = func() map[issueListOrdering]listingTexts {
 	for _, field := range issueListSorts {
 		for _, descending := range []bool{false, true} {
 			for _, group := range issueListGroups {
-				if field == "rank" && group == "none" {
-					continue // rankIssueListsV2 supplies the indexed, scope-specific texts.
+				if group == "none" && (field == "rank" || (field == "updated" && descending)) {
+					continue // rankIssueListsV2 and updatedIssueListsV2 supply the indexed, scope-specific texts.
 				}
 				for _, stored := range []bool{false, true} {
 					order := issueListOrdering{sort: querySort{Field: field, Descending: descending}, group: group, storedPriority: stored}
@@ -505,23 +932,40 @@ var listingOrdersV2 = func() map[issueListOrdering]listingTexts {
 	return texts
 }()
 
-// groupedIssueListsV2 are the texts of each order whose page reads an index of issues held in its
-// order into the page limit, for a request that names no project: rank and newest creation
-// grouped by project or by status, the orders of issues_group_project_rank_order,
+// groupedIssueListsV2 are the texts of each order whose page reads an index held in its order into
+// the page limit, for a request that names no project: rank and newest creation grouped by
+// project or by status, the orders of issues_group_project_rank_order,
 // issues_group_project_created_order, issues_group_status_rank_order and
-// issues_group_status_created_order (migrations 20261209120000 to 20261209120003). They are
+// issues_group_status_created_order (migrations 20261209120000 to 20261209120003); newest update
+// grouped by project, the order of issue_last_event_project_last_event_id (20261203094524), which
+// the page walks with the tail of the issues with no event (lastEventPageRows); and the orders of
+// issueResolvedOrders, whose page walks the index of issue_resolved's copies it names where the
+// copies' fill is done and sorts the filtered rows until then (resolvedPageRows), each of them that
+// orders by the priority once for each storedPriority, which the sort reads. They are
 // newIssueOrderedListingTexts' texts with no project predicate, as rankIssueListsV2's rankScopeAll
 // texts are, so the handler drops the project argument. A request that names projects keeps
 // listingOrdersV2's texts: those indexes lead with the group, so a generic plan, which cannot read
-// the projects named, would walk the entries of every project before them. The two status indexes
-// hold issueStatusCase over the column unqualified, so a change to model.IssueStatuses needs two
-// new indexes of its new expression, without which these pages sort again
-// (TestIssueListV2WalksAnIndexForGroupedOrders fails).
+// the projects named, would walk the entries of every project before them. The status indexes
+// hold issueStatusCase over the column unqualified, so a change to model.IssueStatuses needs new
+// indexes of its new expression, without which these pages sort again
+// (TestIssueListV2WalksAnIndexForGroupedOrders and TestTheStoredSortValuesPagesWalkIssueResolved
+// fail).
 var groupedIssueListsV2 = func() map[issueListOrdering]listingTexts {
 	texts := make(map[issueListOrdering]listingTexts)
 	for _, group := range []string{"project", "status"} {
 		for _, sort := range []querySort{{Field: "rank"}, {Field: "created", Descending: true}} {
 			order := issueListOrdering{sort: sort, group: group}
+			texts[order] = newIssueOrderedListingTexts(true, noProjectPredicate, order).present
+		}
+	}
+	updated := issueListOrdering{sort: querySort{Field: "updated", Descending: true}, group: "project"}
+	texts[updated] = newIssueOrderedListingTexts(true, noProjectPredicate, updated).present
+	for order := range issueResolvedOrders {
+		for _, stored := range []bool{false, true} {
+			if stored && !order.needsPriority() {
+				continue
+			}
+			order.storedPriority = stored
 			texts[order] = newIssueOrderedListingTexts(true, noProjectPredicate, order).present
 		}
 	}
@@ -770,15 +1214,19 @@ type listingForm struct {
 // /api/v1 passes listingRowsV1, over issueListFilters and issuePriorityFilterTerms, and /api/v2
 // listingRowsV2 or listingRowsSubtreeV2, over issueListFiltersV2 and issuePriorityFilterTermsV2,
 // so the two versions run one statement shape; shape also holds the terms its filters read, the
-// parent each row answers, whether each row answers its cut ancestors, and whether the text is a
-// Whole-subtree page's. form is which text of source it writes (listingForm).
+// parent each row answers, whether each row answers /api/v2's trailing columns, and whether the
+// text is a Whole-subtree page's. form is which text of source it writes (listingForm).
 // order is the shared page/answer ordering; its zero value keeps the v1/default lifecycle order.
-// A present page that reads an ordered index (newIssueOrderedListingTexts: a rank page, and a
-// /api/v2 page of every project whose order holds an index of its own, groupedIssueListsV2) reads
-// that index before resolving any issue, under pageProject, the predicate of its project arm,
-// which the index scan reads with the other filters fenced per candidate (fencedPageFilters);
-// pageProject is empty for a page that orders and cuts the filtered rows. Its count is a separate
-// read in this statement, under the same snapshot.
+// A present page that reads an ordered index (newIssueOrderedListingTexts: a rank page, a
+// /api/v2 page of every project whose order holds an index of its own, groupedIssueListsV2, and a
+// newest-update page, updatedIssueListsV2) reads that index before resolving any issue, under
+// pageProject, the predicate of its project arm, which the index scan reads with the other filters
+// fenced per candidate (fencedPageFilters); a newest-update page walks issue_last_event's index
+// and reads the issues with no event after it (lastEventPageRows), and a page of
+// issueResolvedOrders walks issue_resolved's copies or sorts the filtered rows, as resolved_walk
+// says in the statement (resolvedPageRows). pageProject
+// is empty for a page that orders and cuts the filtered rows. Its count is a separate read in this
+// statement, under the same snapshot.
 //
 // form.after writes the paged text that reads the page after a position of order
 // (readIssuePosition): its values bind the parameters after the page's offset, one for each field
@@ -852,7 +1300,7 @@ func issueListingQuery(form listingForm, source issueListingSource, order issueL
 		} else {
 			// The existing filter walk resolves the inherited priorities once. Activating its
 			// seed also when ordering needs it avoids a second ancestry walk or resolution rule.
-			priorityTerms = issuePriorityOrderTermsV2
+			priorityTerms = strings.Replace(priorityTerms, issuePriorityFilterSeeded, "true", 1)
 			pagePriority = "coalesce(i.priority, sort_priority.priority)"
 			priorityJoin = "left join priority_inherited sort_priority on sort_priority.key = i.key"
 		}
@@ -868,16 +1316,13 @@ func issueListingQuery(form listingForm, source issueListingSource, order issueL
 	// read from the ordered index (pageProject) has no `filtered` term and resolves only its keys.
 	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values, shape.parent)
-	if shape.ancestors {
-		columns += ",\n\t       " + issueListAncestorsCutV2
+	if shape.v2Columns {
+		columns += ",\n\t       " + issueListAncestorsCutV2 + ",\n\t       " + issueLastEventID + " as last_event_id"
 	}
 	if form.paged {
 		rowColumns, rows, from = `i.key, i.status, i.rank, i.created_at`, "listed", "listed join issues i on i.key = listed.key"
 		if order.group == "project" {
 			rowColumns += ", i.project_key"
-		}
-		if order.sort.Field == "updated" {
-			rowColumns += ", i.updated_at"
 		}
 		if order.needsPriority() {
 			rowColumns += ", i.priority"
@@ -888,8 +1333,16 @@ func issueListingQuery(form listingForm, source issueListingSource, order issueL
 		}
 		if indexedPage {
 			pageFilters := fencedPageFilters(filters, pageProject)
-			pageRows, rowsOrder := "select i.key from issues i"+pinnedJoin+"\n\t\t"+pageFilters, pageOrder
+			walkTerm, page, pageRows, rowsOrder := "", "", "select i.key from issues i"+pinnedJoin+"\n\t\t"+pageFilters, pageOrder
 			switch {
+			case order.walksIssueResolved() && pageProject == noProjectPredicate:
+				// A priority page, or a grouped last-update page by status or priority, of every
+				// project walks issue_resolved's copies where their fill is done and sorts the
+				// filtered rows by pagePriority until then (resolvedPageRows).
+				walkTerm, page, answerOrder = resolvedPageRows(order, filters, pinnedJoin, pagePriority, priorityJoin, form.after, parameter)
+			case order.sort.Field == "updated":
+				// A last-update page walks issue_last_event, not issues (lastEventPageRows).
+				walkTerm, page, answerOrder = lastEventPageRows(order, filters, pageProject, pinnedJoin, form.after, parameter)
 			case len(seeks) == 1:
 				pageRows += "\n\t\t  and " + seeks[0]
 			case len(seeks) > 1:
@@ -913,16 +1366,28 @@ func issueListingQuery(form listingForm, source issueListingSource, order issueL
 				}
 				pageRows, rowsOrder = "select seek.key from (\n\t\t\t"+strings.Join(leaves, "\n\t\t\tunion all\n\t\t\t")+"\n\t\t) seek", strings.Join(merged, ", ")
 			}
-			pageTerms = fmt.Sprintf(`page as materialized (
+			// A walked page (resolvedPageRows, lastEventPageRows) cuts its own rows and selects
+			// each one's seek columns, which listed carries, null for the empty page's row, and
+			// the answer is ordered by them, so it keeps the order the page walked: the stored
+			// values a walk reads, where the issues' own columns would order the page's rows
+			// again by the sources.
+			listedSeeks, listedNulls := "", ""
+			if page == "" {
+				page = fmt.Sprintf("%s\n\t\torder by %s\n\t\tlimit $%d offset $%d", pageRows, rowsOrder, parameter, parameter+1)
+			} else {
+				for index := range order.fields("") {
+					listedSeeks += fmt.Sprintf(", p.seek_%d", index+1)
+					listedNulls += ", null"
+				}
+			}
+			pageTerms = fmt.Sprintf(`%spage as materialized (
 		%s
-		order by %s
-		limit $%d offset $%d
 	), listed as (
-		select p.key, true as in_page from page p
+		select p.key, true as in_page%s from page p
 		union all
-		select (select i.key from issues i%s %s limit 1), false
+		select (select i.key from issues i%s %s limit 1), false%s
 		where not exists (select 1 from page)
-	)`, pageRows, rowsOrder, parameter, parameter+1, pinnedJoin, filters)
+	)`, walkTerm, page, listedSeeks, pinnedJoin, filters, listedNulls)
 			columns = "(select count(*) from issues i" + pinnedJoin + "\n\t\t" + filters + ") as total, listed.in_page,\n\t       " + columns
 		} else {
 			pageWhere := ""
@@ -1179,8 +1644,8 @@ var issueListAccessFilterV2 = access.SeenProjectClause("i.project_key", "$20", "
 
 // issueListScopeFilterV2 is project, a /api/v2 listing's project predicate, beside the list's own
 // visibility test (issueListAccessFilterV2): the project arm of the priority filter's candidates
-// in every /api/v2 text (issuePriorityFilterTermsV2, issuePriorityOrderTermsV2, and
-// newIssueOrderedListingTexts' for its own project predicate).
+// in every /api/v2 text (issuePriorityFilterTermsV2, and newIssueOrderedListingTexts' for its own
+// project predicate).
 func issueListScopeFilterV2(project string) string {
 	return project + ` and ` + issueListAccessFilterV2
 }
@@ -1251,36 +1716,38 @@ var issueListAncestorsCutV2 = `(select stored_chain.ancestors[1:coalesce((
 // $parameters; priorityTerms, the priority filter's terms over the same project arm
 // (issuePriorityFilterTermsOver); the WITH members its filters read, written first with the comma
 // after them ("" for none); the column each row answers as its parent; whether each row answers
-// its cut ancestors in a trailing column (issueListAncestorsCutV2, which scanIssuePage and
-// scanIssueSummaries read when told to); and, for a Whole-subtree page, that `matched` reads the
-// walk's issues by key rather than scanning issues (issueListFilteredOverSubtree).
+// the two trailing columns of /api/v2, its cut ancestors (issueListAncestorsCutV2) and its
+// last_event_id (issueLastEventID), which scanIssuePage and scanIssueSummaries read when told to;
+// and, for a Whole-subtree page, that `matched` reads the walk's issues by key rather than
+// scanning issues (issueListFilteredOverSubtree).
 type listingRows struct {
 	filters, priorityTerms string
 	parameters             int
 	terms                  string
 	parent                 string
-	ancestors              bool
+	v2Columns              bool
 	subtree                bool
 }
 
 var (
-	// listingRowsV1 is /api/v1's: its filters, no term, each row's stored parent, and no
-	// ancestors.
+	// listingRowsV1 is /api/v1's: its filters, no term, each row's stored parent, and no trailing
+	// column.
 	listingRowsV1 = listingRows{
 		filters: issueListFilters, priorityTerms: issuePriorityFilterTerms, parameters: issueListFiltersParameters,
 		parent: "i.parent_key",
 	}
 	// listingRowsV2 is the rows of every /api/v2 page but a Whole-subtree one: /api/v2's filters,
-	// the walk they read, and each row's parent and ancestors cut for its reader.
+	// the walk they read, and each row's parent and ancestors cut for its reader and its
+	// last_event_id.
 	listingRowsV2 = listingRows{
 		filters: issueListFiltersV2, priorityTerms: issuePriorityFilterTermsV2, parameters: issueListFiltersV2Parameters,
-		terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true,
+		terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, v2Columns: true,
 	}
 	// listingRowsSubtreeV2 is a Whole-subtree page's (ancestor=, subtreeListingTextsV2):
 	// listingRowsV2's rows, read from the walk below the anchor.
 	listingRowsSubtreeV2 = listingRows{
 		filters: issueListFiltersV2, priorityTerms: issuePriorityFilterTermsV2, parameters: issueListFiltersV2Parameters,
-		terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true, subtree: true,
+		terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, v2Columns: true, subtree: true,
 	}
 )
 
@@ -1346,6 +1813,22 @@ var (
 		}
 		return texts
 	}()
+	// updatedIssueListsV2 are the texts of the ungrouped newest-update order (sort=-updated) in
+	// each rankScope, whose page walks issue_last_event and reads the issues with no event after
+	// the walk (lastEventPageRows): issue_last_event_last_event_id backwards for every project and
+	// for several, which it filters, and issue_last_event_project_last_event_id for one.
+	updatedIssueListsV2 = func() [3]listingTexts {
+		order := issueListOrdering{sort: querySort{Field: "updated", Descending: true}}
+		var texts [3]listingTexts
+		for scope, project := range [3]string{
+			rankScopeAll:        noProjectPredicate,
+			rankScopeOneProject: oneProjectPredicate,
+			rankScopeProjects:   "i.project_key = any($1::text[])",
+		} {
+			texts[scope] = newIssueOrderedListingTexts(true, project, order).present
+		}
+		return texts
+	}()
 )
 
 // issueOrderedListingTexts are one order's texts: the four shapes of each source of the present
@@ -1355,12 +1838,13 @@ type issueOrderedListingTexts struct {
 	atCut, pagedAtCut string
 }
 
-// newIssueOrderedListingTexts writes the texts of one order whose page reads an index of issues
-// held in that order: a rank listing in a rankScope, and a /api/v2 page of every project whose
-// order holds an index of its own (groupedIssueListsV2). project is the project predicate that
+// newIssueOrderedListingTexts writes the texts of one order whose page reads an index held in that
+// order: a rank listing in a rankScope, a /api/v2 page of every project whose order holds an index
+// of its own (groupedIssueListsV2), and a newest-update page in a rankScope (updatedIssueListsV2),
+// which reads issue_last_event's index (lastEventPageRows). project is the project predicate that
 // replaces the version's project arm (issueListProjectFilter, issueListProjectFilterV2), and
-// noProjectPredicate drops the project argument. Each paged text reads its page from issues in
-// order into the page limit, /api/v2's that read the page after a position from that position
+// noProjectPredicate drops the project argument. Each paged text reads its page in order into the
+// page limit, /api/v2's that read the page after a position from that position
 // (issueListingQuery's form.after), and its count and every other text read the filters as
 // issueListingQuery writes them.
 func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrdering) issueOrderedListingTexts {
@@ -1369,7 +1853,7 @@ func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrderin
 		rows, projectArm, priorityProject = listingRowsV2, issueListProjectFilterV2, issueListScopeFilterV2(project)
 	}
 	rows.filters = strings.Replace(rows.filters, projectArm, project, 1)
-	rows.priorityTerms = issuePriorityFilterTermsOver(priorityProject, false)
+	rows.priorityTerms = issuePriorityFilterTermsOver(priorityProject)
 	// Removing the project argument leaves $2 as the first placeholder in the shared filters
 	// and joins. Renumber the finished text once so PostgreSQL has no untyped, unused $1. The
 	// highest placeholder is the last value of a position, after the pinned login and the page.
@@ -1768,31 +2252,32 @@ func advancesOriginTerms(relations, keys string) string {
 // of matched's own arms, the project ($1, projectFilter, the version's own) and `open` ($6), as
 // the same text (issueListProjectFilter or issueListProjectFilterV2, issueListOpenFilter), so it
 // holds every such issue whatever the other filters cut, and a project's listing climbs from that
-// project's issues alone. The seed is gated on a priority filter, or ordering when a page needs
-// priority before issue_resolved is read-ready. Otherwise it starts from no issue.
+// project's issues alone. The seed is gated on a priority filter (issuePriorityFilterSeeded),
+// which a page that orders by the priority before issue_resolved is read-ready replaces with true
+// in the terms it was given (issueListingQuery), whatever their project arm. Otherwise it starts
+// from no issue.
 // `priority_inherited` is
 // refs.IssuePriorityTermsOver those candidates, the one rule every issue read resolves a priority
 // by: a row for each candidate that takes a priority from an issue above it, with that priority,
 // and none for a candidate that resolves none.
-func issuePriorityFilterTermsOver(projectFilter string, ordering bool) string {
-	needed := "(cardinality($7::smallint[]) > 0 or $8::boolean)"
-	if ordering {
-		needed = "true"
-	}
+func issuePriorityFilterTermsOver(projectFilter string) string {
 	return `priority_candidates as (
 		select i.key from issues i
-		where ` + needed + ` and i.priority is null
+		where ` + issuePriorityFilterSeeded + ` and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
 	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
 }
+
+// issuePriorityFilterSeeded is the gate of issuePriorityFilterTermsOver's seed: a request that
+// filters by priority.
+const issuePriorityFilterSeeded = "(cardinality($7::smallint[]) > 0 or $8::boolean)"
 
 // issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing, and
 // issuePriorityFilterTermsV2 those of /api/v2's, each over its version's project arm, /api/v2's
 // beside the list's own visibility test (issueListScopeFilterV2).
 var (
-	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter, false)
-	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListScopeFilterV2(issueListProjectFilterV2), false)
-	issuePriorityOrderTermsV2  = issuePriorityFilterTermsOver(issueListScopeFilterV2(issueListProjectFilterV2), true)
+	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter)
+	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListScopeFilterV2(issueListProjectFilterV2))
 )
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
@@ -2326,19 +2811,20 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
 // row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
-// its page itself from what is left, since that filter runs here, after the read. ancestors is
-// whether listQuery answers each row's cut ancestors in a trailing column (every /api/v2 text's
-// and no /api/v1 one's, listingRows.ancestors). It writes a refusal itself and answers false.
+// its page itself from what is left, since that filter runs here, after the read. v2Columns is
+// whether listQuery answers the two trailing columns of /api/v2, each row's cut ancestors and its
+// last_event_id (every /api/v2 text's and no /api/v1 one's, listingRows.v2Columns). It writes a
+// refusal itself and answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL, ancestors bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL, v2Columns bool, routeStatus string,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
 	var err error
 	if inSQL {
-		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments, ancestors)
+		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments, v2Columns)
 	} else {
-		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments, ancestors)
+		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments, v2Columns)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2440,9 +2926,10 @@ func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
 }
 
 // scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
-// already released, so the listener read that follows holds nothing. ancestors is whether the
-// query answers each row's cut ancestors in a trailing column (readIssueListing).
-func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any, ancestors bool) ([]model.IssueSummary, error) {
+// already released, so the listener read that follows holds nothing. v2Columns is whether the
+// query answers each row's cut ancestors and last_event_id in two trailing columns
+// (readIssueListing).
+func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any, v2Columns bool) ([]model.IssueSummary, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, err
@@ -2451,8 +2938,8 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 	issues := []model.IssueSummary{}
 	var row issueSummaryRow
 	targets := row.targets()
-	if ancestors {
-		targets = append(targets, &row.issue.Ancestors)
+	if v2Columns {
+		targets = append(targets, &row.issue.Ancestors, &row.issue.LastEventID)
 	}
 	for rows.Next() {
 		// Reuse the scan destinations, not the decoded values: each result must retain its own
@@ -2474,9 +2961,9 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 // the filters match, which the same statement made of the same snapshot. The row the statement
 // answers for an empty page carries that count alone: it is dropped before it is resolved, so a
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
-// whose count is 0. ancestors is whether the query answers each row's cut ancestors in a trailing
-// column (readIssueListing).
-func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any, ancestors bool) ([]model.IssueSummary, int, error) {
+// whose count is 0. v2Columns is whether the query answers each row's cut ancestors and
+// last_event_id in two trailing columns (readIssueListing).
+func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any, v2Columns bool) ([]model.IssueSummary, int, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, 0, err
@@ -2487,8 +2974,8 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 	var row issueSummaryRow
 	var inPage bool
 	targets := row.targets(&total, &inPage)
-	if ancestors {
-		targets = append(targets, &row.issue.Ancestors)
+	if v2Columns {
+		targets = append(targets, &row.issue.Ancestors, &row.issue.LastEventID)
 	}
 	for rows.Next() {
 		row = issueSummaryRow{}

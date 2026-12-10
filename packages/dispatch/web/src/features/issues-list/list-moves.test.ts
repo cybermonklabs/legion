@@ -53,6 +53,7 @@ function rows(count = 200): ListIssue[] {
     rank: `r${String(index).padStart(4, "0")}`,
     title: `Row ${index}`,
     created_at: "2026-09-09T00:00:00Z",
+    last_event_id: null,
     open_asks: 0,
     progress: { tasks: null, children: null },
     route_holder: null,

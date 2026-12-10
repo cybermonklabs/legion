@@ -1,0 +1,34 @@
+-- pgmigrate:non-transactional
+-- The index of issue_resolved for a page of GET /api/v2/issues of every project (INFRA-8202): the
+-- priority each issue resolves to, none last (coalesce(priority, 4): priorities are 0 to 3, 0024),
+-- then the board order's rank, creation time and key, the key in the database's collation as
+-- issueRankOrder breaks the tie (internal/dispatch/api/issue_queries.go). It serves sort=priority
+-- and sort=-priority (read backwards) with no group, sort=priority group=priority and sort=rank
+-- group=priority, the orders whose fields after the group are the priority and the board order, all
+-- ascending.
+--
+-- issue_key is in the database's collation, not in byte order as plan v85's text writes it: the
+-- head breaks a tie of rank and creation time by the key in the database's collation
+-- (issueRankOrder, `i.key asc`, internal/dispatch/api/issue_queries.go), so a key in byte order
+-- would order these pages unlike the present sort they replace. rank is in byte order already, as
+-- the copy column declares it (collate "C", as issues.rank since 0049).
+--
+-- Each expression is the one the page's walk sorts by over the copies 20261210120000 adds
+-- (api's resolvedWalkFields), with the column unqualified: the planner reads an index in an order
+-- only where the index's expression is the order's own. Every expression is never null, so a page
+-- after a position seeks it by one row comparison (positionSeeks).
+--
+-- The page walks it in the statement that tests issue_resolved_values_fill (20261210120003) done,
+-- and sorts the filtered rows until then (api's resolvedPageRows), so it is read only once every
+-- row holds its copies. issue_resolved is one row per issue; each write of the copies or of a
+-- column this index reads (writers 1 and 5 of 20261210120000, issue_resolved_recompute's priority)
+-- adds an entry to it, and the pull request gives the write cost of these indexes at 221,230
+-- issues.
+--
+-- It is built concurrently, in a migration of its own, as the store README asks of every index on
+-- a table every issue write reaches: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no
+-- ordinary read or write waits on. A failed build leaves an INVALID index of this name, which the
+-- runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot. No
+-- constraint depends on it.
+create index concurrently if not exists issue_resolved_priority_order
+    on issue_resolved ((coalesce(priority, 4)), rank, created_at, issue_key);

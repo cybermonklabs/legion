@@ -9669,7 +9669,7 @@
     },
     "/api/v2/issues": {
       "get": {
-        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; sort=rank reads board order across all matching projects. GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. Only issues of projects the reader may see are listed or counted. visible_projects names the sorted keys of every project the caller sees on every page, including a caller who sees every project; only the server's internal viewer answers null. assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person (which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, keeps issues carrying none of those labels, case-folded by the same rule as label=. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e the direct children of the named issue, where the reader may read it (an issue the reader may not read lists none, as a key no issue holds does); roots=true the issues with no parent the reader may read: none at all, or one in a project the reader does not see, so such an issue is a root to that reader; ancestor=\u003ckey\u003e the whole subtree of the named issue, every issue below it through parent at any depth up to 32 links, across projects, and never the named issue itself, walking only from an issue the reader may read and only into issues it may read, so an issue under one the reader may not see is in no subtree above that issue (a hidden or unknown key lists none). roots, parent and ancestor are alternatives: a request naming two of them is 400 INVALID_QUERY naming both, and each works with every other filter, view, group and order, the server filtering by it in every page and in total; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. sort=status (the default) orders by lifecycle status, rank, creation time and key; sort=rank by rank in byte order, creation time and key; sort=priority by resolved priority P0 to P3 then none, rank, creation time and key; sort=updated by update time and key; sort=created by creation time and key. A - before any sort reverses its entire order, including tie breakers and priority's null placement. group=none (the default), project, status or priority puts that group's field first in fixed ascending order: project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and sort=-created pages grouped by project or status that name no project walk an index held in their order; last-update and priority pages sort the filtered rows. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its parent null where the reader may not read the parent (the issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending before the first one the reader may not read, so [] for a root and for an issue whose parent the reader may not read, and absent where the chain is not yet known, its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. Position: after=\u003cposition\u003e reads the page after a row, the row's value of each field of its order's position, comma-joined in that order with no escaping: sort=status status,rank,created_at,key, with group=project project,status,rank,created_at,key, with group=status status,status,rank,created_at,key, with group=priority priority,status,rank,created_at,key; sort=rank rank,created_at,key, with group=project project,rank,created_at,key, with group=status status,rank,created_at,key, with group=priority priority,rank,created_at,key; sort=priority priority,rank,created_at,key, with group=project project,priority,rank,created_at,key, with group=status status,priority,rank,created_at,key, with group=priority priority,priority,rank,created_at,key; sort=updated updated_at,key, with group=project project,updated_at,key, with group=status status,updated_at,key, with group=priority priority,updated_at,key; sort=created created_at,key, with group=project project,created_at,key, with group=status status,created_at,key, with group=priority priority,created_at,key. A - before a sort reads the same fields. project is the issue's project key, status its lifecycle status, priority its resolved_priority, 0 to 3 or none, rank its rank, created_at and updated_at its times in RFC3339 as the answer writes them, to the microsecond, and key its key. That page holds the rows after the row in the order, offset 0, and total still counts every issue the filters match, so the page after the last row is empty beside that total; a page of an order an index serves reads the index from the position, and another sorts the filtered rows after it. after beside an offset other than 0, or beside route_status, is 400 INVALID_QUERY naming both, and a position that is not the order's, a field more or fewer or a value of another type, is 400 POSITION_INVALID naming after and the order's fields.",
+        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; sort=rank reads board order across all matching projects. GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. Only issues of projects the reader may see are listed or counted. visible_projects names the sorted keys of every project the caller sees on every page, including a caller who sees every project; only the server's internal viewer answers null. assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person (which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, keeps issues carrying none of those labels, case-folded by the same rule as label=. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e the direct children of the named issue, where the reader may read it (an issue the reader may not read lists none, as a key no issue holds does); roots=true the issues with no parent the reader may read: none at all, or one in a project the reader does not see, so such an issue is a root to that reader; ancestor=\u003ckey\u003e the whole subtree of the named issue, every issue below it through parent at any depth up to 32 links, across projects, and never the named issue itself, walking only from an issue the reader may read and only into issues it may read, so an issue under one the reader may not see is in no subtree above that issue (a hidden or unknown key lists none). roots, parent and ancestor are alternatives: a request naming two of them is 400 INVALID_QUERY naming both, and each works with every other filter, view, group and order, the server filtering by it in every page and in total; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. sort=status (the default) orders by lifecycle status, rank, creation time and key; sort=rank by rank in byte order, creation time and key; sort=priority by resolved priority P0 to P3 then none, rank, creation time and key; sort=updated by last_event_id, the id of the issue's newest event (0 for an issue with none, so sort=-updated, newest first, lists those last), and key in byte order; sort=created by creation time and key. A - before any sort reverses its entire order, including tie breakers and priority's null placement. group=none (the default), project, status or priority puts that group's field first in fixed ascending order: project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and sort=-created pages grouped by project or status that name no project walk an index held in their order; sort=-updated pages without grouping, and grouped by project where they name no project, walk issue_last_event's index held in their order once its fill is done, and read the issues with no event after the walk; other last-update pages and priority pages sort the filtered rows. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its last_event_id, the id of its newest event, null where it has none, its parent null where the reader may not read the parent (the issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending before the first one the reader may not read, so [] for a root and for an issue whose parent the reader may not read, and absent where the chain is not yet known, its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. Position: after=\u003cposition\u003e reads the page after a row, the row's value of each field of its order's position, comma-joined in that order with no escaping: sort=status status,rank,created_at,key, with group=project project,status,rank,created_at,key, with group=status status,status,rank,created_at,key, with group=priority priority,status,rank,created_at,key; sort=rank rank,created_at,key, with group=project project,rank,created_at,key, with group=status status,rank,created_at,key, with group=priority priority,rank,created_at,key; sort=priority priority,rank,created_at,key, with group=project project,priority,rank,created_at,key, with group=status status,priority,rank,created_at,key, with group=priority priority,priority,rank,created_at,key; sort=updated last_event_id,key, with group=project project,last_event_id,key, with group=status status,last_event_id,key, with group=priority priority,last_event_id,key; sort=created created_at,key, with group=project project,created_at,key, with group=status status,created_at,key, with group=priority priority,created_at,key. A - before a sort reads the same fields. project is the issue's project key, status its lifecycle status, priority its resolved_priority, 0 to 3 or none, rank its rank, created_at its time in RFC3339 as the answer writes it, to the microsecond, last_event_id its last_event_id in decimal, 0 where that is null, and key its key. That page holds the rows after the row in the order, offset 0, and total still counts every issue the filters match, so the page after the last row is empty beside that total; a page of an order an index serves reads the index from the position, and another sorts the filtered rows after it. after beside an offset other than 0, or beside route_status, is 400 INVALID_QUERY naming both, and a position that is not the order's, a field more or fewer or a value of another type, is 400 POSITION_INVALID naming after and the order's fields.",
         "operationId": "getApiV2Issues",
         "parameters": [
           {
@@ -10042,22 +10042,22 @@
           {
             "sort": "updated",
             "group": "none",
-            "field": "updated_at,key"
+            "field": "last_event_id,key"
           },
           {
             "sort": "updated",
             "group": "project",
-            "field": "project,updated_at,key"
+            "field": "project,last_event_id,key"
           },
           {
             "sort": "updated",
             "group": "status",
-            "field": "status,updated_at,key"
+            "field": "status,last_event_id,key"
           },
           {
             "sort": "updated",
             "group": "priority",
-            "field": "priority,updated_at,key"
+            "field": "priority,last_event_id,key"
           },
           {
             "sort": "created",
@@ -21186,7 +21186,7 @@
     },
     "/api/v2/projects/{key}/issues": {
       "get": {
-        "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters and sort. Only issues of projects the reader may see are listed or counted. visible_projects names the sorted keys of every project the caller sees on every page, including a caller who sees every project; only the server's internal viewer answers null. assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person (which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, keeps issues carrying none of those labels, case-folded by the same rule as label=. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e the direct children of the named issue, where the reader may read it (an issue the reader may not read lists none, as a key no issue holds does); roots=true the issues with no parent the reader may read: none at all, or one in a project the reader does not see, so such an issue is a root to that reader; ancestor=\u003ckey\u003e the whole subtree of the named issue, every issue below it through parent at any depth up to 32 links, across projects, and never the named issue itself, walking only from an issue the reader may read and only into issues it may read, so an issue under one the reader may not see is in no subtree above that issue (a hidden or unknown key lists none). roots, parent and ancestor are alternatives: a request naming two of them is 400 INVALID_QUERY naming both, and each works with every other filter, view, group and order, the server filtering by it in every page and in total; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. sort=status (the default) orders by lifecycle status, rank, creation time and key; sort=rank by rank in byte order, creation time and key; sort=priority by resolved priority P0 to P3 then none, rank, creation time and key; sort=updated by update time and key; sort=created by creation time and key. A - before any sort reverses its entire order, including tie breakers and priority's null placement. group=none (the default), project, status or priority puts that group's field first in fixed ascending order: project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and sort=-created pages grouped by project or status that name no project walk an index held in their order; last-update and priority pages sort the filtered rows. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its parent null where the reader may not read the parent (the issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending before the first one the reader may not read, so [] for a root and for an issue whose parent the reader may not read, and absent where the chain is not yet known, its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist or that the reader may not see.",
+        "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters and sort. Only issues of projects the reader may see are listed or counted. visible_projects names the sorted keys of every project the caller sees on every page, including a caller who sees every project; only the server's internal viewer answers null. assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person (which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, keeps issues carrying none of those labels, case-folded by the same rule as label=. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e the direct children of the named issue, where the reader may read it (an issue the reader may not read lists none, as a key no issue holds does); roots=true the issues with no parent the reader may read: none at all, or one in a project the reader does not see, so such an issue is a root to that reader; ancestor=\u003ckey\u003e the whole subtree of the named issue, every issue below it through parent at any depth up to 32 links, across projects, and never the named issue itself, walking only from an issue the reader may read and only into issues it may read, so an issue under one the reader may not see is in no subtree above that issue (a hidden or unknown key lists none). roots, parent and ancestor are alternatives: a request naming two of them is 400 INVALID_QUERY naming both, and each works with every other filter, view, group and order, the server filtering by it in every page and in total; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. sort=status (the default) orders by lifecycle status, rank, creation time and key; sort=rank by rank in byte order, creation time and key; sort=priority by resolved priority P0 to P3 then none, rank, creation time and key; sort=updated by last_event_id, the id of the issue's newest event (0 for an issue with none, so sort=-updated, newest first, lists those last), and key in byte order; sort=created by creation time and key. A - before any sort reverses its entire order, including tie breakers and priority's null placement. group=none (the default), project, status or priority puts that group's field first in fixed ascending order: project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and sort=-created pages grouped by project or status that name no project walk an index held in their order; sort=-updated pages without grouping, and grouped by project where they name no project, walk issue_last_event's index held in their order once its fill is done, and read the issues with no event after the walk; other last-update pages and priority pages sort the filtered rows. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its last_event_id, the id of its newest event, null where it has none, its parent null where the reader may not read the parent (the issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending before the first one the reader may not read, so [] for a root and for an issue whose parent the reader may not read, and absent where the chain is not yet known, its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist or that the reader may not see.",
         "operationId": "getApiV2ProjectsByKeyIssues",
         "parameters": [
           {
@@ -36149,12 +36149,235 @@
         ],
         "type": "object"
       },
+      "IssueListItemV2": {
+        "additionalProperties": false,
+        "properties": {
+          "advances": {
+            "items": {
+              "$ref": "#/components/schemas/IssueAdvance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "advances_revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ancestors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "assignee": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "blocked_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "claim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueClaim"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "components": {
+            "$ref": "#/components/schemas/IssueComponents"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "due_date": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "last_event_id": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "moved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "moved_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "open_asks": {
+            "type": "integer"
+          },
+          "parent": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "primary_artifact_id": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "progress": {
+            "$ref": "#/components/schemas/IssueProgress"
+          },
+          "rank": {
+            "type": "string"
+          },
+          "repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "resolved_repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route_holder": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route_status": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route_status_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "rank",
+          "labels",
+          "parent",
+          "blocked_by",
+          "advances",
+          "advances_revision",
+          "assignee",
+          "claim",
+          "components",
+          "route",
+          "repo",
+          "resolved_repo",
+          "due_date",
+          "route_status",
+          "route_holder",
+          "route_status_reason",
+          "created_by",
+          "created_at",
+          "updated_at",
+          "closed_at",
+          "last_seq",
+          "primary_artifact_id",
+          "open_asks",
+          "progress",
+          "last_event_id"
+        ],
+        "type": "object"
+      },
       "IssueListPageV2": {
         "additionalProperties": false,
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/IssueSummary"
+              "$ref": "#/components/schemas/IssueListItemV2"
             },
             "type": [
               "array",
@@ -36777,222 +37000,6 @@
         },
         "required": [
           "holders"
-        ],
-        "type": "object"
-      },
-      "IssueSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "advances": {
-            "items": {
-              "$ref": "#/components/schemas/IssueAdvance"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "advances_revision": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "ancestors": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "assignee": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "claim": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/IssueClaim"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "closed_at": {
-            "format": "date-time",
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "components": {
-            "$ref": "#/components/schemas/IssueComponents"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_by": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Actor"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "due_date": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "key": {
-            "type": "string"
-          },
-          "labels": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "last_seq": {
-            "type": "integer"
-          },
-          "moved_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "moved_by": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "open_asks": {
-            "type": "integer"
-          },
-          "parent": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "primary_artifact_id": {
-            "type": "string"
-          },
-          "priority": {
-            "type": [
-              "null",
-              "integer"
-            ]
-          },
-          "priority_from": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "progress": {
-            "$ref": "#/components/schemas/IssueProgress"
-          },
-          "rank": {
-            "type": "string"
-          },
-          "repo": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "resolved_priority": {
-            "type": [
-              "null",
-              "integer"
-            ]
-          },
-          "resolved_repo": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route_holder": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route_status": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route_status_reason": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "status": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "title",
-          "status",
-          "priority",
-          "resolved_priority",
-          "priority_from",
-          "rank",
-          "labels",
-          "parent",
-          "blocked_by",
-          "advances",
-          "advances_revision",
-          "assignee",
-          "claim",
-          "components",
-          "route",
-          "repo",
-          "resolved_repo",
-          "due_date",
-          "route_status",
-          "route_holder",
-          "route_status_reason",
-          "created_by",
-          "created_at",
-          "updated_at",
-          "closed_at",
-          "last_seq",
-          "primary_artifact_id",
-          "open_asks",
-          "progress"
         ],
         "type": "object"
       },

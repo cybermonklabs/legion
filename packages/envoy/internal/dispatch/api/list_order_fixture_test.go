@@ -3,8 +3,8 @@
 // packages/dispatch/web/src/features/issues-list/list-order.test.ts. The page checks each
 // refreshed chain of pages with compareListIssues (list-order.ts), which is sound only while that
 // comparator is the order GET /api/v2/issues answers, so the fixture is that route's own answer,
-// over a corpus whose board ranks, creation times and update times tie as no API write can make
-// them tie.
+// over a corpus whose board ranks and creation times tie, and whose newest events tie where an
+// issue has none, as no API write can make them.
 package api
 
 //ci:reads packages/dispatch/web/src/features/issues-list/testdata/list-order-ties.json TestTheListOrderFixtureIsTheServersAnswer
@@ -39,9 +39,9 @@ const listOrderFixtureComment = "Each list is GET /api/v2/issues read whole with
 	"(packages/envoy/internal/dispatch/api/list_order_fixture_test.go). That test writes this file when " +
 	"UPDATE_LIST_ORDER_FIXTURE=1 and fails while the file is not, byte for byte, what the server answers. " +
 	"Each row holds the fields compareListIssues reads, each the answer's own JSON value. The corpus sets " +
-	"by SQL what no API write can: board ranks, creation times and update times that tie across projects, " +
-	"beside every status and priorities P0 to P3 and none. list-order.test.ts holds compareListIssues to " +
-	"each list's order."
+	"by SQL what no API write can: board ranks and creation times that tie across projects, newest events " +
+	"by id, and issues with no event, whose null last_event_id ties, beside every status and priorities " +
+	"P0 to P3 and none. list-order.test.ts holds compareListIssues to each list's order."
 
 // The sixteen lists the web Issues list sends (list-declaration.ts, controlSet): each sort with
 // each group.
@@ -70,7 +70,7 @@ type listOrderFixtureRow struct {
 	Status           json.RawMessage `json:"status"`
 	Rank             json.RawMessage `json:"rank"`
 	CreatedAt        json.RawMessage `json:"created_at"`
-	UpdatedAt        json.RawMessage `json:"updated_at"`
+	LastEventID      json.RawMessage `json:"last_event_id"`
 	ResolvedPriority json.RawMessage `json:"resolved_priority"`
 }
 
@@ -83,54 +83,57 @@ var listOrderProjects = []struct {
 }{{"A10", 2}, {"A9", 2}, {"AB", 12}, {"AB1", 2}, {"ABC", 2}}
 
 // listOrderIssue is one issue of the corpus as SQL sets it: every field the lists order by, so no
-// value of the fixture depends on the moment the test ran. priority is an int from 0 to 3, or nil
-// for an issue with no priority.
+// value of the fixture depends on the moment the test ran. lastEvent is the id of the issue's one
+// event, 0 for an issue left with no event; priority is an int from 0 to 3, or nil for an issue
+// with no priority.
 type listOrderIssue struct {
-	key, rank, status, created, updated string
-	priority                            any
+	key, rank, status, created string
+	lastEvent                  int64
+	priority                   any
 }
 
 // listOrderCorpus is every issue the API creates in listOrderProjects, with what SQL sets on it.
 var listOrderCorpus = []listOrderIssue{
-	// Seven issues of five projects at one board rank, one creation time and one update time, so
+	// Seven issues of five projects at one board rank and one creation time, with no event, so
 	// the key alone orders them. AB-2, AB-11 and AB-12 stand beside AB1-1, keys that differ around
 	// the project's `-`: their byte order puts every AB key first, and a collation that weighs
 	// punctuation last compares AB2 with AB11 and puts AB1-1 before AB-2 and AB-12.
-	{"A10-1", "M", "todo", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", 2},
-	{"A9-1", "M", "todo", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", nil},
-	{"AB-2", "M", "todo", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", 2},
-	{"AB-11", "M", "todo", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", 2},
-	{"AB-12", "M", "todo", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", 2},
-	{"AB1-1", "M", "todo", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", 2},
-	{"ABC-1", "M", "done", "2026-03-01T09:00:00Z", "2026-03-02T09:00:00Z", 1},
+	{"A10-1", "M", "todo", "2026-03-01T09:00:00Z", 0, 2},
+	{"A9-1", "M", "todo", "2026-03-01T09:00:00Z", 0, nil},
+	{"AB-2", "M", "todo", "2026-03-01T09:00:00Z", 0, 2},
+	{"AB-11", "M", "todo", "2026-03-01T09:00:00Z", 0, 2},
+	{"AB-12", "M", "todo", "2026-03-01T09:00:00Z", 0, 2},
+	{"AB1-1", "M", "todo", "2026-03-01T09:00:00Z", 0, 2},
+	{"ABC-1", "M", "done", "2026-03-01T09:00:00Z", 0, 1},
 	// Three more at that rank, created a microsecond before the seven, a microsecond after them and
 	// half a second after them, so creation time orders them against their keys. As text,
-	// 09:00:00.5Z and 09:00:00.000001Z sort before 09:00:00Z, the earlier instant.
-	{"AB-1", "M", "todo", "2026-03-01T09:00:00.5Z", "2026-03-02T09:00:00.000001Z", 2},
-	{"AB-3", "M", "triage", "2026-03-01T08:59:59.999999Z", "2026-03-02T08:59:59.999999Z", nil},
-	{"AB-4", "M", "todo", "2026-03-01T09:00:00.000001Z", "2026-03-02T09:00:00.5Z", 3},
+	// 09:00:00.5Z and 09:00:00.000001Z sort before 09:00:00Z, the earlier instant. Their newest
+	// events run against both their keys and their creation times.
+	{"AB-1", "M", "todo", "2026-03-01T09:00:00.5Z", 1_000_005, 2},
+	{"AB-3", "M", "triage", "2026-03-01T08:59:59.999999Z", 1_000_003, nil},
+	{"AB-4", "M", "todo", "2026-03-01T09:00:00.000001Z", 1_000_004, 3},
 	// The other ranks, in byte order 0 < U < Z < a < z, which a collation that folds case does not
 	// keep. At 0 and at U creation time orders two issues against their keys; at Z and at a two
 	// issues share a creation time too, AB-8 and AB1-2 of them keys around the `-` again.
-	{"AB-5", "0", "done", "2026-02-01T12:00:00Z", "2026-02-15T12:00:00Z", 0},
-	{"A10-2", "0", "triage", "2026-02-10T00:00:00Z", "2026-02-15T12:00:00Z", 2},
-	{"ABC-2", "U", "retro", "2026-01-15T08:30:00.123456Z", "2026-03-05T00:00:00Z", nil},
-	{"AB-9", "U", "needs_review", "2026-04-01T00:00:00.25Z", "2026-02-15T12:00:00Z", 1},
-	{"AB-6", "Z", "backlog", "2026-02-01T12:00:00Z", "2026-02-15T12:00:00Z", 1},
-	{"A9-2", "Z", "testing", "2026-02-01T12:00:00Z", "2026-02-28T23:59:59.999999Z", 0},
-	{"AB-7", "a", "in_progress", "2026-01-15T08:30:00.123456Z", "2026-03-05T00:00:00Z", 3},
-	{"AB-8", "a", "todo", "2026-02-01T12:00:00Z", "2026-03-05T00:00:00Z", 3},
-	{"AB1-2", "a", "todo", "2026-02-01T12:00:00Z", "2026-03-05T00:00:00Z", 3},
-	{"AB-10", "z", "icebox", "2026-01-15T08:30:00.123456Z", "2026-03-03T10:00:00Z", nil},
+	{"AB-5", "0", "done", "2026-02-01T12:00:00Z", 1_000_010, 0},
+	{"A10-2", "0", "triage", "2026-02-10T00:00:00Z", 1_000_002, 2},
+	{"ABC-2", "U", "retro", "2026-01-15T08:30:00.123456Z", 1_000_020, nil},
+	{"AB-9", "U", "needs_review", "2026-04-01T00:00:00.25Z", 1_000_001, 1},
+	{"AB-6", "Z", "backlog", "2026-02-01T12:00:00Z", 1_000_007, 1},
+	{"A9-2", "Z", "testing", "2026-02-01T12:00:00Z", 1_000_015, 0},
+	{"AB-7", "a", "in_progress", "2026-01-15T08:30:00.123456Z", 1_000_012, 3},
+	{"AB-8", "a", "todo", "2026-02-01T12:00:00Z", 1_000_008, 3},
+	{"AB1-2", "a", "todo", "2026-02-01T12:00:00Z", 1_000_009, 3},
+	{"AB-10", "z", "icebox", "2026-01-15T08:30:00.123456Z", 1_000_011, nil},
 }
 
 // TestTheListOrderFixtureIsTheServersAnswer: each of the sixteen lists the web Issues list sends,
 // read whole from GET /api/v2/issues over listOrderCorpus, is the committed fixture
 // (listOrderFixturePath) byte for byte, so a change of the server's order fails here until the
 // fixture is written again and list-order.test.ts holds compareListIssues to the new order. The
-// projects and issues are API writes; board ranks, times, statuses and priorities are set by SQL
-// in the test's own database, as TestRankAcrossProjects sets them. With
-// UPDATE_LIST_ORDER_FIXTURE=1 it writes the file from the server's answers instead.
+// projects and issues are API writes; board ranks, times, statuses, priorities and each issue's
+// one event (or none) are set by SQL in the test's own database, as TestRankAcrossProjects sets
+// them. With UPDATE_LIST_ORDER_FIXTURE=1 it writes the file from the server's answers instead.
 func TestTheListOrderFixtureIsTheServersAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -147,17 +150,25 @@ func TestTheListOrderFixtureIsTheServersAnswer(t *testing.T) {
 	if !slices.Equal(created, keys) {
 		t.Fatalf("the API created the issues %v, and the corpus sets %v", created, keys)
 	}
-	// What the creates left running ends first, so no event appended later moves an update time.
+	// What the creates left running ends first, so no event appended later moves a newest event.
 	settle()
+	// Each issue's events are replaced by the one event its corpus row names, at an id far past the
+	// sequence, so no id depends on the writes the API made; the triggers of 20261203094525 keep
+	// issue_last_event, which then holds no row for an issue left with no event.
+	seedExec(t, database, "list order fixture events", `delete from events where issue_key = any($1::text[])`, keys)
 	for _, issue := range listOrderCorpus {
-		updated := parseTimestamp(t, issue.updated)
 		var closed any
 		if issue.status == "done" {
-			closed = updated
+			closed = parseTimestamp(t, issue.created)
 		}
 		seedExec(t, database, "list order fixture "+issue.key, `update issues
-			set rank = $2, created_at = $3, updated_at = $4, status = $5, closed_at = $6, priority = $7
-			where key = $1`, issue.key, issue.rank, parseTimestamp(t, issue.created), updated, issue.status, closed, issue.priority)
+			set rank = $2, created_at = $3, status = $4, closed_at = $5, priority = $6
+			where key = $1`, issue.key, issue.rank, parseTimestamp(t, issue.created), issue.status, closed, issue.priority)
+		if issue.lastEvent != 0 {
+			seedExec(t, database, "list order fixture event of "+issue.key, `insert into events (id, issue_key, seq, type, actor, payload, notify)
+				values ($1, $2, (select last_seq from issues where key = $2) + 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false)`,
+				issue.lastEvent, issue.key)
+		}
 	}
 
 	got := listOrderFixture{Comment: listOrderFixtureComment}
@@ -211,7 +222,7 @@ func readListOrder(t *testing.T, handler http.Handler, sort, group string) []lis
 			}
 			rows = append(rows, listOrderFixtureRow{
 				Key: field("key"), Status: field("status"), Rank: field("rank"),
-				CreatedAt: field("created_at"), UpdatedAt: field("updated_at"), ResolvedPriority: field("resolved_priority"),
+				CreatedAt: field("created_at"), LastEventID: field("last_event_id"), ResolvedPriority: field("resolved_priority"),
 			})
 		}
 		if len(answer.Items) == 0 || len(rows) >= answer.Total {
@@ -246,11 +257,12 @@ func requireListOrderCorpus(t *testing.T, sort, group string, rows []listOrderFi
 	seen := make(map[string]bool, len(rows))
 	for index, row := range rows {
 		var key, status, rank string
-		var priority *int
+		var priority, lastEvent *int
 		decode(row.Key, &key)
 		decode(row.Status, &status)
 		decode(row.Rank, &rank)
 		decode(row.ResolvedPriority, &priority)
+		decode(row.LastEventID, &lastEvent)
 		issue, ok := corpus[key]
 		if !ok || seen[key] {
 			t.Fatalf("sort=%s group=%s, row %d: %s is no issue of the corpus, or a second row of it", sort, group, index, key)
@@ -258,10 +270,10 @@ func requireListOrderCorpus(t *testing.T, sort, group string, rows []listOrderFi
 		seen[key] = true
 		wantPriority, prioritized := issue.priority.(int)
 		samePriority := (priority == nil && !prioritized) || (priority != nil && prioritized && *priority == wantPriority)
-		if status != issue.status || rank != issue.rank || !samePriority ||
-			!sameInstant(row.CreatedAt, issue.created) || !sameInstant(row.UpdatedAt, issue.updated) {
-			t.Fatalf("sort=%s group=%s, row %d: %s answers status %s, rank %s, resolved_priority %s, created_at %s, updated_at %s; the corpus set %+v",
-				sort, group, index, key, status, rank, row.ResolvedPriority, row.CreatedAt, row.UpdatedAt, issue)
+		sameEvent := (lastEvent == nil && issue.lastEvent == 0) || (lastEvent != nil && int64(*lastEvent) == issue.lastEvent)
+		if status != issue.status || rank != issue.rank || !samePriority || !sameEvent || !sameInstant(row.CreatedAt, issue.created) {
+			t.Fatalf("sort=%s group=%s, row %d: %s answers status %s, rank %s, resolved_priority %s, created_at %s, last_event_id %s; the corpus set %+v",
+				sort, group, index, key, status, rank, row.ResolvedPriority, row.CreatedAt, row.LastEventID, issue)
 		}
 	}
 	if len(seen) != len(corpus) {
@@ -309,7 +321,7 @@ func listOrderFixtureDifference(committed []byte, got listOrderFixture) string {
 // sameListOrderRow reports whether two rows hold the same JSON text in each field.
 func sameListOrderRow(a, b listOrderFixtureRow) bool {
 	return bytes.Equal(a.Key, b.Key) && bytes.Equal(a.Status, b.Status) && bytes.Equal(a.Rank, b.Rank) &&
-		bytes.Equal(a.CreatedAt, b.CreatedAt) && bytes.Equal(a.UpdatedAt, b.UpdatedAt) &&
+		bytes.Equal(a.CreatedAt, b.CreatedAt) && bytes.Equal(a.LastEventID, b.LastEventID) &&
 		bytes.Equal(a.ResolvedPriority, b.ResolvedPriority)
 }
 

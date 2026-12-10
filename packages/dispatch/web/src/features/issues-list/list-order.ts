@@ -20,8 +20,15 @@ export type ListMembership = Readonly<
 };
 export type ListPosition = Pick<
   ListIssue,
-  "key" | "status" | "rank" | "resolved_priority" | "created_at" | "updated_at"
+  "key" | "status" | "rank" | "resolved_priority" | "created_at" | "last_event_id"
 >;
+
+/** The value the server's last-update order sorts a row by (`issueLastEventOrder`): the id of
+ *  the issue's newest event, and 0 for an issue with none, whose `last_event_id` is null, so
+ *  `-updated` lists it last. Event ids are integers far below 2^53. */
+export function listLastEventID(row: Pick<ListPosition, "last_event_id">): number {
+  return row.last_event_id ?? 0;
+}
 
 /** UTF-8 byte order is Unicode scalar order, not locale order or UTF-16 code-unit order. The
  *  rank and project alphabets are ASCII, but this also keeps non-BMP values in byte order. */
@@ -94,8 +101,7 @@ export function compareListIssues(
   switch (address.sort) {
     case "-updated":
       return (
-        compareTimestamps(right.updated_at, left.updated_at) ||
-        compareListBytes(right.key, left.key)
+        listLastEventID(right) - listLastEventID(left) || compareListBytes(right.key, left.key)
       );
     case "-created":
       return (
@@ -118,8 +124,9 @@ export function compareListIssues(
  *  the group's value, then the sort's fields, the key last, joined by commas with no escaping,
  *  in the server's field order (`issueListOrdering.sql`). A descending sort names the same
  *  fields. The project is the key's (`issueProject`, the one rule `compareListGroups` reads it
- *  by), a priority is `0` to `3` or `none`, and each time is the answer's own text, never
- *  passed through a `Date`, which would drop its microseconds. */
+ *  by), a priority is `0` to `3` or `none`, a last event id is decimal and `0` where it is null
+ *  (`listLastEventID`), and each time is the answer's own text, never passed through a `Date`,
+ *  which would drop its microseconds. */
 export function listPosition(row: ListPosition, address: Pick<ListAddress, "group" | "sort">) {
   const priority = row.resolved_priority === null ? "none" : String(row.resolved_priority);
   const fields: string[] = [];
@@ -142,7 +149,7 @@ export function listPosition(row: ListPosition, address: Pick<ListAddress, "grou
       fields.push(priority, row.rank, row.created_at, row.key);
       break;
     case "-updated":
-      fields.push(row.updated_at, row.key);
+      fields.push(String(listLastEventID(row)), row.key);
       break;
     case "-created":
       fields.push(row.created_at, row.key);

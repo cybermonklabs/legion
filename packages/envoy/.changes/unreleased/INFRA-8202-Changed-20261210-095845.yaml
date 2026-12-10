@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The last-update orders of both v2 issue lists (`sort=updated` and `sort=-updated`) order by
+  each issue's newest event, its `last_event_id`, then the key in byte order; an issue with no
+  event sorts as 0, so newest first lists it last in its group. Every row of both lists answers
+  `last_event_id`, null where the issue has no event, and a position of these orders is
+  `<last_event_id>,<key>` (`0` where it is null). A new table, `issue_last_event`, holds each
+  issue's newest event id: statement triggers on `events` keep it for every writer, an older
+  build's included, the event append writes it in the statement that inserts the event, and the
+  boot writes the rows of the events stored before the triggers after the migrations and before
+  the server listens, exiting where that fill fails, so a process serves only over a full table.
+  `sort=-updated` without grouping, and grouped by project where the request names no project,
+  walks the table's index into the page and reads the issues with no event after the walk; the
+  other groupings read the id by key from the table.
+time: 2026-12-10T09:58:45Z
+custom:
+    Issue: INFRA-8202

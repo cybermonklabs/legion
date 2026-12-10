@@ -3,7 +3,6 @@ import type { ListIssuesV2Page } from "../../api/client";
 import type { RefreshTarget } from "../../api/query-refresh";
 import type { DispatchEvent, UserState } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { compareTimestamps } from "../../lib/timestamps";
 import { priorityLanes } from "../project/board-model";
 import {
   controlSet,
@@ -136,7 +135,7 @@ function cachedPins(client: QueryClient | undefined): ReadonlySet<string> {
 
 const NO_PINS: ReadonlySet<string> = new Set();
 
-/** Only fields the selected order reads need be present. Secondary events have updated_at and
+/** Only fields the selected order reads need be present. Secondary events have their own id and
  *  membership on their envelope, not a pretend issue row in their payload. */
 function positioned(row: Partial<ListPosition>, address: ListAddress): row is ListPosition {
   if (row.key === undefined) return false;
@@ -153,7 +152,7 @@ function positioned(row: Partial<ListPosition>, address: ListAddress): row is Li
     case "-created":
       return row.created_at !== undefined;
     case "-updated":
-      return row.updated_at !== undefined;
+      return row.last_event_id !== undefined;
   }
 }
 
@@ -331,11 +330,8 @@ function affectedPlaces(
     if (displayed) places.add(oldPlace!);
     return places;
   }
-  const updated = next.updated_at;
-  next.updated_at =
-    updated === undefined || compareTimestamps(updated, event.created_at) < 0
-      ? event.created_at
-      : updated;
+  // The issue's newest event is this one where it is newer than the row's (`listLastEventID`).
+  next.last_event_id = Math.max(next.last_event_id ?? 0, event.id);
   if (next.status === undefined || next.labels === undefined || next.assignee === undefined) {
     // An unloaded retained event has no membership snapshot. It may enter any loaded page;
     // a loaded row supplies those fields without another request.

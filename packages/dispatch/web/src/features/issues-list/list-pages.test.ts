@@ -619,13 +619,13 @@ test("each order's position names the server's fields in its order, each time as
     rank: "a0Z",
     resolved_priority: null,
     created_at: "2026-09-10T00:00:00.123456Z",
-    updated_at: "2026-09-11T00:00:00.5Z",
+    last_event_id: 4242,
   };
   const position = (group: ListAddress["group"], sort: ListAddress["sort"]) =>
     listPosition(row, { group, sort });
   expect(position("none", "rank")).toBe("a0Z,2026-09-10T00:00:00.123456Z,CORE-12");
   expect(position("none", "priority")).toBe("none,a0Z,2026-09-10T00:00:00.123456Z,CORE-12");
-  expect(position("none", "-updated")).toBe("2026-09-11T00:00:00.5Z,CORE-12");
+  expect(position("none", "-updated")).toBe("4242,CORE-12");
   expect(position("none", "-created")).toBe("2026-09-10T00:00:00.123456Z,CORE-12");
   expect(position("project", "rank")).toBe("CORE,a0Z,2026-09-10T00:00:00.123456Z,CORE-12");
   expect(position("status", "-created")).toBe("in_progress,2026-09-10T00:00:00.123456Z,CORE-12");

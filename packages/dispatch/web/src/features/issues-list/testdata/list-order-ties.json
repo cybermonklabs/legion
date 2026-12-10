@@ -1,5 +1,5 @@
 {
-  "_comment": "Each list is GET /api/v2/issues read whole with its sort and group, as the Dispatch server answered it over the corpus of TestTheListOrderFixtureIsTheServersAnswer (packages/envoy/internal/dispatch/api/list_order_fixture_test.go). That test writes this file when UPDATE_LIST_ORDER_FIXTURE=1 and fails while the file is not, byte for byte, what the server answers. Each row holds the fields compareListIssues reads, each the answer's own JSON value. The corpus sets by SQL what no API write can: board ranks, creation times and update times that tie across projects, beside every status and priorities P0 to P3 and none. list-order.test.ts holds compareListIssues to each list's order.",
+  "_comment": "Each list is GET /api/v2/issues read whole with its sort and group, as the Dispatch server answered it over the corpus of TestTheListOrderFixtureIsTheServersAnswer (packages/envoy/internal/dispatch/api/list_order_fixture_test.go). That test writes this file when UPDATE_LIST_ORDER_FIXTURE=1 and fails while the file is not, byte for byte, what the server answers. Each row holds the fields compareListIssues reads, each the answer's own JSON value. The corpus sets by SQL what no API write can: board ranks and creation times that tie across projects, newest events by id, and issues with no event, whose null last_event_id ties, beside every status and priorities P0 to P3 and none. list-order.test.ts holds compareListIssues to each list's order.",
   "lists": [
     {
       "sort": "rank",
@@ -10,7 +10,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -18,7 +18,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -26,7 +26,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -34,7 +34,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -42,7 +42,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -50,7 +50,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -58,7 +58,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -66,7 +66,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -74,7 +74,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -82,7 +82,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -90,7 +90,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -98,7 +98,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -106,7 +106,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -114,7 +114,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -122,7 +122,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -130,7 +130,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -138,7 +138,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -146,7 +146,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -154,7 +154,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -162,7 +162,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         }
       ]
@@ -176,7 +176,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -184,7 +184,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -192,7 +192,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -200,7 +200,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -208,7 +208,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -216,7 +216,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -224,7 +224,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -232,7 +232,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -240,7 +240,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -248,7 +248,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -256,7 +256,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -264,7 +264,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -272,7 +272,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -280,7 +280,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -288,7 +288,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -296,7 +296,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -304,7 +304,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -312,7 +312,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -320,7 +320,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -328,7 +328,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         }
       ]
@@ -342,7 +342,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -350,7 +350,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -358,7 +358,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -366,7 +366,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -374,7 +374,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -382,7 +382,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -390,7 +390,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -398,7 +398,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -406,7 +406,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -414,7 +414,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -422,7 +422,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -430,7 +430,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -438,7 +438,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -446,7 +446,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -454,7 +454,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -462,7 +462,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -470,7 +470,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -478,7 +478,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -486,7 +486,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -494,7 +494,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         }
       ]
@@ -508,7 +508,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -516,7 +516,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -524,7 +524,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -532,7 +532,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -540,7 +540,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -548,7 +548,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -556,7 +556,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -564,7 +564,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -572,7 +572,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -580,7 +580,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -588,7 +588,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -596,7 +596,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -604,7 +604,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -612,7 +612,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -620,7 +620,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -628,7 +628,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -636,7 +636,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -644,7 +644,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -652,7 +652,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -660,7 +660,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         }
       ]
@@ -674,7 +674,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -682,7 +682,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -690,7 +690,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -698,7 +698,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -706,7 +706,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -714,7 +714,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -722,7 +722,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -730,7 +730,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -738,7 +738,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -746,7 +746,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -754,7 +754,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -762,7 +762,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -770,7 +770,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -778,7 +778,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -786,7 +786,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -794,7 +794,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -802,7 +802,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -810,7 +810,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -818,7 +818,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -826,7 +826,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         }
       ]
@@ -840,7 +840,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -848,7 +848,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -856,7 +856,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -864,7 +864,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -872,7 +872,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -880,7 +880,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -888,7 +888,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -896,7 +896,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -904,7 +904,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -912,7 +912,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -920,7 +920,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -928,7 +928,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -936,7 +936,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -944,7 +944,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -952,7 +952,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -960,7 +960,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -968,7 +968,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -976,7 +976,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -984,7 +984,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -992,7 +992,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         }
       ]
@@ -1006,7 +1006,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -1014,7 +1014,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -1022,7 +1022,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -1030,7 +1030,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -1038,7 +1038,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1046,7 +1046,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1054,7 +1054,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1062,7 +1062,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1070,7 +1070,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1078,7 +1078,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -1086,7 +1086,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -1094,7 +1094,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -1102,7 +1102,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -1110,7 +1110,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -1118,7 +1118,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -1126,7 +1126,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -1134,7 +1134,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -1142,7 +1142,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -1150,7 +1150,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -1158,7 +1158,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         }
       ]
@@ -1172,7 +1172,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -1180,7 +1180,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -1188,7 +1188,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -1196,7 +1196,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -1204,7 +1204,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -1212,7 +1212,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -1220,7 +1220,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1228,7 +1228,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1236,7 +1236,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1244,7 +1244,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1252,7 +1252,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1260,7 +1260,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -1268,7 +1268,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -1276,7 +1276,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -1284,7 +1284,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -1292,7 +1292,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -1300,7 +1300,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -1308,7 +1308,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -1316,7 +1316,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -1324,7 +1324,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         }
       ]
@@ -1338,119 +1338,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": null
-        },
-        {
-          "key": "AB1-2",
-          "status": "todo",
-          "rank": "a",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": 3
-        },
-        {
-          "key": "AB-8",
-          "status": "todo",
-          "rank": "a",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": 3
-        },
-        {
-          "key": "AB-7",
-          "status": "in_progress",
-          "rank": "a",
-          "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": 3
-        },
-        {
-          "key": "AB-10",
-          "status": "icebox",
-          "rank": "z",
-          "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
-          "resolved_priority": null
-        },
-        {
-          "key": "AB-4",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
-          "resolved_priority": 3
-        },
-        {
-          "key": "AB-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "ABC-1",
-          "status": "done",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 1
-        },
-        {
-          "key": "AB1-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-2",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-12",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-11",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "A9-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": null
-        },
-        {
-          "key": "A10-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-3",
-          "status": "triage",
-          "rank": "M",
-          "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -1458,39 +1346,151 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
-          "key": "AB-9",
-          "status": "needs_review",
-          "rank": "U",
-          "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
-          "resolved_priority": 1
+          "key": "AB-7",
+          "status": "in_progress",
+          "rank": "a",
+          "created_at": "2026-01-15T08:30:00.123456Z",
+          "last_event_id": 1000012,
+          "resolved_priority": 3
         },
         {
-          "key": "AB-6",
-          "status": "backlog",
-          "rank": "Z",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
-          "resolved_priority": 1
+          "key": "AB-10",
+          "status": "icebox",
+          "rank": "z",
+          "created_at": "2026-01-15T08:30:00.123456Z",
+          "last_event_id": 1000011,
+          "resolved_priority": null
         },
         {
           "key": "AB-5",
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
+        },
+        {
+          "key": "AB1-2",
+          "status": "todo",
+          "rank": "a",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000009,
+          "resolved_priority": 3
+        },
+        {
+          "key": "AB-8",
+          "status": "todo",
+          "rank": "a",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000008,
+          "resolved_priority": 3
+        },
+        {
+          "key": "AB-6",
+          "status": "backlog",
+          "rank": "Z",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000007,
+          "resolved_priority": 1
+        },
+        {
+          "key": "AB-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00.5Z",
+          "last_event_id": 1000005,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-4",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00.000001Z",
+          "last_event_id": 1000004,
+          "resolved_priority": 3
+        },
+        {
+          "key": "AB-3",
+          "status": "triage",
+          "rank": "M",
+          "created_at": "2026-03-01T08:59:59.999999Z",
+          "last_event_id": 1000003,
+          "resolved_priority": null
         },
         {
           "key": "A10-2",
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-9",
+          "status": "needs_review",
+          "rank": "U",
+          "created_at": "2026-04-01T00:00:00.25Z",
+          "last_event_id": 1000001,
+          "resolved_priority": 1
+        },
+        {
+          "key": "ABC-1",
+          "status": "done",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 1
+        },
+        {
+          "key": "AB1-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-2",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-12",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-11",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "A9-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": null
+        },
+        {
+          "key": "A10-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         }
       ]
@@ -1500,51 +1500,43 @@
       "group": "project",
       "items": [
         {
-          "key": "A10-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
           "key": "A10-2",
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
-          "key": "A9-1",
+          "key": "A10-1",
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": null
+          "last_event_id": null,
+          "resolved_priority": 2
         },
         {
           "key": "A9-2",
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
-          "key": "AB-8",
+          "key": "A9-1",
           "status": "todo",
-          "rank": "a",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": 3
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": null
         },
         {
           "key": "AB-7",
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -1552,55 +1544,55 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
-          "key": "AB-4",
+          "key": "AB-5",
+          "status": "done",
+          "rank": "0",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000010,
+          "resolved_priority": 0
+        },
+        {
+          "key": "AB-8",
           "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "rank": "a",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
+        },
+        {
+          "key": "AB-6",
+          "status": "backlog",
+          "rank": "Z",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000007,
+          "resolved_priority": 1
         },
         {
           "key": "AB-1",
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
-          "key": "AB-2",
+          "key": "AB-4",
           "status": "todo",
           "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-12",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-11",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
+          "created_at": "2026-03-01T09:00:00.000001Z",
+          "last_event_id": 1000004,
+          "resolved_priority": 3
         },
         {
           "key": "AB-3",
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -1608,31 +1600,39 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
-          "key": "AB-6",
-          "status": "backlog",
-          "rank": "Z",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
-          "resolved_priority": 1
+          "key": "AB-2",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
         },
         {
-          "key": "AB-5",
-          "status": "done",
-          "rank": "0",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
-          "resolved_priority": 0
+          "key": "AB-12",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-11",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
         },
         {
           "key": "AB1-2",
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -1640,7 +1640,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1648,7 +1648,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -1656,7 +1656,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         }
       ]
@@ -1670,7 +1670,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -1678,7 +1678,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -1686,7 +1686,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -1694,7 +1694,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -1702,7 +1702,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -1710,15 +1710,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": 3
-        },
-        {
-          "key": "AB-4",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -1726,15 +1718,23 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
+        },
+        {
+          "key": "AB-4",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00.000001Z",
+          "last_event_id": 1000004,
+          "resolved_priority": 3
         },
         {
           "key": "AB1-1",
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1742,7 +1742,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1750,7 +1750,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1758,7 +1758,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1766,7 +1766,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -1774,7 +1774,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -1782,7 +1782,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -1790,7 +1790,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -1798,7 +1798,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -1806,24 +1806,24 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
-        },
-        {
-          "key": "ABC-1",
-          "status": "done",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 1
         },
         {
           "key": "AB-5",
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
+        },
+        {
+          "key": "ABC-1",
+          "status": "done",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 1
         }
       ]
     },
@@ -1836,7 +1836,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -1844,15 +1844,15 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
-          "key": "ABC-1",
-          "status": "done",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "key": "AB-6",
+          "status": "backlog",
+          "rank": "Z",
+          "created_at": "2026-02-01T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -1860,15 +1860,15 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
-          "key": "AB-6",
-          "status": "backlog",
-          "rank": "Z",
-          "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "key": "ABC-1",
+          "status": "done",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -1876,47 +1876,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB1-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-2",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-12",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "AB-11",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
-          "resolved_priority": 2
-        },
-        {
-          "key": "A10-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -1924,15 +1884,63 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
+        },
+        {
+          "key": "AB1-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-2",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-12",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-11",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "A10-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
+          "resolved_priority": 2
+        },
+        {
+          "key": "AB-7",
+          "status": "in_progress",
+          "rank": "a",
+          "created_at": "2026-01-15T08:30:00.123456Z",
+          "last_event_id": 1000012,
+          "resolved_priority": 3
         },
         {
           "key": "AB1-2",
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -1940,15 +1948,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
-          "resolved_priority": 3
-        },
-        {
-          "key": "AB-7",
-          "status": "in_progress",
-          "rank": "a",
-          "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -1956,7 +1956,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -1964,7 +1964,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -1972,15 +1972,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
-          "resolved_priority": null
-        },
-        {
-          "key": "A9-1",
-          "status": "todo",
-          "rank": "M",
-          "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -1988,7 +1980,15 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
+          "resolved_priority": null
+        },
+        {
+          "key": "A9-1",
+          "status": "todo",
+          "rank": "M",
+          "created_at": "2026-03-01T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         }
       ]
@@ -2002,7 +2002,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -2010,7 +2010,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -2018,7 +2018,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -2026,7 +2026,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -2034,7 +2034,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2042,7 +2042,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2050,7 +2050,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2058,7 +2058,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2066,7 +2066,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -2074,7 +2074,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2082,7 +2082,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -2090,7 +2090,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -2098,7 +2098,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -2106,7 +2106,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -2114,7 +2114,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -2122,7 +2122,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -2130,7 +2130,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -2138,7 +2138,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -2146,7 +2146,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -2154,7 +2154,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         }
       ]
@@ -2168,7 +2168,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2176,7 +2176,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -2184,7 +2184,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -2192,7 +2192,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -2200,7 +2200,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -2208,7 +2208,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -2216,7 +2216,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -2224,7 +2224,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2232,7 +2232,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2240,7 +2240,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2248,7 +2248,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -2256,7 +2256,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -2264,7 +2264,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -2272,7 +2272,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -2280,7 +2280,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -2288,7 +2288,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -2296,7 +2296,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2304,7 +2304,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -2312,7 +2312,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -2320,7 +2320,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         }
       ]
@@ -2334,7 +2334,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -2342,7 +2342,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -2350,7 +2350,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         },
         {
@@ -2358,7 +2358,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -2366,7 +2366,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -2374,7 +2374,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -2382,7 +2382,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2390,7 +2390,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2398,7 +2398,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2406,7 +2406,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2414,7 +2414,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -2422,7 +2422,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2430,7 +2430,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -2438,7 +2438,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -2446,7 +2446,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -2454,7 +2454,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -2462,7 +2462,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -2470,7 +2470,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -2478,7 +2478,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -2486,7 +2486,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         }
       ]
@@ -2500,7 +2500,7 @@
           "status": "done",
           "rank": "0",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000010,
           "resolved_priority": 0
         },
         {
@@ -2508,7 +2508,7 @@
           "status": "testing",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-28T23:59:59.999999Z",
+          "last_event_id": 1000015,
           "resolved_priority": 0
         },
         {
@@ -2516,7 +2516,7 @@
           "status": "needs_review",
           "rank": "U",
           "created_at": "2026-04-01T00:00:00.25Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000001,
           "resolved_priority": 1
         },
         {
@@ -2524,7 +2524,7 @@
           "status": "done",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 1
         },
         {
@@ -2532,7 +2532,7 @@
           "status": "backlog",
           "rank": "Z",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000007,
           "resolved_priority": 1
         },
         {
@@ -2540,7 +2540,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.5Z",
-          "updated_at": "2026-03-02T09:00:00.000001Z",
+          "last_event_id": 1000005,
           "resolved_priority": 2
         },
         {
@@ -2548,7 +2548,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2556,7 +2556,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2564,7 +2564,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2572,7 +2572,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2580,7 +2580,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": 2
         },
         {
@@ -2588,7 +2588,7 @@
           "status": "triage",
           "rank": "0",
           "created_at": "2026-02-10T00:00:00Z",
-          "updated_at": "2026-02-15T12:00:00Z",
+          "last_event_id": 1000002,
           "resolved_priority": 2
         },
         {
@@ -2596,7 +2596,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00.000001Z",
-          "updated_at": "2026-03-02T09:00:00.5Z",
+          "last_event_id": 1000004,
           "resolved_priority": 3
         },
         {
@@ -2604,7 +2604,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000009,
           "resolved_priority": 3
         },
         {
@@ -2612,7 +2612,7 @@
           "status": "todo",
           "rank": "a",
           "created_at": "2026-02-01T12:00:00Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000008,
           "resolved_priority": 3
         },
         {
@@ -2620,7 +2620,7 @@
           "status": "in_progress",
           "rank": "a",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000012,
           "resolved_priority": 3
         },
         {
@@ -2628,7 +2628,7 @@
           "status": "todo",
           "rank": "M",
           "created_at": "2026-03-01T09:00:00Z",
-          "updated_at": "2026-03-02T09:00:00Z",
+          "last_event_id": null,
           "resolved_priority": null
         },
         {
@@ -2636,7 +2636,7 @@
           "status": "triage",
           "rank": "M",
           "created_at": "2026-03-01T08:59:59.999999Z",
-          "updated_at": "2026-03-02T08:59:59.999999Z",
+          "last_event_id": 1000003,
           "resolved_priority": null
         },
         {
@@ -2644,7 +2644,7 @@
           "status": "retro",
           "rank": "U",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-05T00:00:00Z",
+          "last_event_id": 1000020,
           "resolved_priority": null
         },
         {
@@ -2652,7 +2652,7 @@
           "status": "icebox",
           "rank": "z",
           "created_at": "2026-01-15T08:30:00.123456Z",
-          "updated_at": "2026-03-03T10:00:00Z",
+          "last_event_id": 1000011,
           "resolved_priority": null
         }
       ]

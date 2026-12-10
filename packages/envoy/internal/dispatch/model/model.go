@@ -1108,7 +1108,12 @@ type IssueSummary struct {
 	// so [] for a root and for an issue whose parent its reader may not read. It is absent where
 	// that row holds no chain (unknown), never [] for one, and on every row of GET /api/v1/issues.
 	Ancestors []string `json:"ancestors,omitzero"`
-	BlockedBy []string `json:"blocked_by"`
+	// LastEventID is the id of the issue's newest event, nil where it has none, as a row of those
+	// two routes reads it (their item's last_event_id, which only they answer: api's
+	// issueListItemV2). It is no member of any answer of this type, so GET /api/v1/issues answers
+	// as it did.
+	LastEventID *int64   `json:"-"`
+	BlockedBy   []string `json:"blocked_by"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`

@@ -16,8 +16,9 @@ import (
 // keyset order over issues that runs one statement over each batch of issue keys, recorded in a
 // singleton progress row whose migration_xid the pass first waits past. The fills of
 // priority_members (PriorityMembersFill), of the issue fields priority_members stores
-// (PriorityMembersFieldsFill), of issue_resolved (IssueResolvedFill) and of its ancestry column
-// (IssueResolvedAncestorsFill) are its instances; each SQL
+// (PriorityMembersFieldsFill), of issue_resolved (IssueResolvedFill), of its ancestry column
+// (IssueResolvedAncestorsFill) and of its copies of the list's order fields
+// (IssueResolvedValuesFill) are its instances; each SQL
 // text, log line and error text of the pass is built here from the instance's fields, and api's
 // boot loop (runUnleasedFill) names the fill, its progress table and its sentinel from them too
 // (Name, Table, Gone), so the fills cannot come to differ in anything but what those fields name.
@@ -44,6 +45,10 @@ type CursorFill struct {
 	// done, under the same lock and in the same transaction, so a read that reads the fill done
 	// reads what it left; none where empty.
 	last string
+	// owed is a query the batch that finds no issue left runs after last, in the same transaction,
+	// answering how many rows the fill still owes; the batch records the fill done only where it
+	// answers 0, and fails otherwise, so a later pass runs the last batch again. None where empty.
+	owed string
 	// The pass's five log lines.
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
 	// batchSize and progressEvery point at the package variables a test may set
@@ -212,6 +217,15 @@ func (f *CursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64,
 	if finished && f.last != "" {
 		if _, err := tx.Exec(ctx, f.last); err != nil {
 			return 0, false, fmt.Errorf("run the last statement of the %s fill: %w", f.name, err)
+		}
+	}
+	if finished && f.owed != "" {
+		var owed int64
+		if err := tx.QueryRow(ctx, f.owed).Scan(&owed); err != nil {
+			return 0, false, fmt.Errorf("read what the %s fill still owes: %w", f.name, err)
+		}
+		if owed > 0 {
+			return 0, false, fmt.Errorf("the %s fill still owes %d row(s) after its last batch, so it records nothing done", f.name, owed)
 		}
 	}
 	if _, err := tx.Exec(ctx, `

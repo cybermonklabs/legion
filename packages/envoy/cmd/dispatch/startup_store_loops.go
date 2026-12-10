@@ -122,6 +122,13 @@ func (startup *startupState) startStoreLoops() {
 	// row (20261208100001), leaving issue_resolved_fill's completion record untouched. Until a
 	// row is filled its null ancestors mean unknown, not an empty root chain.
 	go api.RunIssueResolvedAncestorsFill(ctx, database)
+	// issue_resolved's copies of the list's order fields (migrations 20261210120000 to
+	// 20261210120003), which deferred triggers on issues and on issue_last_event keep from then on,
+	// are filled for the rows stored before them by a CursorFill with a progress row of its own,
+	// in the background on the shared pool with no lease (api.RunIssueResolvedValuesFill). The
+	// priority orders and the grouped last-update orders of GET /api/v2/issues walk the copies'
+	// indexes once its row reads done, and sort the filtered rows until then.
+	go api.RunIssueResolvedValuesFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

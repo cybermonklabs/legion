@@ -110,7 +110,7 @@ func TestTheDefaultIssueOrderComparesKeysInTheDatabasesCollation(t *testing.T) {
 		"/api/v2/issues?project=AB&project=AB1&sort=status",
 	} {
 		answer := readIssueView(t, handler, target, "alice")
-		if got := summaryKeys(answer.Items); !slices.Equal(got, collated) || answer.Total != len(collated) {
+		if got := itemKeys(answer.Items); !slices.Equal(got, collated) || answer.Total != len(collated) {
 			t.Errorf("GET %s answered %v of %d, want %v, the keys in issues.key's collation, not byte order's %v", target, got, answer.Total, collated, bytewise)
 		}
 	}

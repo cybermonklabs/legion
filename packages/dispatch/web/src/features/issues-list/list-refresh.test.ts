@@ -585,6 +585,7 @@ function modelRow(number: number, rank: number, status: ListIssue["status"]): Li
     created_by: { kind: "user", id: "alice" },
     created_at: created,
     updated_at: created,
+    last_event_id: null,
     closed_at: null,
   };
 }
@@ -626,7 +627,7 @@ async function modelRig() {
         key,
         rank,
         created_at: created,
-        updated_at: created,
+        last_event_id: null,
         status: "todo",
         resolved_priority: null,
       };

@@ -17,6 +17,7 @@ import {
   type ListPosition,
   listIssuePredicate,
   listLogin,
+  listPosition,
 } from "./list-order";
 import { readListCapture } from "./list-test-capture";
 
@@ -191,12 +192,17 @@ describe("the server's answers over ties", () => {
     await expectServerOrderOf((row) => keys.has(row.key));
   });
 
-  test("equal update times", async () => {
+  test("equal newest events", async () => {
     const { items } = await serverTiedList("-updated", "none");
-    const tied = sharing(items, (row) => row.updated_at).filter((set) => projectCount(set) > 1);
-    // An update time that three issues or more of several projects share, so the descending key
-    // orders them in the most recently updated first list.
-    expect(tied.some((set) => set.length >= 3)).toBe(true);
+    const tied = sharing(items, (row) => String(row.last_event_id)).filter(
+      (set) => projectCount(set) > 1
+    );
+    // Issues of several projects with no event, whose null last_event_id the server sorts as 0:
+    // three or more of them, so the descending key orders them last in the newest first list.
+    expect(
+      tied.some((set) => set.length >= 3 && set.every((row) => row.last_event_id === null))
+    ).toBe(true);
+    expect(items.slice(-tied[0]!.length).every((row) => row.last_event_id === null)).toBe(true);
     const keys = new Set(keysOf(tied.flat()));
     await expectServerOrderOf((row) => keys.has(row.key));
   });
@@ -259,7 +265,7 @@ describe("the server's answers over ties", () => {
       // time and one update time, so the key alone orders them wherever no group parts them.
       const tied = items.filter((row) => tie.includes(row.key));
       expect(keysOf(tied).sort(), tie.join(" ")).toEqual([...tie].sort());
-      const positions = tied.map((row) => `${row.rank} ${row.created_at} ${row.updated_at}`);
+      const positions = tied.map((row) => `${row.rank} ${row.created_at} ${row.last_event_id}`);
       expect(new Set(positions).size, tie.join(" ")).toBe(1);
     }
     const keys = new Set(ties.flat());
@@ -276,7 +282,7 @@ test("rank and project use bytes; priority ties use rank, creation time and asce
     rank: "Z",
     resolved_priority: 1,
     created_at: "2026-01-01T00:00:00.12Z",
-    updated_at: "2026-01-01T00:00:00Z",
+    last_event_id: 7,
   };
   const right: ListPosition = { ...left, key: "ALPHA-2" };
   expect(compareListBytes("Z", "a")).toBeLessThan(0);
@@ -304,14 +310,14 @@ test("rank and project use bytes; priority ties use rank, creation time and asce
   ).toBeGreaterThan(0);
 });
 
-test("newest timestamp sorts retain submilliseconds and break ties by descending key", () => {
+test("newest creation sorts retain submilliseconds and break ties by descending key", () => {
   const left: ListPosition = {
     key: "ALPHA-2",
     status: "triage",
     rank: "Z",
     resolved_priority: null,
     created_at: "2026-01-01T00:00:00.123456Z",
-    updated_at: "2026-01-01T00:00:00.123456Z",
+    last_event_id: 41,
   };
   const right: ListPosition = { ...left, key: "ALPHA-10" };
   for (const sort of ["-created", "-updated"] as const) {
@@ -319,7 +325,7 @@ test("newest timestamp sorts retain submilliseconds and break ties by descending
     expect(
       compareListIssues(
         left,
-        { ...right, created_at: "2026-01-01T00:00:00.12Z", updated_at: "2026-01-01T00:00:00.12Z" },
+        { ...right, created_at: "2026-01-01T00:00:00.12Z", last_event_id: 40 },
         { group: "none", sort }
       )
     ).toBeLessThan(0);
@@ -334,6 +340,37 @@ test("newest timestamp sorts retain submilliseconds and break ties by descending
       compareListIssues(left, { ...right, resolved_priority: 0 }, { group: "priority", sort })
     ).toBeGreaterThan(0);
   }
+});
+
+test("newest update sorts by last_event_id, an issue with none last, and its position writes 0", () => {
+  const base: ListPosition = {
+    key: "ALPHA-2",
+    status: "todo",
+    rank: "Z",
+    resolved_priority: null,
+    created_at: "2026-01-01T00:00:00Z",
+    last_event_id: 9,
+  };
+  const address = { group: "none", sort: "-updated" } as const;
+  // A newer event first, whatever the key; ids compare as numbers, not as text.
+  expect(compareListIssues({ ...base, last_event_id: 10 }, base, address)).toBeLessThan(0);
+  expect(
+    compareListIssues({ ...base, key: "ALPHA-1", last_event_id: 100 }, base, address)
+  ).toBeLessThan(0);
+  // An issue with no event sorts after every issue that has one, and ties fall to the key.
+  expect(compareListIssues({ ...base, last_event_id: null }, base, address)).toBeGreaterThan(0);
+  expect(
+    compareListIssues(
+      { ...base, last_event_id: null },
+      { ...base, key: "ALPHA-10", last_event_id: null },
+      address
+    )
+  ).toBeLessThan(0);
+  expect(listPosition(base, address)).toBe("9,ALPHA-2");
+  expect(listPosition({ ...base, last_event_id: null }, address)).toBe("0,ALPHA-2");
+  expect(
+    listPosition({ ...base, last_event_id: null }, { group: "project", sort: "-updated" })
+  ).toBe("ALPHA,0,ALPHA-2");
 });
 
 test("membership uses Unicode simple label folding, ASCII-only logins, AND filters and reader pins", () => {

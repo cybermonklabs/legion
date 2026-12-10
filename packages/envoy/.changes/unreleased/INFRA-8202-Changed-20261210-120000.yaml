@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The priority orders of `GET /api/v2/issues` (`sort=priority` and `sort=-priority` with no group,
+  `sort=priority` grouped by priority, project or status, `sort=rank` grouped by priority and
+  `sort=-created` grouped by priority) and the last-update orders grouped by status or priority
+  (`sort=-updated`) walk an index into the page where the request names no project, with the same
+  answers as before. `issue_resolved` gains copies of each issue's rank, creation time, project,
+  status and newest event id: deferred triggers on `issues` and on `issue_last_event` keep them at
+  each commit, for every build, under the lock `issue_resolved`'s recompute takes, waiting on at
+  most one copied row a transaction and refusing a later row another transaction holds with
+  `40001`; a resumable background fill with its own progress row copies the rows stored before
+  them. Until that row reads done, tested in the statement that reads the page, these orders sort
+  the filtered rows as before. Six indexes on `issue_resolved`, each built concurrently, hold the
+  orders.
+time: 2026-12-10T12:00:00Z
+custom:
+    Issue: INFRA-8202

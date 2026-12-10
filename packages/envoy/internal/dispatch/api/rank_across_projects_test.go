@@ -250,7 +250,7 @@ func TestRankAcrossProjects(t *testing.T) {
 					// after reads the page after ranked[9], its position in the rank order written
 					// from the row's own fields as a client writes it (issueRowPosition,
 					// checkRankListAfterPage).
-					position := issueRowPosition(t, ranked[9], "rank", "none")
+					position := issueRowPosition(t, issueListItemV2{IssueSummary: ranked[9]}, "rank", "none")
 					rows["after"] = []rankListFilterRow{{query: url.Values{"after": {position}}}}
 					requireRankListRefusal(t, handler, "/api/v2/issues?"+url.Values{"sort": {"rank"}, "after": {position}, "offset": {"7"}}.Encode(), "INVALID_QUERY")
 				}

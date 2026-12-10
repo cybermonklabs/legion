@@ -379,7 +379,7 @@ func TestV2LogPositions(t *testing.T) {
 		want := map[routeIndexOrderPosition]bool{}
 		for _, sort := range []struct{ sort, field string }{
 			{"status", "status,rank,created_at,key"}, {"rank", "rank,created_at,key"},
-			{"priority", "priority,rank,created_at,key"}, {"updated", "updated_at,key"}, {"created", "created_at,key"},
+			{"priority", "priority,rank,created_at,key"}, {"updated", "last_event_id,key"}, {"created", "created_at,key"},
 		} {
 			want[routeIndexOrderPosition{Sort: sort.sort, Group: "none", Field: sort.field}] = true
 			for _, group := range []string{"project", "status", "priority"} {

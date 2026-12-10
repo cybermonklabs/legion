@@ -61,6 +61,24 @@ The two creation indexes, and `20261206124042`'s `issues_created_order (created_
 The same rank-page shape reads them for `group=project` and `group=status` with `sort=rank` or `sort=-created` when the request names no project (`groupedIssueListsV2`); a change to `model.IssueStatuses` needs new status indexes, or those pages sort again.
 Each is a non-unique concurrent build with a `select 0` census, and none takes an update off the heap-only path: each column it reads is already read by another index of `issues`.
 
+**Last-update pages read `issue_last_event`.**
+`20261203094524_issue_last_event` creates the table, one row per issue with an event: its key, project key and newest `events.id`, and no status or priority.
+Its indexes hold `(last_event_id, key collate "C")` and `(project_key collate "C", last_event_id desc, key collate "C" desc)`.
+`20261203094525_events_issue_last_event` adds statement triggers on `events` that keep it for every writer, an older build's included; the append (`events.Broker`) upserts its row in the statement that inserts the event.
+`FillIssueLastEventIDs` writes the rows of the events stored before the triggers, in committed `for no key update skip locked` batches after the migrations and before the server listens, and a process whose fill fails exits, so a list reads the table with no test of a fill; a batch refused with `40001` by a copy write of `issue_resolved` (below) runs again with the fill's backoff.
+The ungrouped `sort=-updated` page and the one grouped by project walk an index, and read the issues with no event after the walk.
+The delete trigger is not safe for two transactions deleting one issue's events at once, and no production path deletes an event.
+
+**The priority orders and the grouped last-update orders read copies on `issue_resolved`.**
+`20261210120000_issue_resolved_values` adds nullable copies to `issue_resolved`: `rank collate "C"`, `created_at`, `project_key` and `status` of the issue, and `last_event_id` of its row of `issue_last_event`, with the functions of their writers.
+Writer 1, `20261210120001`'s deferred triggers on `issues` (`issues_issue_resolved_values_insert` and `_update`, the latter on a change of one of the four), writes the four; writer 5, `20261210120002`'s deferred triggers on `issue_last_event` (insert, an update of `last_event_id`, delete), writes `last_event_id`, null on a delete.
+Each takes `priority_members_trigger_lock` first, writes only its own issue's row and only where a copy changes, and sets only its own columns; `issue_resolved_recompute` and its `do update set` list do not change.
+Both take a row through `issue_resolved_copy_lock`, the one place they refuse: a transaction's first copy write may wait for its row, which sets the transaction-local mark `dispatch.issue_resolved_copy_waited` they share, and each later one takes its row `for no key update skip locked` and, where a plain read finds the row held by another transaction, raises `40001` with #6769's WRITE_CONFLICT message.
+A row the transaction already holds is never skipped.
+Writer 4, `FillIssueResolvedValues` (a `CursorFill` with its own progress row, `20261210120003`, done from the start where no issue existed), copies the rows stored before, 500 issues a batch under the key held exclusive, its rows taken `for no key update`; its last batch writes every row still owed and records done only where none is owed and the fill of `issue_resolved` is done.
+`20261210120004` to `20261210120009` build the six indexes, each concurrently: `(coalesce(priority, 4), rank, created_at, issue_key)`, the same after `project_key collate "C"` and after the status case, `(coalesce(priority, 4), created_at desc, issue_key collate "C" desc)`, and `(status case | coalesce(priority, 4), coalesce(last_event_id, 0) desc, issue_key collate "C" desc)`; the priority indexes keep the key in the database's collation, as `issueRankOrder` breaks the tie.
+The pages of every project of those orders walk them where the progress row reads done, tested in the statement that reads the page (`api`'s `issueResolvedValuesFilled`), and sort the filtered rows until then.
+
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
 A change is therefore expand-then-contract across two releases:

@@ -141,6 +141,22 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// issue_last_event (migration 20261203094524) holds each issue's largest events.id, one row
+	// for each issue with an event, 20261203094525's triggers keep it in step for every writer,
+	// events.Broker writes it in the statement that appends an event, and this writes the row of
+	// each issue whose events were stored before the triggers went live, in committed batches
+	// before the server listens. A batch that a copy write of issue_resolved refuses with 40001
+	// runs again with the fill's backoff (store.FillIssueLastEventIDs). A failed fill exits this
+	// pod, stops the rollout and leaves the old pods serving: the /api/v2 issue lists read the
+	// table with no test of a fill, so a process that served over an unfilled table would order
+	// every earlier issue that has no row as one with no event.
+	if filled, err := database.FillIssueLastEventIDs(ctx); err != nil {
+		slog.Error("dispatch: fill issue_last_event for the events stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+	}
+
 	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
 	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
 	// the deploy on, and this fills it for the events stored before that in committed batches

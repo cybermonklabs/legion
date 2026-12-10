@@ -182,6 +182,11 @@ const issueListColumn = `(select jsonb_build_object(
 					'{}'::jsonb)
 				from issues i where i.key = $1)`
 
+// issueRowNewestEvent is the newest event of the issue an append updates, which the append reads
+// where the issue has no row of issue_last_event yet (store.IssueNewestEventID): the key is the
+// issue's as the append's update of issues returns it.
+var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
+
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (store.QueueOwnerRow), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
@@ -265,7 +270,18 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	// An issue's update also writes the event's created_at and seq as the row's last_event_at and
 	// last_event_at_seq (20261125143901), in the same statement, so the pair names last_seq's own
 	// event wherever this release wrote last_seq, and the priorities read takes its newest event
-	// from the row (api's priorityReadQuery). It takes no statement and no lock of its own.
+	// from the row (api's priorityReadQuery); with last_seq and updated_at, those are all it
+	// writes, and no index of issues covers any of them, so the update stays heap-only.
+	// The same statement keeps the issue's row of issue_last_event (20261203094524): it upserts
+	// the greatest of the stored id (or the issue's existing newest event id, issueRowNewestEvent,
+	// where the issue has no row before the fill reaches it) and appended.id, under the key and
+	// project key the update of issues returns, so it reads no issue row more, and changes a stored
+	// row only where its id is lower (store.IssueLastEventOnConflict). It writes the row once per
+	// event, so 20261203094525's after-insert statement trigger on events finds the row current and
+	// writes nothing for this build's appends, while it keeps every other writer in step. It adds
+	// no statement and no second write of the issues row, and no lock but the one its write of the
+	// issue_last_event row takes, after the issues row's. A row it inserts or raises fires
+	// 20261210120002's deferred trigger, which copies the id onto issue_resolved at the commit.
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
 	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores. So does an
 	// event an issue owns take that issue's list fields (issueListColumn): the event of a status,
@@ -302,6 +318,13 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+			from issue
+			`+store.IssueLastEventOnConflict("stored")+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (

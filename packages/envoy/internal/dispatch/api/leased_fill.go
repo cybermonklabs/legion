@@ -184,8 +184,9 @@ const unleasedFillRetry = 30 * time.Second
 // runUnleasedFill makes pass's pass over database with no lease, until the pass records itself
 // done, its progress row is gone, or ctx ends; its wait between two tries runs on c. The fills of
 // priority_members (RunPriorityMembersFill), of the fields it stores (RunPriorityMembersFieldsFill),
-// of issue_resolved (RunIssueResolvedFill) and of its ancestry (RunIssueResolvedAncestorsFill)
-// make their passes through it. Its lines name the fill
+// of issue_resolved (RunIssueResolvedFill), of its ancestry (RunIssueResolvedAncestorsFill) and of
+// its copies of the list's order fields (RunIssueResolvedValuesFill) make their passes through it.
+// Its lines name the fill
 // and its progress table as store names them (pass.Name, pass.Table), and it stops on the sentinel
 // store wraps a missing progress row in (pass.Gone), so no name, table or sentinel of a fill is
 // written here.
