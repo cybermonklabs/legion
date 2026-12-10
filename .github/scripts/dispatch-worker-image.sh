@@ -20,6 +20,8 @@
 #                      proof reads.
 #   WAIT_SECONDS       optional: seconds between two reads of the run's jobs, 30 by default (the
 #                      tests set 0).
+#   NEW_RUN_WAIT_SECONDS optional: seconds between two reads of a run it dispatched, or of that
+#                      run's jobs, that GitHub answered 404, 10 by default (the tests set 0).
 #   GH_RETRY_SECONDS   optional: gh-read.sh's pause before a refused read is made again.
 #
 # It prints one ::error:: line and exits 1 when:
@@ -28,14 +30,19 @@
 #   * GitHub's answer to the dispatch names no run (no workflow_run_id),
 #   * the run builds a commit other than SHA, at its first read,
 #   * every read of the run is refused,
+#   * GitHub answers 404 to each of the four first reads of a run it dispatched, or to each of the
+#     four first reads of that run's jobs,
 #   * every read of the run's jobs is refused,
 #   * the run's build job completes with any conclusion but success,
 #   * or the run completes while its jobs list no build job, so with no result of that job.
 #
 # It sends the dispatch once, through gh-read.sh's gh_wait_reset, and reads the list of runs, the
-# run and the run's jobs through gh_read. Each wait makes one call, the read of the jobs, and one
-# more, a read of the run, only while the jobs list no build job. The step's timeout-minutes
-# bounds the wait.
+# run and the run's jobs through gh_read, which ends a read at a 404. GitHub can answer 404 for a
+# run it has just created, so the first read of a run it dispatched, and the first read of that
+# run's jobs, each read again through a 404, up to four reads NEW_RUN_WAIT_SECONDS apart; any other
+# 404, a reused run's included, ends the script. Each wait makes one call, the read of the jobs,
+# and one more, a read of the run, only while the jobs list no build job. The step's
+# timeout-minutes bounds the wait.
 #
 # Run from anywhere: GH_TOKEN=... GITHUB_REPOSITORY=... REF=... SHA=...
 #   .github/scripts/dispatch-worker-image.sh
@@ -54,6 +61,47 @@ for input in GH_TOKEN GITHUB_REPOSITORY REF SHA; do
   fi
 done
 WAIT_SECONDS=${WAIT_SECONDS:-30}
+NEW_RUN_WAIT_SECONDS=${NEW_RUN_WAIT_SECONDS:-10}
+NEW_RUN_READS=4
+# How many reads a 404 at the first read of the run, and at the first read of its jobs, may take:
+# NEW_RUN_READS for a run this script dispatched, until its jobs are first read; 1 for a reused one.
+new_run_reads=1
+
+# read_run <var> <reads> <what> <command>...: sets <var> to what gh_read <command>... printed and
+# returns gh_read's status. With <reads> above 1, a read gh_read ends on a 404 (its status 77, and
+# gh's words "(HTTP 404)") is made again, up to <reads> reads NEW_RUN_WAIT_SECONDS apart, and a 404
+# at the last of them prints one ::error:: line naming <what> and exits 1.
+read_run() {
+  local var=$1 reads=$2 what=$3 n=1 output status=0 words
+  shift 3
+  if [ "$reads" -le 1 ]; then
+    output=$(gh_read "$@") || status=$?
+    printf -v "$var" '%s' "$output"
+    return "$status"
+  fi
+  words=$(mktemp)
+  # 7 of 18 dispatches on 2026-12-09 and 10 met a 404 0.3-1.6 s after them, each gone at the read
+  # 10 s later (e.g. head-worker-image job 148344540794): 4 reads 10 s apart leave 30 s for it.
+  while :; do
+    status=0
+    output=$(gh_read "$@" 2> "$words") || status=$?
+    cat "$words" >&2
+    if [ "$status" -ne 77 ] || ! grep -qF '(HTTP 404)' "$words"; then
+      break
+    fi
+    if [ "$n" -eq "$reads" ]; then
+      rm -f "$words"
+      echo "::error::GitHub answered 404 (Not Found) to each of $reads reads of $what, over $(((reads - 1) * NEW_RUN_WAIT_SECONDS)) s (see gh's errors above). GitHub can answer 404 for a run it has just created, but this one still did after that wait, so this job cannot read it, and the kind proof does not start. Dispatch e2e.yaml again."
+      exit 1
+    fi
+    echo "GitHub answered 404 (Not Found) to read $n of $reads of $what, as it can for a run it has just created; reading it again in $NEW_RUN_WAIT_SECONDS s"
+    sleep "$NEW_RUN_WAIT_SECONDS"
+    n=$((n + 1))
+  done
+  rm -f "$words"
+  printf -v "$var" '%s' "$output"
+  return "$status"
+}
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 if ! runs=$(gh_read gh api --paginate \
@@ -77,10 +125,11 @@ else
     exit 1
   fi
   echo "dispatched worker-image.yaml on $REF: run $run_id, $run_url"
+  new_run_reads=$NEW_RUN_READS
 fi
 
-if ! run=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
-  --jq '"\(.head_sha) \(.html_url)"'); then
+if ! read_run run "$new_run_reads" "worker-image.yaml run $run_id, which this job dispatched" \
+  gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\(.head_sha) \(.html_url)"'; then
   echo "::error::GitHub refused every read of worker-image.yaml run $run_id (see gh's error above). This job cannot tell whether the run built $SHA."
   exit 1
 fi
@@ -94,11 +143,13 @@ fi
 # nothing it reads, so the wait ends at the build job's result.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 while :; do
-  if ! build=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
-    --jq 'first(.jobs[] | select(.name == "build") | "\(.status) \(.conclusion) \(.html_url)")'); then
+  if ! read_run build "$new_run_reads" "the jobs of worker-image.yaml run $run_id ($url), which this job dispatched" \
+    gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+    --jq 'first(.jobs[] | select(.name == "build") | "\(.status) \(.conclusion) \(.html_url)")'; then
     echo "::error::GitHub refused every read of the jobs of worker-image.yaml run $run_id ($url) (see gh's error above). This job cannot tell whether the run's build job built the image of $SHA, so the kind proof does not start."
     exit 1
   fi
+  new_run_reads=1
   if [ -n "$build" ]; then
     read -r status conclusion job_url <<<"$build"
     if [ "$status" = completed ]; then

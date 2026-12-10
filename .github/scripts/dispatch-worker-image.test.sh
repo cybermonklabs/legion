@@ -54,9 +54,16 @@
 #   9. a run that completed with failure or cancelled while its jobs list no build job: exit 1
 #      naming the run and its conclusion;
 #  10. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
-#  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1.
-# WAIT_SECONDS is 0 and GH_RETRY_SECONDS is 0 in every case, and every case runs under
-# `timeout`, so a script that waits for ever fails its case rather than hanging the job.
+#  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1;
+#  12. a dispatched run whose first read GitHub answers 404 (testdata/gh-read/api-404.stderr) and
+#      the next one 200, or whose first read of its jobs it answers so: exit 0, after one pause;
+#  13. a dispatched run whose first read, or first read of its jobs, GitHub answers 404 four
+#      times: exit 1, one ::error:: line naming the run and the 404, four reads of it with three
+#      pauses between them, no other read of it, and one dispatch;
+#  14. a 404 on a reused run's read or on its first read of its jobs, or on a read of a
+#      dispatched run's jobs after one succeeded: exit 1 at that read, with no pause.
+# WAIT_SECONDS, NEW_RUN_WAIT_SECONDS and GH_RETRY_SECONDS are 0 in every case, and every case runs
+# under `timeout`, so a script that waits for ever fails its case rather than hanging the job.
 #
 # NO CASE REACHES THE NETWORK: every case is the captured files, the stand-in gh and the script.
 #
@@ -189,7 +196,8 @@ case \$route in
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
       replay 502
     fi
-    if [ "\$(cat "$work/stage/permanent-run")" != 0 ] && [ ! -s "$work/refused-run-calls" ]; then
+    if [ "\$(cat "$work/stage/permanent-run")" != 0 ] &&
+      [ "\$refused" -lt "\$(cat "$work/stage/permanent-run-reads")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
       replay "\$(cat "$work/stage/permanent-run")"
     fi
@@ -206,8 +214,10 @@ case \$route in
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
       replay 502
     fi
-    if [ "\$(cat "$work/stage/permanent-jobs")" != 0 ] &&
-      [ "\$((\$(wc -l < "$work/jobs-calls") + \$(wc -l < "$work/refused-jobs-calls") + 1))" -eq "\$(cat "$work/stage/permanent-jobs-at")" ]; then
+    at=\$(cat "$work/stage/permanent-jobs-at")
+    n=\$((\$(wc -l < "$work/jobs-calls") + \$(wc -l < "$work/refused-jobs-calls") + 1))
+    if [ "\$(cat "$work/stage/permanent-jobs")" != 0 ] && [ "\$n" -ge "\$at" ] &&
+      [ "\$n" -lt "\$((at + \$(cat "$work/stage/permanent-jobs-reads")))" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
       replay "\$(cat "$work/stage/permanent-jobs")"
     fi
@@ -241,7 +251,10 @@ chmod +x "$work/bin/sleep"
 # fixtures separated by spaces, none unless the case sets it, are the answers to the reads of the
 # run's jobs, in order; REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS, 0 unless the case
 # sets them, are how many of the first reads of that list, of the run and of its jobs GitHub
-# refuses. Sets out and status.
+# refuses with a 502. PERMANENT_RUN_STATUS, 0 (none) unless the case sets it, is the HTTP status
+# GitHub refuses the first PERMANENT_RUN_READS reads of the run with (1 unless the case sets it);
+# PERMANENT_JOBS_STATUS refuses PERMANENT_JOBS_READS reads of its jobs (1 unless set) from the
+# PERMANENT_JOBS_AT-th (1 unless set) the same way. Sets out and status.
 drive() {
   local ref=$1 sha=$2
   local -a jobs
@@ -260,8 +273,10 @@ drive() {
   : > "$work/list-calls"
   : > "$work/refused-list-calls"
   echo "${PERMANENT_RUN_STATUS:-0}" > "$work/stage/permanent-run"
+  echo "${PERMANENT_RUN_READS:-1}" > "$work/stage/permanent-run-reads"
   echo "${PERMANENT_JOBS_STATUS:-0}" > "$work/stage/permanent-jobs"
   echo "${PERMANENT_JOBS_AT:-1}" > "$work/stage/permanent-jobs-at"
+  echo "${PERMANENT_JOBS_READS:-1}" > "$work/stage/permanent-jobs-reads"
   : > "$work/sleeps"
   : > "$work/dispatch-calls"
   : > "$work/run-calls"
@@ -272,7 +287,8 @@ drive() {
   : > "$work/unexpected"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY="$repo" REF="$ref" SHA="$sha" \
-    WAIT_SECONDS=0 GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=45 STEP_TIMEOUT_MINUTES=42 \
+    WAIT_SECONDS=0 NEW_RUN_WAIT_SECONDS=0 GH_RETRY_SECONDS=0 \
+    JOB_TIMEOUT_MINUTES=45 STEP_TIMEOUT_MINUTES=42 \
     timeout 60 "$dispatch_script" 2>&1)
   status=$?
   set -e
@@ -441,7 +457,7 @@ check "  naming the missing workflow_run_id" "$(error_names '::error::' workflow
 check "  and reads no run" "$(is "$(count run-calls)" 0)"
 check "  and makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
-for code in 404 401 403 410; do
+for code in 401 403 410; do
   echo "case: a fresh dispatch first run read permanently refuses HTTP $code"
   PERMANENT_RUN_STATUS=$code JOBS=jobs-47589722506.json \
     drive fixture-branch "$head_sha" accepted run-success.json
@@ -463,12 +479,6 @@ check "successful unfinished polling precedes exactly one refusal" \
   "$(is "$status|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|1|1')"
 check "no budget probe" "$(is "$(count rate-calls)" 0)"
 
-echo "case: a jobs 404 after successful metadata is terminal"
-PERMANENT_JOBS_STATUS=404 JOBS=jobs-47589722506.json \
-  drive fixture-branch "$head_sha" accepted run-success.json
-check "one refused jobs read, no polling of the queued success answer" \
-  "$(is "$status|$(count run-calls)|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|0|1|1')"
-
 echo "case: successful empty jobs keep post-dispatch polling"
 JOBS="jobs-none.hand-made.json jobs-47589722506.json" \
   drive fixture-branch "$head_sha" accepted run-in-progress.json
@@ -483,5 +493,64 @@ REFUSE_READS=3 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accep
 check "three refusals, failure with status 1, no jobs or redispatch" \
   "$(is "$status|$(count refused-run-calls)|$(count jobs-calls)|$(count dispatch-calls)" '1|3|0|1')"
 check "two unchanged transient pauses" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 ')"
+
+# A run GitHub has just created can answer 404 for a second or so: the first read of the run the
+# script dispatched, and the first read of its jobs, each wait through a 404 for four reads.
+echo "case: the dispatched run's first read answered 404, and the next 200"
+PERMANENT_RUN_STATUS=404 JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "exits 0, on the success of its build job" "$(is "$status" 0)"
+check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
+check "reads the run twice: the 404, then the run" "$(is "$(count refused-run-calls)|$(count run-calls)" '1|1')"
+check "  with one pause of NEW_RUN_WAIT_SECONDS between the two" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 ')"
+check "reads the jobs once, and dispatches once" "$(is "$(count jobs-calls)|$(count dispatch-calls)" '1|1')"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+PERMANENT_JOBS_STATUS=404 JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "its first read of the jobs answered 404, and the next 200, exits 0" "$(is "$status" 0)"
+check "  printing no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
+check "  reading the jobs twice: the 404, then the jobs" "$(is "$(count refused-jobs-calls)|$(count jobs-calls)" '1|1')"
+check "  with one pause of NEW_RUN_WAIT_SECONDS between the two" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 ')"
+check "  reading the run once, and dispatching once" "$(is "$(count run-calls)|$(count dispatch-calls)" '1|1')"
+check "  and making no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+echo "case: the dispatched run's first read answered 404 at each of the four reads"
+PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=99 JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "exits 1" "$(is "$status" 1)"
+check "prints one ::error:: line" "$(is "$(error_count)" 1)"
+check "  naming the run and the 404" "$(error_names "worker-image.yaml run $run_id" 404)"
+check "reads the run four times, each answered 404, and no more" "$(is "$(count refused-run-calls)|$(count run-calls)" '4|0')"
+check "  with three pauses of NEW_RUN_WAIT_SECONDS between them" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 0 ')"
+check "reads no jobs, lists once, dispatches once" "$(is "$(count jobs-calls)|$(count list-calls)|$(count dispatch-calls)" '0|1|1')"
+check "asks no rate limit, and makes no other call" "$(is "$(count rate-calls)|$(cat "$work/unexpected")" '0|')"
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_READS=99 JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "its first read of the jobs answered 404 at each of the four reads exits 1" "$(is "$status" 1)"
+check "  printing one ::error:: line" "$(is "$(error_count)" 1)"
+check "  naming the run's jobs and the 404" "$(error_names "jobs of worker-image.yaml run $run_id" 404)"
+check "  reading the jobs four times, each answered 404, and no more" "$(is "$(count refused-jobs-calls)|$(count jobs-calls)" '4|0')"
+check "  with three pauses of NEW_RUN_WAIT_SECONDS between them" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 0 ')"
+check "  reading the run once, and dispatching once" "$(is "$(count run-calls)|$(count dispatch-calls)" '1|1')"
+check "  asking no rate limit, and making no other call" "$(is "$(count rate-calls)|$(cat "$work/unexpected")" '0|')"
+
+echo "case: a 404 on a reused run's reads, or on a read of the jobs after one succeeded, ends the script at once"
+PERMANENT_RUN_STATUS=404 PERMANENT_RUN_READS=99 RUNS_LIST=runs-list-success.json JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "a reused run whose read is answered 404 exits 1" "$(is "$status" 1)"
+check "  printing one ::error:: line, naming the run" "$(is "$(error_count)|$(error_names "worker-image.yaml run $run_id" 'refused every read')" '1|true')"
+check "  after that one read, with no pause and no dispatch" \
+  "$(is "$(count refused-run-calls)|$(count run-calls)|$(count sleeps)|$(count dispatch-calls)" '1|0|0|0')"
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_READS=99 RUNS_LIST=runs-list-success.json JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "a reused run whose first read of its jobs is answered 404 exits 1" "$(is "$status" 1)"
+check "  after that one read, with no pause and no dispatch" \
+  "$(is "$(count refused-jobs-calls)|$(count jobs-calls)|$(count sleeps)|$(count dispatch-calls)" '1|0|0|0')"
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_AT=2 PERMANENT_JOBS_READS=99 \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-47589722506.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "the dispatched run, whose second read of its jobs is answered 404, exits 1" "$(is "$status" 1)"
+check "  after that one read" "$(is "$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|1')"
+check "  with no pause but the WAIT_SECONDS one between the two reads of the jobs" "$(is "$(count sleeps)" 1)"
 
 summary "dispatch-worker-image.sh"
