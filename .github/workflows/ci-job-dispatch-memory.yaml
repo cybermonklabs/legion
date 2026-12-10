@@ -266,6 +266,7 @@ jobs:
           DISPATCH_LOCK_ORDER_RECORD: ${{ runner.temp }}/lock-order
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-lock-order
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-lock-order
