@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The retro task of an open issue, beside its merge or after its pull request merged, no longer says that `report_defect` starts the issue's next change.
+  It says that the issue's next change carries the defect.
+  The task also names the tree's root architect's topic for a finding whose `report_defect` answers `DEFECT_ISSUE_CLOSED`, because the issue closed while the retro ran.
+  The retro publishes that finding to the topic, so the finding is no longer lost.
+time: 2026-12-10T21:02:41Z
+custom:
+  Issue: INFRA-5581
