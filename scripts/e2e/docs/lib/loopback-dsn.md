@@ -135,12 +135,17 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
 
 - `empty_public_schema URL`
 
-  drops every table, view, routine and type of the `public` schema of the database URL names, and keeps the extensions that schema holds.
+  drops every table, view, standalone sequence, routine and type of the `public` schema of the database URL names, and keeps the extensions that schema holds.
+  It reads `pg_class` so materialized views are included, and excludes extension-owned tables, views and sequences.
+  A sequence that a column owns, through `serial` or `owned by` (an auto dependency) or an identity column (an internal dependency), is not dropped on its own: it goes with its table.
+  Postgres refuses to drop an identity sequence directly, even with `cascade`, so only standalone sequences get a drop of their own.
   It returns the status of its `psql`, so the caller ends the run in its own words (`|| fail "could not empty the database's public schema"`).
   The cluster's master role installs `vector` (`0072_embeddings_core.up.sql` takes it as given with `create extension if not exists`), and the role a run connects as need not be that role.
   A `drop schema public cascade` would remove `vector` with the schema and leave a database no build can migrate.
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
   [`verification-results.sh`](../verification-results.md#verification-resultssh), [`dispatch-claimant-delivery.sh`](../dispatch-claimant-delivery.md#dispatch-claimant-deliverysh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)'s `two_builds_reset_database` call it
+  Its regression is the `reset-and-remigrate` step of [`verification-results.sh`](../verification-results.md#verification-resultssh), which runs in `e2e.yaml` against a migrated Dispatch database.
+  That schema already holds identity and serial columns and the standalone `merge_window_queue_requests` sequence; the step adds a quoted standalone sequence and a materialized view, resets, checks that no non-extension relation is left and that the extensions and their members are unchanged, and starts `envoy-dispatch` on the emptied database so it migrates again.
 
 `require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
