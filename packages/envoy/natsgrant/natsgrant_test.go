@@ -1211,14 +1211,16 @@ func TestNoRenderedGrantHoldsTheRoleBucketPurge(t *testing.T) {
 		"Dispatch":            natsgrant.Dispatch("example-dispatch"),
 		"Edge":                edge(t, "example-edge", "ACME"),
 	} {
-		for _, allow := range grant.Publish {
-			if !natsserver.SubjectMatchesFilter(purge, allow) {
-				continue
+		t.Run(name, func(t *testing.T) {
+			for _, allow := range grant.Publish {
+				if !natsserver.SubjectMatchesFilter(purge, allow) {
+					continue
+				}
+				require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool {
+					return natsserver.SubjectMatchesFilter(purge, deny)
+				}), "%s grants the role bucket purge through %q", name, allow)
 			}
-			require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool {
-				return natsserver.SubjectMatchesFilter(purge, deny)
-			}), "%s grants the role bucket purge through %q", name, allow)
-		}
+		})
 	}
 }
 
