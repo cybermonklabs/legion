@@ -3,11 +3,8 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: dispatch-builds`, the Dispatch builds alone after a release, or, with `only: bazel`, the
-# Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on any choice but
-# dispatch-builds, the Dispatch build jobs on main on any choice but bazel, and every other job on
-# `all` alone.
+# Pushes fill main's caches. A dispatch selects all, dispatch-builds, or bazel.
+# The jobs' conditions below select the matching fills.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -16,13 +13,8 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job (the two Dispatch build jobs on main alone). dispatch-builds runs the
-          two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
-          Bazel fill alone (bazel-units,
-          bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
-          of ci.yaml there asks: that run must restore the go-*, elan, architecture-check and
-          spec-check entries from main, as a merge group does, so the fill saves none of them on the
-          branch.
+          all runs every job (Dispatch builds on main only). dispatch-builds runs the two Dispatch
+          builds. bazel fills the Bazel caches without saving other families on the branch.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all
