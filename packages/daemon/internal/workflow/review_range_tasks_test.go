@@ -222,33 +222,8 @@ func (r *rangeRig) decides(task, state, head string) {
 	}
 }
 
-// A review step is given the commit the newest deciding review of its own task read, among every
-// review step of that task, at any place, and a review of another task never changes it
-// (record.PhaseRow.ReviewedHead, which the raise of a review step's entry writes on the row it
-// raises where claims go by task, Engine.stepRunRow, and which the task the start stores names,
-// namingTheReviewRound). On roundKey's plan of several tasks, each start of a review step raises
-// its entry (Engine.enter) and each deciding review is the reviewer's own review of the entry that
-// stands, recorded on its row as the engine's review records it.
-//
-//   - (a) Tasks a and b are each `implementer reviewer`. a's reviewer requests changes at Xa, then
-//     b's reviewer, entered after that, at Xb, pushed after Xa. Each implementer pushes, and each
-//     review step starts again: the second review of a names Xa and the second review of b names
-//     Xb, and the first review of each names none.
-//   - (b) Task a is `implementer reviewer implementer reviewer`, the steps the phases rows key at
-//     places 2 and 4 (StepTask, StepPlace). a's review at place 2 approves X, b's review at Xb comes
-//     between, and the first run of a's review at place 4 names X.
-//   - (c) Then a's review at place 4 requests changes at Y, b's review at Z comes between, and the
-//     next run of a's review at place 4 names Y.
-//
-// A start for news of the reviewer of each task names the round its start's task names
-// (ReviewerTask), as every reader of the round reads the reviewer's row where the task stands.
-//
-// The first control is stepRunRow dropping run.Ref.Task().String() == w.Task from its latest
-// reviewer-run selection and reading the previous report with latest.Ref.Task().String()
-// instead of w.Task. That reads the last review of the issue instead of this task, so the second
-// review of a in (a) names Xb. The second control keeps task selection but assigns
-// row.ReviewedHead = phaseRowIn(rows, issue, w, role).ReviewedHead instead of the report of the
-// selected latest run. That reads only the current place, so a's first review at place 4 in (b) names none.
+// A review agent must not inherit another task's comparison baseline.
+// Both review steps here use the same agent to exercise its baseline across places.
 func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
 	t.Parallel()
 	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),

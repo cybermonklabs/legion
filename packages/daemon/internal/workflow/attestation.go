@@ -99,13 +99,10 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 	return record.Attestation{}, false
 }
 
-// attesterCovered checks all inputs of all the task's attesting steps. In particular, B is not
-// final while a later re-read of the same joined work can still return it alongside A. A task
-// that implements its own work and names the implementer at two steps has an attesting step
-// between them read the work of the earlier one, which the later implementation step supersedes,
-// so only its attesting steps after its last step of the type implementation (record.StepOfPlace
-// of the retro) are held to the head that merges. Every plan with one implementation step has
-// each attesting step after it, so each is held as before.
+// An input cannot become final while a later co-read can still return it alongside
+// another input. For a task that implements its own work, later implementation
+// supersedes earlier attestations: comparing those with the final head would
+// require a completed step to attest work produced after it ran.
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
 	last, implements := record.StepOfPlace(stored.Steps[task], record.TaskPlace{Kind: record.PlaceRetro})
 	for _, step := range stored.Steps[task] {
