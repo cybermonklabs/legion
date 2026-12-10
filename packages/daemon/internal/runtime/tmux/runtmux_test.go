@@ -101,7 +101,7 @@ func TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit(t *testing.T) {
 func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNone(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
-	client := fakeTmuxClient(t, dir, "echo $$ >"+started+"; exec sleep 300")
+	client := fakeTmuxClient(t, dir, "echo $$ >"+shellprefix.Literal(started)+"; exec sleep 300")
 	argv := []string{"tmux", "-L", "legion-test", "list-panes"}
 	fake := clocktest.New(time.Now())
 	onFake := &Runtime{tmuxPath: client, commandTimeout: time.Minute, clock: fake, environ: []string{"PATH=" + os.Getenv("PATH")}}

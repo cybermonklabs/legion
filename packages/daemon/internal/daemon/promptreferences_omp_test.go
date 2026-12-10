@@ -133,7 +133,7 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 
 // The plugins this checkout releases, packed as the release packs them and installed into a
 // pane's profile on the real Oh My Pi. With pi-envoy alone — every session that is not a Legion
-// pane — the probe reads no Legion marker and the Envoy interface at version 8, and the gate
+// pane — the probe reads no Legion marker and the Envoy interface at version 9, and the gate
 // refuses, naming the pi-legion release to install; with both, it reads pi-legion loaded,
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
@@ -156,9 +156,9 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer  []string
 		refusal string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=8\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=9\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=8\n", "LEGION_ENVOY_INTERFACE=8\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=9\n", "LEGION_ENVOY_INTERFACE=9\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := testbin.OMPDir(t)
@@ -263,10 +263,10 @@ func outsideCheckout(checkout, dir string) error {
 // manifest's `omp.extensions` rewritten to the one built bundle, dist/<entry>.js, and pi-legion's
 // `legion.daemonApiVersion` written, then `bun pm pack`, which runs the package's prepack (the
 // build, the notices, the staged skills) — and unpacks the tarball into base, a directory of the
-// test's (testbin.OMPDir), which it answers. The rewrite is in place, since bun packs the manifest
-// it finds, so the committed manifest is restored byte for byte whatever the pack did, and no two
-// packs of one package may run at once; the one test that packs does so one package after the
-// other.
+// test's own outside the checkout (testtmp.WithoutAccepting), which it answers. The rewrite is in
+// place, since bun packs the manifest it finds, so the committed manifest is restored byte for
+// byte whatever the pack did, and no two packs of one package may run at once; the one test that
+// packs does so one package after the other.
 func packedPlugin(t *testing.T, base, name, entry string) string {
 	t.Helper()
 	// The checkout's package (testcheckout), where the job's bun install wrote node_modules and

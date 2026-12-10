@@ -38,14 +38,14 @@ func wrapperBeside(t *testing.T, dir, runs string, marked bool) (omp, backing st
 	t.Helper()
 	backing = filepath.Join(dir, "omp.real")
 	if err := os.Rename(standIn(t, dir, []string{`{ variant: "default", filename: "pi_natives.test.node", size: 6 },`},
-		"echo run >>"+runs+"\nmkdir -p \"$HOME/.omp/natives/9.9.9\"\nprintf native >\"$HOME/.omp/natives/9.9.9/pi_natives.test.node\"\n"), backing); err != nil {
+		"echo run >>"+shellprefix.Literal(runs)+"\nmkdir -p \"$HOME/.omp/natives/9.9.9\"\nprintf native >\"$HOME/.omp/natives/9.9.9/pi_natives.test.node\"\n"), backing); err != nil {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\n"
 	if marked {
 		script += "# agent-session omp wrapper: a stand-in for /opt/omp/bin/omp\n"
 	}
-	script += "echo wrapper >>" + runs + "\nexec \"$(dirname -- \"$(readlink -f -- \"$0\")\")/omp.real\" \"$@\"\n"
+	script += "echo wrapper >>" + shellprefix.Literal(runs) + "\nexec \"$(dirname -- \"$(readlink -f -- \"$0\")\")/omp.real\" \"$@\"\n"
 	omp = filepath.Join(dir, "omp")
 	if err := testexec.WriteFile(omp, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

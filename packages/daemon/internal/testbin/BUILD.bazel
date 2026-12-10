@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testbin",
     srcs = [
+        "fileurl.go",
         "natives.go",
         "omp.go",
+        "ompdir.go",
         "testbin.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbin",
@@ -12,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/testtmp",
     ],
 )
 
@@ -22,5 +25,8 @@ go_test(
         "testbin_test.go",
     ],
     embed = [":testbin"],
-    deps = ["//packages/envoy/testexec"],
+    deps = [
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/envoy/testexec",
+    ],
 )

@@ -892,10 +892,11 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 		}
 	}
 	home, configHome, clone := filepath.Join(dir, "home"), filepath.Join(dir, "config"), filepath.Join(dir, "clone")
-	// git hands core.fsmonitor to a shell, so the program is a quoted word, held in the file as a
-	// double-quoted value with each `\` and `"` escaped. git runs a hook by its path alone.
-	fsmonitor := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(shellQuote(monitor))
-	planted := "[core]\n\tfsmonitor = \"" + fsmonitor + "\"\n\thooksPath = " + hooks + "\n"
+	// git hands core.fsmonitor to a shell, so the program is a quoted word; git runs a hook by its
+	// path alone. Each is held in the file as a double-quoted value with each `\` and `"` escaped,
+	// since git refuses an unknown escape in a value.
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	planted := "[core]\n\tfsmonitor = \"" + escaped.Replace(shellQuote(monitor)) + "\"\n\thooksPath = \"" + escaped.Replace(hooks) + "\"\n"
 	if err := os.MkdirAll(filepath.Join(configHome, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}

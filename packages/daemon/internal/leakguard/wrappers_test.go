@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
@@ -43,7 +44,7 @@ func wrapperCopy(t *testing.T, dir, name string, repointed ...[2]string) string 
 		script = strings.Replace(script, pair[0], pair[1], 1)
 	}
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -56,7 +57,7 @@ func wrapperCopy(t *testing.T, dir, name string, repointed ...[2]string) string 
 func logging(t *testing.T, path, log string) string {
 	t.Helper()
 	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" >> " + shQuote(log) + "\nexit 0\n"
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -290,7 +291,7 @@ func marking(t *testing.T, path, log string) string {
 	t.Helper()
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"${%s-unset}\" \"$@\" >> %s\nexit 0\n",
 		PushNamesReceivePackVar, shQuote(log))
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -1048,7 +1049,7 @@ func passingLegion(t *testing.T, path string) string {
 		"real=$3\n" +
 		"shift 4\n" +
 		"exec \"$real\" \"$@\"\n"
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -1157,8 +1158,8 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 			standIn := filepath.Join(at, "stand-in-jj")
 			body := "#!/bin/sh\n" +
 				"[ \"$*\" = '--ignore-working-copy --color=never config get git.executable-path' ] && exec '" + jj + "' \"$@\"\n" +
-				"exec '" + logged + "' \"$@\"\n"
-			if err := os.WriteFile(standIn, []byte(body), 0o700); err != nil {
+				"exec " + shQuote(logged) + " \"$@\"\n"
+			if err := testexec.WriteFile(standIn, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			script, legionLog := copyWith(t, standIn)

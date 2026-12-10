@@ -821,7 +821,8 @@ func TestReadModelFallback(t *testing.T) {
 
 // scriptedOmp is an omp that answers `--version` and `--help` by printing version and help, and
 // exits code on either; any other argv is refused as the fake omp refuses one. It prints with the
-// shell's own printf, since the stubs' PATH holds no cat.
+// shell's own printf, since the stubs' PATH holds no cat. Its path comes back as one shell word,
+// since every caller makes it an Image's Launch, which a check runs through sh.
 func scriptedOmp(t *testing.T, version, help string, code int) string {
 	t.Helper()
 	quoted := func(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }
@@ -833,7 +834,7 @@ func scriptedOmp(t *testing.T, version, help string, code int) string {
 	if err := os.WriteFile(omp, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return omp
+	return shellprefix.Literal(omp)
 }
 
 // withoutSessionID is the flags table of a fork release before the flag

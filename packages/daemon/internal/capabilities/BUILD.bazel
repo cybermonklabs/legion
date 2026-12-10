@@ -44,5 +44,6 @@ go_test(
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
     ],
 )

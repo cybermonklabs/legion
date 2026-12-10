@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -90,7 +91,11 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	bin := t.TempDir()
+	// bin holds no `'`: the credential helper `gh auth setup-git` writes below names the wrapper
+	// here, and gh quotes that path only when it holds a space, `$` or `\` (cli/cli
+	// gitcredentials.shellQuote), so under a `'` the sh git runs the helper through would read an
+	// unterminated quote.
+	bin := testtmp.Without(t, "", "'")
 	if err := execfile.Write(filepath.Join(bin, "legion"), []byte("#!/bin/sh\n"+testMainEnv+"=1 exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1013,15 +1018,17 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	if sent := proxy.take(); len(sent) != 0 {
 		t.Errorf("gh auth setup-git sent %+v, want nothing", sent)
 	}
-	written, err := os.ReadFile(gitConfig)
-	// gh quotes the path it names only when the path holds a space, `$` or `\` (cli/cli
-	// gitcredentials.shellQuote), so the line it wrote is compared in that form.
+	// git escapes each `\` of a value it writes, so the helper is read back through git, as git
+	// reads it, rather than from the file's bytes. gh quotes the path it names only when the path
+	// holds a space, `$` or `\` (cli/cli gitcredentials.shellQuote), so the helper is compared in
+	// that form.
 	wrapper := filepath.Join(bin, "gh")
 	if strings.ContainsAny(wrapper, " $\\") {
 		wrapper = "'" + wrapper + "'"
 	}
-	if wrapperHelper := "helper = !" + wrapper + " auth git-credential"; err != nil || !strings.Contains(string(written), wrapperHelper) {
-		t.Fatalf("the helper gh wrote = %q, %v; want %q", written, err, wrapperHelper)
+	wrapperHelper := "!" + wrapper + " auth git-credential"
+	if code, helpers := run(nil, git, "config", "--file", gitConfig, "--get-all", "credential.https://github.com.helper"); code != 0 || !slices.Contains(strings.Split(helpers, "\n"), wrapperHelper) {
+		t.Fatalf("the helpers gh wrote = exit %d, %q; want %q among them", code, helpers, wrapperHelper)
 	}
 	ghGit := []string{"GIT_CONFIG_GLOBAL=" + gitConfig, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.https://github.com.useHttpPath", "GIT_CONFIG_VALUE_0=true"}
 	for repo, owner := range map[string]string{"sjawhar/legion": "sjawhar", "Acme/widgets": "acme"} {
