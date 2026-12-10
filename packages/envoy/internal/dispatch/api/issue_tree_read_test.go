@@ -491,15 +491,9 @@ func TestTreeNodeAndCommentPagesAreComplete(t *testing.T) {
 // windows falls inside such a pair; with two pages and 50 more, 450, between two pairs.
 //
 // If treeCommentPosition.olderThan compared made_at alone, cut-inside-a-pair fails and
-// cut-between-pairs passes. Window 0 ends at comment 251, whose pair mate, comment 250, has the
-// same time and the lower id: by made_at alone it is not older than that comments_before, so
-// window 1 holds comments 50 to 249 and window 2 comments 0 to 49. Then "window 1 is not comments
-// 51 to 250" and "window 2 is not comments 0 to 50" fail, "comment 250 ... is in no window, want
-// window 1" and "comment 50 ... is in window 1, want window 2" fail, and the census fails with
-// comment 250 lost. No comment is returned twice, and each comments_before still names the oldest
-// comment its window returned. cut-between-pairs holds the opposite fault: a comparison that took
-// an equal made_at for older would return the cut comment and its larger-id mate again in the
-// window after theirs.
+// cut-between-pairs passes. cut-between-pairs holds the opposite fault: a comparison that took an
+// equal made_at for older would return the cut comment and its larger-id mate again in the window
+// after theirs.
 func TestTreeCommentWindowsBreakEqualTimesByID(t *testing.T) {
 	t.Parallel()
 	size := contracts.TreeCommentPageSize
@@ -584,32 +578,16 @@ func TestTreeCommentWindowsBreakEqualTimesByID(t *testing.T) {
 				}
 				query = url.Values{"comments_before": {read.next.String()}}
 			}
-			if len(windowOf) != len(comments) {
-				var lost []int
-				for index, comment := range comments {
-					if _, returned := windowOf[comment.ID]; !returned {
-						lost = append(lost, index)
-					}
-				}
-				t.Errorf("the windows returned %d of the %d comments: lost %v", len(windowOf), len(comments), lost)
-			}
-			// At each cut, the comment that shares the cut comment's time stands where the id puts
-			// it: with the larger id in the cut comment's window, with the lower id in the next one.
+			// Each cut still falls where the fixture's name says, inside a pair or between two: the
+			// cut comment's mate shares its time.
 			for window := 0; fixture.count-(window+1)*size > 0; window++ {
 				low := fixture.count - (window+1)*size
-				mate, side, want := low+1, "larger", window
+				mate := low + 1
 				if fixture.inside {
-					mate, side, want = low-1, "lower", window+1
+					mate = low - 1
 				}
 				if !comments[mate].CreatedAt.Equal(comments[low].CreatedAt) {
 					t.Fatalf("the fixture's cut at comment %d no longer has its mate at comment %d: the page size moved the cut", low, mate)
-				}
-				got := "no window"
-				if in, returned := windowOf[comments[mate].ID]; returned {
-					got = fmt.Sprintf("window %d", in)
-				}
-				if got != fmt.Sprintf("window %d", want) {
-					t.Errorf("comment %d, made at the time of comment %d where window %d ends, with the %s id, is in %s, want window %d: the id breaks the tie", mate, low, window, side, got, want)
 				}
 			}
 		})

@@ -260,12 +260,7 @@ func TestNodeReadTree(t *testing.T) {
 			// newest: its document is its parent, a context node, which the requirement's tuples
 			// name too.
 			anchored := treeAnchoredComment(t, small, key, document, "The only requirement.")
-			var anchoredAt time.Time
-			if err := conn.QueryRow(context.Background(), `select created_at from comments where id = $1::uuid`, anchored).Scan(&anchoredAt); err != nil {
-				t.Fatal(err)
-			}
 			ordered := append(slices.Clone(ids), anchored)
-			made = append(made, anchoredAt)
 			keepTreeFixture(t, builds, "legacy-comments-fixture", ordered)
 			before := ""
 			for window := range 3 {

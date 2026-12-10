@@ -161,8 +161,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	}
 	// Each write stamps its row's created_at as it runs, and each request waits for the answer to
 	// the one before it, so the order of these writes defines the expected sibling order
-	// independently of the tree reader: the three asks above, five comments, the eight messages,
-	// the reply to a reply and the reply in the question's thread, then the agent's note.
+	// independently of the tree reader.
 	f.Head = comment("A comment block.", nil)
 	f.Reply = comment("A reply.", map[string]any{"reply_to": f.Head})
 	f.BlockReply = comment("A block reply.", map[string]any{"reply_to": f.Head, "reply_to_block": "b1"})
@@ -577,9 +576,9 @@ func TreeRefKey(t testing.TB, database Database, id string) string {
 }
 
 // SeedTreeComments writes count comments by a person on issue through the comment route, one
-// request each, with the bodies `Comment 000`, `Comment 001` and so on. It returns, in creation
-// order, each comment's id and the created_at the server stored. The comment writer reads that
-// time under the issue's owner lock, so each comment is newer than the one written before it.
+// request each. It returns, in creation order, each comment's id and the created_at the server
+// stored. The comment writer reads that time under the issue's owner lock, so each comment is
+// newer than the one written before it.
 func SeedTreeComments(t testing.TB, send TreeSend, issue string, count int) ([]string, []time.Time) {
 	t.Helper()
 	ids, made := make([]string, count), make([]time.Time, count)
