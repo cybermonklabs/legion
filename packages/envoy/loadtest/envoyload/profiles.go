@@ -593,11 +593,11 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	for i := range s.Sessions {
 		s.Sessions[i] = ProfileSession{i, topics[i], answers[answerRNG.IntN(len(answers))], interval}
 	}
+	// Role i is held by session i (modulo the sessions), so a session that a stepped run carries
+	// from step to step keeps its roles at every scale whose roles do not outnumber its sessions.
 	s.Roles = make([]ProfileRole, roles)
-	roleRNG := profileRNG(seed, "role-holders")
-	roleOffset := roleRNG.IntN(n)
 	for i := range s.Roles {
-		s.Roles[i] = ProfileRole{i, (i + roleOffset) % n}
+		s.Roles[i] = ProfileRole{i, i % n}
 	}
 	churnRNG := profileRNG(seed, "churn")
 	for _, at := range profileTimes(int(math.Round(a.SessionStartsAndEndsPerMin.Value*duration.Minutes())), duration, churnRNG) {

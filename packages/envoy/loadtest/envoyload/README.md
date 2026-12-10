@@ -286,7 +286,7 @@ expect_fail: []
 | `observers` | `[core]` | The observers the run starts, from a registry. `core` is side A's. Side B registers `counters`. `envoy-run -observers <list>` overrides the file's list, and the record keeps both. An unknown observer is refused, never left out. |
 | `builds` | required | Each program under test ("Builds"). |
 | `programs` | required for `load` | Each program the run starts and each of its process generations ("Programs and their identities"). |
-| `session_assignment` | required for `load` | The share of the profile's simulated sessions that registers with each listener replica, by `machine_id`. The shares add up to 1, and each names a listener that is not an edge listener; otherwise a session has no replica, and the run is refused. Each session's replica is drawn from these shares by the run's seed. Every session registers at its replica's own address, never through a balancer, so it moves only at an event that moves it. |
+| `session_assignment` | required for `load` | The share of the profile's simulated sessions that registers with each listener replica, by `machine_id`. The shares add up to 1, and each names a listener that is not an edge listener; otherwise a session has no replica, and the run is refused. A session's place among the shares is its number times the golden ratio's conjugate, modulo 1, so it keeps its listener at every scale, and each listener's share holds within a few sessions. Every session registers at its replica's own address, never through a balancer, so it moves only at an event that moves it. |
 | `observer_server` | `nats-0` | The NATS server that the harness's stream reader, taps and observers connect to. An event that kills it is refused. |
 | `seed` | required | The seed of every random choice of the schedule and of the sessions' answers. One profile version and one seed offer the same schedule. A run with no seed is refused. |
 | `phases` | required for `load` | The phases, in order ("Phases"). |
@@ -438,6 +438,12 @@ Each session writes a transcript: each frame with its stored sequence, its time,
 A gap notice counts once as the client reads it: an answer's gap and the next frame's gap for the same resume point are one notice.
 
 `sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
+
+Sessions carry across the steps and phases of a run.
+A step starts the sessions its schedule adds and deregisters the ones it drops, before its window begins.
+A step that drops a held role, or a session that holds one, is refused: the harness makes no role release.
+The run's end closes every session's connection without a deregistration, since the cluster ends with the Job.
+Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
 
 ## The event catalogue
 

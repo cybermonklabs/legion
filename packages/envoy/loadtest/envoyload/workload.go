@@ -129,6 +129,7 @@ type loadWorkload struct {
 	publishAcks    []time.Duration
 	fetchTimes     []time.Duration
 	lastEvent      *EventContext
+	sessions       *workloadSessions // the run's sessions, which carry from step to step (runStep)
 	mu             sync.Mutex
 	part           int
 	readID         atomic.Uint64
@@ -1251,6 +1252,8 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err != nil {
 		return out, err
 	}
+	// A return before the run's end leaves the sessions as the run's end does.
+	defer w.abandonSessions()
 	for phaseIndex, phase := range w.oc.Run.Phases {
 		for stepIndex, resolved := range phase.Profiles {
 			// Resolve from the committed source again rather than accepting a
@@ -1289,44 +1292,66 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.sampleProcesses(workCtx); err != nil {
 		return out, err
 	}
+	w.abandonSessions()
 	if w.audit != nil {
 		return out, w.finishAudit(workCtx)
 	}
 	return out, w.runEndStop(workCtx)
 }
 
-// workloadSessionConcurrency bounds parallel initial session starts and role binds so 2,169
-// sessions start well within the ramp without saturating NATS JetStream consumer creation.
-// workloadCloseConcurrency bounds parallel deregistrations at step teardown.
-const (
-	workloadSessionConcurrency = 4
-	workloadCloseConcurrency   = 12
-)
-
-// workloadSessions is a step's sessions. mu guards specs, roles, registrations and initialStarts,
-// since the schedule starts sessions and binds roles concurrently (StartConcurrency).
-type workloadSessions struct {
-	*ListenerSessions
-	work          *loadWorkload
-	mu            sync.Mutex
-	specs         map[string]SessionSpec
-	roles         map[string]string
-	population    int
-	registrations int
-	initialStarts int
+// abandonSessions ends the run's session driver, once, with no deregistration
+// (ListenerSessions.Abandon): the cluster ends with the run's Job, so a deregistration would serve
+// nothing, and each one costs the listener a change of the session consumer's filter. It is
+// nothing where no step made the driver or the driver has already ended.
+func (w *loadWorkload) abandonSessions() {
+	if sessions := w.sessions; sessions != nil {
+		w.sessions = nil
+		sessions.Abandon()
+	}
 }
 
+// workloadSessionConcurrency bounds parallel session starts, the stops of the sessions a step
+// drops, and role binds, so 2,169 sessions start well within the ramp without saturating NATS
+// JetStream consumer creation.
+const workloadSessionConcurrency = 4
+
+// workloadSessions is the run's sessions, which carry from step to step. mu guards specs, roles
+// and registrations, since the schedule starts sessions and binds roles concurrently
+// (StartConcurrency).
+type workloadSessions struct {
+	*ListenerSessions
+	work *loadWorkload
+	mu   sync.Mutex
+	// specs is each running session's spec as its schedule gave it, with its assigned listener.
+	specs         map[string]SessionSpec
+	roles         map[string]string
+	registrations int
+}
+
+// keepAliveInterval is how long a session whose schedule registers it every interval goes with no
+// registration before it registers on its own. The schedule's registrations are the profile's
+// registrations_per_s; the session's own registration only keeps it live where the schedule leaves
+// a gap, between steps and during the settle, and is sent only after 1.5 intervals with no
+// registration, so it never doubles the scheduled rate. An interval of 0 stays 0: the driver's
+// DefaultRegistrationInterval.
+func keepAliveInterval(interval time.Duration) time.Duration {
+	return interval * 3 / 2
+}
+
+// StartSession starts spec's session, on the listener its number places it on, with the keep-alive
+// interval of its schedule's interval. A session that runs from an earlier step is not started
+// again but reconciled with spec (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
-	s.mu.Lock()
-	initial := s.initialStarts < s.population
-	s.initialStarts++
-	s.mu.Unlock()
-	if initial && strings.HasPrefix(spec.ID, "load-session-") {
+	if strings.HasPrefix(spec.ID, "load-session-") {
 		number, err := strconv.Atoi(strings.TrimPrefix(spec.ID, "load-session-"))
 		if err != nil {
 			return err
 		}
-		position, cumulative := float64(number)/float64(s.population), 0.0
+		// A session's place among the listeners' shares is its number times the golden ratio's
+		// conjugate, modulo 1. The places of sessions 0 to n-1 spread evenly over [0, 1) for every
+		// n, so each listener's share holds within a few sessions at every scale, and a session
+		// keeps its listener as a stepped run's population grows or shrinks.
+		position, cumulative := math.Mod(float64(number)*0.6180339887498949, 1), 0.0
 		for _, share := range s.work.oc.Run.Run.Sessions {
 			cumulative += share.Share
 			if position >= cumulative {
@@ -1341,9 +1366,17 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 			break
 		}
 	}
+	s.mu.Lock()
+	current, carried := s.specs[spec.ID]
+	s.mu.Unlock()
+	if carried {
+		return s.carrySession(ctx, current, spec)
+	}
+	start := spec
+	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
 	var startErr error
 	for attempt := range 6 {
-		startErr = s.ListenerSessions.StartSession(ctx, spec)
+		startErr = s.ListenerSessions.StartSession(ctx, start)
 		if startErr == nil || !isTransientListener503(startErr) {
 			break
 		}
@@ -1362,6 +1395,36 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	return nil
 }
 
+// carrySession reconciles a session that runs from an earlier step, whose spec is current, with
+// spec, the step's: it moves the session to spec's listener, and changes its answer policy and its
+// keep-alive interval, where they differ. It keeps the session's topics: the schedule's
+// registrations draw them anew, and a registration that narrows them is the costly call, a change
+// of the session consumer's filter. No session starts, so the tracker records no start.
+func (s *workloadSessions) carrySession(ctx context.Context, current, spec SessionSpec) error {
+	if spec.Listener != current.Listener {
+		if err := s.MoveSession(ctx, spec.ID, spec.Listener); err != nil {
+			return err
+		}
+	}
+	if spec.Policy != current.Policy {
+		if err := s.SetAnswerPolicy(spec.ID, spec.Policy); err != nil {
+			return err
+		}
+	}
+	if spec.RegistrationInterval != current.RegistrationInterval {
+		interval := cmp.Or(keepAliveInterval(spec.RegistrationInterval), DefaultRegistrationInterval)
+		if err := s.SetRegistrationInterval(spec.ID, interval); err != nil {
+			return err
+		}
+	}
+	spec.Topics = current.Topics
+	s.mu.Lock()
+	s.specs[spec.ID] = spec
+	s.mu.Unlock()
+	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
+	return nil
+}
+
 func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	if err := s.ListenerSessions.StopSession(ctx, id); err != nil {
 		return err
@@ -1372,6 +1435,74 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true})
 	s.work.tracker.RecordSessionEnd(time.Now().UTC())
+	return nil
+}
+
+// beginStep begins step, whose schedule is schedule, on the sessions the earlier steps left
+// running: it stops each running session the schedule drops, at most workloadSessionConcurrency at
+// a time, and begins a new record period (ResetRecords), so the step's frames, registrations and
+// gap notices are its own; the step's schedule then starts the sessions it adds. It refuses a step
+// that drops a held role, or a session that holds one: the harness makes no role release, since its
+// role claims name no process, so such a step would be measured with the role still held.
+func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule Schedule) error {
+	ids := make(map[string]bool, len(schedule.Sessions))
+	for _, session := range schedule.Sessions {
+		ids[fmt.Sprintf("load-session-%08d", session.ID)] = true
+	}
+	roles := make(map[string]bool, len(schedule.Roles))
+	for _, role := range schedule.Roles {
+		roles[fmt.Sprintf("load-role-%d", role.ID)] = true
+	}
+	s.mu.Lock()
+	held := make([]string, 0, len(s.roles))
+	for role := range s.roles {
+		held = append(held, role)
+	}
+	slices.Sort(held)
+	for _, role := range held {
+		holder := s.roles[role]
+		_, running := s.specs[holder]
+		switch {
+		case !roles[role]:
+			s.mu.Unlock()
+			return fmt.Errorf("load workload: %s drops role %s, which %s holds; the harness makes no role release", step, role, holder)
+		case running && !ids[holder]:
+			s.mu.Unlock()
+			return fmt.Errorf("load workload: %s drops session %s, which holds role %s; the harness makes no role release", step, holder, role)
+		}
+	}
+	var dropped []string
+	for id := range s.specs {
+		if !ids[id] {
+			dropped = append(dropped, id)
+		}
+	}
+	s.mu.Unlock()
+	errs := make([]error, len(dropped), len(dropped)+1)
+	next := make(chan int)
+	var workers sync.WaitGroup
+	for range min(workloadSessionConcurrency, len(dropped)) {
+		workers.Go(func() {
+			for i := range next {
+				errs[i] = s.StopSession(ctx, dropped[i])
+			}
+		})
+	}
+	for i := range dropped {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- i
+	}
+	close(next)
+	workers.Wait()
+	if err := errors.Join(append(errs, ctx.Err())...); err != nil {
+		return err
+	}
+	s.ResetRecords()
+	s.mu.Lock()
+	s.registrations = 0
+	s.mu.Unlock()
 	return nil
 }
 
@@ -1927,24 +2058,29 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
 		schedule.Webhooks = nil
 	}
-	listeners := map[string]*listenerclient.Client{}
-	for _, replica := range w.liveReplicas() {
-		listeners[replica.InstanceID] = w.clients[replica.InstanceID]
+	// The run's first step makes the session driver, and each later step carries its sessions: it
+	// stops the sessions its schedule drops (beginStep), starts those it adds, and the run's end
+	// abandons them (abandonSessions).
+	if w.sessions == nil {
+		listeners := map[string]*listenerclient.Client{}
+		for _, replica := range w.liveReplicas() {
+			listeners[replica.InstanceID] = w.clients[replica.InstanceID]
+		}
+		driver, err := NewListenerSessions(ListenerSessionsConfig{
+			Connect: func(id string) (*nats.Conn, error) {
+				user, ok := w.auth.User("session-" + id)
+				if !ok {
+					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
+				}
+				return nats.Connect(w.natsURLs(user.Name), nats.Name("session "+id), nats.Timeout(5*time.Second))
+			}, Listeners: listeners, Seed: schedule.Seed,
+		})
+		if err != nil {
+			return err
+		}
+		w.sessions = &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 	}
-	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: func(id string) (*nats.Conn, error) {
-			user, ok := w.auth.User("session-" + id)
-			if !ok {
-				return nil, fmt.Errorf("load workload: no authorization for session %s", id)
-			}
-			return nats.Connect(w.natsURLs(user.Name), nats.Name("session "+id), nats.Timeout(5*time.Second))
-		}, Listeners: listeners, Seed: schedule.Seed,
-	})
-	if err != nil {
-		return err
-	}
-	sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}, population: len(schedule.Sessions)}
-	defer func() { stepErr = errors.Join(stepErr, sessions.Close()) }()
+	sessions := w.sessions
 	eventContext := &EventContext{Sessions: sessions, Replicas: w.liveReplicas(), SettleBound: w.oc.Run.Settle,
 		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
 		NATSController: w.opts.NATSController, Faults: w.opts.Faults}
@@ -2009,6 +2145,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 		}
 		return result, nil
+	}
+	// The stops of the sessions the step drops lie before its window, which counts only its own load.
+	if err := sessions.beginStep(ctx, fmt.Sprintf("phase %s step %d", phase.Name, index), schedule); err != nil {
+		return err
 	}
 	started := time.Now().UTC()
 	rampEnd := started.Add(phase.Ramp)
@@ -2162,6 +2302,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return nil, errors.New("load workload: no live listener")
 	}
 	options.BindRole = func(ctx context.Context, role, id string) error {
+		// A session carried from an earlier step keeps the roles it holds, so a role its holder
+		// already holds asks the listener nothing.
+		sessions.mu.Lock()
+		bound := sessions.roles[role] == id
+		sessions.mu.Unlock()
+		if bound {
+			return nil
+		}
 		spec, ok := sessions.spec(id)
 		if !ok {
 			return fmt.Errorf("load workload: role holder %s is absent", id)
@@ -2416,39 +2564,6 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 			return err
 		}
 	}
-}
-
-func (s *workloadSessions) Close() error {
-	// ListenerSessions.Close uses a background context for every deregistration.
-	// Bound their combined time so a broken listener cannot spend the reserve
-	// before the recorder gets to stop children and publish the end record; a pool
-	// deregisters a full profile's sessions well within the bound.
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	defer cancel()
-	s.mu.Lock()
-	ids := make([]string, 0, len(s.specs))
-	for id := range s.specs {
-		ids = append(ids, id)
-	}
-	clear(s.specs)
-	s.mu.Unlock()
-	errs := make([]error, len(ids))
-	next := make(chan int)
-	var workers sync.WaitGroup
-	for range min(workloadCloseConcurrency, len(ids)) {
-		workers.Go(func() {
-			for i := range next {
-				errs[i] = s.ListenerSessions.StopSession(ctx, ids[i])
-				s.work.tracker.RecordSessionEnd(time.Now().UTC())
-			}
-		})
-	}
-	for i := range ids {
-		next <- i
-	}
-	close(next)
-	workers.Wait()
-	return errors.Join(errors.Join(errs...), s.ListenerSessions.Close())
 }
 
 // programConnectionName is the NATS connection name of a program's generation: the record's

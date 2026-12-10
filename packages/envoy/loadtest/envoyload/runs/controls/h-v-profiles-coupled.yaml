@@ -43,13 +43,10 @@ session_assignment:
     share: 0.5
 observer_server: nats-0
 dispatch: on
+# Sessions carry from phase to phase (README "The session driver"), and a phase that drops a held
+# role is refused. After live-sessions, the next phase stops its extra 2,169 sessions, which hold no
+# role, since role i is held by session i; roles-held only adds roles. So no phase drops a held role.
 phases:
-  - name: live-sessions
-    profile: provisional-measure-2026-12-01
-    scale: "1"
-    axes: {live_sessions: 2}
-    ramp: 1m
-    duration: 5m
   - name: session-starts-and-ends
     profile: provisional-measure-2026-12-01
     scale: "1"
@@ -80,12 +77,6 @@ phases:
     axes: {topics_per_session: 2}
     ramp: 1m
     duration: 5m
-  - name: roles-held
-    profile: provisional-measure-2026-12-01
-    scale: "1"
-    axes: {roles_held: 2}
-    ramp: 1m
-    duration: 5m
   - name: role-sends
     profile: provisional-measure-2026-12-01
     scale: "1"
@@ -108,6 +99,18 @@ phases:
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {question_map_per_s: 2}
+    ramp: 1m
+    duration: 5m
+  - name: live-sessions
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {live_sessions: 2}
+    ramp: 1m
+    duration: 5m
+  - name: roles-held
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {roles_held: 2}
     ramp: 1m
     duration: 5m
 settle:

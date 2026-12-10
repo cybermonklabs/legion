@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,16 @@ type workloadTestRig struct {
 	// secretFile, which mu guards, is where the listener's program writes the run's webhook
 	// secret; where set, the stub is ready once it exists and refuses a delivery signed otherwise.
 	secretFile string
+	// subscribes is each registration the stubs took, in order, and unsubscribes is how many
+	// deregistrations they took of each session; mu guards both.
+	subscribes   []workloadTestSubscribe
+	unsubscribes map[string]int
+}
+
+// workloadTestSubscribe is a registration a stub listener took: its session, and when.
+type workloadTestSubscribe struct {
+	session string
+	at      time.Time
 }
 
 func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
@@ -71,6 +82,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.mu.Lock()
 			r.registrations[body.SessionID] = body
+			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, at: time.Now()})
 			r.mu.Unlock()
 			if _, err := r.kv.Put(body.SessionID, workloadRaw(body)); err != nil {
 				http.Error(w, err.Error(), 500)
@@ -87,6 +99,10 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.mu.Lock()
 			delete(r.registrations, body.SessionID)
+			if r.unsubscribes == nil {
+				r.unsubscribes = map[string]int{}
+			}
+			r.unsubscribes[body.SessionID]++
 			r.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: []string{}})
 		case "/v1/roles/set":
@@ -173,6 +189,39 @@ func (r *workloadTestRig) webhookSecretFile() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.secretFile
+}
+
+// subscribeTimes is when the stubs took each registration of session, in order.
+func (r *workloadTestRig) subscribeTimes(session string) []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var times []time.Time
+	for _, subscribe := range r.subscribes {
+		if subscribe.session == session {
+			times = append(times, subscribe.at)
+		}
+	}
+	return times
+}
+
+// sessionSubscribes is how many registrations the stubs took of each load session.
+func (r *workloadTestRig) sessionSubscribes() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	counts := map[string]int{}
+	for _, subscribe := range r.subscribes {
+		if strings.HasPrefix(subscribe.session, "load-session-") {
+			counts[subscribe.session]++
+		}
+	}
+	return counts
+}
+
+// sessionUnsubscribes is how many deregistrations the stubs took of each session.
+func (r *workloadTestRig) sessionUnsubscribes() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.unsubscribes)
 }
 
 // signedWithSecretIn reports whether req carries its route's signature under the secret in file:
@@ -1038,5 +1087,113 @@ func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
 				t.Fatalf("readCorpus answered %v with replay %+v, want a refusal naming %q and no replay", err, w.replay, tc.want)
 			}
 		})
+	}
+}
+
+// A run carries its sessions from step to step: a later step starts only the sessions its
+// schedule adds and deregisters only those it drops, and the run's end closes every connection
+// with no deregistration.
+func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// second is the sessions of the second step; the first step's are 0, 1 and 2.
+		second []int
+		// subscribes and unsubscribes are each session's registrations and deregistrations over
+		// the run.
+		subscribes, unsubscribes map[string]int
+	}{
+		{
+			name:         "adds",
+			second:       []int{0, 1, 2, 3},
+			subscribes:   map[string]int{"load-session-00000000": 1, "load-session-00000001": 1, "load-session-00000002": 1, "load-session-00000003": 1},
+			unsubscribes: map[string]int{},
+		},
+		{
+			name:         "drops",
+			second:       []int{0, 1},
+			subscribes:   map[string]int{"load-session-00000000": 1, "load-session-00000001": 1, "load-session-00000002": 1},
+			unsubscribes: map[string]int{"load-session-00000002": 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			// Two steps of one phase; the run provisions the fourth session's NATS user.
+			phase := &run.effective.Phases[0]
+			profile := phase.Profiles[0]
+			profile.Axes.LiveSessions.Value = 4
+			phase.Profiles = []ResolvedProfile{profile, profile}
+			schedules := 0
+			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+				ids := []int{0, 1, 2}
+				if schedules++; schedules > 1 {
+					ids = tc.second
+				}
+				sessions := make([]ProfileSession, len(ids))
+				for i, id := range ids {
+					sessions[i] = ProfileSession{ID: id, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}
+				}
+				return Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: []ProfileRole{{ID: 0, Session: 0}},
+					Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}}},
+				}, nil
+			}
+			end := run.run(ctx, t, "load-carry-"+tc.name)
+			if end.Status != StatusComplete {
+				t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+			}
+			if schedules != 2 {
+				t.Fatalf("the run built %d schedules, want one for each of its two steps", schedules)
+			}
+			if got := run.rig.sessionSubscribes(); !maps.Equal(got, tc.subscribes) {
+				t.Errorf("the sessions registered %v times, want %v: a carried session registers only at its start", got, tc.subscribes)
+			}
+			if got := run.rig.sessionUnsubscribes(); !maps.Equal(got, tc.unsubscribes) {
+				t.Errorf("the sessions deregistered %v times, want %v: only a session a step drops deregisters, and the run's end deregisters none", got, tc.unsubscribes)
+			}
+		})
+	}
+}
+
+// A session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals
+// with no registration, so a session its schedule registers on time sends none of its own and the
+// schedule's registrations alone make registrations_per_s.
+func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	const duration = 1300 * time.Millisecond
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: duration,
+			Sessions: []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 400 * time.Millisecond}},
+			Roles:    []ProfileRole{{ID: 0, Session: 0}},
+			Registrations: []ProfileRegistration{{At: 100 * time.Millisecond, Session: 0, Topics: 1},
+				{At: 500 * time.Millisecond, Session: 0, Topics: 1}, {At: 900 * time.Millisecond, Session: 0, Topics: 1}},
+		}, nil
+	}
+	end := run.run(ctx, t, "load-keep-alive")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	times := run.rig.subscribeTimes("load-session-00000000")
+	if len(times) == 0 {
+		t.Fatal("the session never registered")
+	}
+	// The schedule begins a few milliseconds after the session's first registration, once its
+	// role is bound, so the window ends near the schedule's end: 400 ms after the schedule's last
+	// registration, and 200 ms before the session's own one, 600 ms after that last registration.
+	// A session that also registered on its own every 400 ms would register three more times in it.
+	windowEnd := times[0].Add(duration)
+	within := 0
+	for _, at := range times {
+		if !at.After(windowEnd) {
+			within++
+		}
+	}
+	if within != 1+3 {
+		t.Errorf("the session registered %d times from its start to its schedule's end (at %v), want its start's and the schedule's 3", within, times)
 	}
 }

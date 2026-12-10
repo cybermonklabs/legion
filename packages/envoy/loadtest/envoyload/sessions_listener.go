@@ -25,10 +25,11 @@ import (
 // ListenerSessions is the session driver on the listener (README.md, "The session driver"): each
 // simulated session has its own NATS connection and its assigned listener. It subscribes its relay
 // subject (bus.DeliverSubject) before it registers, as the pi plugin does, registers through
-// loadtest/listenerclient with consumer delivery and its resume point, and registers again at its
-// interval. It reads each relay frame with listenerclient.ReadRelayFrame, answers it with the word
-// its policy draws from the run's seed (listenerclient.Reply), and records the frame, its answer
-// and its gap notice (GapTracker). Every listener route it calls is listenerclient's.
+// loadtest/listenerclient with consumer delivery and its resume point, and registers again once
+// its interval passed with no registration. It reads each relay frame with
+// listenerclient.ReadRelayFrame, answers it with the word its policy draws from the run's seed
+// (listenerclient.Reply), and records the frame, its answer and its gap notice (GapTracker). Every
+// listener route it calls is listenerclient's.
 type ListenerSessions struct {
 	cfg    ListenerSessionsConfig
 	now    func() time.Time
@@ -42,8 +43,12 @@ type ListenerSessions struct {
 	starting      map[string]bool
 	frames        []FrameTranscript
 	registrations []RegistrationTranscript
-	// endedNotices is the gap notices of the sessions that stopped, by id.
+	// endedNotices is the gap notices of the sessions that stopped, by id, since the record period
+	// began (ResetRecords).
 	endedNotices map[string]int
+	// gapBaseline is the gap notices each running session had read when the record period began,
+	// by id: GapNotices counts a running session's notices from it.
+	gapBaseline map[string]int
 }
 
 // ListenerSessionsConfig is what ListenerSessions needs: how a session connects to NATS, with its
@@ -65,18 +70,24 @@ type listenerSession struct {
 	listener string
 	client   *listenerclient.Client
 	epoch    string
-	interval time.Duration
 	conn     *nats.Conn
 	// cancel ends the session's run: its registrations and a slow answer's wait, which ended
 	// reports. done is closed when its registration loop has returned.
 	cancel context.CancelFunc
 	ended  <-chan struct{}
 	done   chan struct{}
+	// wake has the registration loop wait anew, once SetRegistrationInterval changed interval.
+	wake chan struct{}
 
-	mu     sync.Mutex
-	rng    *rand.Rand
-	policy AnswerPolicy
-	topics []string
+	mu sync.Mutex
+	// interval is how long the session goes with no registration before it registers on its own.
+	interval time.Duration
+	// lastRegistered is when the session's last registration got an answer, by any path: its
+	// start, FollowTopics, a move, or its own.
+	lastRegistered time.Time
+	rng            *rand.Rand
+	policy         AnswerPolicy
+	topics         []string
 	// streamID and written are the session's resume point: the stream, and the last sequence it
 	// answered done or its consumer's floor.
 	streamID   string
@@ -106,12 +117,12 @@ func NewListenerSessions(cfg ListenerSessionsConfig) (*ListenerSessions, error) 
 	}
 	base, cancel := context.WithCancel(context.Background())
 	return &ListenerSessions{cfg: cfg, now: now, base: base, cancel: cancel, sessions: make(map[string]*listenerSession),
-		starting: make(map[string]bool), endedNotices: make(map[string]int)}, nil
+		starting: make(map[string]bool), endedNotices: make(map[string]int), gapBaseline: make(map[string]int)}, nil
 }
 
 // StartSession starts spec's session: it connects, subscribes its relay subject, registers, and
-// registers again at its interval until it stops. A registration the listener refuses fails the
-// start, and the session is not left running.
+// registers again whenever its interval passes with no registration, until it stops. A
+// registration the listener refuses fails the start, and the session is not left running.
 func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) error {
 	if _, ok := bus.SessionConsumerName(spec.ID); !ok {
 		return fmt.Errorf("sessions: %q is no id a session's consumer can be named after", spec.ID)
@@ -138,6 +149,7 @@ func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) e
 		cancel:   cancel,
 		ended:    runCtx.Done(),
 		done:     make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 		rng:      profileRNG(s.cfg.Seed, "answers/"+spec.ID),
 		policy:   spec.Policy,
 		topics:   slices.Clone(spec.Topics),
@@ -197,25 +209,43 @@ func (s *ListenerSessions) open(ctx context.Context, sess *listenerSession) erro
 	return nil
 }
 
-// registerEvery registers sess again at its interval until ctx ends.
+// registerEvery keeps sess registered until ctx ends. When its timer fires, it waits again until
+// sess's interval has passed since its last registration by any path (its start, FollowTopics, a
+// move, or its own), and registers only once it has, so a session whose schedule registers it
+// often enough sends none of its own. It reads the interval at each wait, and a wake from
+// SetRegistrationInterval has it wait anew, so a shorter interval takes effect at once. After its
+// own registration it waits a whole interval, an answered one or not, so a listener that does not
+// answer is not asked again at once.
 func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSession) {
 	defer close(sess.done)
-	tick := time.NewTicker(sess.interval)
-	defer tick.Stop()
+	sess.mu.Lock()
+	timer := time.NewTimer(sess.interval)
+	sess.mu.Unlock()
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
-			// The transcript holds a failed registration; the session runs on, as the plugin does.
-			_ = s.register(ctx, sess)
+		case <-sess.wake:
+		case <-timer.C:
 		}
+		sess.mu.Lock()
+		interval, due := sess.interval, sess.lastRegistered.Add(sess.interval)
+		sess.mu.Unlock()
+		if wait := time.Until(due); wait > 0 {
+			timer.Reset(wait)
+			continue
+		}
+		// The transcript holds a failed registration; the session runs on, as the plugin does.
+		_ = s.register(ctx, sess)
+		timer.Reset(interval)
 	}
 }
 
 // register sends sess's registration with its topics, consumer delivery, its connection's epoch
 // and its resume point once it has one, takes the answer's delivery into its resume point and its
-// gap tracker, and records it. A call ctx cut short is no answer and is not recorded.
+// gap tracker, and records it. An answer, an accepting or a refusing one, is sess's last
+// registration. A call ctx cut short is no answer and is not recorded.
 func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) error {
 	sess.mu.Lock()
 	rec := RegistrationTranscript{SessionID: sess.id, ListenerInstance: sess.listener, ListenerAddr: sess.client.URL,
@@ -246,6 +276,7 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 	switch {
 	case errors.As(err, &refusal):
 		rec.Status, rec.Err = refusal.Status, err.Error()
+		sess.lastRegistered = time.Now()
 	case err != nil:
 		rec.Err = err.Error()
 	default:
@@ -262,6 +293,7 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 			}
 		}
 		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
+		sess.lastRegistered = time.Now()
 	}
 	sess.mu.Unlock()
 	s.mu.Lock()
@@ -408,7 +440,9 @@ func (s *ListenerSessions) ReconnectSession(ctx context.Context, sessionID strin
 }
 
 // MoveSession registers a replacement connection with the same epoch and resume
-// point, without asking the previous process to deregister the durable.
+// point, without asking the previous process to deregister the durable. The
+// replacement keeps the session's interval and its last registration, so its
+// own registrations keep their pace.
 func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener string) error {
 	s.mu.Lock()
 	client := s.cfg.Listeners[listener]
@@ -427,7 +461,8 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 	old.mu.Lock()
 	next := &listenerSession{
 		id: old.id, listener: listener, client: client, epoch: old.epoch,
-		interval: old.interval, cancel: cancel, ended: runCtx.Done(), done: make(chan struct{}),
+		cancel: cancel, ended: runCtx.Done(), done: make(chan struct{}), wake: make(chan struct{}, 1),
+		interval: old.interval, lastRegistered: old.lastRegistered,
 		rng: old.rng, policy: old.policy, topics: slices.Clone(old.topics),
 		streamID: old.streamID, written: old.written, lastAnswer: old.lastAnswer, gaps: old.gaps,
 	}
@@ -474,13 +509,21 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 		err = fmt.Errorf("sessions: deregister %s: %w", sess.id, err)
 	}
 	sess.conn.Close()
+	s.keepNotices(sess)
+	return err
+}
+
+// keepNotices adds the gap notices sess read in the record period to those of the stopped
+// sessions. sess no longer stands in the running sessions, so a later start of its id counts its
+// notices from none.
+func (s *ListenerSessions) keepNotices(sess *listenerSession) {
 	sess.mu.Lock()
 	notices := sess.gaps.Notices()
 	sess.mu.Unlock()
 	s.mu.Lock()
-	s.endedNotices[sess.id] += notices
+	s.endedNotices[sess.id] += notices - s.gapBaseline[sess.id]
+	delete(s.gapBaseline, sess.id)
 	s.mu.Unlock()
-	return err
 }
 
 // FollowTopics has a session follow topics in place of its earlier ones, and registers them.
@@ -539,6 +582,28 @@ func (s *ListenerSessions) SetAnswerPolicy(sessionID string, policy AnswerPolicy
 	return nil
 }
 
+// SetRegistrationInterval changes how long a running session goes with no registration before it
+// registers on its own. Its registration loop takes the new interval at once: it waits again from
+// the session's last registration.
+func (s *ListenerSessions) SetRegistrationInterval(sessionID string, d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("sessions: %s: the registration interval must be above 0", sessionID)
+	}
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	sess.interval = d
+	sess.mu.Unlock()
+	select {
+	case sess.wake <- struct{}{}:
+	default:
+		// A wake is already pending, and the loop reads the new interval when it takes it.
+	}
+	return nil
+}
+
 // running is the running session sessionID.
 func (s *ListenerSessions) running(sessionID string) (*listenerSession, error) {
 	s.mu.Lock()
@@ -549,32 +614,54 @@ func (s *ListenerSessions) running(sessionID string) (*listenerSession, error) {
 	return nil, fmt.Errorf("sessions: %s is not running", sessionID)
 }
 
-// Transcripts is every frame the sessions read, in the order they recorded them.
+// Transcripts is every frame the sessions read in the record period, in the order they recorded
+// them.
 func (s *ListenerSessions) Transcripts() []FrameTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.frames)
 }
 
-// Registrations is every registration the sessions sent, in the order they took the answers.
+// Registrations is every registration the sessions sent in the record period, in the order they
+// took the answers.
 func (s *ListenerSessions) Registrations() []RegistrationTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.registrations)
 }
 
-// GapNotices is each session's gap notices as its client read them, its stopped runs included.
+// GapNotices is each session's gap notices as its client read them in the record period, its
+// stopped runs included.
 func (s *ListenerSessions) GapNotices() map[string]int {
 	s.mu.Lock()
 	notices := maps.Clone(s.endedNotices)
+	baseline := maps.Clone(s.gapBaseline)
 	running := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	for _, sess := range running {
 		sess.mu.Lock()
-		notices[sess.id] += sess.gaps.Notices()
+		notices[sess.id] += sess.gaps.Notices() - baseline[sess.id]
 		sess.mu.Unlock()
 	}
 	return notices
+}
+
+// ResetRecords begins a new record period, for the next step of a run whose sessions carry over
+// from step to step: it drops the frames and registrations recorded so far and the gap notices of
+// the sessions that stopped, and takes each running session's gap notices as the baseline that
+// GapNotices, and the notices the session leaves when it stops, count from. The record period
+// begins at the driver's start.
+func (s *ListenerSessions) ResetRecords() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.frames, s.registrations = nil, nil
+	clear(s.endedNotices)
+	clear(s.gapBaseline)
+	for id, sess := range s.sessions {
+		sess.mu.Lock()
+		s.gapBaseline[id] = sess.gaps.Notices()
+		sess.mu.Unlock()
+	}
 }
 
 // Close stops every running session and refuses any later start.
@@ -590,4 +677,29 @@ func (s *ListenerSessions) Close() error {
 	}
 	s.cancel()
 	return errors.Join(errs...)
+}
+
+// Abandon ends the driver as Close does, but deregisters no session: it refuses any later start,
+// and ends each running session's run, closes its connection once its registration loop returned,
+// waits for its frame reads in flight, and keeps its gap notices. A run's end uses it: the cluster
+// ends with the run's Job, so a deregistration would serve nothing, and each one costs the listener
+// a change of the session consumer's filter, and a counting consumer for each subject it drops.
+func (s *ListenerSessions) Abandon() {
+	s.mu.Lock()
+	s.closed = true
+	running := slices.Collect(maps.Values(s.sessions))
+	clear(s.sessions)
+	s.mu.Unlock()
+	for _, sess := range running {
+		sess.cancel()
+		<-sess.done
+		// A frame that comes after this reads nothing, so the wait below has no read left to add.
+		sess.mu.Lock()
+		sess.disconnected = true
+		sess.mu.Unlock()
+		sess.conn.Close()
+		sess.frameReads.Wait()
+		s.keepNotices(sess)
+	}
+	s.cancel()
 }

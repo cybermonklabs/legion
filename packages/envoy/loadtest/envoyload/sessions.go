@@ -180,7 +180,8 @@ func (g *GapTracker) Notices() int { return g.notices }
 // was answered.
 type Sessions interface {
 	// StartSession starts spec's session: it connects, subscribes its relay, and registers with
-	// its listener, then registers again at its interval until it stops.
+	// its listener, then registers again whenever its interval passes with no registration, until
+	// it stops.
 	StartSession(ctx context.Context, spec SessionSpec) error
 	// StopSession stops a session: it deregisters and leaves its relay.
 	StopSession(ctx context.Context, sessionID string) error
