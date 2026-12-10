@@ -86,3 +86,4 @@ internal/dispatch/textversions/textversionstest internal/dispatch/model dispatch
 internal/dispatch/workflowstore internal/dispatch/model dispatch-module-order-graph INFRA-7499
 loadtest internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 loadtest internal/dispatch/model dispatch-module-order-loadtest INFRA-7512
+loadtest/envoyload internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
