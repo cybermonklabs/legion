@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    A failed step of a task whose report names no step to return to (`returnTo`) returns the task
+    to the last step of the type implementation before it, where it returned to the first: in
+    `implementer implementer tester`, the tester's fail returns the task to step 2 and starts that
+    step's agent again in its own session. A task with one such step before the failed step returns
+    as before, and a task with none still stops. The tester's role prompt says the same.
+time: 2026-12-10T08:04:13.557973538Z
+custom:
+    Issue: INFRA-6539

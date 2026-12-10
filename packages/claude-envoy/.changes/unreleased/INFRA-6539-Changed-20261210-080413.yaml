@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `return_to` says that a tester's fail without it sends the
+    task back to the last implementation step before the step that failed, where it said the first,
+    as the daemon of the same release does.
+time: 2026-12-10T08:04:13.557973538Z
+custom:
+    Issue: INFRA-6539

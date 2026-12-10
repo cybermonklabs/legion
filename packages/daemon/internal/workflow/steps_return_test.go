@@ -446,6 +446,48 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	}
 }
 
+// A failed step whose report names no step returns the task's work to the last step of the type
+// implementation before it, not the first: in `implementer implementer tester` the tester's fail
+// at step 3 returns the task to step 2, and the return's start goes to step 2's agent,
+// implementer-2, on its claim and in its own session. The tester's step record says returned to
+// 2, and the return counts once on the task, as every return does. The control is returnTarget's
+// search from the task's first step, under which the task returns to step 1 and the first
+// assertion after the fail fails.
+func TestAFailedStepReturnsToTheLastImplementationStepBeforeIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "implementer", "tester")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(3))
+	implementerBefore := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
+
+	if result := applyFacts(t, pool, engine)("fail", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
+		t.Fatalf("the tester's fail without returnTo was refused: %+v", result.Refusal)
+	}
+
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+	if len(starts) != implementerBefore+1 {
+		t.Fatalf("the return wrote %d starts of the implementer, want one", len(starts)-implementerBefore)
+	}
+	second := agentClaim(t, root.Key, "implementer-2")
+	if start := starts[len(starts)-1]; startClaim(t, root.Key, start) != second || start.Agent != "step:2:a" || start.FreshSession ||
+		start.Phase != phase.Implementing {
+		t.Fatalf("the implementer's start = %+v, want a start of implementing for step 2's agent step:2:a on its claim %s, in its own session", start, second)
+	}
+	if end := lastEndOfStep(t, pool, root.Key, 3); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 2 {
+		t.Fatalf("the end of step 3 = %+v, want failed, returned to 2", end)
+	}
+	pair := phase.Pair(phase.Testing, phase.Implementing)
+	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 || counts.Rounds != 0 || counts.BackwardMoves[pair] != 1 {
+		t.Fatalf("the task counts %+v, want one pass under %s and no round", counts, pair)
+	}
+}
+
 // failedTest is the tester's completion of testing on key, generation 1, that fails its step and
 // names step returnTo of the task as the one the task returns to (0 names none), with handoff as
 // its handoff record.

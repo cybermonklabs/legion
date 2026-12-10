@@ -654,7 +654,7 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 }
 
 // returnTarget is the place the failed step of w's task standing at at returns the work to when
-// the completion names none: the first step before it whose recorded type is implementation
+// the completion names none: the last step before it whose recorded type is implementation
 // (record.PlanStep.Type), as that step's place. ok is false where no step before it has that type:
 // the task then stops (stopUnreturned). A step of a role the deployment defines may stand before
 // its task's implementer, a task with no step of the type implementation, which needs other tasks
@@ -664,8 +664,8 @@ func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
 		return record.TaskPlace{}, false
 	}
-	for i, step := range w.Steps[:at.Position-1] {
-		if step.Type == plan.TypeImplementation {
+	for i := at.Position - 2; i >= 0; i-- {
+		if w.Steps[i].Type == plan.TypeImplementation {
 			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
 		}
 	}
