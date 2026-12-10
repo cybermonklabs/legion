@@ -43,13 +43,16 @@
 // store row, a log line, a file, a field of the daemon's state or of its claim listing — bounded
 // by the wait's own limit; no sleep decides an order.
 //
-// Its evidence, in the directory STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR names: checks.txt (each check's
-// line), old-daemon.log and fixed-daemon.log (each daemon's JSON log), daemon-lines.jsonl (each
-// hold, pass, wake and relaunch line read from them), lifecycle.jsonl (from each child's flag on,
-// every 200 ms read of the claim's row and of the processes bound to that child; watchLifecycle),
-// rows.jsonl (each claim row a check read), markers/ (each child's pid file, flag and marker),
-// host-requests.jsonl and host.log (the host's request log and its stderr), and
-// dispatch-pane-requests.log.
+// Its evidence, in the directory STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR names: checks.txt (each
+// check's line), old-daemon.log and fixed-daemon.log (each daemon's JSON log), daemon-lines.jsonl
+// (each hold, pass, wake and relaunch line read from them), lifecycle.jsonl (from each child's
+// flag on, every 200 ms read of the claim's row and of the processes bound to that child;
+// watchLifecycle), rows.jsonl (each claim row a check read that differs from that claim's last
+// one there), markers/ (each child's pid file, flag and marker), host-requests.jsonl and host.log
+// (the host's request log and its stderr), dispatch-pane-requests.log, and what takeDown keeps
+// before it ends the panes (keepDiagnostics): model-requests.jsonl and model-rules.jsonl (every
+// request each model stand-in took, and each scripted answer with whether a request took it),
+// sessions/ (every Oh My Pi session file of the run) and panes/ (each tmux pane's screen).
 package daemon
 
 import (
@@ -146,6 +149,12 @@ const (
 	// staleHostAliveFor is how long the host must still run after its boot ready: twice the five
 	// seconds pi-legion's exitAfterHostStop gives a stopped client before process.exit(1).
 	staleHostAliveFor = 10 * time.Second
+	// staleNoChildWithin is how long step 1 waits, once a worker's start turn has ended on a
+	// settled report naming no job, for its child's pid before it fails at once rather than at
+	// staleOldBootWithin: a child starts within milliseconds of the `bash` call that starts it.
+	staleNoChildWithin = 15 * time.Second
+	// staleDiagnosticText is how much of a model request's last message model-requests.jsonl keeps.
+	staleDiagnosticText = 4000
 )
 
 // staleWorkerSpec is one worker a run seeds: its name and the name of the child its start task
@@ -160,13 +169,16 @@ var (
 )
 
 // staleWorker is one seeded worker claim: the issue it is the only role of, its token, the
-// marker its start task carries, and the child that task starts (nil for M and I).
+// marker its start task carries, and the child that task starts (nil for M and I). served is M's
+// alone: the stand-in's hold on its start turn's first request, let go at once, which says the
+// task reached the model.
 type staleWorker struct {
 	name   string
 	issue  string
 	token  claim.Token
 	marker string
 	child  *staleChild
+	served *heldRequest
 }
 
 // staleChild is one background child: its name, and the three files it reads and writes.
@@ -234,8 +246,10 @@ type staleBackgroundLive struct {
 	printed bool
 
 	host *staleHost
-	// evidenceMu orders the lines several goroutines append to one evidence file (appendEvidence).
-	evidenceMu sync.Mutex
+	// evidenceMu orders the lines several goroutines append to one evidence file (appendEvidence),
+	// and guards rowsWritten, each claim's last row written to rows.jsonl (row).
+	evidenceMu  sync.Mutex
+	rowsWritten map[claim.Token]string
 }
 
 // TestStalePluginBackgroundLive is the main run: the Oh My Pi and tmux part's ten steps and the
@@ -363,8 +377,12 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 	r.workers = newScriptedStandin(t, staleWorkerProvider, mark)
 	r.controller = newScriptedStandin(t, staleControllerProvider, mark)
 	for _, w := range r.order {
-		if w.child != nil {
-			r.workers.callTool(promptCarrying(w.marker), "bash", map[string]any{"command": w.child.command(), "async": true})
+		switch {
+		case w.child != nil:
+			r.workers.callTool(turnHolding(w.marker), "bash", map[string]any{"command": w.child.command(), "async": true})
+		case w.name == "M":
+			w.served = r.workers.hold(turnHolding(w.marker))
+			w.served.let()
 		}
 	}
 	envoy := httptest.NewServer(envoyFront{notices: r.notices})
@@ -704,11 +722,12 @@ func (r *staleBackgroundLive) stopOld() {
 	r.note("%s; the old daemon exited (%v)", strings.TrimSpace(string(out)), r.old.err)
 }
 
-// takeDown stops whichever daemon still runs, ends the tmux server, and ends every process under
-// the run's Oh My Pi home and removes it (takeDownOmpHome): the children of a pane the daemon let
-// go among them. Each run has a home of its own, which the script copied from the one it
-// installed.
+// takeDown keeps what a reader of a failed run needs (keepDiagnostics), stops whichever daemon
+// still runs, ends the tmux server, and ends every process under the run's Oh My Pi home and
+// removes it (takeDownOmpHome): the children of a pane the daemon let go among them. Each run has
+// a home of its own, which the script copied from the one it installed.
 func (r *staleBackgroundLive) takeDown() {
+	r.keepDiagnostics()
 	for _, d := range []*staleDaemon{r.fixed, r.old} {
 		if d == nil || d.cmd.Process == nil {
 			continue
@@ -726,9 +745,7 @@ func (r *staleBackgroundLive) takeDown() {
 			<-d.exited
 		}
 	}
-	kill := exec.Command("tmux", "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
-	kill.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir, "TMUX=")
-	_ = kill.Run()
+	_ = r.tmux("kill-server").Run()
 	takeDownOmpHome(r.t, r.home)
 }
 
@@ -744,13 +761,11 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 		if w.child == nil {
 			continue
 		}
-		r.awaitReport(w, "async-job", time.Time{}, staleOldBootWithin)
+		r.awaitChildReported(w)
 		r.awaitChildRunning(w.child, time.Minute)
 	}
 	if m, seeded := r.byName["M"]; seeded {
-		r.await(string(m.token)+"'s start task to be served", staleOldBootWithin, func() bool {
-			return len(r.workers.promptsCarrying(m.marker)) > 0
-		})
+		r.awaitHeld(m.served, string(m.token)+"'s start task to reach the model", staleOldBootWithin)
 	}
 	if i, seeded := r.byName["I"]; seeded {
 		r.await(string(i.token)+"'s pane to connect its shim, its Oh My Pi held", staleOldBootWithin, func() bool {
@@ -763,7 +778,7 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 		return ok && live(c.State)
 	})
 	if r.faultFile == "" {
-		held := r.controller.hold(promptCarrying(r.controllerTask))
+		held := r.controller.hold(turnHolding(r.controllerTask))
 		r.deliver(r.controllerToken, "Read the scratch status, then say "+r.controllerTask+".")
 		r.awaitHeld(held, "the controller's turn's model request", paneReady)
 	}

@@ -2,15 +2,18 @@
 
 // What stale_plugin_background_live_test.go's checks drive and read: how a check prints its line
 // and fails, the waits each check makes on a fact, the race's Envoy message, the lifecycle watch
-// that binds a relaunch to a child's marker, and the claim row read through SQL.
+// that binds a relaunch to a child's marker, the claim row read through SQL, and what a failed run
+// leaves for its reader (keepDiagnostics).
 package daemon
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -169,16 +172,56 @@ func (r *staleBackgroundLive) awaitReport(w *staleWorker, kind string, since tim
 	var row staleRow
 	r.await(fmt.Sprintf("%s's report to name %s running", w.token, kind), within, func() bool {
 		row = r.row(w.token)
-		if !row.ActivityBackground || row.ActivityAt == nil || !slices.Contains(strings.Split(row.ActivityKinds, ","), kind) {
-			return false
-		}
-		if row.LastTurnStart != nil && row.ActivityAt.Before(row.LastTurnStart.Truncate(time.Microsecond)) {
-			return false
-		}
-		return !row.ActivityAt.Before(since.Truncate(time.Microsecond))
+		return reportNames(row, kind, since)
 	})
 	r.note("%s's row: %s", w.token, row.describe())
 	return row
+}
+
+// reportNames is whether the row holds a report at or after since and at or after its last turn
+// start that names kind among its running kinds.
+func reportNames(row staleRow, kind string, since time.Time) bool {
+	if !row.ActivityBackground || row.ActivityAt == nil || !slices.Contains(strings.Split(row.ActivityKinds, ","), kind) {
+		return false
+	}
+	if row.LastTurnStart != nil && row.ActivityAt.Before(row.LastTurnStart.Truncate(time.Microsecond)) {
+		return false
+	}
+	return !row.ActivityAt.Before(since.Truncate(time.Microsecond))
+}
+
+// awaitChildReported is step 1's wait on a worker with a child: its report names an async job
+// running (awaitReport's reading). A start turn that ended with the child never started fails
+// at once rather than at staleOldBootWithin: once the row reads idle on a report settled at or
+// after its last turn start, and the child has written no pid for staleNoChildWithin since, the
+// stand-in's `bash` call started nothing, and model-requests.jsonl, sessions/ and panes/
+// (keepDiagnostics) say what the pane did with it.
+func (r *staleBackgroundLive) awaitChildReported(w *staleWorker) {
+	r.t.Helper()
+	var row staleRow
+	var ended time.Time
+	r.await(fmt.Sprintf("%s's report to name async-job running", w.token), staleOldBootWithin, func() bool {
+		row = r.row(w.token)
+		if reportNames(row, "async-job", time.Time{}) {
+			return true
+		}
+		settled := row.State == string(supervise.StateIdle) && row.LastTurnStart != nil && row.ActivityAt != nil &&
+			!row.ActivityAt.Before(row.LastTurnStart.Truncate(time.Microsecond))
+		if pid, _ := childProcess(w.child); !settled || pid != 0 {
+			ended = time.Time{}
+			return false
+		}
+		if ended.IsZero() {
+			ended = time.Now()
+		}
+		if time.Since(ended) > staleNoChildWithin {
+			r.t.Fatalf("%s's start turn ended on a settled report naming no job, and child %s wrote no pid within %s of it: "+
+				"the stand-in's `bash` call started nothing; model-requests.jsonl, sessions/ and panes/ in %s show what the pane did with it (row: %s)",
+				w.token, w.child.name, staleNoChildWithin, r.evidence, row.describe())
+		}
+		return false
+	})
+	r.note("%s's row: %s", w.token, row.describe())
 }
 
 // awaitIdle waits until the claim reads ready or idle with no task, steadily for liveSettle (an
@@ -230,6 +273,22 @@ func (r *staleBackgroundLive) awaitHeld(held *heldRequest, what string, within t
 	case <-held.arrived:
 	case <-time.After(within):
 		r.t.Fatalf("timed out after %s waiting for %s", within, what)
+	}
+}
+
+// turnHolding takes a role request whose conversation holds marker: a request of the turn a
+// prompt carrying marker began, or of a later one. busy_relaunch_live_test.go's promptCarrying
+// reads the request's last message and turnContinuing whether that message is a tool's result,
+// but pi-envoy's context hook appends a message after the last one when it reads people's answers
+// from Dispatch and the read changed or failed (withSessionAnswers, pi-envoy/extensions/
+// envoy.ts), and this rig's pane Dispatch answers that read 404 (staleDispatchFront), so each
+// request of a pane's turn ends in that line rather than in its prompt or its tool's result. A
+// rule takes the first request it matches and no other, rules are tried in the order a step
+// registers them, and no request holds the marker before the one its prompt began: a step's call
+// rule takes the turn's first request, and a hold registered after it the turn's next.
+func turnHolding(marker string) func(seenRequest) bool {
+	return func(seen seenRequest) bool {
+		return !seen.side && !seen.subagent && (strings.Contains(seen.last, marker) || strings.Contains(seen.conversation, marker))
 	}
 }
 
@@ -454,17 +513,29 @@ func (s staleRow) describe() string {
 		s.Generation, s.State, s.PluginContract, at, s.ActivityBackground, s.ActivityKinds, turn)
 }
 
-// row reads the claim's row and appends it to rows.jsonl in the evidence directory.
+// row reads the claim's row and appends it to rows.jsonl in the evidence directory when it differs
+// from that claim's last row there: a wait reads a row every poll, and a row that stood still for
+// fifteen minutes would otherwise fill the file with copies.
 func (r *staleBackgroundLive) row(token claim.Token) staleRow {
 	r.t.Helper()
 	row, err := r.queryRow(token)
 	if err != nil {
 		r.t.Fatalf("read %s's row: %v", token, err)
 	}
-	r.appendEvidence("rows.jsonl", struct {
-		At time.Time `json:"at"`
-		staleRow
-	}{time.Now(), row})
+	read, _ := json.Marshal(row)
+	r.evidenceMu.Lock()
+	if r.rowsWritten == nil {
+		r.rowsWritten = map[claim.Token]string{}
+	}
+	changed := r.rowsWritten[token] != string(read)
+	r.rowsWritten[token] = string(read)
+	r.evidenceMu.Unlock()
+	if changed {
+		r.appendEvidence("rows.jsonl", struct {
+			At time.Time `json:"at"`
+			staleRow
+		}{time.Now(), row})
+	}
 	return row
 }
 
@@ -548,3 +619,104 @@ func holdLine(token claim.Token, hold, trigger string) func(loggedRecord) bool {
 
 // passLine matches the stale-plugin lane's pass line.
 func passLine(rec loggedRecord) bool { return rec.Message == stalePassMessage }
+
+// ---- what a failed run leaves -----------------------------------------------------------------------
+
+// keepDiagnostics writes, before takeDown ends the panes and removes the Oh My Pi home, what a
+// reader of a failed run needs beside the checks and the daemons' logs: model-requests.jsonl, every
+// request each model stand-in took, in order (when, which stand-in, whether it was a turn's prompt,
+// the plugin's side question or a subagent's own, and its last message's text, a tool's result
+// included, cut at staleDiagnosticText bytes); model-rules.jsonl, each scripted answer and whether
+// a request took it; sessions/ (keepSessionFiles); and panes/ (keepPaneScreens).
+func (r *staleBackgroundLive) keepDiagnostics() {
+	for _, s := range []*scriptedStandin{r.workers, r.controller} {
+		if s == nil {
+			continue
+		}
+		s.mu.Lock()
+		seen := slices.Clone(s.seen)
+		rules := make([]map[string]any, 0, len(s.rules))
+		for i, rule := range s.rules {
+			entry := map[string]any{"standin": s.name, "rule": i, "spent": rule.spent, "kind": "hold"}
+			if rule.call != nil {
+				entry["kind"], entry["input"] = "call "+rule.call.name, rule.call.input
+			}
+			rules = append(rules, entry)
+		}
+		s.mu.Unlock()
+		for _, request := range seen {
+			last := request.last
+			if len(last) > staleDiagnosticText {
+				last = last[:staleDiagnosticText]
+			}
+			r.appendEvidence("model-requests.jsonl", map[string]any{"at": request.at, "standin": s.name,
+				"prompt": request.prompt, "side": request.side, "subagent": request.subagent, "last": last})
+		}
+		for _, rule := range rules {
+			r.appendEvidence("model-rules.jsonl", rule)
+		}
+	}
+	r.keepSessionFiles()
+	r.keepPaneScreens()
+}
+
+// keepSessionFiles copies every Oh My Pi session file of the run into sessions/: each `.jsonl`
+// under a `sessions` directory of the run's home (a profile's agent directory) or of the daemon's
+// state directory (a pane's XDG data home), at its path below that directory. A session file is a
+// pane's transcript: each prompt, model answer, tool call and tool result.
+func (r *staleBackgroundLive) keepSessionFiles() {
+	below := string(os.PathSeparator) + "sessions" + string(os.PathSeparator)
+	for _, root := range []string{r.home, r.cfg.StateDir} {
+		if root == "" {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.Type().IsRegular() || filepath.Ext(path) != ".jsonl" {
+				return nil
+			}
+			_, rest, ok := strings.Cut(path, below)
+			if !ok {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			target := filepath.Join(r.evidence, "sessions", rest)
+			if os.MkdirAll(filepath.Dir(target), 0o700) == nil {
+				_ = os.WriteFile(target, data, 0o600)
+			}
+			return nil
+		})
+	}
+}
+
+// keepPaneScreens writes each pane of the daemon's tmux server, its whole history, to
+// panes/<window>-<pane>.txt: what the shim and Oh My Pi printed outside the RPC stream.
+func (r *staleBackgroundLive) keepPaneScreens() {
+	out, err := r.tmux("list-panes", "-a", "-F", "#{pane_id} #{window_name}").Output()
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(r.evidence, "panes")
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		pane, window, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		screen, err := r.tmux("capture-pane", "-p", "-J", "-S", "-", "-t", pane).Output()
+		if err != nil || os.MkdirAll(dir, 0o700) != nil {
+			continue
+		}
+		name := strings.ReplaceAll(window, string(os.PathSeparator), "_") + "-" + strings.TrimPrefix(pane, "%") + ".txt"
+		_ = os.WriteFile(filepath.Join(dir, name), screen, 0o600)
+	}
+}
+
+// tmux is a command on the daemon's private tmux server: its socket, legion-<project>, under the
+// run's TMUX_TMPDIR.
+func (r *staleBackgroundLive) tmux(args ...string) *exec.Cmd {
+	cmd := exec.Command("tmux", append([]string{"-L", "legion-" + strings.ToLower(r.cfg.Project)}, args...)...)
+	cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir, "TMUX=")
+	return cmd
+}

@@ -43,9 +43,12 @@
 # bindings.txt, both daemons' JSON logs (old-daemon.log, fixed-daemon.log), daemon-lines.jsonl
 # (each hold, pass, wake and relaunch line the driver read), lifecycle.jsonl (from each child's
 # flag on, every 200 ms read of the claim's row, its Oh My Pi process and the child's), rows.jsonl
-# (every claim row a check read), markers/ (each child's pid file, flag and marker), the host's
-# request log (host-requests.jsonl, no secret and no body) and its stderr (host.log), and the
-# Dispatch calls the panes made (dispatch-pane-requests.log).
+# (each claim row a check read that differs from that claim's last one), markers/ (each child's pid
+# file, flag and marker), the host's request log (host-requests.jsonl, no secret and no body) and
+# its stderr (host.log), the Dispatch calls the panes made (dispatch-pane-requests.log), and what
+# the driver keeps before it ends the panes: model-requests.jsonl and model-rules.jsonl (each model
+# stand-in's requests and scripted answers), sessions/ (every Oh My Pi session file of the run) and
+# panes/ (each tmux pane's screen).
 #
 # The sides. By default the old side is the merge base of HEAD with origin/main, and the fixed side
 # is the checkout's HEAD; --old-commit <rev> names the old side. The script first fetches the
