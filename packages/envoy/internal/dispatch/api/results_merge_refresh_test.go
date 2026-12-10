@@ -68,8 +68,9 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	if check := checkOf(t, first.writer, "c1"); check.PassStands.Answer != model.PassStandsUnknown || check.CI.Case != model.ReasonReadFailed {
 		t.Fatalf("before the merge times are read, c1 is %+v, want unknown for read_failed", check)
 	}
-	// Ordering stops at the first missing merge time. Its refresh moves #6 to the other issue,
-	// leaving #5 as the only merged head, which needs no time comparison.
+	// The first read owes a read of both rows, each missing its merge time under an older rule. The
+	// refresh of #6 moves it to the other issue, leaving #5 as the only merged head, which needs no
+	// time comparison.
 	pair.drain(t)
 	read := pair.read(t, issue, "CI after the background refresh reattributed the newest merge")
 	read.calls(t, parityPull, 0)

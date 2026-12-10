@@ -80,8 +80,9 @@ func (c *comparisonReader) headsAttributedTo(ctx context.Context, issueKey strin
 	return heads, nil
 }
 
-// mergedInOrder reports whether heads' stored merge times can order them. A missing time owes a
-// background read where a refresh could learn it (mergesOrdered).
+// mergedInOrder reports whether heads' stored merge times can order them. A missing time leaves
+// them unordered, and owes a background read of its row where a rule older than this build's last
+// judged it (mergesOrdered).
 func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.AttributedHead) bool {
 	rows := make([]delivery.MergeTime, len(heads))
 	for index, head := range heads {

@@ -5126,7 +5126,8 @@ A merged row takes both from its `pull_request` envelope or GitHub's answer.
 A write without merge fields keeps their stored values (`delivery.UpsertPullRequestHead`).
 An open row stores neither, because GitHub's open-pull-request `merge_commit_sha` is a test merge.
 Stored merges sort by `merged_at`, newest first, then number (`delivery.Attributor.MergeOfIssue`, `MergeIn`, `delivery.LandingOf`).
-The results reader owes missing merge times to the delivery reconcile and answers from the stored rows.
+The results reader owes a missing merge time to the delivery reconcile, in one read for every row that lacks one, where a rule older than this build's `delivery.AttributionRuleVersion` last judged the row, and answers from the stored rows.
+A row the current rule judged with no merge time has had GitHub's answer already, so no read owes it again.
 If a needed time remains unknown, the merged set stays unordered.
 `event_at` records an attribution update, not a merge time.
 `delivery.AttributionRuleVersion` is 12, so reconciliation offers each stored merged row once more.
@@ -10011,7 +10012,7 @@ Each item below names a path with its method and identity, then its purpose.
     With none open, only the final head of the pull request that merged last is required.
     Merged heads remain comparison bases while open heads exist, but are not required.
     Merge time and then pull-request number determine the last merge.
-    The read owes missing merge times to the delivery reconcile and makes no GitHub request for them.
+    The read owes each missing merge time of a row an older attribution rule judged to the delivery reconcile and makes no GitHub request for them.
     If needed merge times remain unknown, the merged set is unordered and the check reads unknown.
 
     A pull request that the issue's external links name (`https://github.com/<owner>/<repo>/pull/<n>`) in a repository the issue does not resolve to counts as one attributed to it, since the attribution holds an issue to its own repository and can never give it that pull request (`delivery.Attributor.HeadsAttributedTo`, `linkedPullRequestTerms`); its basis names that repository in `repo`.

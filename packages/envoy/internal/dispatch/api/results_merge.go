@@ -11,8 +11,11 @@ import (
 // results_merge.go chooses the stored merge of an issue's work on each branch (mergeOn), and
 // reads whether a result's commit holds it (holds). A missing merge time leaves a set unordered;
 // a missing merge commit leaves that merge unknown. Where a GitHub refresh could answer, the
-// reader owes it as missing and answers the row as it stands. The delivery reconcile stores those
-// answers and wakes each owing issue once one stands (delivery.OweComparisonReads).
+// reader owes it as missing and answers the row as it stands: a missing merge commit whatever rule
+// last judged its row (mergeCommitOf), and a missing merge time only where a rule older than this
+// build's last judged it, since a row the current rule judged has had GitHub's answer already
+// (mergesOrdered). The delivery reconcile stores those answers and wakes each owing issue once one
+// stands (delivery.OweComparisonReads).
 
 // mergeLandings bounds the chain of pull requests followed from an integration branch to trunk.
 const mergeLandings = 8
@@ -36,28 +39,38 @@ type mergeAnswer struct {
 	commit string
 }
 
-// mergesOrdered reports whether the stored merge times can order rows. A single row needs no
-// order. The first row that holds no merge time stops the read and owes a read of that pull
-// request (oweMerge).
+// mergesOrdered reports whether the stored merge times can order rows. A set of fewer than two
+// rows needs no order and owes nothing. A row with no merge time leaves the set unordered, since
+// the row ordered last may have merged last. The read owes a read of every such row a rule older
+// than this build's last judged (delivery.AttributionRuleVersion, oweMerge), all in this one read
+// rather than one row a reconcile pass, and the reconcile's read stamps each row at this build's
+// rule. A row the current rule already judged and GitHub gave no time for
+// (delivery.MarkPullRequestHeadChecked) is owed nothing, so no read asks GitHub again for an
+// answer it already gave, and the row still leaves the set unordered.
 func (c *comparisonReader) mergesOrdered(ctx context.Context, rows []delivery.MergeTime) bool {
 	if len(rows) < 2 {
 		return true
 	}
+	ordered := true
 	for _, row := range rows {
-		if row.MergedAt == nil {
+		if row.MergedAt != nil {
+			continue
+		}
+		ordered = false
+		if row.AttributionRule < delivery.AttributionRuleVersion {
 			c.oweMerge(ctx, row.Repo, row.Number)
-			return false
 		}
 	}
-	return true
+	return ordered
 }
 
-// oweMerge owes a read, as missing, of a merged row that lacks its merge time or its merge commit.
-// It owes nothing on a read at a named commit, without an App key, or where the repository's
-// stored default branch says unreadable, and it owes no read of that default branch
-// (storedDefaultBranch).
+// oweMerge owes a read, as missing, of a merged row that lacks its merge time or its merge commit
+// (mergesOrdered, mergeCommitOf). A read at a named commit owes nothing (owe), so it stops before
+// the read of the stored default branch. It owes nothing where that stored default branch says
+// unreadable, as it does for every repository of a deployment with no App key
+// (storedDefaultBranch), and it owes no read of that default branch.
 func (c *comparisonReader) oweMerge(ctx context.Context, repo string, number int) {
-	if c.at != noCommitNamed || c.server.deps.GitHub == nil {
+	if c.at != noCommitNamed {
 		return
 	}
 	if !c.storedDefaultBranch(ctx, repo).permitsOwe() {

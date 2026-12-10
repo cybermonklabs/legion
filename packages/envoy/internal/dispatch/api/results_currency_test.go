@@ -312,7 +312,8 @@ func TestTheClientBeforeTheResultsContractPrintsCurrentAndOlder(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
 	recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil))
 
-	// The request no longer learns the superseded commit's pull requests itself.
+	// The first read owes the superseded commit's pull requests, the delivery reconcile reads them
+	// (readResultsAfterDrain), and the read the client prints comes after that read landed.
 	readResultsAfterDrain(t, handler, issue.Key)
 	read := readRawResults(t, handler, issue.Key, noCommitNamed)
 	printed := oldClientResults(t, read)

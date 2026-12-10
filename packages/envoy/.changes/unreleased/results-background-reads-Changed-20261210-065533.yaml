@@ -7,7 +7,10 @@ body: |-
   including deployments without delivery settings. The reconcile wakes issues when a missing
   answer becomes available or a stale answer changes. Only CI check-run reads still call GitHub
   on the results request path. Three new tables support rolling upgrades; rollback needs only
-  the previous image, leaving those tables and their migration records in place.
+  the previous image, leaving those tables and their migration records in place. An owed compare
+  that GitHub answers with 404 or 422 "No commit found" is an answer, so it leaves the queue and
+  does not mark the delivery reconcile's attempt failed. An owe that would push a row past its
+  1,000 issue keys logs each issue key it leaves out.
 time: 2026-12-10T06:55:33Z
 custom:
   Issue: results-background-reads

@@ -26,8 +26,7 @@ import (
 )
 
 // TestAReadOnlyResultsReadAnswersAsAWriterInEveryState compares complete answers and owes on
-// independent stacks. Each row asserts its answer, not just parity. Rows that used process
-// claims, settles, carries or holds now exercise the stored answers and the queue replacing them.
+// independent stacks. Each row asserts its answer, not just parity.
 func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

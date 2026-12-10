@@ -342,18 +342,41 @@ func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	}
 }
 
-// #6 holds its merge time. #5 merged later and has a merge commit and current attribution rule,
-// but no merge time. The request must owe #5's time independently of attribution and its already
-// stored commit; after the background read, #5 supplies the merge on main.
+// TestEveryMergeWithNoTimeAnOlderRuleJudgedIsOwedByOneRead: #5 and #6 are stored with no time of
+// merge, each judged by the rule before this build's. One read of the stored rows owes a read of
+// each of them, so one reconcile pass can learn both times, and it asks GitHub for neither itself;
+// until those reads land, main names no merge.
+func TestEveryMergeWithNoTimeAnOlderRuleJudgedIsOwedByOneRead(t *testing.T) {
+	t.Parallel()
+	rig, issue := newMergeOrderBranchRig(t)
+	storeDefaultBranch(t, rig.database, "acme/widgets", "main", time.Now())
+	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
+	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
+	wantBases(t, "two merges with no time before their reads land", rig.readNow(t, issue)["a1"], branchBasis("main", ""))
+	requireOwed(t, "one read of two merges an older rule judged with no time", rig.database, issue,
+		owedRead{kind: "merged_pull_request", repo: "acme/widgets", number: 5},
+		owedRead{kind: "merged_pull_request", repo: "acme/widgets", number: 6})
+	for _, number := range []int{5, 6} {
+		if reads := rig.github.pullReadsOf(number); reads != 0 {
+			t.Fatalf("the request read #%d %d times, want none", number, reads)
+		}
+	}
+}
+
+// TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged: #6's row holds the time it merged,
+// and #5's, which merged after it, holds its merge commit and no time, judged by the rule before
+// this build's. The read owes #5's time though its merge commit is stored, and asks GitHub nothing
+// itself; once the delivery reconcile has read #5, the merge on main is #5's, and not #6's, which a
+// row with no time ordered last would make it.
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
 	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
 	storeDefaultBranch(t, rig.database, "acme/widgets", "main", time.Now())
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		update pull_request_heads set merge_commit_sha = $1, attribution_rule = $2
-		where repo = 'acme/widgets' and number = 5`, mergeOrderM5, delivery.AttributionRuleVersion); err != nil {
-		t.Fatalf("store #5's known commit and current attribution without its merge time: %v", err)
+		update pull_request_heads set merge_commit_sha = $1
+		where repo = 'acme/widgets' and number = 5`, mergeOrderM5); err != nil {
+		t.Fatalf("store #5's merge commit without its merge time: %v", err)
 	}
 	sixMerged, err := time.Parse(time.RFC3339, mergedOrderT1)
 	if err != nil {
@@ -369,7 +392,7 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 		t.Fatalf("store the merge of acme/widgets#6: %v", err)
 	}
 	wantBases(t, "the stored rows before the owed time is read", rig.readNow(t, issue)["a1"], branchBasis("main", ""))
-	requireOwed(t, "a current-rule row with a known merge commit and no merge time", rig.database, issue,
+	requireOwed(t, "an older rule's row with a known merge commit and no merge time", rig.database, issue,
 		owedRead{kind: "merged_pull_request", repo: "acme/widgets", number: 5})
 	if reads := rig.github.pullReadsOf(5); reads != 0 {
 		t.Fatalf("the request read #5 %d times, want none", reads)
@@ -393,9 +416,12 @@ func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	wantMergeNotKnown(t, "#5's time cannot be read", rig.read(t, issue)["a1"], pass)
 }
 
-// A current-rule row with no merge time still owes its read. If GitHub cannot answer #5, the
-// background pass leaves its row as it stands and the ordering stays unknown; #6 cannot answer
-// for it.
+// TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown: #5 is stored with no time of merge and
+// stamped at this build's rule, as the reconcile stamps a pull request GitHub answers 404 for
+// (delivery.MarkPullRequestHeadChecked), and #6 holds its merge and its time. The read owes no read
+// of #5, since the current rule's read of it already had GitHub's answer, and the order stays not
+// known: main names no merge, and the check never answers from #6's merge. Neither the request nor
+// the reconcile pass after it asks GitHub for #5.
 func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -409,12 +435,13 @@ func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	}
 	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)
 	wantMergeNotKnown(t, "#5 stamped with no time", rig.readNow(t, issue)["a1"], pass)
+	requireOwed(t, "a read of a row the current rule judged with no merge time", rig.database, issue)
 	if reads := rig.github.pullReadsOf(5); reads != 0 {
 		t.Fatalf("the request read #5 %d times, want none", reads)
 	}
 	drainResultsComparisonPass(t, rig.served)
-	wantMergeNotKnown(t, "#5 after its refused background read", rig.readNow(t, issue)["a1"], pass)
-	if reads := rig.github.pullReadsOf(5); reads != 1 {
-		t.Fatalf("the background pass read #5 %d times, want once", reads)
+	wantMergeNotKnown(t, "#5 after a reconcile pass", rig.readNow(t, issue)["a1"], pass)
+	if reads := rig.github.pullReadsOf(5); reads != 0 {
+		t.Fatalf("GitHub was asked for #5 %d times, want none: the current rule's read of it already had GitHub's answer", reads)
 	}
 }
