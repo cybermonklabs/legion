@@ -61,6 +61,11 @@ type runner struct {
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context) error
 	beforeReconcileWrite func(context.Context) error
+	// afterPendingBatch runs after each batch of the reconcile's first pass commits, with the
+	// pass's cursor, and reconcileBatchSize replaces batchSize in the reconcile (reconcileLimit):
+	// test seams, unset outside tests.
+	afterPendingBatch  func(context.Context, pendingKey) error
+	reconcileBatchSize int
 }
 
 // Run runs search upkeep until ctx ends. Start it after the process begins serving.

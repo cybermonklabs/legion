@@ -7,7 +7,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// The activation's batch reads that the plan tests explain.
+const (
+	AgeFillBatch     = ageFillBatch
+	ReconcilePending = reconcilePending
 )
 
 // TestWorker drives the production transactions separately, with barriers only at
@@ -31,6 +38,22 @@ func (w *TestWorker) BeforeActivationFill(fn func(context.Context) error) {
 }
 func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {
 	w.beforeReconcileWrite = fn
+}
+
+// ReconcileBatchSize sets the number of items each batch of the reconcile reads, batchSize
+// where it is not set.
+func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
+
+// AfterPendingBatch runs fn after each batch of the reconcile's pass over the pending rows
+// commits, outside its transaction, with the pass's cursor: the embeddings_pending key
+// (next_attempt_at, kind, id) of the batch's last row. A nil fn clears it.
+func (w *TestWorker) AfterPendingBatch(fn func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error) {
+	w.afterPendingBatch = nil
+	if fn != nil {
+		w.afterPendingBatch = func(ctx context.Context, cursor pendingKey) error {
+			return fn(ctx, cursor.at, cursor.kind, cursor.id)
+		}
+	}
 }
 
 // ApplyIssue is the worker's application of a batch, for one issue.

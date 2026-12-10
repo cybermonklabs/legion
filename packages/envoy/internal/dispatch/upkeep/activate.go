@@ -1,11 +1,15 @@
 package upkeep
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,15 +40,8 @@ func (r *runner) activate(ctx context.Context) error {
 	if err := r.awaitWriters(ctx); err != nil {
 		return err
 	}
-	for cursor := (item{}); ; {
-		last, err := r.reconcile(ctx, cursor)
-		if err != nil {
-			return fmt.Errorf("reconcile the earlier search queue: %w", err)
-		}
-		if last == (item{}) {
-			break
-		}
-		cursor = last
+	if err := r.reconcile(ctx); err != nil {
+		return fmt.Errorf("reconcile the earlier search queue: %w", err)
 	}
 	for {
 		done, err := r.fillAges(ctx)
@@ -116,12 +113,25 @@ func (r *runner) requireActivation(ctx context.Context, tx pgx.Tx, lock bool) er
 
 type item struct{ kind, id string }
 
-const reconcileItems = `with pending as (
-	select kind, id from embeddings
-	where (kind, id) > ($1, $2) and (kind = 'issue' or kind in ` + refs.WindowKinds + `)
+// pendingKey is a row's key in embeddings_pending, the cursor of the reconcile's first pass.
+type pendingKey struct {
+	at pgtype.Timestamptz
+	item
+}
+
+// reconcilePending reads the next batch of the old shape's pending issues and windows after the
+// cursor ($1, $2, $3), through embeddings_pending in that index's key order. The kind test is a
+// filter: Postgres does not start a scan at a row comparison that it holds beside
+// `kind = ANY (...)` in the index condition, which `kind in (...)` would join.
+const reconcilePending = `select next_attempt_at, kind, id from embeddings
+	where (next_attempt_at, kind, id) > ($1, $2, $3)
+	  and kind ~ '^(issue|document_block|comment_block|message_block|ask_part)$'
 	  and embedded_hash is distinct from content_hash and not dead
-	order by kind, id limit $3
-), dead_windows as (
+	order by next_attempt_at, kind, id limit $4`
+
+// reconcileItems reads the next batch after the cursor ($1, $2) of the old shape's dead windows,
+// its dead issues and the queue's rows, in (kind, id) order.
+const reconcileItems = `with dead_windows as (
 	select kind, id from embeddings
 	where (kind, id) > ($1, $2)
 	  and kind ~ '^(document_block|comment_block|message_block|ask_part)$'
@@ -135,11 +145,97 @@ const reconcileItems = `with pending as (
 	select kind, id from embedding_queue where (kind, id) > ($1, $2) order by kind, id limit $3
 )
 select kind, id from (
-	select * from pending union select * from dead_windows union select * from dead_issues union select * from queued
+	select * from dead_windows union select * from dead_issues union select * from queued
 ) candidates order by kind, id limit $3`
 
-func (r *runner) reconcile(ctx context.Context, cursor item) (item, error) {
-	var last item
+// reconcile reconciles the queue with the old shape in two passes of batches, each batch a
+// transaction of its own (reconcileBatch). The first pass reads the old shape's pending rows
+// through embeddings_pending in that index's key order, (next_attempt_at, kind, id): Postgres
+// cannot estimate `embedded_hash is distinct from content_hash`, so it plans a read of those
+// rows in (kind, id) order as a walk of embeddings_pkey with a heap fetch for every row, which
+// reads to the table's end where few rows are pending. The second pass reads the dead windows,
+// the dead issues and the queue rows in (kind, id) order. A row whose next_attempt_at moves
+// ahead of the first pass's cursor is read again, to the same result. A row whose
+// next_attempt_at moves behind it took a write after marking began, whose mark or queue write
+// carries it.
+func (r *runner) reconcile(ctx context.Context) error {
+	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
+	for {
+		var last pendingKey
+		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+			rows, err := tx.Query(ctx, reconcilePending, pending.at, pending.kind, pending.id, r.reconcileLimit())
+			if err != nil {
+				return nil, err
+			}
+			keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingKey, error) {
+				var key pendingKey
+				err := row.Scan(&key.at, &key.kind, &key.id)
+				return key, err
+			})
+			if err != nil || len(keys) == 0 {
+				return nil, err
+			}
+			last = keys[len(keys)-1]
+			items := make([]item, len(keys))
+			for i, key := range keys {
+				items[i] = key.item
+			}
+			// Hand the batch on in (kind, id) order, the order the second pass reads in: the
+			// owner locks, the slots and the rows of embeddings each take an order of their
+			// own, but the queue's delete takes its rows in the order of the items.
+			slices.SortFunc(items, func(a, b item) int {
+				return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
+			})
+			return items, nil
+		})
+		if err != nil {
+			return err
+		}
+		if !found {
+			break
+		}
+		pending = last
+		if r.afterPendingBatch != nil {
+			if err := r.afterPendingBatch(ctx, pending); err != nil {
+				return err
+			}
+		}
+	}
+	for cursor := (item{}); ; {
+		var last item
+		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+			rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, r.reconcileLimit())
+			if err != nil {
+				return nil, err
+			}
+			items, err := collectItems(rows)
+			if err == nil && len(items) != 0 {
+				last = items[len(items)-1]
+			}
+			return items, err
+		})
+		if err != nil || !found {
+			return err
+		}
+		cursor = last
+	}
+}
+
+// reconcileLimit is the number of items each reconcile batch reads: batchSize, unless a test set
+// another.
+func (r *runner) reconcileLimit() int {
+	if r.reconcileBatchSize > 0 {
+		return r.reconcileBatchSize
+	}
+	return batchSize
+}
+
+// reconcileBatch reconciles one batch of items with the old shape. read reads the batch once
+// the kept triggers are known to stand; the batch then takes the items' owner locks, their slots
+// and their rows of embeddings, and writes their queue rows. It answers whether read found any
+// item.
+func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
+	var found bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
@@ -153,15 +249,11 @@ func (r *runner) reconcile(ctx context.Context, cursor item) (item, error) {
 		if err != nil || !kept {
 			return err
 		}
-		rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, batchSize)
-		if err != nil {
-			return err
-		}
-		items, err := collectItems(rows)
+		items, err := read(tx)
 		if err != nil || len(items) == 0 {
 			return err
 		}
-		last = items[len(items)-1]
+		found = true
 		kinds, ids, slots := itemInputs(items)
 		owners, err := reconcileOwners(ctx, tx, kinds, ids)
 		if err != nil {
@@ -194,7 +286,7 @@ func (r *runner) reconcile(ctx context.Context, cursor item) (item, error) {
 		_, err = tx.Exec(ctx, reconcileQueue, kinds, ids, OwnSources)
 		return err
 	})
-	return last, err
+	return found, err
 }
 
 const reconcileQueue = `with candidates as materialized (
@@ -277,6 +369,14 @@ func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]sto
 	})
 }
 
+// ageFillBatch reads the age fill's next batch of windows after the cursor ($1, $2), in
+// embeddings_pkey's order. The kind test is a filter: Postgres does not start a scan at a row
+// comparison that it holds beside `kind = ANY (...)` in the index condition, so with
+// `kind in (...)` each batch would read every key before its cursor.
+const ageFillBatch = `select kind, id from embeddings
+	where (kind, id) > ($1, $2) and kind ~ '^(document_block|comment_block|message_block|ask_part)$'
+	order by kind, id limit $3`
+
 func (r *runner) fillAges(ctx context.Context) (bool, error) {
 	var done bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
@@ -288,8 +388,7 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 			from search_upkeep_state where id`).Scan(&done, &cursor); err != nil || done {
 			return err
 		}
-		rows, err := tx.Query(ctx, `select kind, id from embeddings where kind in `+refs.WindowKinds+`
-			and (kind, id) > ($1, $2) order by kind, id limit $3`, cursor[0], cursor[1], batchSize)
+		rows, err := tx.Query(ctx, ageFillBatch, cursor[0], cursor[1], batchSize)
 		if err != nil {
 			return err
 		}

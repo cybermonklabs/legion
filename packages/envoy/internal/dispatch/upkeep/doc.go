@@ -61,6 +61,12 @@
 // Other databases on the same PostgreSQL server do not delay activation.
 // With the kept triggers installed it reconciles the queue against the old pending and dead rows
 // without replacing issue text that has an outstanding text mark.
+// It reads the old pending rows first, in batches through `embeddings_pending` in that index's
+// key order, since the planner cannot estimate how many rows are pending and plans a read of
+// them in key order as a walk of the primary key, which reads to the table's end where few are;
+// then it reads the dead rows and the queue rows in key order.
+// A write that moves a row behind the first read's cursor came after marking began, and its mark
+// or its queue write carries the row.
 // It skips that reconciliation on the contract schema and keeps the existing queue rows.
 // It fills the stored-window age index if needed, then sets the base counts and issue state from
 // a single snapshot, removes numeric marks included in that snapshot and records `activated_at`

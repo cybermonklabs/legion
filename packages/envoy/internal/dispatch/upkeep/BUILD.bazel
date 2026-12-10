@@ -33,6 +33,7 @@ go_library(
 go_test(
     name = "upkeep_test",
     srcs = [
+        "activate_plan_test.go",
         "batch_test.go",
         "counts_test.go",
         "coverage_test.go",
@@ -41,6 +42,7 @@ go_test(
         "inventory_test.go",
         "issue_queue_test.go",
         "mixed_test.go",
+        "reconcile_test.go",
         "replay_test.go",
         "testhelpers_test.go",
         "windows_test.go",
@@ -78,6 +80,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
