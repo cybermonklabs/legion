@@ -66,9 +66,9 @@ func sessionOption(key *ecdsa.PrivateKey, current func() string, signed func(non
 // causes. natscred sets the option on exactly the connections the auth service decides (Session,
 // Service), as a session here is. It answers the connect's error rather than failing the test
 // itself, so a caller may run it on a goroutine of its own. signed is sessionOption's. Its
-// connect waits until the moment every wait of the
-// test gives up (testwait.GiveUpAt), and with no end under -timeout 0, where the binary has no
-// deadline; its reconnect wait and jitter are the bus client's own pace.
+// connect waits until the moment every wait of the test gives up (testwait.GiveUpAt), and with no
+// end under -timeout 0, where the binary has no deadline; its reconnect wait and jitter are the
+// bus client's own pace.
 func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce string), options ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
 	connect := time.Duration(math.MaxInt64)
@@ -79,8 +79,8 @@ func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce
 		sessionOption(s.key, func() string { return s.token }, signed),
 		nats.Timeout(connect), nats.MaxReconnects(-1),
 		nats.ReconnectWait(100 * time.Millisecond), nats.ReconnectJitter(200*time.Millisecond, 0),
+		nats.IgnoreAuthErrorAbort(),
 	}
-	settings = append(settings, nats.IgnoreAuthErrorAbort())
 	nc, err := nats.Connect(url, append(settings, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("session %s was not admitted: %w", s.id, err)
@@ -208,7 +208,6 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	require.Empty(t, unheld, "the server gave up on %d requests back admitted: no client is connected on their nonces", len(unheld))
 	undecided := backDecided.undecidedSince(clients, backUp)
 	require.Empty(t, undecided, "back did not decide %d requests the server sent it after it subscribed: it dropped them without answering, refusing or counting them", len(undecided))
-
 }
 
 // A connection already open stays open while the auth service is stopped, and receives on its

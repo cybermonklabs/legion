@@ -319,7 +319,10 @@ func idleRigSessionFile(issue, role string) string {
 // frames, registers with the daemon, reports ready, claims its role on the Envoy listener, and
 // records every message it is given. The script names the rig that process serves, rigURL, in
 // idleRigURLVariable itself, so the rig's own test process never sets it: each rig writes its own
-// stand-in (toolsDir), and the rigs run beside each other, which a t.Setenv refuses.
+// stand-in (toolsDir), and the rigs run beside each other, which a t.Setenv refuses. Where the
+// test binary has a deadline, the script also names in idleRigDeadlineVariable the moment the
+// process's requests to the daemon's API end, idleRigRequestSpare before that deadline, since the
+// process runs with -test.timeout=0 and reads none of its own; under -timeout 0 it names none.
 func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -327,8 +330,12 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
-		"exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"
+	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n"
+	if deadline, bounded := t.Deadline(); bounded {
+		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-idleRigRequestSpare).UTC().Format(time.RFC3339Nano)) +
+			"\nexport " + idleRigDeadlineVariable + "\n"
+	}
+	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the rig's legion stand-in: %v", err)
 	}

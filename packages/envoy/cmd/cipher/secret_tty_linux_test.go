@@ -908,8 +908,7 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 			if _, err := controller.Write([]byte{0x03}); err != nil {
 				t.Fatal(err)
 			}
-			_, ok := testwait.Received(t, done)
-			if !ok {
+			if _, ok := testwait.Received(t, done); !ok {
 				// endChild, in the cleanup, ends the child's whole process group: a kill of the
 				// bash alone here would let the wait reap it first, and endChild would leave the
 				// prompt that bash started running.
