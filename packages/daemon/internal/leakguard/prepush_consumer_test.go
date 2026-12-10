@@ -243,7 +243,8 @@ sys.exit(3 if failed else 0)
 `
 
 // prepushConsumerAdded is each name the head's bazel/prepush.sh adds to the environment its checks
-// run in, beside those prepushAdded names: the bounded git and rm it puts first on PATH, the
+// run in, beside those prepushAdded names: the bounded git and rm command paths (their wrappers
+// stay first on helpers' PATH but the launcher removes their directory before Bazel), the
 // selection's inputs (HEAD, BASE, and with no base NO_BASE_REASON and the no-base fact
 // CI_COMPARISON_KIND), the installed Bazel and bazel-diff, the bazel-test step's inputs and test
 // runtime identity, the pair's env: (the fixture's lint job's BAZEL_UNIT and BAZEL_TARGETS), and

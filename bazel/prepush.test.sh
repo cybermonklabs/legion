@@ -24,6 +24,8 @@
 #   clean H passes despite a dirty caller (working tree, index, uncommitted bazel-select.sh,
 #     .bazelversion, bootstrap and ci.yaml, all eight Git context variables) | read the caller's
 #     working tree in place of the worktree
+#   no Bazel call's PATH holds the run's bounded directory | keep the bounded directory on Bazel's
+#     PATH
 #   a failing check is FAIL naming its target, and its native record reaches the marker | do not
 #     join a group's records into PREPUSH_FAILURE_MARKER
 #   the worktree is exactly H and B is the merge base of H and the ref | take the ref's tip for B
@@ -51,8 +53,12 @@
 #   an untagged pair's unresolved invocation or admission changes no verdict | require its facts
 #     before reading its targets' tags
 #   a quality pair's unresolved step output stays incomplete and names the expression | guess it
-#   runner.temp resolves in a quality pair's env to the run's private directory, not RUNNER_TEMP
-#     inherited from the caller | leave runner.temp unresolved
+#   runner.temp resolves in a quality pair's env to <cache>/runner-temp, the same path across runs,
+#     emptied at the start and locked for the whole run, never exported as RUNNER_TEMP; the
+#     caller's RUNNER_TEMP stays untouched | use a per-run path, keep old files, or omit the lock
+#   a run waits for another run's runner-temp lock before any Bazel call, then completes when the
+#     holder releases it; missing messages and failed helpers fail within 20 seconds | take the
+#     lock without waiting, run Bazel first, or wait silently without the message
 #   each group's evidence is readable before the next group runs | copy evidence only at the end
 #   the caller's GITHUB_EVENT_NAME, GITHUB_ACTIONS, CI, RUNNER_TEMP and GITHUB_OUTPUT change nothing |
 #     keep the caller's GITHUB_*, RUNNER_* and CI
@@ -111,6 +117,7 @@ chmod +x "$work/bin/git"
 # the cases read. It reads its outcome from the committed case file of the worktree it runs in.
 cat > "$work/bazel" <<'PY'
 #!/usr/bin/env python3
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -140,7 +147,7 @@ if mode in ("untagged-output", "untagged-admission"):
     TAGS["//checks:quality"] = TAGS["//later:quality"] = []
 # The tests a quality run may request: quality checks that need no Docker.
 RUNNABLE = {label for label, tags in TAGS.items() if "quality" in tags and "requires-docker" not in tags}
-WATCHED = ("TMPDIR", "BASE", "HEAD", "NO_BASE_REASON", "CI_COMPARISON_KIND", "LEGION_TEST_RUNTIME_ID",
+WATCHED = ("PATH", "TMPDIR", "BASE", "HEAD", "NO_BASE_REASON", "CI_COMPARISON_KIND", "LEGION_TEST_RUNTIME_ID",
            "PRECEDENCE", "FORWARDED", "READS_BASE", "GITHUB_EVENT_NAME", "GITHUB_ACTIONS", "CI",
            "GITHUB_OUTPUT", "RUNNER_TEMP", "GOCACHE")
 
@@ -151,12 +158,22 @@ def flag(name):
 
 targets = flag("--target_pattern_file") if command == "test" else None
 query = Path(flag("--query_file")).read_text() if command == "query" else None
+probe = {}
+if command == "test" and os.environ.get("PROBE_RUNNER_TEMP"):
+    runner_temp = Path(os.environ["PROBE_RUNNER_TEMP"])
+    probe["runner_temp_planted"] = (runner_temp / "planted").exists()
+    with Path(str(runner_temp) + ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            probe["runner_temp_locked"] = False
+        except BlockingIOError:
+            probe["runner_temp_locked"] = True
 with open(os.environ["PROBE_LOG"], "a") as log:
     log.write(json.dumps({"command": command, "argv": args, "cwd": os.getcwd(),
                           "requested": Path(targets).read_text().split() if targets else None, "query": query,
                           "source": Path("source.txt").read_text().strip(),
                           "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-                          "env": {name: os.environ.get(name) for name in WATCHED}}) + "\n")
+                          "env": {name: os.environ.get(name) for name in WATCHED}, **probe}) + "\n")
 assert startup.count("--batch") == 1 and sum(word.startswith("--output_base=") for word in startup) == 1
 assert "--nosystem_rc" in startup and "--nohome_rc" in startup and any(word.startswith("--bazelrc=") for word in startup)
 
@@ -457,12 +474,22 @@ YAML
   tip_commit=$(git_at "$root" rev-parse tip)
 }
 
-# run_case <ref> [VAR=value...]: the consumer on H and ref from the root of the fixture's working
-# tree, as the push step runs it, with the runtime's Git settings and the variables given. Sets
-# status, out (its standard error) and evidence (the directory it named).
+# run_case [--wait-for-runner-temp-lock] <ref> [VAR=value...]: the consumer on H and ref from the
+# fixture's root, as the push step runs it, with the runtime's Git settings and the variables given.
+# Sets status, out (its standard error) and evidence (the directory it named). The optional flag
+# runs the bounded lock-wait probe supplied on stdin around the consumer.
 run_case() {
-  local ref=$1
+  local wait_for_lock=false ref
+  if [ "$1" = --wait-for-runner-temp-lock ]; then
+    wait_for_lock=true
+    shift
+  fi
+  ref=$1
   shift
+  local command=(bash "$consumer" "$head" "$ref")
+  if [ "$wait_for_lock" = true ]; then
+    command=(python3 - "$consumer" "$head" "$ref")
+  fi
   mkdir -p "$root/scratch-parent" "$root/probe-bin"
   rm -f "$root/failures"
   : > "$root/bazel.jsonl"
@@ -477,7 +504,7 @@ run_case() {
     "PROBE_READER_LOG=$root/reader.log" "PROBE_BIN=$root/probe-bin" "PROBE_SETUP=$root/setup.log" \
     "PROBE_AFFECTED=$root/affected.log" "PROBE_NATIVE=$native_reader" "PROBE_GIT_LOG=$root/git.jsonl" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.kept GIT_CONFIG_VALUE_0=kept GIT_TERMINAL_PROMPT=0 "$@" \
-    bash "$consumer" "$head" "$ref") > "$root/stdout" 2> "$root/stderr" || status=$?
+    "${command[@]}") > "$root/stdout" 2> "$root/stderr" || status=$?
   out=$(cat "$root/stderr")
   evidence=$(sed -n 's/^prepush: native evidence: //p' "$root/stderr")
 }
@@ -537,6 +564,8 @@ check 'exits 0 with its PASS line, and prints nothing on standard output' \
   "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(cat "$root/stdout")" '0/true/')"
 check 'every Bazel call ran in the private worktree of H, on its committed source' \
   "$(rows "bool(rows) and all(row['source'] == 'committed-head' and row['head'] == '$head' and row['cwd'].startswith('$root/scratch-parent/prepush.') and row['cwd'].endswith('/worktrees/head') for row in rows)")"
+check "no Bazel call's PATH holds the run's bounded directory" \
+  "$(rows "bool(rows) and all(row['cwd'][:-len('/worktrees/head')] + '/bounded' not in row['env']['PATH'].split(':') for row in rows)")"
 check 'both groups ran with their invocation and the quality configuration, the held-back lane did not, and each had its env: and runtime identity' \
   "$(is "$(executed)/$(rows "[(t['env']['PRECEDENCE'], t['env']['FORWARDED'], t['env']['READS_BASE'], t['env']['LEGION_TEST_RUNTIME_ID']) for t in tests] == [('step', 'step-value', None, '$lint_id'), (None, None, 'true', '$text_id')]")" "$expected_calls/true")"
 check 'one query asked the tags of the two selected tests, and no target was left to CI and the builds or not run' \
@@ -716,20 +745,143 @@ check 'quality-output: names the unresolved expression and its pair' \
 check 'quality-output: the unresolved pair did not run, the independent quality pair did' \
   "$(is "$(executed)" "[$lint_call]")"
 
-echo "case: runner-temp: a quality pair resolves runner.temp in env without exporting RUNNER_TEMP"
+echo "case: runner-temp: a quality pair uses one empty, locked cache directory without exporting RUNNER_TEMP"
 repo runner-temp
-mkdir -p "$root/scratch parent" "$root/caller-runner-temp"
+mkdir -p "$root/scratch parent" "$root/another scratch parent" "$root/caller-runner-temp" "$root/cache/runner-temp"
 printf 'caller scratch stays untouched\n' > "$root/caller-runner-temp/sentinel"
-run_case tip "PREPUSH_SCRATCH_PARENT=$root/scratch parent" "RUNNER_TEMP=$root/caller-runner-temp"
+printf 'left by an earlier run\n' > "$root/cache/runner-temp/planted"
+run_case tip "PREPUSH_SCRATCH_PARENT=$root/scratch parent" "RUNNER_TEMP=$root/caller-runner-temp" \
+  "PROBE_RUNNER_TEMP=$root/cache/runner-temp"
 check 'runner-temp: exits 0, PASS, both quality groups ran' \
   "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(executed)" "0/true/$expected_calls")"
-check 'runner-temp: GOCACHE uses the private runner-temp directory, even with spaces, and RUNNER_TEMP stays absent' \
-  "$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == tests[1]['cwd'][:-len('/worktrees/head')] + '/runner-temp/go-build-darwin' and all(row['env']['RUNNER_TEMP'] is None for row in rows)")"
+check 'runner-temp: GOCACHE uses the fixed cache directory and RUNNER_TEMP stays absent' \
+  "$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == '$root/cache/runner-temp/go-build-darwin' and all(row['env']['RUNNER_TEMP'] is None for row in rows)")"
+check 'runner-temp: the planted file is gone when each test command runs' \
+  "$(rows "len(tests) == 2 and all(not row['runner_temp_planted'] for row in tests)")"
+check 'runner-temp: the exclusive lock is held while each test command runs' \
+  "$(rows "len(tests) == 2 and all(row['runner_temp_locked'] for row in tests)")"
 check 'runner-temp: effective.json records the resolved GOCACHE' \
   "$(is "$(jq -r '.pairs[] | select(.job == "text-checks") | .env.step.GOCACHE' "$evidence/select/effective.json")" \
     "$(python3 -c 'import json,sys; print([json.loads(line) for line in open(sys.argv[1]) if json.loads(line)["command"] == "test"][1]["env"]["GOCACHE"])' "$root/bazel.jsonl")")"
 check 'runner-temp: caller scratch remains unchanged' \
   "$(is "$(cat "$root/caller-runner-temp/sentinel")/$(find "$root/caller-runner-temp" -type f | wc -l | tr -d ' ')" 'caller scratch stays untouched/1')"
+first_gocache=$(jq -r 'select(.command == "test" and .env.GOCACHE != null) | .env.GOCACHE' "$root/bazel.jsonl")
+printf 'left by the first run\n' > "$root/cache/runner-temp/planted"
+run_case tip "PREPUSH_SCRATCH_PARENT=$root/another scratch parent" "RUNNER_TEMP=$root/caller-runner-temp" \
+  "PROBE_RUNNER_TEMP=$root/cache/runner-temp"
+check 'runner-temp: another scratch parent keeps the same GOCACHE and both groups pass' \
+  "$(is "$status/$(executed)/$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == '$first_gocache'")" "0/$expected_calls/true")"
+check 'runner-temp: the second run also empties and locks the directory while RUNNER_TEMP stays absent' \
+  "$(rows "len(tests) == 2 and all(not row['runner_temp_planted'] and row['runner_temp_locked'] for row in tests) and all(row['env']['RUNNER_TEMP'] is None for row in rows)")"
+
+echo "case: runner-temp-wait: another run holds the lock until this run reports that it is waiting"
+repo runner-temp-wait runner-temp
+mkdir -p "$root/cache"
+run_case --wait-for-runner-temp-lock tip <<'PY'
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+root = Path(os.environ["PROBE_LOG"]).parent
+started = time.monotonic()
+deadline = started + 12
+facts = {"ready": False, "waiting": False, "no_bazel_calls": False}
+holder = consumer = None
+status = 125
+
+
+def remaining(end):
+    seconds = end - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("lock-wait probe deadline reached")
+    return seconds
+
+
+def read_until(stream, expected, end, echo=False):
+    """Wait for a whole line, or EOF when expected is None, without blocking on a partial line."""
+    os.set_blocking(stream.fileno(), False)
+    pending = b""
+    with selectors.DefaultSelector() as events:
+        events.register(stream, selectors.EVENT_READ)
+        while True:
+            if not events.select(remaining(end)):
+                raise TimeoutError("lock-wait probe received no expected message")
+            data = os.read(stream.fileno(), 65536)
+            if not data:
+                return expected is None
+            if echo:
+                sys.stderr.buffer.write(data)
+                sys.stderr.buffer.flush()
+            if expected is not None:
+                lines = (pending + data).split(b"\n")
+                pending = lines.pop()
+                if expected in lines:
+                    return True
+
+
+try:
+    # Pipes open without waiting for another process. The holder releases on stdin EOF, so
+    # releasing it cannot block on a FIFO open or on a write to a helper that has already failed.
+    holder = subprocess.Popen(
+        [sys.executable, "-c", """import fcntl, sys
+with open(sys.argv[1], "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("locked", flush=True)
+    sys.stdin.buffer.read(1)
+""", str(root / "cache/runner-temp.lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    facts["ready"] = read_until(holder.stdout, b"locked", min(deadline, time.monotonic() + 3))
+    if not facts["ready"]:
+        raise RuntimeError("lock holder ended before its ready message")
+    consumer = subprocess.Popen(["bash", *sys.argv[1:]], stdin=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, start_new_session=True)
+    expected = f"prepush: waiting for {root}/cache/runner-temp.lock, which another run of this cache holds".encode()
+    try:
+        facts["waiting"] = read_until(consumer.stderr, expected, min(deadline, time.monotonic() + 5), echo=True)
+    except TimeoutError as error:
+        print(f"lock-wait probe: {error}", file=sys.stderr, flush=True)
+    facts["no_bazel_calls"] = (root / "bazel.jsonl").stat().st_size == 0
+    holder.stdin.close()
+    holder.wait(timeout=remaining(deadline))
+    read_until(consumer.stderr, None, deadline, echo=True)
+    status = consumer.wait(timeout=remaining(deadline))
+except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
+    print(f"lock-wait probe: {error}", file=sys.stderr, flush=True)
+finally:
+    # Each group belongs to a process this probe started. Bound both TERM and KILL reaps,
+    # including when readiness or the wait message never arrived.
+    if holder is not None:
+        holder.stdin.close()
+    for process in (holder, consumer):
+        if process is None:
+            continue
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                status = 125
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+    facts["seconds"] = time.monotonic() - started
+    (root / "lock-wait.json").write_text(json.dumps(facts))
+sys.exit(status)
+PY
+check 'runner-temp-wait: reports the held lock before any Bazel call' \
+  "$(jq -r '.ready and .waiting and .no_bazel_calls and (.seconds < 20)' "$root/lock-wait.json")"
+check 'runner-temp-wait: after release, exits 0 with PASS and both quality groups ran' \
+  "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(executed)" "0/true/$expected_calls")"
+printf 'runner-temp-wait: %s seconds (20-second bound)\n' "$(jq -r .seconds "$root/lock-wait.json")"
 
 echo "case: incremental-evidence: group 1 is published completely before group 2 starts"
 repo incremental-evidence

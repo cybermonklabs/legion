@@ -203,7 +203,7 @@
 #       Writes effective.json to $BAZEL_SELECT_DIR: what CI runs on this run's answer, as the
 #       workflows define it, for a check outside CI that runs the same Bazel invocations. Run it
 #       after plan and answer, with their inputs (EVENT_FIELDS, BASE, BAZEL_SELECT_DIR,
-#       BAZEL_REACHED_DIR). --runner-temp supplies this run's private scratch directory as
+#       BAZEL_REACHED_DIR). --runner-temp supplies the directory owned exclusively by this run as
 #       runner.temp; without it the runner context stays absent. It selects nothing.
 #       The only Bazel it runs is the bazel query
 #       `tests(<patterns>)` a leg asks of a whole file, once a text. One JSON object of

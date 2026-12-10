@@ -21,7 +21,7 @@
 #   plan                   with BASE and HEAD, or in the no-base mode with NO_BASE_REASON;
 #   bazel/affected.sh B H  in the plan's query mode, with H's bazel-diff;
 #   answer                 with OUTCOMES, as the select step runs it;
-#   effective --runner-temp <private dir>   what CI runs on that answer, effective.json.
+#   effective --runner-temp <cache>/runner-temp   what CI runs on that answer, effective.json.
 # A selection that fails, fails open (selector_failed) or answers for another head, base or event
 # is incomplete, and no check runs.
 #
@@ -86,12 +86,15 @@
 # receives head, the selection's files (select/) and bazel-diff's (affected/) before execution,
 # then each group's native files (bep.json, profile.json.gz, execution-log.binpb.zst, verdict.json),
 # argv and targets by atomic directory rename as that group ends. The final copy also retains an
-# interrupted group's files. runner.temp is this run's private runner-temp directory, supplied
-# to the evaluator, not exported as RUNNER_TEMP. Nothing else of the caller's environment chooses
-# anything: every GITHUB_*, ACTIONS_*, RUNNER_*, CI and each variable
-# the selection, the bazel-test action or this script reads as an input is taken out first. When
-# it ends it removes its worktree and its directory, unless a native failure record there may not
-# yet be joined into the marker (an interruption), where it leaves the directory and says so.
+# interrupted group's files. runner.temp is <cache>/runner-temp, supplied to the evaluator, not
+# exported as RUNNER_TEMP. Each run holds <cache>/runner-temp.lock exclusively until exit and
+# empties the directory before use, so another run cannot remove its files. The Bazel launcher
+# also removes the run's bounded directory from PATH. A per-run path in an action's environment
+# changes its key, so equal inputs would not reuse a cached result. Nothing else of the caller's
+# environment chooses anything: every GITHUB_*, ACTIONS_*, RUNNER_*, CI and each variable the
+# selection, the bazel-test action or this script reads as an input is taken out first. When it
+# ends, it removes its worktree and its directory, unless a native failure record there may not yet
+# be joined into the marker (an interruption), where it leaves the directory and says so.
 #
 # It needs python3, PyYAML (for bazel-select.sh), jq, git and coreutils' timeout. Its harness is
 # bazel/prepush.test.sh; packages/daemon/internal/leakguard/prepush_consumer_test.go pushes commits
@@ -225,9 +228,10 @@ if [ "$checkout_status" -ne 0 ]; then
   exit 3
 fi
 # H's helpers find git and rm on PATH: these bounded wrappers come first, and embed the command
-# paths, so they hold whatever PATH or environment a helper gives its own children. The caller's
-# Git context was cleared at the top; each helper's own context and Git's runtime settings pass
-# through. These wrappers remain in the work session.
+# paths, so they hold whatever PATH or environment a helper gives its own children. The Bazel
+# launcher removes this directory from its own PATH; helpers outside Bazel keep the wrappers.
+# The caller's Git context was cleared at the top; each helper's own context and Git's runtime
+# settings pass through. These wrappers remain in the work session.
 bounded_timeout=$(command -v timeout) || exit 3
 printf '#!/usr/bin/env bash\nexec %q -k 1 %q %q "$@"\n' \
   "$bounded_timeout" "$tree_bound" "$PREPUSH_GIT_COMMAND" > "$scratch/bounded/git"
@@ -237,6 +241,7 @@ chmod +x "$scratch/bounded/git" "$scratch/bounded/rm" || exit 3
 export PATH="$scratch/bounded:$PATH"
 consumer_started=true
 python3 - "$scratch" "$head" "$base" "$no_base" <<'PY' &
+import fcntl
 import hashlib
 import json
 import os
@@ -409,6 +414,7 @@ def bazel_wrapper(tool_root):
     # One verified launcher, one batch output base and the cache's disk and repository caches for
     # every Bazel command: the selection's queries, bazel-diff's, the reader's build and the checks.
     # The invocation verb supplies its own --batch and --output_base; the wrapper never repeats them.
+    # It also removes its own directory from Bazel's PATH, leaving the helpers' PATH unchanged.
     rc = scratch / "cache.bazelrc"
     rc.write_text("".join(f"common --{name}={shlex.quote(str(cache / directory))}\n"
                           for name, directory in (("disk_cache", "disk-cache"), ("repository_cache", "repository-cache"))))
@@ -427,6 +433,9 @@ if not any(word == "--batch" for word in startup):
     extra.append("--batch")
 if not any(word == "--output_base" or word.startswith("--output_base=") for word in startup):
     extra.append("--output_base=" + os.environ["PREPUSH_OUTPUT_BASE"])
+bounded = os.path.realpath(os.path.dirname(__file__))
+os.environ["PATH"] = os.pathsep.join(entry for entry in os.environ["PATH"].split(os.pathsep)
+                                    if os.path.realpath(entry) != bounded)
 os.execv(os.environ["PREPUSH_BAZEL"], [os.environ["PREPUSH_BAZEL"], *extra, *args])
 ''')
     wrapper.chmod(0o700)
@@ -793,7 +802,21 @@ def execute(groups):
 
 
 def main():
+    # Keep the lock until process exit, including finally's child cleanup and evidence retention
+    # after main() returns.
+    global runner_temp_lock
     cache.mkdir(parents=True, exist_ok=True)
+    runner_temp_lock_path = cache / "runner-temp.lock"
+    runner_temp_lock = runner_temp_lock_path.open("a")
+    try:
+        fcntl.flock(runner_temp_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say(f"waiting for {runner_temp_lock_path}, which another run of this cache holds")
+        fcntl.flock(runner_temp_lock, fcntl.LOCK_EX)
+    runner_temp = cache / "runner-temp"
+    if runner_temp.exists():
+        shutil.rmtree(runner_temp)
+    runner_temp.mkdir()
     with open(env["EVENT_FIELDS"], "wb") as output:
         event_status = select("event-fields", "--local", output=output)
     plan_status = select("plan") if event_status == 0 else None
@@ -814,8 +837,6 @@ def main():
             missing(f"bazel/affected.sh exited {affected_status}")
     env["OUTCOMES"] = f"plan={'success' if plan_status == 0 else 'failure'} setup={setup} affected={affected}"
     answer_status = select("answer") if event_status == 0 else None
-    runner_temp = scratch / "runner-temp"
-    runner_temp.mkdir()
     effective_status = (select("effective", "--runner-temp", str(runner_temp))
                         if answer_status == 0 and tool_root is not None else None)
     if event_status or plan_status or answer_status or effective_status != 0:
