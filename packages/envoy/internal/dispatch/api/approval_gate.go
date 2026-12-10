@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -40,16 +41,16 @@ func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
 }
 
 type approvalGateDocuments struct {
-	primary, verification model.ApprovalGateLine
+	primary, verification displaymodel.ApprovalGateLine
 }
 
 // approvalGate builds the same lines for an issue and its Inbox rows. Missing documents
 // leave their lines in place; an ungated issue has just its primary document and no step name.
-func approvalGate(steps []string, documents approvalGateDocuments) []model.ApprovalGateLine {
+func approvalGate(steps []string, documents approvalGateDocuments) []displaymodel.ApprovalGateLine {
 	if len(steps) == 0 {
-		return []model.ApprovalGateLine{documents.primary}
+		return []displaymodel.ApprovalGateLine{documents.primary}
 	}
-	lines := make([]model.ApprovalGateLine, len(steps))
+	lines := make([]displaymodel.ApprovalGateLine, len(steps))
 	for index, step := range steps {
 		switch step {
 		case model.GatedStepCriteria:
@@ -63,14 +64,14 @@ func approvalGate(steps []string, documents approvalGateDocuments) []model.Appro
 }
 
 // issueApprovalGate uses the documents and approvals already loaded by the issue read.
-func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []model.ApprovalGateLine {
-	line := func(id string) model.ApprovalGateLine {
+func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
+	line := func(id string) displaymodel.ApprovalGateLine {
 		for index := range artifacts {
 			if artifacts[index].ID == id {
-				return model.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: artifactApprovalWithTree(artifacts[index].Approval)}
+				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: artifactApprovalWithTree(artifacts[index].Approval)}
 			}
 		}
-		return model.ApprovalGateLine{}
+		return displaymodel.ApprovalGateLine{}
 	}
 	documents := approvalGateDocuments{primary: line(issue.PrimaryArtifactID)}
 	if len(steps) != 0 {
@@ -129,13 +130,13 @@ var gateVersionsStatement = gateArtifactsTerms + `
 
 // queueApprovalGates fills gates for the issues on the answered page. The batch's last
 // callback uses the review and request facts read by its first two statements.
-func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]model.ApprovalGateLine {
+func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
 	if len(keys) == 0 {
 		return nil
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	gates := make(map[string][]model.ApprovalGateLine, len(keys))
+	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))
 	facts := queueApprovalFacts(ctx, b, keys, gateReviewsStatement, gateOpenAsksStatement, gateOpenAsksAtCutStatement)
 	collect := func(rows pgx.Rows) error {
 		type gateInput struct {
@@ -157,7 +158,7 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 				input = &gateInput{steps: steps}
 				inputs[key] = input
 			}
-			line := model.ApprovalGateLine{ArtifactID: id}
+			line := displaymodel.ApprovalGateLine{ArtifactID: id}
 			if latest != nil {
 				line.Approval = artifactApprovalWithTree(applyApprovals(*id, *latest, retired, facts))
 			}
@@ -180,7 +181,7 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	return gates
 }
 
-func approvalGateAtTheCut(ctx context.Context, gate []model.ApprovalGateLine, place string) {
+func approvalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
 	at := elementsOf(place + "/approval_gate")
 	for index, line := range gate {
 		if line.Approval != nil {
@@ -192,7 +193,7 @@ func approvalGateAtTheCut(ctx context.Context, gate []model.ApprovalGateLine, pl
 // registerApprovalGateTrees registers the reason of each approval of gate with reader. The rows of
 // one issue share its gate and the approvals it points at, so a page registers each gate once and
 // resolve fills every row.
-func registerApprovalGateTrees(reader *displayTreeReader, gate []model.ApprovalGateLine) {
+func registerApprovalGateTrees(reader *displayTreeReader, gate []displaymodel.ApprovalGateLine) {
 	for _, line := range gate {
 		if line.Approval != nil {
 			reader.textOf(&line.Approval.ReasonTree, line.Approval.Reason)

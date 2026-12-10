@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1300,12 +1301,12 @@ type artifactText struct {
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
 	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
 	// release before answered every document, and the document marks it optional to a reader.
-	Asks     []model.TextAsk `json:"asks,omitzero"`
-	Markdown string          `json:"markdown"`
+	Asks     []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
+	Markdown string                          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        string                   `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1365,7 +1366,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 //
 // With no reader every entry stays as it stood, so a caller that asked for no trees reads the
 // bytes it read before.
-func shapeTextAsks(reader *displayTreeReader, asks []model.TextAsk) {
+func shapeTextAsks(reader *displayTreeReader, asks []displaymodel.TextAskWithTrees) {
 	if reader == nil {
 		return
 	}
@@ -1450,7 +1451,8 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 		return artifactText{}, err
 	}
 	return artifactText{
-		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		Asks: displaymodel.TextAsksWithTrees(text.Asks), Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version,
+		Blocks: blocks,
 	}, nil
 }
 
@@ -1600,7 +1602,7 @@ type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }

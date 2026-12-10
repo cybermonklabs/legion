@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -257,7 +258,7 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		issues := decodeBody[[]model.IssueSummary](t, listed)
+		issues := decodeBody[[]displaymodel.IssueSummary](t, listed)
 		if len(issues) != 1 || issues[0].OpenAsks != want {
 			t.Fatalf("listed issues = %#v, want one issue with open_asks=%d", issues, want)
 		}
@@ -273,7 +274,7 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	assertOpenAskCount(0)
 	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	openOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&open=true", nil, "alice")
-	if openOnly.Code != http.StatusOK || len(decodeBody[[]model.IssueSummary](t, openOnly)) != 0 {
+	if openOnly.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, openOnly)) != 0 {
 		t.Fatalf("open issue list: status=%d body=%s", openOnly.Code, openOnly.Body.String())
 	}
 	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
@@ -328,7 +329,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues since boundary: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 || summaries[0].Key != boundary.Key {
 		t.Fatalf("issues at or after boundary = %#v, want only %s", summaries, boundary.Key)
 	}
@@ -338,7 +339,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	if nanosecondListed.Code != http.StatusOK {
 		t.Fatalf("list issues with nanosecond timestamp: status=%d body=%s", nanosecondListed.Code, nanosecondListed.Body.String())
 	}
-	nanosecondSummaries := decodeBody[[]model.IssueSummary](t, nanosecondListed)
+	nanosecondSummaries := decodeBody[[]displaymodel.IssueSummary](t, nanosecondListed)
 	if len(nanosecondSummaries) != 1 || nanosecondSummaries[0].Key != after.Key {
 		t.Fatalf("issues after nanosecond timestamp = %#v, want only %s", nanosecondSummaries, after.Key)
 	}
@@ -548,8 +549,8 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues since watermark: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
-	byKey := make(map[string]model.IssueSummary, len(summaries))
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
+	byKey := make(map[string]displaymodel.IssueSummary, len(summaries))
 	for _, summary := range summaries {
 		byKey[summary.Key] = summary
 	}
@@ -609,7 +610,7 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 {
 		t.Fatalf("listed issues = %#v, want one summary", summaries)
 	}
@@ -724,7 +725,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 {
 		t.Fatalf("listed issues = %#v, want one summary", summaries)
 	}
@@ -862,8 +863,8 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list project issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	var listedIssues []model.IssueSummary
-	if listedIssues = decodeBody[[]model.IssueSummary](t, listed); len(listedIssues) != 2 {
+	var listedIssues []displaymodel.IssueSummary
+	if listedIssues = decodeBody[[]displaymodel.IssueSummary](t, listed); len(listedIssues) != 2 {
 		t.Fatalf("project issues = %#v, want two", listedIssues)
 	}
 	foundLabels := false
@@ -884,10 +885,10 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if onlyPinned.Code != http.StatusOK {
 		t.Fatalf("list pinned issues: status=%d body=%s", onlyPinned.Code, onlyPinned.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, onlyPinned); len(issues) != 1 || issues[0].Key != second.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, onlyPinned); len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("alice pinned issues = %#v, want %s", issues, second.Key)
 	}
-	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]model.IssueSummary](t, other)) != 0 {
+	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, other)) != 0 {
 		t.Fatalf("bob pinned issues: status=%d body=%s", other.Code, other.Body.String())
 	}
 	// `?pinned=true` reads the calling person's pins, so the shared token, which holds no scope,
@@ -931,14 +932,14 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if crossCase.Code != http.StatusOK {
 		t.Fatalf("filter labels case-insensitively: status=%d body=%s", crossCase.Code, crossCase.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, crossCase); len(issues) != 1 || issues[0].Key != first.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, crossCase); len(issues) != 1 || issues[0].Key != first.Key {
 		t.Fatalf("issues matching frontend and api = %#v, want only %s", issues, first.Key)
 	}
 	duplicateLabel := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE&label=Frontend&label=frontend&label=api", nil, "alice")
 	if duplicateLabel.Code != http.StatusOK {
 		t.Fatalf("filter duplicate labels case-insensitively: status=%d body=%s", duplicateLabel.Code, duplicateLabel.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, duplicateLabel); len(issues) != 1 || issues[0].Key != first.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, duplicateLabel); len(issues) != 1 || issues[0].Key != first.Key {
 		t.Fatalf("issues matching duplicated frontend and api = %#v, want only %s", issues, first.Key)
 	}
 
@@ -1010,7 +1011,7 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if filtered.Code != http.StatusOK {
 		t.Fatalf("filter labels: status=%d body=%s", filtered.Code, filtered.Body.String())
 	}
-	issues := decodeBody[[]model.IssueSummary](t, filtered)
+	issues := decodeBody[[]displaymodel.IssueSummary](t, filtered)
 	if len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("issues matching frontend and docs = %#v, want only %s (not %s)", issues, second.Key, third.Key)
 	}

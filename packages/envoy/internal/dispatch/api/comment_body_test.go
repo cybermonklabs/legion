@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -174,7 +175,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	}
 	// The link to b2, as the comment's read with its blocks names it.
 	withBlocks := decodeBody[struct {
-		Blocks *model.ItemBlocks `json:"blocks"`
+		Blocks *displaymodel.ItemBlocks `json:"blocks"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"?include=blocks", nil, "alice"))
 	if withBlocks.Blocks == nil || len(withBlocks.Blocks.Blocks) != 3 || withBlocks.Blocks.Blocks[1].ID != "b2" || withBlocks.Blocks.Blocks[1].Ref == "" {
 		t.Fatalf("the comment's read with its blocks names no ref of b2: %+v", withBlocks.Blocks)
@@ -204,7 +205,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	if targets.Code != http.StatusOK {
 		t.Fatalf("read the link to b2: status=%d body=%s", targets.Code, targets.Body.String())
 	}
-	link := decodeBody[page[model.ReferenceTarget]](t, targets)
+	link := decodeBody[page[displaymodel.ReferenceTarget]](t, targets)
 	if len(link.Items) != 1 || link.Items[0].Gone || link.Items[0].Name != "Beta, said otherwise." {
 		t.Fatalf("the link to b2 (%s) reads %+v after the save, want the block's new words, not gone", betaRef, link.Items)
 	}
@@ -541,9 +542,9 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 					t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 				}
 				read := decodeBody[struct {
-					Body     string            `json:"body"`
-					EditedAt *string           `json:"edited_at"`
-					Blocks   *model.ItemBlocks `json:"blocks"`
+					Body     string                   `json:"body"`
+					EditedAt *string                  `json:"edited_at"`
+					Blocks   *displaymodel.ItemBlocks `json:"blocks"`
 				}](t, response)
 				if read.Blocks == nil || read.Blocks.Revision == nil {
 					t.Fatalf("%s: no blocks or no revision: %s", step, response.Body.String())

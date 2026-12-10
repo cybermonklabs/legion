@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -98,7 +99,7 @@ type priorityPageCursor struct {
 	Key       string    `json:"k"`
 }
 
-func priorityPageCursorOf(issue model.IssueSummary) string {
+func priorityPageCursorOf(issue displaymodel.IssueSummary) string {
 	cursor := priorityPageCursor{Status: issueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
 		cursor.Status = place + 1
@@ -301,7 +302,7 @@ func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source
 // rows at their places, the count of the priority's members it lists, and whether more rows follow,
 // which the same statement made of the same snapshot. The row the statement answers for an empty
 // page carries that count alone, and is dropped before it is resolved, as scanIssuePage drops it.
-func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any) ([]model.IssueSummary, int, bool, error) {
+func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any) ([]displaymodel.IssueSummary, int, bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, text, arguments...)
 	if err != nil {
 		return nil, 0, false, err
@@ -309,7 +310,7 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 	defer rows.Close()
 	type placed struct {
 		place int64
-		issue model.IssueSummary
+		issue displaymodel.IssueSummary
 	}
 	page := []placed{}
 	total, more := 0, false
@@ -333,7 +334,7 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 		return nil, 0, false, err
 	}
 	slices.SortFunc(page, func(a, b placed) int { return cmp.Compare(a.place, b.place) })
-	issues := make([]model.IssueSummary, 0, len(page))
+	issues := make([]displaymodel.IssueSummary, 0, len(page))
 	for _, row := range page {
 		issues = append(issues, row.issue)
 	}

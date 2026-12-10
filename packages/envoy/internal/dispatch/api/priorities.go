@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,8 +98,8 @@ func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) b
 
 // priorityFrom reads the current values from the node rather than walking its tuple log.
 // An attribute never written reads as the empty string.
-func priorityFrom(node prioritystore.Node) model.Priority {
-	return model.Priority{
+func priorityFrom(node prioritystore.Node) displaymodel.Priority {
+	return displaymodel.Priority{
 		ID:          node.ID,
 		Title:       node.Attributes.Title,
 		Description: node.Attributes.Description,
@@ -115,7 +116,7 @@ func priorityFrom(node prioritystore.Node) model.Priority {
 // where it stands (shapeBuilt) as a comment's write answers the tree of its body. The handler
 // builds it before it stores the description's tree, so the store finds that reading in the
 // process's cache rather than reading the description again.
-func priorityAnswer(priority model.Priority, trees bool) model.Priority {
+func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
@@ -123,11 +124,11 @@ func priorityAnswer(priority model.Priority, trees bool) model.Priority {
 }
 
 // readPriorityTrees gives each listed row the tree of its description, and whether Parse takes
-// that description whole (model.Priority.DescriptionTreeExact), for a caller that sent
+// that description whole (displaymodel.Priority.DescriptionTreeExact), for a caller that sent
 // `Dispatch-Trees: 1`, read as a comment list reads its bodies' (displayTreeReader), so the page
 // parses no description: the listing of either version calls it on the rows it answers. The rows
 // must be final, since resolve fills each field registered where it stands.
-func (s *server) readPriorityTrees(r *http.Request, rows []model.PriorityRow) {
+func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range rows {
 		row := &rows[index]
@@ -186,7 +187,7 @@ type createPriorityInput struct {
 	Title string `json:"title" required:"true"`
 	// Description is markdown of any length: nothing bounds it, as nothing bounds the text of
 	// any other node, and a reader who wants a sentence reads its first line. A reader is shown
-	// the tree the server reads it into (model.Priority.DescriptionTree), which holds marks
+	// the tree the server reads it into (displaymodel.Priority.DescriptionTree), which holds marks
 	// nested past pmdoc's bound as text, so no reader's browser parses the markdown itself.
 	Description string `json:"description"`
 	// Owner is who holds the priority, written as the person who wrote it wrote it.
@@ -269,7 +270,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	// The row the create wrote, built from what it wrote rather than read back: Create writes
 	// the state live, the time and the writer this handler handed it, and nothing else touches
 	// the row inside that transaction.
-	answer := priorityAnswer(model.Priority{
+	answer := priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,
@@ -662,12 +663,12 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 
 // priorityActsOf is every act stated about the priority id, newest first (prioritystore.Timeline),
 // as both versions' history of one priority answers it.
-func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
+func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
-	acts := make([]model.PriorityAct, 0, len(tuples))
+	acts := make([]displaymodel.PriorityAct, 0, len(tuples))
 	for _, tuple := range tuples {
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
@@ -676,11 +677,11 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.Pr
 
 // shapePriorityActs registers the description each `description` act states with reader, which
 // fills that act's own ValueTree. It is the one act whose value is a stored text - the
-// description a write of the priority stored the tree of (model.Priority.DescriptionTree) - so it
+// description a write of the priority stored the tree of (displaymodel.Priority.DescriptionTree) - so it
 // goes through the request's own reader, which copies the stored bytes where the table holds
 // them. Every other act states a title, an owner, a rank, a state, a visibility or an issue, none
 // of which any writer stores a tree of.
-func shapePriorityActs(reader *displayTreeReader, acts []model.PriorityAct) {
+func shapePriorityActs(reader *displayTreeReader, acts []displaymodel.PriorityAct) {
 	for index := range acts {
 		if acts[index].Field == prioritystore.AttributeDescription {
 			reader.text(&acts[index].ValueTree, acts[index].Value)
@@ -691,8 +692,8 @@ func shapePriorityActs(reader *displayTreeReader, acts []model.PriorityAct) {
 // priorityActFrom is one tuple of the log as the history answers it. An attribute tuple holds its
 // value in the far end itself (ToKind KindValue), and a relation names the node at the end that
 // is not this priority, which for `advances` is the issue that states it.
-func priorityActFrom(tuple prioritystore.Tuple, id string) model.PriorityAct {
-	act := model.PriorityAct{
+func priorityActFrom(tuple prioritystore.Tuple, id string) displaymodel.PriorityAct {
+	act := displaymodel.PriorityAct{
 		Field:    tuple.Kind,
 		Asserted: tuple.Asserted,
 		Actor:    tuple.Who,

@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "displaymodel",
+    srcs = [
+        "approvals.go",
+        "checks.go",
+        "coverage.go",
+        "decisions.go",
+        "deploys.go",
+        "display_tree.go",
+        "issues.go",
+        "item_blocks.go",
+        "my_answers.go",
+        "my_replies.go",
+        "priorities.go",
+        "reference_targets.go",
+        "references.go",
+        "search.go",
+        "session_answers.go",
+        "suggestions.go",
+        "text_asks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/displaymodel",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -205,7 +206,7 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 // theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
-) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -862,15 +863,15 @@ type openAskOwner struct {
 // Question is shown as, present only for a caller that sent `Dispatch-Trees: 1`: the row stands
 // on no event payload, so the tree stands on it rather than on a read shape of its own.
 type openAsk struct {
-	ID           string            `json:"id"`
-	Ref          string            `json:"ref"`
-	Question     string            `json:"question"`
-	QuestionTree model.DisplayTree `json:"question_tree,omitempty"`
-	Kind         string            `json:"kind"`
-	Urgency      string            `json:"urgency"`
-	CreatedAt    time.Time         `json:"created_at"`
-	AgeSeconds   int64             `json:"age_seconds"`
-	Priority     *int              `json:"priority"`
+	ID           string                   `json:"id"`
+	Ref          string                   `json:"ref"`
+	Question     string                   `json:"question"`
+	QuestionTree displaymodel.DisplayTree `json:"question_tree,omitempty"`
+	Kind         string                   `json:"kind"`
+	Urgency      string                   `json:"urgency"`
+	CreatedAt    time.Time                `json:"created_at"`
+	AgeSeconds   int64                    `json:"age_seconds"`
+	Priority     *int                     `json:"priority"`
 	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
 	// document's ask, which has no issue.
 	ResolvedPriority *int                `json:"resolved_priority"`

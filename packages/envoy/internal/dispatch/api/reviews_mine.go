@@ -57,6 +57,11 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 // readMyReviews orders across owners like readMyAnswers: recorded time, then the
 // global event id. Owner-local review sequences cannot order another owner's
 // reviews. A legacy review with no event keeps its stored time and UUID tie break.
+// Each row carries every JSON member of model.ArtifactReview. The select names the
+// review's columns itself, not docs.ReviewColumns: those unqualified names (id, kind,
+// created_at) are ambiguous beside the joined artifacts and events, created_at here
+// is the time of the review's event where it has one, and docs.ScanReview scans no
+// joined column.
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
 	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
@@ -67,7 +72,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
-        review.kind, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
+        review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
         `+historyRoot("ar.issue_key")+`, count(*) over ()
@@ -91,7 +96,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		var row myReviewRead
 		var actor []byte
 		var issue, root *string
-		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind,
+		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
 			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source,
 			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total); err != nil {
 			return response, fmt.Errorf("scan my review: %w", err)

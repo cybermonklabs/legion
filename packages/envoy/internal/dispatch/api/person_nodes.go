@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,8 +44,8 @@ type personNode struct {
 	// drawn with, so without the tree beside it the browser would parse the line itself. It
 	// stands on this row rather than on a read shape of its own because no event payload carries
 	// a person's node row.
-	Title     string            `json:"title"`
-	TitleTree model.DisplayTree `json:"title_tree,omitempty"`
+	Title     string                   `json:"title"`
+	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:

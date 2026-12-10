@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -22,6 +22,6 @@ var _ = declareRoute(routeDecl{
 	// read rule, and no write check of this table decides it.
 	WriteClass: scopeProject,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.Suggestions{}, Request: relatedRequest{},
+		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: relatedRequest{},
 	},
 })

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // GET /api/v2/issues takes own=true as GET /api/v1/issues does: of the issues an advances value
@@ -41,7 +41,7 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 		keys := []string{}
-		for _, row := range decodeBody[page[model.IssueSummary]](t, response).Items {
+		for _, row := range decodeBody[page[displaymodel.IssueSummary]](t, response).Items {
 			keys = append(keys, row.Key)
 		}
 		slices.Sort(keys)
@@ -83,18 +83,18 @@ func TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected(t *testing.T) {
 		exact   = "# Why\n\nEvery machine runs the daemon."
 		refused = "# Why\n\n<div>now HTML</div>"
 	)
-	created := decodeBody[model.Priority](t, priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
+	created := decodeBody[displaymodel.Priority](t, priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": id, "title": "Exact heading", "description": exact}, http.StatusCreated))
 	requireExactness(t, "the /api/v2 create's answer", created, true)
 
-	listed := decodeBody[page[model.PriorityRow]](t, treesRequest(t, handler, "/api/v2/priorities", true))
-	index := slices.IndexFunc(listed.Items, func(row model.PriorityRow) bool { return row.ID == id })
+	listed := decodeBody[page[displaymodel.PriorityRow]](t, treesRequest(t, handler, "/api/v2/priorities", true))
+	index := slices.IndexFunc(listed.Items, func(row displaymodel.PriorityRow) bool { return row.ID == id })
 	if index < 0 {
 		t.Fatalf("GET /api/v2/priorities lists no %s: %+v", id, listed.Items)
 	}
 	requireExactness(t, "the /api/v2 listing's row", listed.Items[index].Priority, true)
 
-	patched := decodeBody[model.Priority](t, priorityTreesRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id,
+	patched := decodeBody[displaymodel.Priority](t, priorityTreesRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id,
 		map[string]any{"description": refused, "expected": map[string]any{"description": exact}}, http.StatusOK))
 	requireExactness(t, "the /api/v2 write's answer", patched, false)
 

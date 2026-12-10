@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -17,9 +17,9 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/issues"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the issues that existed then, each as it stood, under the same filters and order as now, paged by limit and offset alone: after is 400 INVALID_QUERY at a cut, from as_of or from a token, and no page at a cut carries next_after. At a cut, from as_of or from a token, route_status and pinned are 400 " + contracts.DispatchAsOfNotServed + " whatever their value, because the route roster and a person's pins keep no history."},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: []model.IssueSummary{}, Params: issueListQuery{},
+		Status: http.StatusOK, Response: []displaymodel.IssueSummary{}, Params: issueListQuery{},
 		// A request naming limit or offset is answered the page wrapper instead
 		// (issue_page.go).
-		Also: []routeAnswer{{Status: http.StatusOK, Body: model.IssueSummaryPage{}}},
+		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.IssueSummaryPage{}}},
 	},
 })

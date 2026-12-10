@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,13 +183,13 @@ func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 
 // listResolved is GET /api/v1/issues?<query> as it answers a person at a browser. A query that
 // names no status lists the issues of every status.
-func listResolved(t *testing.T, handler http.Handler, query string) []model.IssueSummary {
+func listResolved(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.IssueSummary](t, response)
+	return decodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
 // requireReadsResolved fails unless the single read and the listing of the issue's project each

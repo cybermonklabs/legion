@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -94,11 +95,11 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 			if found.Code != http.StatusOK {
 				t.Fatalf("GET %s?label=%s: status=%d body=%s, want 200", list, own, found.Code, found.Body.String())
 			}
-			var summaries []model.IssueSummary
+			var summaries []displaymodel.IssueSummary
 			if version == "v1" {
-				summaries = decodeBody[[]model.IssueSummary](t, found)
+				summaries = decodeBody[[]displaymodel.IssueSummary](t, found)
 			} else {
-				summaries = decodeBody[page[model.IssueSummary]](t, found).Items
+				summaries = decodeBody[page[displaymodel.IssueSummary]](t, found).Items
 			}
 			if len(summaries) != 1 || summaries[0].Key != key {
 				t.Fatalf("GET %s?label=%s answered %s, want %s alone", list, own, found.Body.String(), key)

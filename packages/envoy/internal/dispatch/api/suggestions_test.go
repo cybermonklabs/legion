@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -260,7 +261,7 @@ var lockedCheckStart = time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 // nothing: its records are not what these tests are about.
 func suggestionsBehindLock(
 	t *testing.T, deps Deps, table, project, text string, source suggestionSource,
-) *model.Suggestions {
+) *displaymodel.Suggestions {
 	t.Helper()
 	config := deps.Store.Pool.Config()
 	config.MaxConns = 1
@@ -298,7 +299,7 @@ func suggestionsBehindLock(
 		t.Fatalf("lock %s: %v", table, err)
 	}
 
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source})
 	}()

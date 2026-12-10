@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -33,10 +34,10 @@ type inboxDocument struct {
 // fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
 // fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment           `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []shapedComment                  `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 
@@ -68,7 +69,7 @@ type inboxAsk struct {
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
 	// A project document's ask has no issue and no gate.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -657,7 +658,7 @@ type prioritiesV2Query struct {
 // include=fault_issues asks for them. It is a type of its own
 // (dispatch://INFRA-4071/spec R3).
 type prioritiesV2 struct {
-	page[model.PriorityRow]
+	page[displaymodel.PriorityRow]
 	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
 	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
 	// Empty is the sentence saying why the list is empty, where no priority is live.
@@ -704,7 +705,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := prioritiesV2{
-		page:                newPage[model.PriorityRow](nil, live, query.pageQuery),
+		page:                newPage[displaymodel.PriorityRow](nil, live, query.pageQuery),
 		WorkUnderNoPriority: workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
 		PriorityWorkParked:  priorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
 		Empty:               body.Empty,

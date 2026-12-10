@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -225,15 +226,15 @@ type artifactV2 struct {
 	LatestVersionSize *int       `json:"latest_version_size"`
 	VersionCount      int        `json:"version_count"`
 	// Approval is a document's approval as of its latest version; absent for a file or an image.
-	Approval *model.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	Approval *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
 	// Markdown, Token and Version are a document's canonical markdown, its whole-document token
 	// and the version that markdown is, with include=text (documentText): the newest version whose
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
 	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        *string                  `json:"token,omitempty"`
+	Version      *int                     `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the
@@ -245,7 +246,7 @@ type artifactV2 struct {
 	// Asks is each ask block of Markdown, in document order, its state and answer read from its
 	// ask, as the text routes of /api/v1 answer them (artifactText.Asks): with include=text, and
 	// absent for a document with no ask block.
-	Asks []model.TextAsk `json:"asks,omitzero"`
+	Asks []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
 	// from where include names text too.
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
@@ -594,10 +595,10 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 type approvalRequestV2 struct {
 	// Ask is the request's ask, null where nothing is asked: every document it names is approved
 	// at its current version already.
-	Ask        *askWriteV2                    `json:"ask"`
-	ArtifactID string                         `json:"artifact_id"`
-	Version    int                            `json:"version"`
-	Approval   model.ArtifactApprovalWithTree `json:"approval"`
+	Ask        *askWriteV2                           `json:"ask"`
+	ArtifactID string                                `json:"artifact_id"`
+	Version    int                                   `json:"version"`
+	Approval   displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage and CoverageUnread are approvalRequestResponse's.
 	Coverage       []string `json:"coverage"`
 	CoverageUnread bool     `json:"coverage_unread,omitempty"`
@@ -817,13 +818,13 @@ type artifactReferenceV2 struct {
 	// ID, IssueKey, Project, Excerpt and RefKey are the citing item's, on an item citing the
 	// document. ExcerptTree is the tree Excerpt is shown as, for a caller that sent
 	// `Dispatch-Trees: 1`, as the referenced_by row of GET /api/v1/artifacts/{id}/references
-	// carries it (model.ReferencedBy.ExcerptTree).
-	ID          string            `json:"id,omitempty"`
-	IssueKey    *string           `json:"issue_key,omitempty"`
-	Project     string            `json:"project,omitempty"`
-	Excerpt     string            `json:"excerpt,omitempty"`
-	ExcerptTree model.DisplayTree `json:"excerpt_tree,omitempty"`
-	RefKey      string            `json:"ref_key,omitempty"`
+	// carries it (displaymodel.ReferencedByWithTree.ExcerptTree).
+	ID          string                   `json:"id,omitempty"`
+	IssueKey    *string                  `json:"issue_key,omitempty"`
+	Project     string                   `json:"project,omitempty"`
+	Excerpt     string                   `json:"excerpt,omitempty"`
+	ExcerptTree displaymodel.DisplayTree `json:"excerpt_tree,omitempty"`
+	RefKey      string                   `json:"ref_key,omitempty"`
 	// ToID is the cited item's id, and Artifact the cited document's row where it is one, on an
 	// item the document cites.
 	ToID     string      `json:"to_id,omitempty"`

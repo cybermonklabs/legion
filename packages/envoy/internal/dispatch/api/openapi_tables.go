@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -31,7 +32,7 @@ import (
 // flattened, so the name it takes means what its consumers already import. A row naming a Go type
 // the document does not reflect fails the emit, so the table cannot rot.
 var schemaNames = map[reflect.Type]string{
-	// GET /api/v1/issues/{key}/summary's answer, against model.IssueSummary, the row GET
+	// GET /api/v1/issues/{key}/summary's answer, against displaymodel.IssueSummary, the row GET
 	// /api/v1/issues and GET /api/v2/issues list. The list row holds the name, since the dashboard
 	// reads its issues through it; this is the reference card, which its TypeScript consumers
 	// already import as IssueReferenceSummary (packages/contracts/src/dispatch-api.ts).
@@ -44,8 +45,8 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
 	// Both API versions keep their published answer type names. The v1 row embeds
 	// the frozen item and adds context, while v2 reflects only that item.
-	reflect.TypeOf(model.MyAnswerItem{}):       "MyAnswerRow",
-	reflect.TypeOf(page[model.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
+	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.
@@ -74,21 +75,21 @@ var schemaNames = map[reflect.Type]string{
 	// names say that this package shaped them; the names here are the TypeScript names a client
 	// imports. Declared under their Go names, every one of these shapes would reach a client under
 	// two exported names at once.
-	reflect.TypeOf(shapedAsk{}):                      "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):                  "AskOptionWithTrees",
-	reflect.TypeOf(model.AskAnswerWithTree{}):        "AskAnswerWithTrees",
-	reflect.TypeOf(model.AskResolutionWithTree{}):    "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):                    "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):            "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):                  "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):                  "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):                 "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):                   "ArtifactWithTrees",
-	reflect.TypeOf(model.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):               "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):                  "GraphEdgeWithTrees",
-	reflect.TypeOf(askRewriteRead{}):                 "TextRewriteWithTrees",
-	reflect.TypeOf(rewriteWordingRead{}):             "TextWordingWithTrees",
+	reflect.TypeOf(shapedAsk{}):                             "AskWithTrees",
+	reflect.TypeOf(askOptionRead{}):                         "AskOptionWithTrees",
+	reflect.TypeOf(displaymodel.AskAnswerWithTree{}):        "AskAnswerWithTrees",
+	reflect.TypeOf(displaymodel.AskResolutionWithTree{}):    "AskResolutionWithTrees",
+	reflect.TypeOf(askEditRead{}):                           "AskEditWithTrees",
+	reflect.TypeOf(askEditPreviousRead{}):                   "AskEditPreviousWithTrees",
+	reflect.TypeOf(shapedComment{}):                         "CommentWithTrees",
+	reflect.TypeOf(shapedMessage{}):                         "MessageWithTrees",
+	reflect.TypeOf(replyBlockRead{}):                        "ReplyBlockWithTrees",
+	reflect.TypeOf(artifactRead{}):                          "ArtifactWithTrees",
+	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
+	reflect.TypeOf(graphExcerptRead{}):                      "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):                         "GraphEdgeWithTrees",
+	reflect.TypeOf(askRewriteRead{}):                        "TextRewriteWithTrees",
+	reflect.TypeOf(rewriteWordingRead{}):                    "TextWordingWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these
@@ -124,6 +125,14 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(myReviewsRead{}):          "MyReviewsResponse",
 	reflect.TypeOf(outgoingReferenceRead{}):  "OutgoingReference",
 	reflect.TypeOf(referenceMemberRead{}):    "ReferenceMember",
+
+	// The rows of a package other than this one whose texts a read gives trees: the row stays the
+	// package's own, which the read embeds or copies with the trees beside its texts, and the
+	// shape takes the row's published name, since no route answers the row alone.
+	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
+	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",
+	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
+	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports

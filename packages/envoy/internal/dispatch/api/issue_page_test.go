@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,7 +35,7 @@ func createListedIssues(t *testing.T, handler http.Handler, project string, coun
 	return keys
 }
 
-func summaryKeys(issues []model.IssueSummary) []string {
+func summaryKeys(issues []displaymodel.IssueSummary) []string {
 	keys := make([]string, len(issues))
 	for index, issue := range issues {
 		keys[index] = issue.Key
@@ -49,27 +50,27 @@ func listedKeys(t *testing.T, handler http.Handler, query string) []string {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return summaryKeys(decodeBody[[]model.IssueSummary](t, response))
+	return summaryKeys(decodeBody[[]displaymodel.IssueSummary](t, response))
 }
 
 // readPage reads one page, reporting (not stopping on) an answer that is not one: a route that
 // ignored the paging parameters answers the whole listing as a bare array.
-func readPage(t *testing.T, handler http.Handler, query string) (model.IssueSummaryPage, bool) {
+func readPage(t *testing.T, handler http.Handler, query string) (displaymodel.IssueSummaryPage, bool) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Errorf("?%s: status=%d body=%s, want 200 with a page", query, response.Code, response.Body.String())
-		return model.IssueSummaryPage{}, false
+		return displaymodel.IssueSummaryPage{}, false
 	}
-	var page model.IssueSummaryPage
+	var page displaymodel.IssueSummaryPage
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		var every []model.IssueSummary
+		var every []displaymodel.IssueSummary
 		if json.Unmarshal(response.Body.Bytes(), &every) == nil {
 			t.Errorf("?%s: status=200 with all %d issues as a bare list, want a page", query, len(every))
 		} else {
 			t.Errorf("?%s: decode page: %v; body=%s", query, err, response.Body.String())
 		}
-		return model.IssueSummaryPage{}, false
+		return displaymodel.IssueSummaryPage{}, false
 	}
 	return page, true
 }
@@ -251,7 +252,7 @@ func TestListIssuesWithoutPagingAnswersEveryIssue(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Body.String(), "[") {
 		t.Fatalf("?project=TEST: status=%d body=%.120s, want a bare array", response.Code, response.Body.String())
 	}
-	if got := summaryKeys(decodeBody[[]model.IssueSummary](t, response)); !slices.Equal(got, test) {
+	if got := summaryKeys(decodeBody[[]displaymodel.IssueSummary](t, response)); !slices.Equal(got, test) {
 		t.Fatalf("?project=TEST lists %v, want every TEST issue %v", got, test)
 	}
 	if got := listedKeys(t, handler, ""); len(got) != len(test)+len(other) {

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -238,13 +239,13 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		if len(want.keys) != len(chain) {
 			t.Fatalf("%s answers %d issues in the merge base's text, want the chain's %d", target, len(want.keys), len(chain))
 		}
-		var issues []model.IssueSummary
+		var issues []displaymodel.IssueSummary
 		if paging == "" {
 			if err := json.Unmarshal(want.body, &issues); err != nil {
 				t.Fatalf("decode %s: %v", target, err)
 			}
 		} else {
-			var page model.IssueSummaryPage
+			var page displaymodel.IssueSummaryPage
 			if err := json.Unmarshal(want.body, &page); err != nil {
 				t.Fatalf("decode %s: %v", target, err)
 			}
@@ -297,7 +298,7 @@ func seedValuesPastTheCap(t *testing.T, corpus listCorpus, priority string) []st
 // root's priority, repository and component attachment exactly when it sits at most
 // parentDepthCap links below the root, which is what main's walk answers the rows of
 // seedValuesPastTheCap.
-func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []model.IssueSummary) {
+func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []displaymodel.IssueSummary) {
 	t.Helper()
 	for _, issue := range issues {
 		depth := slices.Index(chain, issue.Key)
@@ -606,7 +607,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
-		issues []model.IssueSummary
+		issues []displaymodel.IssueSummary
 		total  int
 		more   bool
 		err    error
@@ -644,10 +645,10 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 // listAnswerKeys reads the keys and the count out of an answer the route wrote.
 func listAnswerKeys(t *testing.T, body []byte, paged bool) ([]string, int) {
 	t.Helper()
-	var issues []model.IssueSummary
+	var issues []displaymodel.IssueSummary
 	total := 0
 	if paged {
-		var page model.IssueSummaryPage
+		var page displaymodel.IssueSummaryPage
 		if err := json.Unmarshal(body, &page); err != nil {
 			t.Fatalf("decode a page of the listing: %v", err)
 		}

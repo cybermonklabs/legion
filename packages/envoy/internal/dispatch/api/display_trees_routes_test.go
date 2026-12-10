@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,7 +58,7 @@ const (
 	// display_trees.go uses.
 	treeSibling treeForm = iota
 	// treeSiblingList is `<field>_trees` beside a list of texts, one tree at each text's own
-	// index: the labels an answer chose (model.AskAnswerWithTree.SelectedTrees).
+	// index: the labels an answer chose (displaymodel.AskAnswerWithTree.SelectedTrees).
 	treeSiblingList
 	// treeUpSibling is a tree one level above the text, named for the two steps that reach it:
 	// the reason an issue's components give (`components.reason`) has its tree at the row's own
@@ -116,7 +117,7 @@ func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
 // (readMyReplies). The reply is the ask's own answer, read in the latest mode as every ask's text
 // is, or a post of the thread, whose line is a cut of a body - a message under a message row and
 // a comment under every other, an ask's thread holding comments and an Agent row's reply being an
-// agent's comment - and the reply says which it is (model.MyReplyReply.Kind). The line stands
+// agent's comment - and the reply says which it is (displaymodel.MyReplyReply.Kind). The line stands
 // inside the reply, so its row is the object above it.
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
 
@@ -203,18 +204,18 @@ func nameTreeTarget(holder map[string]any) bool {
 // of a reference row, on the row the issue references read answers (model.ReferenceLink.Name) and
 // on /api/v1's own shaped row (referenceLinkRead.Name), each of which already carries a `_tree`
 // sibling on a route's response type. The one tree field that check meets with no text beside it,
-// model.ReferenceTarget.TextTree, stands in treesWithNoTextBeside instead.
+// displaymodel.ReferenceTarget.TextTree, stands in treesWithNoTextBeside instead.
 var storedTextRegistry = []storedTextField{
 	// A comment's body and a reply's, and the bodies a correction kept, each read in the body
 	// mode its writer stored (storeBodyDisplayTrees).
 	{model.Comment{}, "Body", treeSibling, bodyMode, "the comment lists and threads, one comment, the inbox, the event logs", nil},
 	{postHistoryEntry{}, "Body", treeSibling, bodyMode, "a comment's and a message's history and corrections entries", nil},
-	{model.MyAnswerReply{}, "Body", treeSibling, bodyMode, "the reply of a row of the caller's answer history", nil},
+	{displaymodel.MyAnswerReply{}, "Body", treeSibling, bodyMode, "the reply of a row of the caller's answer history", nil},
 	// A message's body.
 	{model.Message{}, "Body", treeSibling, bodyMode, "the message lists and threads, one message, the agent's messages, the event logs", nil},
 	// An item block's text, which is a block of a comment's or a message's body, and the text of
 	// the block a reply answers, which is a cut of the item holding it.
-	{model.ItemBlock{}, "Text", treeSibling, bodyMode, "the comment and message block reads, and include=blocks of /api/v2's reads of one", nil},
+	{displaymodel.ItemBlock{}, "Text", treeSibling, bodyMode, "the comment and message block reads, and include=blocks of /api/v2's reads of one", nil},
 	{model.ReplyBlock{}, "Text", treeSibling, replyBlockMode, "the block a reply answers, on every read that carries a reply", nil},
 	// A broadcast's body.
 	{broadcast{}, "Body", treeSibling, bodyMode, "the broadcast list and one broadcast", nil},
@@ -229,11 +230,11 @@ var storedTextRegistry = []storedTextField{
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
 	{rewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
 	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
-	{model.MyAnswerItem{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", nil},
+	{displaymodel.MyAnswerItem{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", nil},
 	// An item of a session's answers is an ask's answer, a comment's body, a message's body or a
 	// decline, so its text is read in the mode of the item's own kind.
-	{model.SessionAnswer{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
-	{model.SessionAnswer{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
+	{displaymodel.SessionAnswerWithTrees{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
+	{displaymodel.SessionAnswerWithTrees{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
 	{model.SessionAnswerAsk{}, "Question", treeSibling, nil, "the session answers reads", nil},
 	{model.TextAsk{}, "Answer", treeSibling, nil, "the text reads' asks", nil},
 	{model.TextAsk{}, "Selected", treeSiblingList, nil, "the text reads' asks", nil},
@@ -250,17 +251,17 @@ var storedTextRegistry = []storedTextField{
 	// The reason an issue's components give for touching none.
 	{model.IssueComponents{}, "Reason", treeUpSibling, nil, "the issue reads and the issue lists", nil},
 	// A priority's description, and the description an act of its history states.
-	{model.Priority{}, "Description", treeSibling, nil, "the priority lists", nil},
-	{model.PriorityAct{}, "Value", treeSibling, nil, "the priority history and acts", descriptionAct},
+	{displaymodel.Priority{}, "Description", treeSibling, nil, "the priority lists", nil},
+	{displaymodel.PriorityAct{}, "Value", treeSibling, nil, "the priority history and acts", descriptionAct},
 	// The architecture model, the coverage, the decisions and the check results.
 	{model.ArchitectureTreeComponent{}, "Prose", treeSibling, nil, "the architecture reads", nil},
 	{model.ArchitectureTreeNone{}, "Reason", treeSibling, nil, "the architecture reads", nil},
-	{model.RequirementCoverage{}, "Text", treeSibling, nil, "the coverage reads", nil},
-	{model.Decision{}, "Text", treeSibling, nil, "the decisions reads", nil},
+	{displaymodel.RequirementCoverage{}, "Text", treeSibling, nil, "the coverage reads", nil},
+	{displaymodel.Decision{}, "Text", treeSibling, nil, "the decisions reads", nil},
 	{decisionEntry{}, "Text", treeSibling, nil, "the decisions read", nil},
 	{decisionEntry{}, "Answer", treeSibling, nil, "the decisions read", nil},
-	{model.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
-	{model.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
+	{displaymodel.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
+	{displaymodel.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
 	// The reference graph: a node's text, the text a reference pinned, an edge's excerpt and a
 	// backlink's, each read in the mode of the node it is the text of or was cut from.
 	{model.GraphNode{}, "Text", treeSibling, ownNodeMode, "the references reads", nil},
@@ -274,13 +275,13 @@ var storedTextRegistry = []storedTextField{
 	{model.ReferenceLink{}, "Name", treeSibling, rowNodeMode, "the issue references reads", nil},
 	{referenceLinkRead{}, "Name", treeSibling, rowNodeMode, "GET /api/v1/issues/{key}/references", nil},
 	// A reply row's subject and the first line of the reply under it.
-	{model.MyReplyRow{}, "Subject", treeSibling, replyRowMode, "the caller's replies read", nil},
-	{model.MyReplyReply{}, "FirstLine", treeSibling, replyLineMode, "the caller's replies read", nil},
+	{displaymodel.MyReplyRow{}, "Subject", treeSibling, replyRowMode, "the caller's replies read", nil},
+	{displaymodel.MyReplyReply{}, "FirstLine", treeSibling, replyLineMode, "the caller's replies read", nil},
 	// A person's node title: the first line of a stored body.
 	{personNode{}, "Title", treeSibling, kindMode, "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", nil},
 	// A search hit's snippet and a related read's.
-	{model.SearchResult{}, "Snippet", treeSibling, kindMode, "the search reads", nil},
-	{model.WriteSuggestion{}, "Snippet", treeSibling, kindMode, "the related reads", nil},
+	{displaymodel.SearchResult{}, "Snippet", treeSibling, kindMode, "the search reads", nil},
+	{displaymodel.WriteSuggestion{}, "Snippet", treeSibling, kindMode, "the related reads", nil},
 	// The node-model kinds, each text read in the latest mode: a constraint's five texts, a going
 	// run's words, a lens's verdict, its findings' texts, its kind's words and its risks' three
 	// texts, the same texts on the answers of their writes and of a pre-mortem's conversion, and a
@@ -305,7 +306,7 @@ var storedTextRegistry = []storedTextField{
 	{lensKindRead{}, "Words", treeSibling, nil, "the block schema reads", nil},
 	{lensKindSourceRead{}, "Standard", treeSibling, nil, "the block schema reads", nil},
 	{lensKindSourceRead{}, "Reference", treeSibling, nil, "the block schema reads", nil},
-	{model.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
+	{displaymodel.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
 	// Each stored text an event's payload carries, whose trees ride in the envelope, each read in
 	// the mode that payload's reader names for it (eventPayloadTexts).
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
@@ -665,7 +666,7 @@ var variantKeys = []string{"include", "order", "thread", "blocks"}
 
 // shapeVariants is, for one route, the reading of a query key that changes the shape of its
 // answer rather than the rows the answer holds. `limit` is such a key on GET /api/v1/issues
-// alone, where it asks for the page wrapper (model.IssueSummaryPage) in place of the bare list,
+// alone, where it asks for the page wrapper (displaymodel.IssueSummaryPage) in place of the bare list,
 // and it narrows or pages the rows of every other route, which send it in no variant.
 var shapeVariants = map[string][]readVariant{
 	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
@@ -1085,8 +1086,8 @@ var noTextAtPath = map[string]map[string]string{
 // TestASearchHitCarriesTheTreeOfItsSnippet holds). Every other field's tree is the plain reading
 // of exactly the text beside it.
 var snippetFields = map[reflect.Type]string{
-	reflect.TypeOf(model.SearchResult{}):    "Snippet",
-	reflect.TypeOf(model.WriteSuggestion{}): "Snippet",
+	reflect.TypeOf(displaymodel.SearchResult{}):    "Snippet",
+	reflect.TypeOf(displaymodel.WriteSuggestion{}): "Snippet",
 }
 
 // snippetSentinels writes the marks a snippet carries back as the sentinels ts_headline left
@@ -1374,7 +1375,7 @@ func requireRegistryHoldsEveryTreeField(t *testing.T, index map[reflect.Type]map
 // nowhere, with the reason, so the registry's own check passes it: it stands in no entry because
 // there is no member of the answer to read a text from and compare its tree with.
 var treesWithNoTextBeside = map[string]string{
-	"model.ReferenceTarget.TextTree": "it is the tree of the block's whole text, and the member beside it, name, is the block's stored excerpt alone",
+	"displaymodel.ReferenceTarget.TextTree": "it is the tree of the block's whole text, and the member beside it, name, is the block's stored excerpt alone",
 }
 
 // walkTreeSiblings records, for each field of row whose JSON name ends in `_tree` or `_trees`,
@@ -1918,7 +1919,7 @@ const agentFooter = ` <!-- legion: {"session":"s","phase":"p"} -->`
 // the ask S asked is delivered to S as a follower of that ask, so S's answers read answers an
 // item of kind comment whose text holds the footer; and the note somebody else writes in the
 // thread of the ask P answered is the reply of her Inbox row for that ask, an ask row whose
-// reply is a comment and not the ask's answer (model.MyReplyReply).
+// reply is a comment and not the ask's answer (displaymodel.MyReplyReply).
 func (w *driveWorld) seedFooterBodies(
 	t *testing.T,
 	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,

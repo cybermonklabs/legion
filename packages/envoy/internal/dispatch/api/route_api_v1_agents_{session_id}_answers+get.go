@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -17,6 +17,6 @@ var _ = declareRoute(routeDecl{
 	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If a qualifying event names the session's topic but has no such publication time, the answer leaves out both items and total."},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
+		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
 	},
 })

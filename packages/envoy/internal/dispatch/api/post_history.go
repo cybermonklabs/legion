@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,10 +44,10 @@ import (
 // entry rather than on a read shape of its own because no event payload carries a kept body:
 // this entry is the history reads' alone.
 type postHistoryEntry struct {
-	Body     string            `json:"body"`
-	BodyTree model.DisplayTree `json:"body_tree,omitempty"`
-	EditedBy model.Actor       `json:"edited_by"`
-	EditedAt time.Time         `json:"edited_at"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	EditedBy model.Actor              `json:"edited_by"`
+	EditedAt time.Time                `json:"edited_at"`
 	id       int64
 }
 

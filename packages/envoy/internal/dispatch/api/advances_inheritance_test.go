@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -390,7 +391,7 @@ func assertAdvancesRead(t *testing.T, handler http.Handler, target string, want 
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	rows := decodeBody[[]model.IssueSummary](t, response)
+	rows := decodeBody[[]displaymodel.IssueSummary](t, response)
 	got := make(map[string][]string, len(rows))
 	for _, row := range rows {
 		got[row.Key] = advanceEntries(row.Advances)
@@ -411,13 +412,13 @@ func assertAdvancesRead(t *testing.T, handler http.Handler, target string, want 
 
 // listedIssuePage reads one paged listing: the page's rows and the count of every issue the
 // filters match, which the same statement made of the same snapshot.
-func listedIssuePage(t *testing.T, handler http.Handler, target string) model.IssueSummaryPage {
+func listedIssuePage(t *testing.T, handler http.Handler, target string) displaymodel.IssueSummaryPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.IssueSummaryPage](t, response)
+	return decodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
 // TestListIssuesFiltersByRepeatedStatus reads `status` as a list: the issues standing in any
@@ -615,13 +616,13 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
 		}
-		var rows []model.IssueSummary
+		var rows []displaymodel.IssueSummary
 		if strings.Contains(query, "limit=") {
-			rows = decodeBody[model.IssueSummaryPage](t, response).Issues
+			rows = decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
 		} else {
-			rows = decodeBody[[]model.IssueSummary](t, response)
+			rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 		}
-		byKey := map[string]model.IssueSummary{}
+		byKey := map[string]displaymodel.IssueSummary{}
 		for _, row := range rows {
 			byKey[row.Key] = row
 		}
@@ -744,8 +745,8 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", backlogTabListing, response.Code, response.Body.String())
 	}
-	rows := map[string]model.IssueSummary{}
-	for _, row := range decodeBody[[]model.IssueSummary](t, response) {
+	rows := map[string]displaymodel.IssueSummary{}
+	for _, row := range decodeBody[[]displaymodel.IssueSummary](t, response) {
 		rows[row.Key] = row
 	}
 	for key, why := range notFaulted {

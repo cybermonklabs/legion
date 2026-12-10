@@ -1069,6 +1069,50 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: smallText3,
 	})
 
+	// Add a ready mention in its own block, without moving the existing cited paragraph.
+	tAdded := newTarget("ready-added")
+	addedText := "An independent paragraph cites dispatch://" + tAdded + "."
+	readyMarkdown := "# Notes\n\n" + smallText3 + "\n\nAnother uncited paragraph.\n\n" + addedText + "\n"
+	releaseReadyPrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
+	releaseReadyCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
+	uploadExcerptDoc(t, prev.process, holderKey, "notes.md", readyMarkdown)
+	uploadExcerptDoc(t, curr.process, holderKey, "notes.md", readyMarkdown)
+	for _, side := range []struct {
+		side *excerptSide
+		doc  uploadedExcerptDoc
+	}{{prev, notesPrev}, {curr, notesCurr}} {
+		if indexed := readDocumentBlockIndexVersion(t, side.side.name, side.side.database, side.doc.ID); indexed == nil || *indexed != 4 {
+			t.Fatalf("%s: new-citation request indexed at %v, want ready version 4", side.side.name, indexed)
+		}
+		verifyInsertedArtifactMentionEvent(t, side.side.name, side.side.database, side.doc.ID, tAdded, 4)
+	}
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "new ready citation in independent block (v4)",
+		toRef:           "dispatch://" + tAdded,
+		targetKind:      "issue",
+		targetID:        tAdded,
+		citingRefKey:    notesCurr.RefKey,
+		prevDocID:       notesPrev.ID,
+		currDocID:       notesCurr.ID,
+		insertVersion:   4,
+		wantNodeKind:    "block",
+		wantExcerptText: addedText,
+	})
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "new citation preserves existing cut",
+		toRef:           smallRef,
+		targetKind:      "issue",
+		targetID:        tSmall,
+		citingRefKey:    notesCurr.RefKey,
+		prevDocID:       notesPrev.ID,
+		currDocID:       notesCurr.ID,
+		insertVersion:   1,
+		wantNodeKind:    "block",
+		wantExcerptText: smallText3,
+	})
+	releaseReadyPrev()
+	releaseReadyCurr()
+
 	// State 5: an upload of a version over 2,000 blocks, before and after its drains.
 	tLargeKeep := newTarget("large-keep")
 	tLargeEdit := newTarget("large-edit")
@@ -1526,6 +1570,20 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: behindNew,
 		wantBlockID:     true,
 	})
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "ready added citation after both processes restart",
+		toRef:           "dispatch://" + tAdded,
+		targetKind:      "issue",
+		targetID:        tAdded,
+		citingRefKey:    notesCurr.RefKey,
+		prevDocID:       notesPrev.ID,
+		currDocID:       notesCurr.ID,
+		insertVersion:   4,
+		wantNodeKind:    "block",
+		wantExcerptText: addedText,
+	})
+	verifyInsertedArtifactMentionEvent(t, prev.name, prev.database, notesPrev.ID, tAdded, 4)
+	verifyInsertedArtifactMentionEvent(t, curr.name, curr.database, notesCurr.ID, tAdded, 4)
 }
 
 // compareBothBuildsOnShared reads GET /api/v1/references and GET /api/v2/references through both
@@ -1694,6 +1752,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	tKeep := newTarget("keep")
 	tEdit := newTarget("edit")
 	tSecond := newTarget("second")
+	tReadyKeep := newTarget("ready-keep")
+	tReadyCurrent := newTarget("ready-current-addition")
+	tReadyPrevious := newTarget("ready-previous-addition")
 	keepRef := "dispatch://" + tKeep
 	editRef := "dispatch://" + tEdit
 	secondRef := "dispatch://" + tSecond
@@ -1717,6 +1778,41 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v1 upload by previous", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit}, map[string]string{tKeep: keepText, tEdit: editV1})
+
+	// Keep the established roll document's version numbers and survivor assertions intact.
+	// This second document adds independently blocked citations through each actual build.
+	readyKeep := "Ready original cites dispatch://" + tReadyKeep + "."
+	readyCurrent := "Ready current addition cites dispatch://" + tReadyCurrent + "."
+	readyPrevious := "Ready previous addition cites dispatch://" + tReadyPrevious + "."
+	readyMD := "# Ready roll\n\n" + readyKeep + "\n\nReady uncited paragraph one.\n"
+	readyDoc := uploadExcerptDoc(t, curr, holderKey, "ready-roll.md", readyMD)
+	readyTwin := uploadExcerptDoc(t, twin.process, holderKey, "ready-roll.md", readyMD)
+	readyTargets := []string{tReadyKeep, tReadyCurrent, tReadyPrevious}
+	readyCuts := map[string]string{tReadyKeep: readyKeep, tReadyCurrent: readyCurrent, tReadyPrevious: readyPrevious}
+	readyInserted := map[string]int{tReadyKeep: 1, tReadyCurrent: 2, tReadyPrevious: 3}
+	releaseReady := holdExcerptWorkerLeases(t, "shared ready insertion", builds.database, prev, curr)
+	releaseReadyTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
+	verifyInsertedArtifactMentionEvent(t, "current ready creation", builds.database, readyDoc.ID, tReadyKeep, 1)
+	readyMD += "\n" + readyCurrent + "\n"
+	uploadExcerptDoc(t, curr, holderKey, "ready-roll.md", readyMD)
+	uploadExcerptDoc(t, twin.process, holderKey, "ready-roll.md", readyMD)
+	verifyInsertedArtifactMentionEvent(t, "current ready addition", builds.database, readyDoc.ID, tReadyCurrent, 2)
+	compareBothBuildsOnShared(t, "ready addition by current before any drain", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), readyDoc.RefKey, readyDoc.ID,
+		[]string{tReadyKeep, tReadyCurrent}, map[string]string{tReadyKeep: readyKeep, tReadyCurrent: readyCurrent})
+	readyMD += "\n" + readyPrevious + "\n"
+	uploadExcerptDoc(t, prev, holderKey, "ready-roll.md", readyMD)
+	uploadExcerptDoc(t, twin.process, holderKey, "ready-roll.md", readyMD)
+	verifyInsertedArtifactMentionEvent(t, "previous ready addition", builds.database, readyDoc.ID, tReadyPrevious, 3)
+	compareBothBuildsOnShared(t, "ready addition by previous before any drain", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), readyDoc.RefKey, readyDoc.ID, readyTargets, readyCuts)
+	readyUncited := []map[string]any{{"op": "replace", "find": "Ready uncited paragraph one.", "with": "Ready uncited paragraph two."}}
+	if version := editExcerptDoc(t, curr, readyDoc.ID, readyUncited, "Uncited edit after ready additions"); version != 4 {
+		t.Fatalf("ready document uncited version=%d, want 4", version)
+	}
+	editExcerptDoc(t, twin.process, readyTwin.ID, readyUncited, "Uncited edit after ready additions")
+	releaseReady()
+	releaseReadyTwin()
 
 	// v2: edit of an uncited block by this build.
 	v2Ops := []map[string]any{{"op": "replace", "find": "Uncited paragraph alpha.", "with": "Uncited paragraph beta."}}
@@ -1860,6 +1956,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	twin.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
+	writeBackoffOneHour(t, "shared ready document", builds.database, readyDoc.ID, 4)
 	prev = builds.startPrevious(t, referenceEnv())
 	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr = builds.startCurrent(t, referenceEnv())
@@ -1872,6 +1969,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 			rollDoc.RefKey + " issue:" + tKeep,
 			rollDoc.RefKey + " issue:" + tEdit,
 			rollDoc.RefKey + " issue:" + tSecond,
+			readyDoc.RefKey + " issue:" + tReadyKeep,
+			readyDoc.RefKey + " issue:" + tReadyCurrent,
+			readyDoc.RefKey + " issue:" + tReadyPrevious,
 		}
 		slices.Sort(wantOwed)
 	}
@@ -1882,15 +1982,22 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "after previous build restart while backoff holds reconciliation",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		rollDoc.RefKey, rollDoc.ID, []string{tKeep, tEdit, tSecond}, nil)
+	compareBothBuildsOnShared(t, "ready additions after previous restart while backoff holds reconciliation",
+		builds.database, prev, curr, builds.previousName(), builds.currentName(),
+		readyDoc.RefKey, readyDoc.ID, readyTargets, nil)
 
 	// Delete the backoff row, notify dispatch_excerpts_owed, and once drift lists no document read
 	// both routes through both builds again: both answer the latest excerpts.
 	clearBackoffAndNotify(t, "shared database", builds.database, rollDoc.ID)
+	clearBackoffAndNotify(t, "shared ready document", builds.database, readyDoc.ID)
 	waitForExcerptSettlement(t, "shared database", builds.database, nil, prev, curr)
 	compareBothBuildsOnShared(t, "after previous build restart reconciliation settled",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		rollDoc.RefKey, rollDoc.ID, []string{tKeep, tEdit, tSecond},
 		map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
+	compareBothBuildsOnShared(t, "ready additions after previous restart settled",
+		builds.database, prev, curr, builds.previousName(), builds.currentName(),
+		readyDoc.RefKey, readyDoc.ID, readyTargets, readyCuts)
 
 	// Rollback: stop this build's process; the previous build alone writes a version changing one
 	// excerpt (v10) and then a version changing none (v11), draining each, and after each drain
@@ -1929,6 +2036,24 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 				wantNodeKind:    "block",
 				wantExcerptText: wantCuts[target],
 			})
+		}
+		waitForExcerptSettlementAs(t, "rolled-back ready document", rolledBack.database, hasTable(t, twin.database, "reference_excerpt_owed"), []string{readyDoc.ID}, rolledBack.process)
+		waitForExcerptSettlement(t, twin.name, twin.database, []string{readyTwin.ID}, twin.process)
+		for _, target := range readyTargets {
+			compareAcrossSides(t, rolledBack, twin, crossSideCheck{
+				stage:           stage + " (ready addition " + target + ")",
+				toRef:           "dispatch://" + target,
+				targetKind:      "issue",
+				targetID:        target,
+				citingRefKey:    readyDoc.RefKey,
+				prevDocID:       readyDoc.ID,
+				currDocID:       readyTwin.ID,
+				insertVersion:   readyInserted[target],
+				wantNodeKind:    "block",
+				wantExcerptText: readyCuts[target],
+			})
+			verifyInsertedArtifactMentionEvent(t, rolledBack.name, rolledBack.database, readyDoc.ID, target, readyInserted[target])
+			verifyInsertedArtifactMentionEvent(t, twin.name, twin.database, readyTwin.ID, target, readyInserted[target])
 		}
 		rolledOwed := owedMentionKeysByRefKey(t, rolledBack.name, rolledBack.database)
 		twinOwed := owedMentionKeysByRefKey(t, twin.name, twin.database)
@@ -2219,4 +2344,30 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareWithTwin("after the rollback's drains", rolledBack, "block", latestCuts)
 	requireOwedLikeTwin("after the rollback's drains", rolledBack)
+}
+
+// Check provenance on the actual artifact mention. An inbound block edge can hide this row,
+// and event ids and creation times are meaningful only within their own database.
+func verifyInsertedArtifactMentionEvent(t *testing.T, label string, database *store.Store, document, target string, insertedVersion int) {
+	t.Helper()
+	var kind string
+	var created, versionAt time.Time
+	var source *int64
+	var event int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select r.kind, r.created_at, r.source_seq, v.created_at,
+		       (select e.id from events e where
+		          ($3 = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = $1)
+		          or ($3 > 1 and e.type = 'artifact.version' and e.payload->>'artifact_id' = $1
+		              and e.payload->'version'->>'number' = $3::text)
+		        order by e.id desc limit 1)
+		from refs r join artifact_versions v on v.artifact_id = r.from_id::uuid and v.number = $3
+		where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2
+	`, document, target, insertedVersion).Scan(&kind, &created, &source, &versionAt, &event); err != nil {
+		t.Fatalf("%s: read artifact mention provenance for %s -> %s: %v", label, document, target, err)
+	}
+	if kind != "mentions" || source == nil || *source != event || !created.Equal(versionAt) {
+		t.Fatalf("%s: artifact mention kind=%q source_seq=%v created_at=%s, want mentions, event %d and v%d time %s",
+			label, kind, source, created, event, insertedVersion, versionAt)
+	}
 }

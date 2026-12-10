@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -99,16 +100,19 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
-				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})
+				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items}
+	within := items
 	if limited {
-		response.Items = sessionAnswersWithin(items, maxChars)
+		within = sessionAnswersWithin(items, maxChars)
+	}
+	response := displaymodel.SessionAnswersResponse{
+		SessionID: session, Since: since, Total: len(items), Items: displaymodel.SessionAnswersWithTrees(within),
 	}
 	trees := wantsDisplayTrees(r)
 	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
@@ -138,7 +142,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 // labels are an ask's and are read in the latest mode, the reader's own. Dispatch's own words on
 // a decline are no stored text and carry no tree. With no reader every item stays as it stood, so
 // a caller that asked for no trees reads the bytes it read before.
-func shapeSessionAnswers(reader *displayTreeReader, items []model.SessionAnswer) {
+func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.SessionAnswerWithTrees) {
 	if reader == nil {
 		return
 	}

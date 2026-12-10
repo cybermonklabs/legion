@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -179,7 +180,7 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 
 // askTheQuestion opens the ask every recording case asks, on the issue or the project document
 // target names, and answers what the write offered and the ask's own id.
-func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*model.Suggestions, string) {
+func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*displaymodel.Suggestions, string) {
 	t.Helper()
 	response := dispatchRequest(t, fixture.handler, http.MethodPost, path,
 		map[string]any{"question": crossProjectQuestion}, "alice")

@@ -200,7 +200,7 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 
 // The Decisions read's old members answer from the store for one release, for a page of the
 // release before. `decisions` answers each decision node
-// and each answered ask in model.Decision's shape: kind `agent` for a `decision` block and
+// and each answered ask in displaymodel.Decision's shape: kind `agent` for a `decision` block and
 // `person` for an answered ask, links from their `shaped` tuples, waiting_review from the node, and
 // no entry for an open ask. `document` answers null while the issue holds no decisions document.
 // With one an earlier release stored standing, `document` answers its address and the issue's

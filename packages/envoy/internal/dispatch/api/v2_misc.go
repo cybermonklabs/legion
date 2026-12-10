@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -110,7 +111,7 @@ type sessionAnswersV2 struct {
 	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
-	page[model.SessionAnswer]
+	page[displaymodel.SessionAnswerWithTrees]
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
@@ -146,10 +147,13 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: pageOf(items, query.pageQuery)}
+	paged := pageOf(items, query.pageQuery)
 	if query.MaxChars != nil {
-		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
+		paged.Items = sessionAnswersWithin(paged.Items, *query.MaxChars)
 	}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[displaymodel.SessionAnswerWithTrees]{
+		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
+	}}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	shapeSessionAnswers(reader, answer.Items)
 	reader.resolve()
@@ -241,7 +245,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 // referenceTargetsV2ETag is GET /api/v2/reference-targets's validator: the page's members, hashed
 // as the v1 read hashes its whole answer (hashReferenceTargets), after the version and the
 // page's bounds, so a page and the v1 answer of the same set never share a tag.
-func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
+func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ntotal=%d\nlimit=%d\noffset=%d\n", answer.Total, answer.Limit, answer.Offset)
 	hashReferenceTargets(hash, answer.Items)
@@ -312,7 +316,7 @@ type searchFiltersV2 struct {
 // results the envelope's items, and what describes the page beside them, the id of the search's
 // record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
-	page[model.SearchResult]
+	page[displaymodel.SearchResult]
 	Reachable int                      `json:"reachable"`
 	TookMS    int64                    `json:"took_ms"`
 	Degraded  string                   `json:"degraded,omitempty"`

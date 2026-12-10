@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1340,7 +1341,9 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	answer := artifactReferencesRead{Outgoing: outgoingReferenceReads(outgoing, reader), ReferencedBy: referencedBy}
+	answer := artifactReferencesRead{
+		Outgoing: outgoingReferenceReads(outgoing, reader), ReferencedBy: displaymodel.ReferencedByWithTrees(referencedBy),
+	}
 	reader.resolve()
 	registerBacklinkExcerpts(answer.ReferencedBy, trees)
 	WriteJSON(w, http.StatusOK, answer)

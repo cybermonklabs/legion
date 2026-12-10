@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -358,7 +359,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	if open == 0 {
 		t.Fatalf("%s holds no open ask, so the listing's closed-issue rule is not under test", fixture.closed)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
 	for _, issue := range listed {
 		if issue.Key == fixture.closed && issue.OpenAsks != 0 {
 			t.Fatalf("the closed %s lists %d open asks, want 0 while it holds %d", issue.Key, issue.OpenAsks, open)

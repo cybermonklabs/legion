@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -101,7 +102,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 // reach, which is null at any time for an issue with none. An issue with an explicit component
 // attachment leaves out its members, which the present component model splits. Progress follows
 // decision 9 (tasksAtTheCut).
-func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.IssueSummary, prefix string) error {
+func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
 	for index := range issues {
 		keys[index] = issues[index].Key

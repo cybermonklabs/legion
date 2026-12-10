@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -132,7 +133,7 @@ func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool)
 // restore changed with no event at a time no record gives. One statement reads every ask of the
 // items, and none is sent where no item is on an ask. A request at no cut leaves out nothing and
 // sends no statement.
-func (s *server) sessionAnswersAtTheCut(ctx context.Context, items []model.SessionAnswer, trees bool) error {
+func (s *server) sessionAnswersAtTheCut(ctx context.Context, items []displaymodel.SessionAnswerWithTrees, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
