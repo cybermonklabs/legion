@@ -102,10 +102,12 @@ var errSlotWait = errors.New("cistore: the change waits for a revision slot")
 // (source changes, changes joined into a revision already owed, acknowledged revisions by their
 // flags, failed sends by reason, revisions expired while owed), the setting and the epoch the
 // transition decided under, the head's mode after it, the revisions the head owes after it (at most
-// two) and the transition's own delta. Each write of a head's state carries the ledger the head fence
-// read, moved on by exactly that write's transition (headSnapshot.follow), so the newest value of
-// the head holds every count even where a reader missed a version of its other key. Every field is
-// bounded: no transition appends to it.
+// two), what the transition continues (the deadline it continues and the series as it stood before
+// it), the most the head owed in each mode, the series whose receipt a new series follows, and the
+// transition's own delta. Each write of a head's state carries the ledger the head fence read, moved
+// on by exactly that write's transition (headSnapshot.follow), so the newest value of the head holds
+// every count even where a reader missed a version of its other key. Every field is bounded: no
+// transition appends to it.
 type headLedger struct {
 	Series      string          `json:"series"`
 	Transition  uint64          `json:"transition"`
@@ -119,7 +121,22 @@ type headLedger struct {
 	Epoch       uint64          `json:"epoch"`
 	Mode        string          `json:"mode"`
 	Owed        []owedRange     `json:"owed,omitempty"`
+	Continues   continued       `json:"continues,omitzero"`
+	Peak        peakOwed        `json:"peak,omitzero"`
+	After       string          `json:"after,omitempty"`
 	Delta       ledgerDelta     `json:"delta"`
+}
+
+// owe sets the ledger's mode and the revisions the head owes after its transition, and keeps the
+// most the head owed in that mode (Peak).
+func (l *headLedger) owe(mode string, owed []owedRange) {
+	l.Mode, l.Owed = mode, owed
+	n := uint8(min(len(owed), math.MaxUint8))
+	if mode == modeSending {
+		l.Peak.Sending = max(l.Peak.Sending, n)
+	} else {
+		l.Peak.Joining = max(l.Peak.Joining, n)
+	}
 }
 
 // publishedCounts counts the revisions the stream acknowledged, each once, by its settled and
@@ -186,10 +203,13 @@ type owedRange struct {
 
 // follow is the ledger after the head's newest (ledger) for one transition of series, decided under
 // the snapshot's publishing state: the next transition of the same series with the newest ledger's
-// counts, or the first of a new series, whose counts start at zero, stamped with the setting and the
-// epoch it decided under. changeHead decides no transition under an epoch older than the head's
-// (headSnapshot.epoch), so no transition moves a head to an older epoch. Owed and Mode are left for
-// the transition to set.
+// counts and the receipt its series follows (After), or the first of a new series, whose counts start
+// at zero, stamped with the setting and the epoch it decided under, and with what it continues: the
+// deadline of the snapshot's source series (headSnapshot.due), none for a new series, and that
+// series' sequence and owed revisions as the snapshot holds them. changeHead decides no transition
+// under an epoch older than the head's (headSnapshot.epoch), so no transition moves a head to an
+// older epoch. Owed and Mode are left for the transition to set (headLedger.owe), and a new series'
+// After for its first change (sourceTransition).
 func (snap *headSnapshot) follow(series string, delta ledgerDelta) headLedger {
 	ledger := snap.ledger()
 	next := ledger
@@ -200,6 +220,7 @@ func (snap *headSnapshot) follow(series string, delta ledgerDelta) headLedger {
 	next.Transition++
 	next.Setting, next.Epoch = snap.publishing.setting(), snap.publishing.Epoch
 	next.Owed = nil
+	next.Continues = continued{Deadline: nanos(snap.due), Seq: snap.source.Seq, Owed: owedRanges(snap.source, snap.acked())}
 	next.Delta = delta
 	return next
 }
@@ -230,28 +251,37 @@ func (sent sentValue) write() (*headWrite, error) {
 	return &headWrite{key: sentKey, data: data}, nil
 }
 
-// headWrite is the one write a transition makes: the key of the head's state it writes and the
-// value's bytes.
+// headWrite is the one write a transition makes: the key of the head's state it writes, the value's
+// bytes, the series it continues, and the deadline it continues where it is a source change of a
+// series or a first send, zero otherwise, by which its writer judges where the leader stored it
+// (Store.landedLate).
 type headWrite struct {
-	key  string
-	data []byte
+	key      string
+	data     []byte
+	series   string
+	deadline time.Time
 }
 
 // headSnapshot is one consistent read of a head's state (readHead): its source series, with its
-// record compressed as stored, and its sending state, each with the stream sequence of its message;
-// the head's frontier, the stream sequence of the newest write of any of its keys, which the head's
-// next write names (changeHead); and the publishing state as the stream's leader held it after the
-// head's values, under which a transition of the head decides (D3). The sending state is the head's
-// newest (settle): the sending key's, or the one the source series carries where it was written
-// after the key (sentInSource).
+// record compressed as stored, or the receipt its expiry wrote over it, and its sending state, each
+// with the stream sequence of its message and the time the leader stored it; the source series'
+// deadline (due); the head's frontier, the stream sequence of the newest write of any of its keys,
+// which the head's next write names (changeHead); and the publishing state as the stream's leader
+// held it after the head's values, under which a transition of the head decides (D3). The sending
+// state is the head's newest (settle): the sending key's, or the one the source series carries where
+// it was written after the key (sentInSource).
 type headSnapshot struct {
 	head         cievidence.Head
 	frontier     uint64
 	source       evidenceValue
 	sourceRecord []byte
 	sourceAt     uint64
+	sourceTime   time.Time
+	receipt      *expiredReceipt
+	due          time.Time
 	sent         sentValue
 	sentAt       uint64
+	sentTime     time.Time
 	sentInSource bool
 	publishing   publishingState
 }
@@ -270,13 +300,13 @@ func (snap *headSnapshot) take(msg leaderMessage) error {
 		if err := json.Unmarshal(msg.Data, &sent); err != nil || sent.Kind != sentKind || sent.Series == "" {
 			return fmt.Errorf("cistore: invalid sending state of %s at %s", snap.head, msg.Subject)
 		}
-		snap.sent, snap.sentAt = sent, msg.Sequence
+		snap.sent, snap.sentAt, snap.sentTime = sent, msg.Sequence, msg.Time
 	case strings.HasPrefix(key, sourceKeyPrefix):
-		value, record, err := decodeSource(snap.head, msg)
+		value, receipt, record, err := decodeHeadSource(snap.head, msg)
 		if err != nil {
 			return err
 		}
-		snap.source, snap.sourceRecord, snap.sourceAt = value, record, msg.Sequence
+		snap.source, snap.receipt, snap.sourceRecord, snap.sourceAt, snap.sourceTime = value, receipt, record, msg.Sequence, msg.Time
 	default:
 		return fmt.Errorf("cistore: the key %s of %s is no key of a head's state", key, snap.head)
 	}
@@ -286,17 +316,26 @@ func (snap *headSnapshot) take(msg leaderMessage) error {
 // settle makes the snapshot's sending state the head's newest once its values are read: the sending
 // state the source series carries (evidenceValue.Sent), where the source was written after the
 // sending key, which a first send of the current revision and the source changes after it leave so
-// until the sending key's next write; else the sending key's.
-func (snap *headSnapshot) settle() {
+// until the sending key's next write; else the sending key's. It sets the source series' deadline
+// too, lifetime after its last accepted source change (sourceDeadline), zero where the head holds no
+// active series.
+func (snap *headSnapshot) settle(lifetime time.Duration) {
 	if sent := snap.source.Sent; sent != nil && snap.sourceAt > snap.sentAt {
 		snap.sent, snap.sentInSource = *sent, true
 	}
+	if snap.source.Series != "" {
+		snap.due = sourceDeadline(snap.source.own(), snap.sourceTime, lifetime)
+	}
 }
 
-// ledger is the head's newest ledger: the sending state's where it is of the source series and was
+// ledger is the head's newest ledger: the receipt's where an expiry wrote one over the source series
+// after the sending key's last write; the sending state's where it is of the source series and was
 // written after it, or where the source series carries it and it is the newer transition of the two
 // (a first send that wrote the source series); the source series' otherwise.
 func (snap *headSnapshot) ledger() headLedger {
+	if snap.receipt != nil && snap.sourceAt > snap.sentAt {
+		return snap.receipt.Ledger
+	}
 	if snap.sent.Series == snap.source.Series && snap.sentAt > snap.sourceAt || snap.sourceAt == 0 {
 		return snap.sent.Ledger
 	}
@@ -377,10 +416,14 @@ func (snap *headSnapshot) modeOf(sent sentValue, series string) string {
 	return modeJoining
 }
 
-// epoch is the newest publishing epoch the head's state names: of its newest transitions and of its
-// activation.
+// epoch is the newest publishing epoch the head's state names: of its newest transitions, of its
+// series' receipt and of its activation.
 func (snap *headSnapshot) epoch() uint64 {
-	return max(snap.source.Ledger.Epoch, snap.sent.Ledger.Epoch, snap.sent.Activated)
+	epoch := max(snap.source.Ledger.Epoch, snap.sent.Ledger.Epoch, snap.sent.Activated)
+	if snap.receipt != nil {
+		epoch = max(epoch, snap.receipt.Ledger.Epoch)
+	}
+	return epoch
 }
 
 // owedRevision is one revision a head owes: its range, and whether the source series keeps it in
@@ -431,11 +474,18 @@ func (snap *headSnapshot) text(rev owedRevision) ([]byte, error) {
 }
 
 // nextSeq is the sequence of the head's next change: past every sequence the head's state names,
-// and at least now in Unix microseconds, so the sequence goes on rising across a series made again.
+// its expired series' receipt and the post-deadline change that receipt left out among them, and at
+// least now in Unix microseconds, so the sequence goes on rising across a series made again.
 func (snap *headSnapshot) nextSeq(now time.Time) uint64 {
 	next := max(snap.source.Seq, snap.sent.Acked) + 1
 	if sending := snap.sent.Sending; sending != nil {
 		next = max(next, sending.Seq+1)
+	}
+	if receipt := snap.receipt; receipt != nil {
+		next = max(next, receipt.Seq+1)
+		if receipt.Excluded != nil {
+			next = max(next, receipt.Excluded.Seq+1)
+		}
 	}
 	if micros := now.UnixMicro(); micros > 0 && uint64(micros) > next {
 		next = uint64(micros)
@@ -542,7 +592,7 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 			return snap, err
 		}
 		if again.Sequence == front.Sequence {
-			snap.settle()
+			snap.settle(s.lifetime)
 			return snap, nil
 		}
 		if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
@@ -569,6 +619,15 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 // fails with ErrRevisionSlotsFull; a writer whose state of the setting was older than the head's can
 // only wait so, or keep a revision, and its next read decides again. decide answers nil for no
 // transition; changeHead answers whether a transition committed.
+//
+// Every transition checks the series' deadline first (D3, D15): where the head's series is due, or
+// its newest transition landed post-deadline, the transition the snapshot takes is the series'
+// receipt (Store.expiry, writeExpiry), and decide then decides on the head as the receipt leaves it,
+// so a source change starts the head's next series and a send finds nothing owed. A source change or
+// a first send that committed reads its own commit back (landedLate): one the leader stored at or
+// after the deadline it continues is no change of its series and nothing is sent from it, so this
+// call goes on, its next snapshot writes the receipt, and decide gives the same input to the next
+// series.
 func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide func(snap *headSnapshot, op string) (*headWrite, error)) (bool, error) {
 	op := id.New()
 	unknown := false
@@ -581,10 +640,20 @@ func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide fun
 			return false, err
 		}
 		if unknown && (snap.source.Ledger.Delta.Op == op || snap.sent.Ledger.Delta.Op == op) {
-			return true, nil
+			if late := snap.late(); late == nil || late.Delta.Op != op {
+				return true, nil
+			}
+			s.logLanded(head, snap.source.Series)
 		}
+		unknown = false
 		if snap.epoch() > snap.publishing.Epoch {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if receipt := s.expiry(&snap); receipt != nil {
+			if _, err := s.writeExpiry(ctx, &snap, receipt, attempt); err != nil {
 				return false, err
 			}
 			continue
@@ -602,10 +671,20 @@ func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide fun
 		if err != nil || write == nil {
 			return false, err
 		}
-		err = s.commitHead(ctx, head, snap.frontier, write)
+		ack, err := s.commitHead(ctx, head, snap.frontier, write)
 		switch {
 		case err == nil:
-			return true, nil
+			late, err := s.landedLate(ctx, head, write, ack.Sequence, op)
+			switch {
+			case err != nil:
+				// The read back did not answer: the next snapshot judges the commit, as it judges
+				// one whose acknowledgement was lost.
+				unknown = true
+			case !late:
+				return true, nil
+			default:
+				s.logLanded(head, write.series)
+			}
 		case evidenceConflict(err):
 			if s.fenceHook != nil {
 				s.fenceHook(head, err)
@@ -621,14 +700,19 @@ func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide fun
 	}
 }
 
+// logLanded logs a write of head's series that the leader stored at or after the deadline it
+// continues (landedLate): no change of the series, and nothing is sent from it.
+func (s *Store) logLanded(head cievidence.Head, series string) {
+	s.logger.Slog().Info("ci evidence write landed after its deadline", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "series", series)
+}
+
 // commitHead publishes write under the head fence: at the head's frontier, on the evidence bucket's
-// stream, waiting headPublishWait at most for the acknowledgement.
-func (s *Store) commitHead(ctx context.Context, head cievidence.Head, frontier uint64, write *headWrite) error {
+// stream, waiting headPublishWait at most for the acknowledgement, which it answers.
+func (s *Store) commitHead(ctx context.Context, head cievidence.Head, frontier uint64, write *headWrite) (*jetstream.PubAck, error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, headPublishWait)
 	defer cancel()
-	_, err := s.evidence.Streams().PublishMsg(ctx, &nats.Msg{Subject: evidenceSubject(head, write.key), Data: write.data},
+	return s.evidence.Streams().PublishMsg(ctx, &nats.Msg{Subject: evidenceSubject(head, write.key), Data: write.data},
 		jetstream.WithExpectLastSequenceForSubject(frontier, evidenceFilter(head)), jetstream.WithExpectStream(evidenceStream))
-	return err
 }
 
 // headWriteHeader is the header block a write of head's state at frontier carries (commitHead): the
@@ -711,20 +795,26 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 }
 
 // sourceTransition is one source change of snap's head (D3): the change's next sequence, a new
-// series where the head has none, and apply's change at that sequence. Where the change goes
+// series where the head has none, and apply's change at that sequence. A new series that follows
+// its head's expiry receipt names that receipt's series (headLedger.After) and asks a whole read,
+// whatever its first change (askAfterExpiry): the old series' history is gone. Where the change goes
 // depends on the head's slots (headSnapshot.slot): it starts the current revision, joins it, or
 // keeps the current revision's text in the kept slot first; with both slots owed it waits
 // (errSlotWait). The kept slot takes the text the current revision's first send stored, as it is,
 // where that send began, and otherwise the revision's encoding, made here, its one. The value
 // carries the sending state the head's newest first send left in the source series, while no write
 // of the sending key followed (headSnapshot.carriedSent), and the ledger moved on by the change, and
-// is checked against its bounds before it is written (encodeEvidence). out is the value as apply
-// left it, written or not.
+// is checked against its bounds before it is written (encodeEvidence). The write names the deadline
+// the change continues, the snapshot's (headSnapshot.due), none for a series' first change. out is
+// the value as apply left it, written or not.
 func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evidenceValue, uint64) bool, out *evidenceValue) (*headWrite, error) {
 	value := snap.source
 	next := snap.nextSeq(s.clock.Now())
 	if value.Seq == 0 {
 		value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: snap.head}}
+		if snap.receipt != nil {
+			value.AskReason = askAfterExpiry
+		}
 	}
 	slot := snap.slot()
 	var kept *keptRevision
@@ -770,18 +860,20 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 		delta.Kind = transitionJoin
 	}
 	value.Ledger = snap.follow(value.Series, delta)
-	value.Ledger.Mode = snap.modeOf(snap.sent, value.Series)
+	if snap.receipt != nil {
+		value.Ledger.After = snap.receipt.Series
+	}
 	value.Ledger.Changes++
 	if slot == slotJoin {
 		value.Ledger.Joined++
 	}
-	value.Ledger.Owed = owedRanges(value, acked)
+	value.Ledger.owe(snap.modeOf(snap.sent, value.Series), owedRanges(value, acked))
 	data, err := s.encodeEvidence(&value)
 	*out = value
 	if err != nil {
 		return nil, err
 	}
-	return &headWrite{key: sourceKeyPrefix + value.Series, data: data}, nil
+	return &headWrite{key: sourceKeyPrefix + value.Series, data: data, series: value.Series, deadline: snap.due}, nil
 }
 
 // encodeEvidence is value's stored value (frameSource), checked against its bounds before commit
@@ -924,7 +1016,9 @@ type pendingRevision struct {
 // series beside the sending state (freezeSend). A first send committed while the setting is on
 // activates the head in the current epoch (sentValue.Activated), where its own first frozen send of
 // the epoch did not already; one committed while the setting is off activates nothing. It answers
-// false where the head owes nothing.
+// false where the head owes nothing: a series that is due is expired before it (changeHead), so no
+// expired revision is sent, and a first send the leader stored at or after the deadline it continues
+// is answered nothing to send, its series' receipt written after it.
 func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRevision, bool, error) {
 	if s.sendHook != nil {
 		s.sendHook(ctx, head)
@@ -949,13 +1043,19 @@ func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRev
 			sent.Activated = snap.publishing.Epoch
 		}
 		sent.Ledger = snap.follow(sent.Series, ledgerDelta{Kind: transitionSend, Seq: sending.Seq, Op: op})
-		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
-		sent.Ledger.Mode = snap.modeOf(sent, sent.Series)
+		sent.Ledger.owe(snap.modeOf(sent, sent.Series), owedRanges(snap.source, snap.acked()))
+		var write *headWrite
+		var err error
 		if owed[0].kept {
 			next.text = snap.source.Kept.Text
-			return sent.write()
+			write, err = sent.write()
+		} else {
+			write, err = s.freezeSend(snap, sent, &next)
 		}
-		return s.freezeSend(snap, sent, &next)
+		if write != nil {
+			write.series, write.deadline = sent.Series, snap.due
+		}
+		return write, err
 	})
 	if err != nil {
 		return pendingRevision{}, false, err
@@ -1000,10 +1100,14 @@ func (s *Store) freezeSend(snap *headSnapshot, sent sentValue, next *pendingRevi
 
 // ackSend marks rev acknowledged under the head fence and counts it published once, by its flags,
 // where the same obligation is still owed: rev's series is the head's, and the head owes rev's
-// range. A sequence already acknowledged, and a revision the head no longer owes, commit nothing. It
-// answers whether the acknowledgement committed.
+// range. A sequence already acknowledged, and a revision the head no longer owes, commit nothing. An
+// acknowledgement that finds rev's series no longer the head's, its receipt written first
+// (changeHead), commits nothing and is logged late: the receipt counted the revision expired while
+// owed, and no acknowledgement moves that outcome. It answers whether the acknowledgement committed.
 func (s *Store) ackSend(ctx context.Context, head cievidence.Head, rev pendingRevision, settled, complete bool) (bool, error) {
-	return s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+	expired := false
+	committed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+		expired = snap.source.Series != rev.series
 		if snap.source.Series != rev.series || snap.acked() >= rev.Seq || !snap.owes(rev.owedRange) {
 			return nil, nil
 		}
@@ -1014,15 +1118,20 @@ func (s *Store) ackSend(ctx context.Context, head cievidence.Head, rev pendingRe
 		}
 		sent.Ledger = snap.follow(rev.series, ledgerDelta{Kind: transitionAck, Seq: rev.Seq, Op: op})
 		sent.Ledger.Published.add(settled, complete)
-		sent.Ledger.Owed = owedRanges(snap.source, rev.Seq)
-		sent.Ledger.Mode = snap.modeOf(sent, rev.series)
+		sent.Ledger.owe(snap.modeOf(sent, rev.series), owedRanges(snap.source, rev.Seq))
 		return sent.write()
 	})
+	if err == nil && !committed && expired {
+		s.logger.Slog().Warn("ci revision acknowledged after its expiry", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "series", rev.series,
+			"seq", rev.Seq, "lowest_seq", rev.LowestSeq)
+	}
+	return committed, err
 }
 
 // failSend records a failed send of rev for reason under the head fence: the revision stays owed,
-// frozen, with its failures counted. A revision whose send is no longer the head's records nothing.
-// It answers the failures of rev's send so far, the one recorded included.
+// frozen, with its failures counted. A revision whose send is no longer the head's, its series'
+// expired among them, records nothing. It answers the failures of rev's send so far, the one
+// recorded included.
 func (s *Store) failSend(ctx context.Context, head cievidence.Head, rev pendingRevision, reason string) (uint32, error) {
 	var failures uint32
 	_, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
@@ -1037,8 +1146,7 @@ func (s *Store) failSend(ctx context.Context, head cievidence.Head, rev pendingR
 		failures = sent.Failures
 		sent.Ledger = snap.follow(rev.series, ledgerDelta{Kind: transitionFail, Seq: rev.Seq, Reason: reason, Op: op})
 		sent.Ledger.Failed.add(reason)
-		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
-		sent.Ledger.Mode = snap.modeOf(sent, rev.series)
+		sent.Ledger.owe(snap.modeOf(sent, rev.series), owedRanges(snap.source, snap.acked()))
 		return sent.write()
 	})
 	return failures, err

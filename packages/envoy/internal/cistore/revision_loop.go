@@ -100,13 +100,14 @@ type RevisionLoopConfig struct {
 
 // RevisionLoop publishes each revision the heads of a store's evidence bucket owe, on the head's
 // subject of the revisions stream, in the order of their sequence, one in flight per head
-// (StartRevisionLoop).
+// (StartRevisionLoop), expires each head's source series at its deadline, and accounts for both.
 //
-// Its index of the owed revisions is the bucket itself: a watch of the heads' state (kvwatch,
-// revisionIndex) keeps a numeric row of each head that owes, its two owed ranges from the newest
-// ledger and the revisions of its keys, and no evidence or revision text. A restart, a rollout or a
-// row the copy dropped finds each owed revision again from the bucket, with no new delivery. Each
-// send reads its head from the stream's leader through the head fence, never from the row.
+// Its index of the owed revisions is the bucket itself: a watch of the bucket (kvwatch,
+// revisionIndex) keeps a numeric row of each head with a live source series, its two owed ranges and
+// its counts from the newest ledger, its deadline and the revisions of its keys, and no evidence or
+// revision text. A restart, a rollout or a row the copy dropped finds each owed revision again from
+// the bucket, with no new delivery. Each send reads its head from the stream's leader through the
+// head fence, never from the row.
 //
 // One process sends at a time: the holder of the lease revisionLeaseKey, among the loops whose
 // setting is on. A send commits the revision's first send under the head fence (startSend), publishes
@@ -114,6 +115,12 @@ type RevisionLoopConfig struct {
 // (ackSend) once the stream answers, or records its failure (failSend). A send again keeps the
 // sequence, text and message id of the first. Sending runs apart from settlement: no failure of it
 // holds a settlement or another head.
+//
+// Every loop, whatever its setting, sweeps the index for source series due and writes each one's
+// expiry receipt (sweepDue, Store.expireHead), and accounts for the bucket from its watch alone
+// (accounts): each hour, at each checkpoint a joining process writes, and at its clean stop, it logs
+// one line for each repository, "ci revisions hour", and one line for each receipt its watch applies,
+// "ci revision expired" (D11, D15).
 type RevisionLoop struct {
 	store     *Store
 	revisions jetstream.JetStream
@@ -125,13 +132,20 @@ type RevisionLoop struct {
 	wake      chan struct{}
 	done      chan struct{}
 	sends     sync.WaitGroup
+	// cutWake has the accounting write the process's checkpoint once its baseline is taken, and
+	// accountsDone is closed once the accounting's loop has returned (keepAccounts).
+	cutWake      chan struct{}
+	accountsDone chan struct{}
 
 	mu sync.Mutex
-	// rows is the index: a row for each head that owes a revision, by its key (evidencePrefix
-	// without "head."), as the watch last delivered its state. read numbers the index's complete
-	// reads, which each row carries the number of the last that found it.
+	// rows is the index: a row for each head with a live source series, and the tombstone of each
+	// series whose receipt the current segment applied, by its key (evidencePrefix without "head."),
+	// as the watch last delivered its state. read numbers the index's reads, which each row carries
+	// the number of the last that found it.
 	rows map[string]*revisionRow
 	read uint64
+	// acct is the accounting the watch feeds.
+	acct accounts
 	// queue holds the heads waiting for a send, those owing two first (queue[0]); queued, sending
 	// and retries are the heads in it, with a send in flight, and waiting out a failed send.
 	queue   [2][]revisionHead
@@ -157,16 +171,29 @@ type RevisionLoop struct {
 	publishingRead time.Time
 }
 
-// revisionRow is the index's row of one head that owes: its identity, the revisions of its source
-// and sending keys the watch delivered, the owed ranges of the newer one's ledger and their count,
-// and the index read that last found it (D6). It keeps no check run, suite, status or revision text.
+// revisionRow is the index's row of one head with a live source series (D6): its identity, the
+// revisions of its source and sending keys the watch delivered, the owed ranges of the newest
+// ledger and their count, the index read that last found it; and for the accounting, the series, the
+// stream sequence at which the watch first applied it, the number and the counts of its last accepted
+// transition, the mode, the source series' deadline and backstop in Unix nanoseconds, the segment
+// its last transition was applied in, and whether its series' receipt was applied (a tombstone until
+// the segment ends). It keeps no check run, suite, status or revision text.
 type revisionRow struct {
-	head      cievidence.Head
-	sourceRev uint64
-	sentRev   uint64
-	owed      [2]owedRange
-	count     uint8
-	read      uint64
+	head       cievidence.Head
+	sourceRev  uint64
+	sentRev    uint64
+	owed       [2]owedRange
+	count      uint8
+	read       uint64
+	series     string
+	seriesRev  uint64
+	transition uint64
+	counts     ledgerCounts
+	sending    bool
+	deadline   int64
+	backstop   int64
+	segment    uint64
+	expired    bool
 }
 
 // revisionHead is a head waiting in the loop's queue.
@@ -198,24 +225,29 @@ func StartRevisionLoop(ctx context.Context, store *Store, config RevisionLoopCon
 		c = store.clock
 	}
 	l := &RevisionLoop{
-		store:     store,
-		revisions: config.Revisions,
-		send:      config.Send,
-		clock:     c,
-		holder:    id.New(),
-		log:       store.logger.Slog(),
-		wake:      make(chan struct{}, 1),
-		done:      make(chan struct{}),
-		rows:      make(map[string]*revisionRow),
-		queued:    make(map[string]bool),
-		sending:   make(map[string]bool),
-		retries:   make(map[string]clock.Timer),
-		tokens:    revisionsPerSecond,
-		tokensAt:  c.Now(),
+		store:        store,
+		revisions:    config.Revisions,
+		send:         config.Send,
+		clock:        c,
+		holder:       id.New(),
+		log:          store.logger.Slog(),
+		wake:         make(chan struct{}, 1),
+		done:         make(chan struct{}),
+		cutWake:      make(chan struct{}, 1),
+		accountsDone: make(chan struct{}),
+		rows:         make(map[string]*revisionRow),
+		acct:         accounts{repos: make(map[string]*repoAccount)},
+		queued:       make(map[string]bool),
+		sending:      make(map[string]bool),
+		retries:      make(map[string]clock.Timer),
+		tokens:       revisionsPerSecond,
+		tokensAt:     c.Now(),
 	}
-	l.watcher = kvwatch.New("ci revisions", store.evidence, revisionIndex{l}, kvwatch.WithKeys("head.>"),
-		kvwatch.WithLogger(l.log), kvwatch.WithScheduledRead(revisionIndexReread))
+	// The watch reads every key of the bucket: the heads' state, and the publishing state and the
+	// checkpoint the accounting reads; the lease it passes over.
+	l.watcher = kvwatch.New("ci revisions", store.evidence, revisionIndex{l}, kvwatch.WithLogger(l.log), kvwatch.WithScheduledRead(revisionIndexReread))
 	l.watcher.Start()
+	go l.keepAccounts(ctx)
 	go l.run(ctx)
 	return l, nil
 }
@@ -260,8 +292,9 @@ func (l *RevisionLoop) run(ctx context.Context) {
 	}
 }
 
-// stop ends the loop: it waits for its sends, whose context has ended, lets the lease go cleanly
-// and ends its watch, each within RecordWait.
+// stop ends the loop: it waits for its sends, whose context has ended, lets the lease go cleanly,
+// waits for its accounting's loop, logs the accounting's final partial lines once the copy caught up
+// (endSegment), and ends its watch, each within RecordWait.
 func (l *RevisionLoop) stop() {
 	l.mu.Lock()
 	for key, timer := range l.retries {
@@ -276,6 +309,8 @@ func (l *RevisionLoop) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	l.releaseLease()
+	<-l.accountsDone
+	l.endSegment(ctx)
 	l.watcher.End(ctx)
 }
 
@@ -772,18 +807,9 @@ func (l *RevisionLoop) keepPublishing(ctx context.Context) {
 // revisionIndex is the loop as the cache its watch feeds (kvwatch.Cache).
 type revisionIndex struct{ l *RevisionLoop }
 
-// indexedValue is what the index reads of a value of a head's state: its ledger's transition and
-// owed ranges, in a source series' record and in the sending state it carries, each decompressed
-// (inflateSource), the newer transition of the two, or in a sending state's JSON.
-type indexedValue struct {
-	Ledger struct {
-		Transition uint64      `json:"transition"`
-		Owed       []owedRange `json:"owed"`
-	} `json:"ledger"`
-}
-
-// BeginRead starts a read of the heads' state. A recreated bucket's revisions number from 1
-// again, so every row forgets its revisions.
+// BeginRead starts a read of the bucket. A recreated bucket's revisions number from 1 again, so
+// every row forgets its revisions and its series, and the accounting takes its baseline again
+// (beginReadLocked).
 func (x revisionIndex) BeginRead(read kvwatch.Read) {
 	l := x.l
 	l.mu.Lock()
@@ -791,88 +817,51 @@ func (x revisionIndex) BeginRead(read kvwatch.Read) {
 	l.read++
 	if read.Recreated {
 		for _, row := range l.rows {
-			row.sourceRev, row.sentRev = 0, 0
+			row.sourceRev, row.sentRev, row.series, row.transition = 0, 0, "", 0
 		}
 	}
+	l.beginReadLocked(read)
 }
 
-// Apply takes one value of a head's state: the newer of a head's source and sending values gives
-// its row the owed ranges of its ledger. A head that owes a revision goes in the queue; a head that
-// owes none has its row let go.
+// Apply takes one value of the bucket the watch delivered: a value of a head's state into the
+// index and the accounting (applyHeadLocked), where a head that owes a revision goes in the queue;
+// the publishing state as the accounting's view of it; a checkpoint as the end of the accounting's
+// segment (applyCutLocked). The lease it passes over.
 func (x revisionIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	l := x.l
-	key, source, head, ok := parseHeadKey(entry.Key)
-	if !ok {
-		return
-	}
-	var value indexedValue
-	if entry.Op == kvwatch.OpPut {
-		data := entry.Value
-		var sending []byte
-		var err error
-		if source {
-			data, sending, _, err = inflateSource(data)
-		}
-		if err == nil {
-			err = json.Unmarshal(data, &value)
-		}
-		if err == nil && sending != nil {
-			var sent indexedValue
-			if err = json.Unmarshal(sending, &sent); err == nil && sent.Ledger.Transition > value.Ledger.Transition {
-				value = sent
-			}
-		}
-		if err != nil {
-			l.log.Warn("ci revisions index passed over a value", "key", entry.Key, "revision", entry.Revision, "error", err.Error())
-			return
-		}
-	}
 	l.mu.Lock()
-	row := l.rows[key]
-	if row == nil {
-		row = &revisionRow{head: head}
-		l.rows[key] = row
-	}
-	row.read = l.read
-	newest := entry.Revision >= max(row.sourceRev, row.sentRev)
-	if source {
-		row.sourceRev = max(row.sourceRev, entry.Revision)
-	} else {
-		row.sentRev = max(row.sentRev, entry.Revision)
-	}
-	if newest {
-		row.count = 0
-		for i, owed := range value.Ledger.Owed {
-			if i < len(row.owed) {
-				row.owed[i] = owed
-				row.count++
-			}
+	l.acct.applied = max(l.acct.applied, entry.Revision)
+	switch entry.Key {
+	case publishingKey:
+		var state publishingState
+		if entry.Op == kvwatch.OpPut && json.Unmarshal(entry.Value, &state) == nil && state.Kind == publishingKind {
+			l.acct.publishing = state
+		}
+	case cutKey:
+		if entry.Op == kvwatch.OpPut {
+			l.applyCutLocked(entry.Revision)
+		}
+	default:
+		if key, source, head, ok := parseHeadKey(entry.Key); ok {
+			l.applyHeadLocked(entry, key, source, head)
 		}
 	}
-	l.settleLocked(key, row)
 	l.mu.Unlock()
 	l.signal()
 }
 
-// CompleteRead lets go the row of each head the read did not find.
-func (x revisionIndex) CompleteRead(kvwatch.Read) {
+// CompleteRead ends a read that delivered every value of the bucket (completeReadLocked).
+func (x revisionIndex) CompleteRead(read kvwatch.Read) {
 	l := x.l
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for key, row := range l.rows {
-		if row.read != l.read {
-			delete(l.rows, key)
-		}
-	}
+	l.completeReadLocked(read)
 }
 
-// settleLocked queues a head whose row owes and lets go the row of one that owes nothing.
+// settleLocked queues a head whose row owes. The row of a head that owes nothing stays while its
+// series lives, for its deadline and its accounting.
 func (l *RevisionLoop) settleLocked(key string, row *revisionRow) {
-	if row.count == 0 {
-		delete(l.rows, key)
-		return
-	}
-	if l.leased {
+	if l.leased && row.count > 0 {
 		l.enqueueLocked(key, row.head, int(row.count))
 	}
 }

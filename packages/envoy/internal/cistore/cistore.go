@@ -610,6 +610,18 @@ type Store struct {
 	// evidence is an optional, caller-opened bucket. Only the head fence writes a head's state in it
 	// (changeHead), and the revision loop's lease and publishing state are its only other keys.
 	evidence bus.KeyValue
+	// lifetime is how long a head's source series lives after its last source change, its
+	// deadline's distance (D3, D15): evidenceLifetime in every store but a test's, which sets a
+	// short one before it writes, as it sets a hook.
+	lifetime time.Duration
+	// cutHook, when set, runs before a revision loop of the store writes its accounting's
+	// checkpoint (writeCut), and false answers that the loop writes none: a test makes a process
+	// whose checkpoint is missing. Nil in every store but a test's.
+	cutHook func() bool
+	// sweepHook, when set, runs at each timed sweep of a revision loop of the store (keepAccounts),
+	// and false answers that the loop skips it: a test runs each sweep itself (sweepDue), at the time
+	// it names. Nil in every store but a test's.
+	sweepHook func() bool
 	// refusals counts the source changes of the evidence bucket this store refused before commit
 	// (refuseChange).
 	refusals refusalCounts
@@ -803,6 +815,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
 		evidence:        o.evidence,
+		lifetime:        evidenceLifetime,
 		encodeRevision:  cievidence.EncodeRevision,
 	}
 	s.cache = newCICopy(s)
@@ -897,6 +910,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		logger:         logger,
 		clock:          o.clock,
 		evidence:       o.evidence,
+		lifetime:       evidenceLifetime,
 		encodeRevision: cievidence.EncodeRevision,
 	}
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to

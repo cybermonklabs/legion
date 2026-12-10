@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net/http/httptest"
 	"os"
@@ -449,12 +450,14 @@ func assertNoHeadOwesAThird(t *testing.T, writes *headWrites) {
 }
 
 // The state machine of one revision (Lists named before code, "State tables"), on a real NATS server:
-// its states none, owed as the current revision, owed as kept text, sent, marked and refused, and the
-// events of this part and of t-join's (the setting off, the setting on, a send started and failed, a
-// join, a restart from on to off with two owed). Each row the store's own transitions show runs here;
-// each row a revision loop shows is the named test that runs it. The rows of the expiry part (expired,
-// the source's seven-day receipt, a write the leader stamps after the deadline it continues, the
-// backstop's removal after the receipt and the series made again) are its own.
+// its states none, owed as the current revision, owed as kept text, sent, marked, expired and
+// refused, and the events of the revisions part and of t-join's (the setting off, the setting on, a
+// send started and failed, a join, a restart from on to off with two owed). Each row the store's own
+// transitions show runs here; each row a revision loop shows is the named test that runs it. The
+// expiry rows run on a lifetime of seconds, each stored time being the server's: the source's expiry
+// receipt at its deadline, the expired state, which sends nothing and which a sweep again leaves as
+// it is, a write the leader stamps after the deadline it continues, and the backstop's removal after
+// the receipt with the series made again.
 func TestTheRevisionStateTable(t *testing.T) {
 	head := evidenceHead(capturedEvidenceRun(t))
 	t.Run("none/a_change", func(t *testing.T) {
@@ -584,6 +587,93 @@ func TestTheRevisionStateTable(t *testing.T) {
 		}
 		if kept := r.recordSetting(t, false); kept.Epoch != on.Epoch || r.snapshot(t, head).activated() {
 			t.Fatalf("turning the setting off moved the epoch to %d from %d or left the head activated", kept.Epoch, on.Epoch)
+		}
+	})
+	t.Run("owed/the_sources_expiry_receipt", func(t *testing.T) {
+		r := newRevisionRig(t, evidenceBucketConfig())
+		r.living(2 * time.Second)
+		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
+		before := r.awaitPast(t, r.store, head)
+		if outcome, err := r.store.expireHead(t.Context(), head); err != nil || outcome != expiryWritten {
+			t.Fatalf("the sweep of the due series answered %v, %v; want its receipt written", outcome, err)
+		}
+		snap := r.snapshot(t, head)
+		receipt := snap.receipt
+		if receipt == nil || receipt.Series != before.source.Series || receipt.Count != 1 || len(receipt.Revisions) != 1 ||
+			receipt.Revisions[0] != (owedRange{before.source.Seq, before.source.Seq}) || receipt.Seq != before.source.Seq || receipt.Excluded != nil ||
+			!receipt.LastChange.Equal(before.sourceTime) || !receipt.ExpiredAt.Equal(before.due) || !before.due.Equal(before.sourceTime.Add(2*time.Second)) {
+			t.Fatalf("the receipt is %+v, want the series %s's one owed revision %d, last changed %s and expired at %s", receipt, before.source.Series,
+				before.source.Seq, before.sourceTime, before.due)
+		}
+		if l := receipt.Ledger; l.Expired != 1 || l.Changes != 1 || l.Delta.Kind != transitionExpire || l.Predecessor != before.ledger().Transition ||
+			l.Transition != before.ledger().Transition+1 || len(l.Owed) != 0 || len(snap.owed()) != 0 {
+			t.Fatalf("the receipt's ledger is %+v, want the expiry counted once, after the series' last transition", l)
+		}
+		_, frame := r.storedSource(t, head)
+		record, err := inflateValue(frame.record)
+		if err != nil || len(frame.kept)+len(frame.sending)+len(frame.sent) != 0 || strings.Contains(string(record), `"record"`) {
+			t.Fatalf("the stored receipt holds evidence or a revision's text (%v): %s", err, record)
+		}
+	})
+	t.Run("expired/nothing_is_sent_and_a_sweep_again_changes_nothing", func(t *testing.T) {
+		r := newRevisionRig(t, evidenceBucketConfig())
+		r.living(2 * time.Second)
+		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
+		r.awaitPast(t, r.store, head)
+		// The send itself finds the series due and expires it first.
+		if rev, ok, err := r.store.startSend(t.Context(), head); err != nil || ok {
+			t.Fatalf("a send of the expired series took %+v (%t, %v), want nothing to send", rev.owedRange, ok, err)
+		}
+		expired := r.snapshot(t, head)
+		if expired.receipt == nil || expired.receipt.Count != 1 {
+			t.Fatalf("the send left %+v, want the series' receipt written first", expired.receipt)
+		}
+		if outcome, err := r.store.expireHead(t.Context(), head); err != nil || outcome != expiryNone {
+			t.Fatalf("a sweep again answered %v, %v; want nothing written", outcome, err)
+		}
+		if again := r.snapshot(t, head); again.frontier != expired.frontier {
+			t.Fatalf("a sweep again wrote the head: frontier %d, was %d", again.frontier, expired.frontier)
+		}
+	})
+	t.Run("owed/a_write_the_leader_stamps_after_the_deadline_it_continues", func(t *testing.T) {
+		r := newRevisionRig(t, evidenceBucketConfig())
+		r.living(2 * time.Second)
+		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
+		old := r.awaitPast(t, r.store, head)
+		// A writer whose clock reads two seconds behind checks the deadline before its write and
+		// passes; the leader stores the write after the deadline it continues.
+		observeEvidence(t, r.skewed(t, -2*time.Second), capturedRunAt(t, "in_progress"))
+		receipt := r.receiptOf(t, head, old.source.Series)
+		if receipt.Excluded == nil || receipt.Excluded.Predecessor != old.ledger().Transition || receipt.Count != 1 || receipt.Ledger.Changes != 1 ||
+			receipt.Ledger.Expired != 1 || receipt.Revisions[0] != (owedRange{old.source.Seq, old.source.Seq}) {
+			t.Fatalf("the receipt is %+v, want the post-deadline write left out and the series' one revision expired", receipt)
+		}
+		snap := r.snapshot(t, head)
+		if snap.source.Series == old.source.Series || snap.source.Ledger.After != old.source.Series || snap.source.Ledger.Changes != 1 ||
+			snap.source.Seq <= receipt.Excluded.Seq || len(snap.source.Record.CheckRuns) != 1 || snap.source.Record.CheckRuns[0].Status != cievidence.RunInProgress {
+			t.Fatalf("the late input made %+v, want the first change of the next series, carrying it alone", snap.source.Ledger)
+		}
+		if line := r.logs.Lines("ci evidence write landed after its deadline"); !strings.Contains(line, old.source.Series) {
+			t.Fatalf("no line logs the write that landed after its deadline:\n%s", r.logs.String())
+		}
+	})
+	t.Run("expired/the_backstops_removal_after_the_receipt_and_the_series_made_again", func(t *testing.T) {
+		bucket := evidenceBucketConfig()
+		bucket.TTL = 3 * time.Second
+		r := newRevisionRig(t, bucket)
+		r.living(time.Second)
+		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
+		old := r.awaitPast(t, r.store, head)
+		if outcome, err := r.store.expireHead(t.Context(), head); err != nil || outcome != expiryWritten {
+			t.Fatalf("the sweep answered %v, %v", outcome, err)
+		}
+		receipt := r.receiptOf(t, head, old.source.Series)
+		r.awaitSnapshot(t, head, "the bucket's MaxAge to remove the receipt", func(snap headSnapshot) bool { return snap.frontier == 0 })
+		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
+		snap := r.snapshot(t, head)
+		if snap.receipt != nil || snap.source.Series == old.source.Series || snap.source.Ledger.After != "" || snap.source.Ledger.Changes != 1 ||
+			snap.source.Seq <= receipt.Seq || len(snap.owed()) != 1 {
+			t.Fatalf("the series made again after the backstop is %+v at %d, want a new series of one change above %d, following no receipt", snap.source.Ledger, snap.source.Seq, receipt.Seq)
 		}
 	})
 	t.Run("owed/the_setting_off", TestTheSettingOffJoinsEachHeadsChangesIntoOneOwedRevision)
@@ -1389,12 +1479,13 @@ func TestARevisionOverTheBoundIsRefusedWithItsReason(t *testing.T) {
 }
 
 // The bounds D16 sizes each stored value of the evidence bucket by, each with its key and its stored
-// message's overhead: a sending state within maxSentValueBytes, and a source series' own fields,
-// beside its current record and its kept text, within maxSourceMetadataBytes; and R4's bound of one
-// revision's text, one NATS message, revisionMessageBytes.
+// message's overhead: a sending state within maxSentValueBytes, a source series' own fields, beside
+// its current record and its kept text, within maxSourceMetadataBytes, and an expiry receipt within
+// maxReceiptBytes; and R4's bound of one revision's text, one NATS message, revisionMessageBytes.
 const (
 	maxSentValueBytes      = 8 << 10
 	maxSourceMetadataBytes = 4 << 10
+	maxReceiptBytes        = 4 << 10
 	revisionMessageBytes   = 1 << 20
 	// storedMessageOverhead is what a stream's file store adds to a message beside its subject,
 	// headers and data: nats-server's fileStoreMsgSize, a 22-byte record header and an 8-byte hash.
@@ -1416,14 +1507,19 @@ func storedSize(subject string, header natsgo.Header, data int) int {
 }
 
 // largestLedger is a ledger of series with every count, transition, epoch and sequence at its
-// largest, the longer setting and mode, two owed ranges and the longest delta.
+// largest, the longer setting and mode, two owed ranges, what it continues at its largest (the
+// latest deadline, the largest sequence and two owed ranges), its peaks at their largest, the series
+// it follows and the longest delta.
 func largestLedger(series string) headLedger {
 	const most = ^uint64(0)
 	return headLedger{Series: series, Transition: most, Predecessor: most, Changes: most, Joined: most,
 		Published: publishedCounts{most, most, most, most}, Failed: failedCounts{most, most, most, most, most}, Expired: most,
 		Setting: settingOff, Epoch: most, Mode: modeJoining,
-		Owed:  []owedRange{{most, most}, {most, most}},
-		Delta: ledgerDelta{Kind: transitionChange, Seq: most, Reason: failFullStream, Op: "0123456789abcdefghijklmnopqrstuv"}}
+		Owed:      []owedRange{{most, most}, {most, most}},
+		Continues: continued{Deadline: math.MaxInt64, Seq: most, Owed: []owedRange{{most, most}, {most, most}}},
+		Peak:      peakOwed{Joining: math.MaxUint8, Sending: math.MaxUint8},
+		After:     series,
+		Delta:     ledgerDelta{Kind: transitionChange, Seq: most, Reason: failFullStream, Op: "0123456789abcdefghijklmnopqrstuv"}}
 }
 
 // Each stored value of the evidence bucket stays within its sized bound (D16), each counted on its
@@ -1656,7 +1752,7 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	if err != nil || len(data) != largestSize || r.store.refusals.count(repo, refusedValueBound) != before {
 		t.Fatalf("the fullest state at its largest, %d bytes stored, was answered %d bytes, %v, want it taken whole", largestSize, len(data), err)
 	}
-	read, _, err := decodeSource(head, leaderMessage{Subject: evidenceSubject(head, sourceKeyPrefix+largest.Series), Data: data})
+	read, _, _, err := decodeHeadSource(head, leaderMessage{Subject: evidenceSubject(head, sourceKeyPrefix+largest.Series), Data: data})
 	if err != nil || read.Kept == nil || !bytes.Equal(read.Kept.Text, largest.Kept.Text) || !bytes.Equal(read.SentText, largest.SentText) ||
 		read.Sent == nil || !reflect.DeepEqual(*read.Sent, *largest.Sent) || !read.sendBegun() || len(read.Record.CheckRuns) != largestRuns {
 		t.Fatalf("the fullest state at its largest does not read back part for part: %v", err)
@@ -1719,7 +1815,7 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	// bytes JSON writes in six, in a record framed and compressed as the store stores it, beside the
 	// sending state at its largest that a source series carries, compressed as it stores it.
 	ask := slices.MaxFunc([]string{"late observation of an unknown head", "check run held for a whole read", "differing completed observations",
-		"commit status held for a whole read"}, func(a, b string) int { return len(a) - len(b) })
+		"commit status held for a whole read", askAfterExpiry}, func(a, b string) int { return len(a) - len(b) })
 	metadata, err := json.Marshal(evidenceValue{Kind: evidenceKind, Series: snap.source.Series, Seq: most, LowestSeq: most, Complete: true,
 		Record: cievidence.Record{Head: longest}, Read: &cievidence.ReadPoint{Boundary: most, ReadAt: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)},
 		AskReason: ask, AnswersRead: true, Unreadable: strings.Repeat("<", maxUnreadableBytes),
@@ -1740,6 +1836,23 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 		t.Fatalf("a source series' own fields at their largest are %d bytes stored, above %d", metadataSize, maxSourceMetadataBytes)
 	}
 	t.Logf("stored: the sending state at its largest %d bytes, a source series' own fields at their largest %d (%d in JSON)", sentSize, metadataSize, len(metadata))
+
+	// An expiry receipt at its largest (expiredReceipt): the longest head, its times at their latest,
+	// every sequence and count at its largest, two owed ranges, the transition it leaves out and the
+	// ledger at its largest, framed and compressed as the store stores it (encodeReceipt).
+	latest := time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
+	receipt, err := encodeReceipt(&expiredReceipt{Kind: receiptKind, Series: snap.source.Series, Head: longest, LastChange: latest, ExpiredAt: latest,
+		Seq: most, Revisions: []owedRange{{most, most}, {most, most}}, Count: 2,
+		Excluded: &excludedTransition{Transition: most, Predecessor: most, Op: "0123456789abcdefghijklmnopqrstuv", Seq: most},
+		Ledger:   largestLedger(snap.source.Series)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptSize := storedSize(evidenceSubject(longest, sourceKeyPrefix+snap.source.Series), header, len(receipt))
+	if receiptSize > maxReceiptBytes {
+		t.Fatalf("an expiry receipt at its largest is %d bytes stored, above %d", receiptSize, maxReceiptBytes)
+	}
+	t.Logf("stored: an expiry receipt at its largest %d bytes", receiptSize)
 
 	// The fold's read of a value of a head's source key that no writer of this build writes.
 	deflated := func(plain ...[]byte) []byte {

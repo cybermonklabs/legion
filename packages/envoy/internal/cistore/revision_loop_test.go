@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -104,9 +106,11 @@ func indexKey(head cievidence.Head) string {
 	return cievidence.Segment(head.Owner) + "." + cievidence.Segment(head.Repo) + "." + cievidence.Segment(head.SHA)
 }
 
-// The rows the loop keeps for the heads that owe, and the settlement copy's rows, hold no check run,
-// suite, status or revision text: by reflection, no map, slice, interface or evidence type at any
-// depth of a row. A live head that owes has a row, and its row is let go once the head owes nothing.
+// The rows the loop keeps for the heads with a live source series, and the settlement copy's rows,
+// hold no check run, suite, status or revision text: by reflection, no map, slice, interface or
+// evidence type at any depth of a row. A live head that owes has a row; the row stays, owing
+// nothing, while its series lives, for its deadline; once the series' receipt is applied it is a
+// tombstone of that series, and it is let go when the accounting's segment ends (D6).
 func TestTheCacheRowsHoldNoCheckSuiteOrStatus(t *testing.T) {
 	evidence := []reflect.Type{
 		reflect.TypeFor[cievidence.Record](), reflect.TypeFor[cievidence.CheckRun](), reflect.TypeFor[cievidence.Status](),
@@ -160,11 +164,29 @@ func TestTheCacheRowsHoldNoCheckSuiteOrStatus(t *testing.T) {
 	if _, err := r.store.ackSend(testwait.Context(t), head, rev, false, false); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the row of the head that owes nothing let go", func() bool {
+	testwait.Until(t, "the row of the head that owes nothing kept for its deadline", func() (bool, bool) {
 		loop.mu.Lock()
 		defer loop.mu.Unlock()
-		return loop.rows[indexKey(head)] == nil
+		row := loop.rows[indexKey(head)]
+		return true, loop.acct.counting && row != nil && row.count == 0 && !row.expired && row.deadline != 0
 	})
+	sweeper := r.reopen(t)
+	sweeper.clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(evidenceLifetime) })
+	if outcome, err := sweeper.expireHead(testwait.Context(t), head); err != nil || outcome != expiryWritten {
+		t.Fatalf("the sweep of the due series answered %v, %v; want its receipt written", outcome, err)
+	}
+	testwait.Until(t, "the row a tombstone of its expired series", func() (bool, bool) {
+		loop.mu.Lock()
+		defer loop.mu.Unlock()
+		row := loop.rows[indexKey(head)]
+		return true, row != nil && row.expired && row.count == 0
+	})
+	loop.endSegment(testwait.Context(t))
+	loop.mu.Lock()
+	defer loop.mu.Unlock()
+	if loop.rows[indexKey(head)] != nil {
+		t.Fatal("the tombstone of the expired series outlived the accounting's segment")
+	}
 }
 
 // A failed send leaves its revision owed, with its sequence and text, until the stream takes it: no
@@ -440,8 +462,11 @@ func TestTheWaitOfARevisionGrowsTo5Minutes(t *testing.T) {
 // it is set at the stream's first acknowledgement after it refused every revision, kept by every
 // later acknowledgement of every process started again with the setting unchanged, and moved only by
 // the first acknowledgement after the stream refused again. What turning the setting on and one
-// head's activation do to it, TestActivationIsPerHeadWithinThePublishingEpoch holds; the hourly
-// line's ages are the accounting part's.
+// head's activation do to it, TestActivationIsPerHeadWithinThePublishingEpoch holds. The hourly
+// line's ages (D11, R4): a revision owed while the setting is off is aged from its first change, and
+// not eligible; once the setting is on, a line with no eligibility boundary is incomplete; after
+// another head's acknowledgement begins the accepting period, the oldest owed age still runs from the
+// first change, the eligibility age from that boundary, and restarts in the period reset neither.
 func TestPublicationEligibilitySurvivesRestart(t *testing.T) {
 	fake := standingFake()
 	r := newRevisionRig(t, evidenceBucketConfig())
@@ -507,4 +532,78 @@ func TestPublicationEligibilitySurvivesRestart(t *testing.T) {
 	if !recovered.After(accepted) {
 		t.Fatal("the new accepting period does not begin after the first")
 	}
+
+	t.Run("the hourly line's ages", func(t *testing.T) {
+		// The row moves its clock 25 minutes: it starts where that ends no hour.
+		start := time.Now()
+		if next := start.Truncate(time.Hour).Add(time.Hour); next.Sub(start) < 30*time.Minute {
+			start = next.Add(time.Minute)
+		}
+		fake := clocktest.New(start)
+		r := newRevisionRig(t, evidenceBucketConfig(), WithClock(stampsOn(fake)))
+		o, other := capturedRunAt(t, "queued"), runOn(t, shaA, 0)
+		lastLine := func(loop *RevisionLoop) map[string]any {
+			t.Helper()
+			var last map[string]any
+			for _, line := range loggedLines(r.logs, "ci revisions hour") {
+				if line["process"] == loop.holder && line["repo"] == repoOf(o) {
+					last = line
+				}
+			}
+			if last == nil {
+				t.Fatalf("the process %s logged no hourly line of %s:\n%s", loop.holder, repoOf(o), r.logs.String())
+			}
+			return last
+		}
+		process := func(send bool) (*RevisionLoop, func()) {
+			store := r.reopen(t, WithClock(stampsOn(fake)))
+			store.sweepHook = func() bool { return false }
+			holdHeadSends(store, evidenceHead(o))
+			loop, stop := r.startLoop(t, store, RevisionLoopConfig{Revisions: r.js, Send: send, Clock: fake})
+			testwait.Until(t, "the process's accounting to count", func() (bool, bool) {
+				loop.mu.Lock()
+				defer loop.mu.Unlock()
+				return true, loop.acct.counting && loop.acct.startCut != 0
+			})
+			return loop, stop
+		}
+
+		off, stop := process(false)
+		observeEvidence(t, r.store, o)
+		owedAt := fake.Now()
+		fake.Advance(10 * time.Minute)
+		stop()
+		if line := lastLine(off); num(line, "oldest_owed_seconds") != 600 || num(line, "oldest_eligible_seconds") != 0 || line["eligible_from"] != "" {
+			t.Fatalf("the line while off is %v, want the debt aged 600 s from its first change and not eligible", line)
+		}
+
+		r.makeStream(t, nil)
+		durable := r.durable(t)
+		first, stop := process(true)
+		first.endSegment(testwait.Context(t))
+		if line := lastLine(first); line["complete"] != false || !slices.Contains(line["incomplete"].([]any), any("eligibility boundary unknown")) {
+			t.Fatalf("the line with the setting on and no eligibility boundary is %v, want it incomplete", line)
+		}
+		observeEvidence(t, r.store, other)
+		r.receive(t, durable, 1)
+		eligible := testwait.Until(t, "the eligibility boundary", func() (time.Time, bool) {
+			from := r.publishing(t).EligibleFrom
+			return from, !from.IsZero()
+		})
+		if !eligible.After(owedAt) {
+			t.Fatalf("the accepting period began at %s, before the debt at %s: the row would not tell the ages apart", eligible, owedAt)
+		}
+		r.awaitSnapshot(t, evidenceHead(other), "the other head's revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+		for i, process := range []func() (*RevisionLoop, func()){func() (*RevisionLoop, func()) { return first, stop }, func() (*RevisionLoop, func()) { return process(true) }} {
+			loop, stop := process()
+			fake.Advance(5 * time.Minute)
+			stop()
+			line := lastLine(loop)
+			now := owedAt.Add(time.Duration(15+5*i) * time.Minute)
+			if num(line, "oldest_owed_seconds") != int64(now.Sub(owedAt)/time.Second) || num(line, "oldest_eligible_seconds") != int64(now.Sub(eligible)/time.Second) ||
+				line["eligible_from"] != eligible.UTC().Format(time.RFC3339Nano) {
+				t.Fatalf("the line of process %d is %v, want the debt aged %v from its first change and eligible %v from %s", i+1, line, now.Sub(owedAt), now.Sub(eligible), eligible)
+			}
+		}
+	})
 }

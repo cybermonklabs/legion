@@ -12,12 +12,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,19 +32,20 @@ var evidenceWrites = []string{"Put", "PutString", "Create", "Update", "Delete", 
 
 // fencedHeadWriter is the one function of the package that writes a head's state (changeHead's
 // publish); controlWriters are the functions that write the evidence bucket's control keys, each by a
-// compare-and-swap of its own key, never a head's.
+// compare-and-swap of its own key, never a head's, and controlKeys those keys.
 var (
 	fencedHeadWriter = "commitHead"
-	controlWriters   = []string{"keepLease", "releaseLease", "markPublishing", "refreshPublishing", "recordSetting"}
+	controlWriters   = []string{"keepLease", "releaseLease", "markPublishing", "refreshPublishing", "recordSetting", "writeCut"}
+	controlKeys      = []string{"revisionLeaseKey", "publishingKey", "cutKey"}
 )
 
 // Every write of the evidence bucket's head keys carries the head fence (D3): series creation, a
-// source change, a join, a first send, a failure and an acknowledgement each publish one value under
-// the expectation of the head's whole filter, on the bucket's stream, through the one helper. The
-// inventory reads the package's source: a function that writes through a handle of the evidence
-// bucket is commitHead, whose publish names the filter expectation, or one of the control keys'
-// writers, whose every write names a control key; any other writer, or a head write with another
-// expectation, fails it.
+// source change, a join, a first send, a failure, an acknowledgement, an expiry receipt and the
+// series made again after it each publish one value under the expectation of the head's whole
+// filter, on the bucket's stream, through the one helper. The inventory reads the package's source:
+// a function that writes through a handle of the evidence bucket is commitHead, whose publish names
+// the filter expectation, or one of the control keys' writers, whose every write names a control key;
+// any other writer, or a head write with another expectation, fails it.
 func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 	t.Run("the package's writers", func(t *testing.T) {
 		files, err := filepath.Glob("*.go")
@@ -112,7 +116,7 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 							t.Errorf("%s calls %s with no key", fn.Name.Name, sel.Sel.Name)
 							break
 						}
-						if key, ok := call.Args[0].(*ast.Ident); !ok || key.Name != "revisionLeaseKey" && key.Name != "publishingKey" {
+						if key, ok := call.Args[0].(*ast.Ident); !ok || !slices.Contains(controlKeys, key.Name) {
 							t.Errorf("%s writes %s, want a control key alone", fn.Name.Name, string(src[fset.Position(call.Args[0].Pos()).Offset:fset.Position(call.Args[0].End()).Offset]))
 						}
 					default:
@@ -144,7 +148,15 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 		if _, err := r.store.ackSend(testwait.Context(t), head, rev, false, false); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "the five writes of the head", func() bool { return len(writes.all()) == 5 })
+		// A sweep whose clock reads past the series' deadline writes its receipt, and the next change
+		// makes the series again.
+		sweeper := r.reopen(t)
+		sweeper.clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(evidenceLifetime) })
+		if outcome, err := sweeper.expireHead(testwait.Context(t), head); err != nil || outcome != expiryWritten {
+			t.Fatalf("the sweep of the due series answered %v, %v; want its receipt written", outcome, err)
+		}
+		observeEvidence(t, r.store, capturedRunAt(t, "completed"))
+		testwait.Eventually(t, "the seven writes of the head", func() bool { return len(writes.all()) == 7 })
 		var kinds []string
 		for _, msg := range writes.all() {
 			ledger := ledgerOf(t, msg)
@@ -158,7 +170,7 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 				t.Errorf("the %s write of %s carries %v, want the head's filter expectation on the bucket's stream", kind, msg.Subject, msg.Header)
 			}
 		}
-		if want := []string{"series creation", transitionJoin, transitionSend, transitionFail, transitionAck}; !slices.Equal(kinds, want) {
+		if want := []string{"series creation", transitionJoin, transitionSend, transitionFail, transitionAck, transitionExpire, "series creation"}; !slices.Equal(kinds, want) {
 			t.Fatalf("the head's writes were %v, want %v", kinds, want)
 		}
 	})

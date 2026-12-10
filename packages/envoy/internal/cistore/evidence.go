@@ -140,6 +140,21 @@ type leaderMessage struct {
 // jetstream.Stream.GetLastMsgForSubject chooses a direct get on an AllowDirect bucket and offers no
 // leader-only option. It keeps the response's JetStream API error, with its numeric error code.
 func (s *Store) lastOnLeader(ctx context.Context, filter string) (leaderMessage, bool, error) {
+	return s.msgOnLeader(ctx, struct {
+		LastFor string `json:"last_by_subj"`
+	}{filter})
+}
+
+// seqOnLeader is the message at the stream sequence seq of the evidence bucket's stream as its
+// leader holds it, and false where it holds none there: a later write of its key replaced it.
+func (s *Store) seqOnLeader(ctx context.Context, seq uint64) (leaderMessage, bool, error) {
+	return s.msgOnLeader(ctx, struct {
+		Seq uint64 `json:"seq"`
+	}{seq})
+}
+
+// msgOnLeader is the answer of the evidence bucket's stream leader's STREAM.MSG.GET to request.
+func (s *Store) msgOnLeader(ctx context.Context, request any) (leaderMessage, bool, error) {
 	js := s.evidence.Streams()
 	opts := js.Options()
 	prefix := opts.APIPrefix
@@ -149,13 +164,11 @@ func (s *Store) lastOnLeader(ctx context.Context, filter string) (leaderMessage,
 	if prefix == "" {
 		prefix = "$JS.API"
 	}
-	request, err := json.Marshal(struct {
-		LastFor string `json:"last_by_subj"`
-	}{filter})
+	body, err := json.Marshal(request)
 	if err != nil {
 		return leaderMessage{}, false, err
 	}
-	msg, err := js.Conn().RequestWithContext(ctx, strings.TrimSuffix(prefix, ".")+".STREAM.MSG.GET."+evidenceStream, request)
+	msg, err := js.Conn().RequestWithContext(ctx, strings.TrimSuffix(prefix, ".")+".STREAM.MSG.GET."+evidenceStream, body)
 	if err != nil {
 		return leaderMessage{}, false, err
 	}
@@ -179,44 +192,56 @@ func (s *Store) lastOnLeader(ctx context.Context, filter string) (leaderMessage,
 }
 
 // readEvidence is head's current source series as the stream's leader holds it, with the stream
-// sequence of its message, or the zero value and 0 where the head has none.
+// sequence of its message, or the zero value and 0 where the head has none: no source series, or
+// only its series' expiry receipt, which holds no evidence.
 func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenceValue, uint64, error) {
 	msg, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, sourceKeyPrefix+">"))
 	if err != nil || !ok {
 		return evidenceValue{}, 0, err
 	}
-	value, _, err := decodeSource(head, msg)
-	if err != nil {
+	value, receipt, _, err := decodeHeadSource(head, msg)
+	if err != nil || receipt != nil {
 		return evidenceValue{}, 0, err
 	}
 	return value, msg.Sequence, nil
 }
 
-// decodeSource is msg, a message of head's source keys, as its source series: its record and its
-// sending state decompressed and its texts as stored (inflateSource), and its compressed record as
-// stored. A value that is not the frame this build writes, or whose record or sending state does not
+// decodeHeadSource is msg, a message of head's source keys: its source series, with its record and
+// its sending state decompressed and its texts as stored (inflateSource), and its compressed record
+// as stored; or, where its record is an expiry receipt (receiptKind), that receipt (decodeReceipt). A
+// value that is not the frame this build writes, or whose record or sending state does not
 // decompress within cievidence.DecodedRevisionBytes, is refused with a *valueError; one whose parts
 // do not agree with its record (a kept text where it keeps no revision, a first-send text where its
 // sending state began no send of its current revision, or the other way about) is refused too.
-func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, []byte, error) {
+func decodeHeadSource(head cievidence.Head, msg leaderMessage) (evidenceValue, *expiredReceipt, []byte, error) {
 	record, sending, frame, err := inflateSource(msg.Data)
 	if err != nil {
-		return evidenceValue{}, nil, fmt.Errorf("cistore: decode evidence of %s at %s: %w", head, msg.Subject, err)
+		return evidenceValue{}, nil, nil, fmt.Errorf("cistore: decode evidence of %s at %s: %w", head, msg.Subject, err)
+	}
+	var kind struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(record, &kind); err != nil {
+		return evidenceValue{}, nil, nil, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
+	}
+	if kind.Kind == receiptKind {
+		receipt, err := decodeReceipt(head, msg, record, frame)
+		return evidenceValue{}, receipt, nil, err
 	}
 	var value evidenceValue
 	if err := json.Unmarshal(record, &value); err != nil {
-		return evidenceValue{}, nil, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
+		return evidenceValue{}, nil, nil, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
 	}
 	if sending != nil {
 		var sent sentValue
 		if err := json.Unmarshal(sending, &sent); err != nil || sent.Kind != sentKind || sent.Series != value.Series {
-			return evidenceValue{}, nil, fmt.Errorf("cistore: invalid sending state in the source evidence of %s at %s", head, msg.Subject)
+			return evidenceValue{}, nil, nil, fmt.Errorf("cistore: invalid sending state in the source evidence of %s at %s", head, msg.Subject)
 		}
 		value.Sent = &sent
 	}
 	if value.Kind != evidenceKind || value.Series == "" || value.Record.Head != head || msg.Subject != evidenceSubject(head, sourceKeyPrefix+value.Series) ||
 		(value.Kept != nil) != (len(frame.kept) > 0) || value.sendBegun() != (len(frame.sent) > 0) {
-		return evidenceValue{}, nil, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, msg.Subject)
+		return evidenceValue{}, nil, nil, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, msg.Subject)
 	}
 	if value.Kept != nil {
 		value.Kept.Text = frame.kept
@@ -224,7 +249,7 @@ func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, []byt
 	if len(frame.sent) > 0 {
 		value.SentText = frame.sent
 	}
-	return value, frame.record, nil
+	return value, nil, frame.record, nil
 }
 
 // sendBegun reports whether the sending state value carries began the first send of its current

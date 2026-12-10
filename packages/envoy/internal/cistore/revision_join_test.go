@@ -521,9 +521,10 @@ func TestTheChangesAfterAFailedSendJoinOneRevisionAndAreCounted(t *testing.T) {
 // owed revision carrying the head's whole record as it stands, the joined changes counted (R8, D3).
 // One start has the setting absent and the next has it off; head A's changes go through the
 // listener's fold, head B's through cistore.Writer. A head that owes none owes one revision, and its
-// later changes join it; no write of either head says it owes more. After a restart with the setting
-// on, each owed revision is published, its lowest covered sequence its first carried change and its
-// sequence its last, with every run.
+// later changes join it; no write of either head says it owes more. Each start's hourly line names
+// the setting off, counts the changes and the joined changes, and names the revisions owed at its
+// end, one for each head. After a restart with the setting on, each owed revision is published, its
+// lowest covered sequence its first carried change and its sequence its last, with every run.
 func TestTheSettingOffJoinsEachHeadsChangesIntoOneOwedRevision(t *testing.T) {
 	r := newRevisionRig(t, evidenceBucketConfig())
 	r.makeStream(t, nil)
@@ -542,12 +543,12 @@ func TestTheSettingOffJoinsEachHeadsChangesIntoOneOwedRevision(t *testing.T) {
 		changes[head]++
 	}
 
-	for _, value := range []string{"", "off"} {
+	for i, value := range []string{"", "off"} {
 		on, err := CIRevisionsSetting(value)
 		if err != nil || on {
 			t.Fatalf("CIRevisionsSetting(%q) = %v, %v; want off", value, on, err)
 		}
-		stop, _ := r.restart(t, on, cievidence.Head{})
+		a := r.startAccounted(t, r.reopen(t), RevisionLoopConfig{Revisions: r.js, Send: on})
 		if state := r.publishing(t); state.Setting != settingOff {
 			t.Fatalf("a start with %q recorded %+v, want the setting off", value, state)
 		}
@@ -555,7 +556,19 @@ func TestTheSettingOffJoinsEachHeadsChangesIntoOneOwedRevision(t *testing.T) {
 		change(fold, shaA)
 		change(writer, shaB)
 		change(writer, shaB)
-		stop()
+		// The first start's heads owe none before it, so each first change starts a revision and
+		// the second joins it; the second start's changes all join the revisions owed.
+		joined, owedStart := int64(2), int64(0)
+		if i == 1 {
+			joined, owedStart = 4, 2
+		}
+		line := a.endHour(t)[repoOf(runOn(t, shaA, 0))]
+		if line["setting"] != settingOff || num(line, "changes") != 4 || num(line, "joined") != joined || num(line, "owed_start") != owedStart ||
+			num(line, "owed_end") != 2 || published(line) != 0 || line["complete"] != true || !balanced(line) {
+			t.Fatalf("the hourly line of the start with %q is %v, want the setting off, four changes, %d joined, %d owed at its start and two at its end",
+				value, line, joined, owedStart)
+		}
+		a.stop()
 	}
 	if last := r.streamLastSeq(t); last != 0 {
 		t.Fatalf("the stream holds %d revisions, want none while the setting is off", last)
