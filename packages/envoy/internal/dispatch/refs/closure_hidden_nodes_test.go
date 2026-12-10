@@ -25,11 +25,11 @@ import (
 // comment links a document of the project, a block of that document links the issue's document and
 // a block of one comment, and a comment of another issue links the issue, so each statement reads
 // link rows. Each statement is explained as Closure sent it, under each plan-cache mode, with
-// sequential scans off, since a fixture this small is read fastest whole, and with hash and merge
-// joins off (explaintest.ExplainAfter), so every test of a node shows as a probe of an index.
+// sequential scans off because a fixture this small is read fastest whole, and bitmap scans off so
+// each scan names its index. Hash and merge joins are also off (explaintest.ExplainAfter).
 //
-// Control: the check fails on VisibleKind over the issue's comments, the predicate both statements
-// bound for each node before, whose plan probes graph_nodes_pkey once for each comment.
+// Control: the check fails on VisibleKind over the issue's comments, whose plan probes
+// graph_nodes_pkey once for each comment.
 func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,9 +99,12 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	}
 	_ = read.Rollback(ctx)
 
-	seqScansOff := []explaintest.Statement{{SQL: "set local enable_seqscan = off"}}
+	scansOff := []explaintest.Statement{
+		{SQL: "set local enable_seqscan = off"},
+		{SQL: "set local enable_bitmapscan = off"},
+	}
 	plan := func(statement explaintest.Statement, mode string) json.RawMessage {
-		return explaintest.ExplainAfter(t, ctx, database.Pool, seqScansOff, statement, mode, "json")
+		return explaintest.ExplainAfter(t, ctx, database.Pool, scansOff, statement, mode, "json")
 	}
 	for _, statement := range []struct {
 		name string

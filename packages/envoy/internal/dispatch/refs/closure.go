@@ -488,9 +488,9 @@ type linkRow struct {
 // It answers for who: a link whose source, or the block it is read at, who may not see is no
 // link of the read, and a node who may not see is neither listed nor named as a via, so a node
 // reserved for another author never shows in either list or among the members (VisibleKind,
-// VisibleEnd, resolveNodes). The two statements test each node of the issue's own content, and
-// each block a link is read at, off the store's rows of the nodes a predicate may refuse
-// (unhiddenKind), since they test every comment, every block and every document of the issue.
+// VisibleEnd, resolveNodes). Both statements bind unhiddenKind for every single-kind visibility
+// test: the issue's own content, link target blocks and their asks, and source blocks from other
+// issues. It reads the store's rows of the nodes a predicate may refuse.
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
