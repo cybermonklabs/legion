@@ -138,11 +138,15 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 
 const candidateTickApplication = "twobuild-candidate-tick"
 
-// An ask the earlier build opens after the candidate's first /readyz 200 is stated by the
-// candidate's decisions tick, and every /readyz read answers 200 meanwhile. The test holds the
-// ask's node to one tick interval after the ask's write, and records two times from that write:
-// when the node was written, and when the tick that stated the ask started, read from that tick's
-// line in the candidate's log (requireAskTick).
+// An ask a process of the first-rollout build opens without its node after the step-on
+// candidate's first /readyz 200 is stated by the first candidate DecisionStep.Run tick whose
+// read of the asks owed follows the write. That tick starts no later than one tick interval
+// after the write, and every /readyz read answers 200 meanwhile. A tick may start before the
+// write and read after it. The test rejects backfill and tick failure lines: each tick reads
+// the asks owed while the earlier build is live and states every owed row, so with no failures
+// the stating tick is the first whose read follows the write. It logs both times from the
+// ask's write: when the node was written, and when the stating tick started, read from that
+// tick's line in the candidate's log (requireAskTick).
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
@@ -231,12 +235,15 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 
 // requireAskTick waits for the candidate's decisions tick to state ask on its node, and checks
 // that the candidate wrote the node. Where openedWhileReady, the ask was written after the
-// candidate's first /readyz 200: the test fails when the node was written more than one tick
-// interval after the ask, and logs two times from the ask's write: when the node was written, read
-// from the database, and when the tick that stated the ask started, read from the tick_started of
-// that tick's line in the candidate's log. The database and the candidate run on one host, so
-// both times are read on one clock. The wait allows two intervals, so both times are logged before
-// the check of one interval fails.
+// step-on candidate's first /readyz 200. Its stating tick must start no later than one tick
+// interval after the write; a tick that started before the write can read the asks owed after
+// it and state the ask. The candidate must log no backfill or tick failure: each tick reads
+// the asks owed while the earlier build is live and states every owed row, so no failure means
+// the stating tick is the first whose read follows the write. Both times from the ask's write
+// are logged: when the node was written, read from the database, and when the stating tick
+// started, read from tick_started in its backfill line. The database and the candidate run
+// on one host, so both times use one clock. The wait allows two intervals, so both times are
+// logged before the check of one interval fails.
 func requireAskTick(t *testing.T, b *twoBuilds, ask string, openedWhileReady bool) {
 	t.Helper()
 	if migrateRead[bool](t, b.database, `select marked from twobuild_harness.ask_writes where ask_id = $1 and action = 'INSERT'`, ask) {
@@ -257,8 +264,14 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, openedWhileReady boo
 		t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, ms)
 		started := statingTickStarted(t, b.b.Output.String(), backfill, ask, opened.Add(-docs.BlockIndexReconcileInterval))
 		t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(started.Sub(opened).Microseconds())/1000)
-		if ms > float64(docs.BlockIndexReconcileInterval.Milliseconds()) {
-			t.Errorf("ask %s took %.1f ms to state, want at most one %s tick interval", ask, ms, docs.BlockIndexReconcileInterval)
+		if started.Sub(opened) > docs.BlockIndexReconcileInterval {
+			t.Errorf("the tick that stated ask %s started %s after the earlier build opened it, want at most one %s tick interval", ask, started.Sub(opened), docs.BlockIndexReconcileInterval)
+		}
+		for line := range strings.Lines(b.b.Output.String()) {
+			if strings.Contains(line, "decisions step backfill; the next tick tries again") ||
+				strings.Contains(line, "decisions step tick; the next tick tries again") {
+				t.Errorf("ask %s may have missed the first tick whose read followed its write; candidate failure: %s", ask, line)
+			}
 		}
 	}
 	t.Logf("the candidate's decisions tick stated ask %s", ask)
