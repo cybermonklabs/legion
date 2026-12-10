@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // quoteSession is the one live session a quoting test's listener holds: the session its mentions,
@@ -65,7 +66,7 @@ func newQuoteHandler(t *testing.T) (http.Handler, *store.Store, *quoteListener) 
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	handler, database := newTargetedMessageHandlerOn(t, server.URL, clocktest.Held())
 	return handler, database, listener
 }

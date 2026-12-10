@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -947,7 +948,7 @@ func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Sto
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = asOfReachMargin
 	return database
 }

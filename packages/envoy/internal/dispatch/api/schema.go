@@ -86,20 +86,25 @@ type storeAttributeRead struct {
 // lensKindRead is one kind of the lens catalogue (refs.LensCatalogue): its id, its address, the
 // words a person reads for it, and the constraint each of its constrained_by tuples reaches, which
 // for a kind of the catalogue is the one that holds its primary source as standard and that
-// source's reference.
+// source's reference. Its words, and each source's standard and reference, carry their display
+// tree beside them for a caller that sent `Dispatch-Trees: 1`; every tree field is omitempty, so
+// an answer without the header keeps its bytes.
 type lensKindRead struct {
-	ID      string               `json:"id"`
-	Ref     string               `json:"ref"`
-	Words   string               `json:"words"`
-	Sources []lensKindSourceRead `json:"sources"`
+	ID        string               `json:"id"`
+	Ref       string               `json:"ref"`
+	Words     string               `json:"words"`
+	WordsTree model.DisplayTree    `json:"words_tree,omitempty"`
+	Sources   []lensKindSourceRead `json:"sources"`
 }
 
 // lensKindSourceRead is one constraint a lens kind is held to.
 type lensKindSourceRead struct {
-	ID        string `json:"id"`
-	Ref       string `json:"ref"`
-	Standard  string `json:"standard"`
-	Reference string `json:"reference"`
+	ID            string            `json:"id"`
+	Ref           string            `json:"ref"`
+	Standard      string            `json:"standard"`
+	StandardTree  model.DisplayTree `json:"standard_tree,omitempty"`
+	Reference     string            `json:"reference"`
+	ReferenceTree model.DisplayTree `json:"reference_tree,omitempty"`
 }
 
 // getBlockSchema answers the installed block schema and, read from the store on this request, the
@@ -142,20 +147,32 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// Each kind's words and each source's texts are registered with the request's reader against
+	// the fields of the answer itself, whose lists nothing appends to afterwards.
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	answer.LensKinds = make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
-		read := lensKindRead{
+		read := &answer.LensKinds[index]
+		*read = lensKindRead{
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
 		}
+		reader.text(&read.WordsTree, read.Words)
 		for at, source := range kind.Sources {
-			read.Sources[at] = lensKindSourceRead{
+			held := &read.Sources[at]
+			*held = lensKindSourceRead{
 				ID: source.ID, Ref: refs.StoreRef(graphstore.KindConstraint, source.ID),
 				Standard: source.Standard, Reference: source.Reference,
 			}
+			reader.text(&held.StandardTree, held.Standard)
+			reader.text(&held.ReferenceTree, held.Reference)
 		}
-		answer.LensKinds[index] = read
 	}
+	// The reader reads the table and stores what it did not hold on connections of its own, which
+	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
+	// the deferred rollback.
+	_ = tx.Rollback(ctx)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 

@@ -301,7 +301,7 @@ func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 // marked - keeps it, and is released at once, so the next attempt is answered from that point, or
 // KEY_COMMITTED, rather than making the write a second time.
 func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
-	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		with released as (

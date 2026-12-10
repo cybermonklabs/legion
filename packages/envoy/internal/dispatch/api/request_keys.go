@@ -40,9 +40,10 @@ import (
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
 // and both retry a failed fetch, a timeout, a 5xx, a 408, a 429 and a 409 KEY_IN_FLIGHT under it
 // (retriesUnderKey in packages/contracts), none of which says whether the first attempt ran.
-// keyedWrites, which register wraps around every route keyedMethod keys - every POST and PATCH,
-// and every PUT and DELETE of a route the rules of /api/v2 bind (apiRoute.v2Bound) - makes that
-// retry safe with one request_keys row per key (migration 0137):
+// keyedWrites, which register wraps around every route keyedMethod keys - of the routes not
+// declared with NoRequestKey, every POST and PATCH, and every PUT and DELETE of a route the rules
+// of /api/v2 bind (apiRoute.v2Bound) - makes that retry safe with one request_keys row per key
+// (migration 0137):
 //
 //   - The row is inserted in flight, in a statement of its own, before the handler runs, and on a
 //     context the client's cancellation does not reach. A repeat that finds it answers from it
@@ -66,10 +67,10 @@ import (
 //     while it runs, and an abandoned run's for a freed key - and for an ANSWER_NOT_KEPT, and []
 //     for every other (refuseStatusChangeKey).
 //   - The handler finishes whatever its client does: it runs on the request's context with the
-//     client's cancellation taken off, bounded by keyedHandlerLimit and counted in the server's
+//     client's cancellation taken off, bounded by IdempotencyRunLimit and counted in the server's
 //     background wait, so a client that gives up and asks again waits on the first run rather than
 //     starting over. The lease is renewed until that bound and no further, so a handler that runs
-//     on past it holds its key a lease longer at most.
+//     on past it holds its key a lease longer at most. Clients wait for this same shared limit.
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx or a 4xx is stored and
 //     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
 //     and a panic release the key, so the next attempt runs the handler again - unless the request
@@ -134,18 +135,17 @@ const (
 	keyedBodyMax = maxArtifactBlobSize + 1<<20
 	// keyedBookkeeping bounds the layer's work around the handler - the claim before it, and each
 	// statement recording its answer after it - which runs on past a client that went away, since
-	// its retry needs the key claimed and the answer recorded.
+	// its retry needs the key claimed and the answer recorded. The claim, settlement and release
+	// deadlines run on the server's clock (server.clock), as the handler's own bound does. Four
+	// other statements take the same bound on the process's clock (context.WithTimeout): the lease
+	// renewal (renewRequestKey), the drained repeat's read of its key (answerFromKeyAlone), the
+	// read of the key's recovery point for an unjudged KEY_IN_FLIGHT (writeUnjudgedKeyInFlight),
+	// and the read of an earlier holder's recovery point for a WRITE_CONFLICT refusal
+	// (conflictingKeyRecovery).
 	keyedBookkeeping = 10 * time.Second
 	// keyedClaimTries bounds how often one request goes round the claim's insert, read and takeover
 	// when another request moves the row between them; each pass is one such move.
 	keyedClaimTries = 4
-	// keyedHandlerLimit bounds a keyed handler's run once its client's cancellation no longer
-	// does (keyedWrites): past it the run's context ends, its work rolls back, and the key is
-	// released as for a 5xx. It is far past what any route takes - an architecture refresh's
-	// imports each end at two minutes - and only stops a run that would otherwise hold its key,
-	// its connections and the shutdown wait for ever. The bound runs on the server's clock
-	// (server.clock): a test whose server runs on a fake ends the run by moving the fake to it.
-	keyedHandlerLimit = 10 * time.Minute
 	// keyedLeaseRenewal is how often a running keyed handler renews its key's lease, a third of
 	// IdempotencyLease, so two renewals can fail in a row before a repeat presumes the run dead.
 	keyedLeaseRenewal = 20 * time.Second
@@ -302,11 +302,13 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 	WriteJSON(w, status, current)
 }
 
-// keyedMethod reports whether register keys route: every write method of a route the rules of
-// /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE, and a POST or a
-// PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already and stay unkeyed,
-// so no /api/v1 answer changes (R3); so do a test hook's and a row of the INFRA-979 tree's at either
-// version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET writes nothing.
+// keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
+// keyed, whatever its method or version. Of the rest, register keys every write method of a route
+// the rules of /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE,
+// and a POST or a PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already
+// and stay unkeyed, so no /api/v1 answer changes (R3); so do a test hook's and a row of the
+// INFRA-979 tree's at either version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET
+// writes nothing.
 //
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
@@ -387,7 +389,7 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 //
 // A keyed request's handler finishes on the server whatever its client does: it runs on its
 // request's context with the client's cancellation taken off (context.WithoutCancel), bounded by
-// keyedHandlerLimit instead, and counted in the server's background wait, so a shutdown lets it
+// IdempotencyRunLimit instead, and counted in the server's background wait, so a shutdown lets it
 // finish as it lets a delivery finish. A client that gives up - the page's attempt cut off by its
 // own silence bound, a closed tab, a proxy's timeout - asks again under its key and is answered
 // 409 KEY_IN_FLIGHT for as long as the first run lives, then that run's stored answer. While the
@@ -581,12 +583,12 @@ func (s *server) keyLease() time.Duration {
 }
 
 // keyedRunLimit is how long a keyed handler runs once its client's cancellation no longer bounds
-// it (keyedHandlerLimit; requestKeyRunLimit in a test), on the server's clock (server.clock).
+// it (contracts.IdempotencyRunLimit; requestKeyRunLimit in a test), on the server's clock.
 func (s *server) keyedRunLimit() time.Duration {
 	if s.requestKeyRunLimit > 0 {
 		return s.requestKeyRunLimit
 	}
-	return keyedHandlerLimit
+	return contracts.IdempotencyRunLimit
 }
 
 // renewRequestKeyLease renews claim's lease every keyedLeaseRenewal until the returned stop is
@@ -1084,7 +1086,7 @@ func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWri
 func (s *server) claimRequestKey(
 	w http.ResponseWriter, r *http.Request, login, key, digest string, route keyedRoute,
 ) (claim requestKeyClaim, answered bool) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	pool := s.deps.Store.Pool
 	// recovery is the point of the row the last round found and could not take over, which a
@@ -1590,7 +1592,7 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 			response = []byte{}
 		}
 	}
-	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
 	if response != nil {

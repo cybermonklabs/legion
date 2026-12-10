@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -116,7 +117,7 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 			forward.ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL, listener
 }
 
@@ -524,7 +525,7 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
-	t.Cleanup(func() { sideQuestionWait = kept })
+	testcleanup.Add(t, func() { sideQuestionWait = kept })
 	sideQuestionWait = 5 * time.Second
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	const (

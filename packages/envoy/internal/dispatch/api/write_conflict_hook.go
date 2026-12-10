@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -136,7 +137,7 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID, err := uuid.Parse(input.ArtifactID)
-	if err != nil || input.DelayMS < 0 || input.DelayMS > keyedHandlerLimit.Milliseconds() {
+	if err != nil || input.DelayMS < 0 || input.DelayMS > contracts.IdempotencyRunLimit.Milliseconds() {
 		writeError(w, r, apicode.InvalidBody, "artifact_id must be a UUID and delay_ms must be between zero and the keyed handler's limit")
 		return
 	}

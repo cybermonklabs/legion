@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -541,7 +542,7 @@ func TestAnotherWritesCommitConflictDoesNotRetryThisWrite(t *testing.T) {
 		defer close(done)
 		handler.ServeHTTP(first, edit(firstPath, "alice"))
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		recoverRoom()
 		testwait.Receive(t, "the first writer to return after room recovery", done)
 	})

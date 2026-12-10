@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -72,7 +73,7 @@ func newStatusChangeRigWith(t *testing.T, options testServerOptions) statusChang
 // afterStep sets the server's step hook to hook for the rest of the test.
 func (rig statusChangeRig) afterStep(t *testing.T, hook func(ctx context.Context, step int)) {
 	rig.served.statusChangeAfterStep = hook
-	t.Cleanup(func() { rig.served.statusChangeAfterStep = nil })
+	testcleanup.Add(t, func() { rig.served.statusChangeAfterStep = nil })
 }
 
 // quiet waits until no document settlement is owed, moving the rig's document clock to each
@@ -2053,7 +2054,7 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 // body is read under a deadline past the run, its drain's clock (Deps.BodyDrainClock) a fake that
 // stands pastTheRun ahead of the wall clock, so a body sent late is read and judged rather than
 // cut off (body_drain_test.go's rows hold the drain to production's bound). The server runs on
-// clock, a fake that only the row which moves a run to its bound (keyedHandlerLimit) moves: no
+// clock, a fake that only the row which moves a run to IdempotencyRunLimit moves: no
 // other row waits on a timer of the server's clock. sweeps records each ask sweep of a closed
 // issue.
 type repeatRig struct {
@@ -2503,7 +2504,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				}
 			})
 		})
-		// The run arms its bound, keyedHandlerLimit, on the server's clock as it starts, and the row
+		// The run arms its bound, IdempotencyRunLimit, on the server's clock as it starts, and the row
 		// moves the clock there once the run has committed its first step and holds at it: the bound
 		// is the one thing within the row that ends the run, and it ends it with its key's row
 		// written.
@@ -2511,7 +2512,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		cutOff := make(chan *httptest.ResponseRecorder, 1)
 		go func() { cutOff <- rig.keyedStatusChange(t, write, key) }()
 		testwait.Receive(t, "the run to commit its first step", reached)
-		bound := start.Add(keyedHandlerLimit)
+		bound := start.Add(contracts.IdempotencyRunLimit)
 		rig.clock.AwaitArmedAt(t, "the run's bound", bound)
 		rig.clock.Set(bound)
 		if cut := testwait.Receive(t, "the cut-off run's answer", cutOff); cut.Code < http.StatusInternalServerError {
@@ -2911,10 +2912,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 
 	t.Run("a repeat judged once its body arrived is judged the same way", func(t *testing.T) {
 		server := httptest.NewServer(rig.handler)
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		found := make(chan struct{}, 1)
 		rig.served.repeatFoundInFlight = func() { found <- struct{}{} }
-		t.Cleanup(func() { rig.served.repeatFoundInFlight = nil })
+		testcleanup.Add(t, func() { rig.served.repeatFoundInFlight = nil })
 		awaitFound := func(t *testing.T) {
 			t.Helper()
 			testwait.Receive(t, "the repeat to find its key in flight", found)

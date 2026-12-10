@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -123,7 +124,7 @@ func TestTheWriteAttemptMetricsCountByRoute(t *testing.T) {
 	registry := metrics.New()
 	mux := http.NewServeMux()
 	s := register(mux, t.Context(), Deps{Metrics: registry})
-	t.Cleanup(s.waitBackground)
+	testcleanup.Add(t, s.waitBackground)
 	method, pattern := http.MethodPost, "/writes/{id}"
 	var runs int
 	mux.HandleFunc(method+" "+pattern, s.wrapWriteMount(method, pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +176,7 @@ func TestTheConflictHookIsInNoPublicContract(t *testing.T) {
 		mux := http.NewServeMux()
 		lifetime, cancel := context.WithCancel(t.Context())
 		s := register(mux, lifetime, Deps{TestHooksEnabled: enabled, Identity: identity.HeaderIdentity{People: unrecordedPeople{}}})
-		t.Cleanup(func() { cancel(); s.waitBackground() })
+		testcleanup.Add(t, func() { cancel(); s.waitBackground() })
 		for _, index := range []string{"/api/v1", "/api/v2"} {
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, index, nil))

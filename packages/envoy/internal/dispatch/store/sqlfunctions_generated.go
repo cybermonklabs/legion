@@ -48,6 +48,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"issues_priority_members_delete":                       {},
 	"issues_priority_members_fields":                       {},
 	"issues_priority_members_pair":                         {},
+	"issues_priority_members_rank":                         {},
 	"issues_priority_members_recompute":                    {},
 	"issues_search_items_queue":                            {},
 	"issues_search_term_queue":                             {},

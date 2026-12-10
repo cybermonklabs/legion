@@ -240,3 +240,65 @@ func (c *CommitBetweenReads) Fired() bool {
 	defer c.mu.Unlock()
 	return c.fired
 }
+
+// StatementGate is a pgx tracer that stops at one statement of the connections it traces. Once
+// armed, it calls at, once, at the start of the first statement match accepts, with that
+// statement's context and connection, before pgx sends the statement, and then returns the context
+// as it came: at ends the caller's context there, or waits for the caller to end it. RolledBack
+// then delivers how the first ROLLBACK pgx starts on that connection from that statement on ended:
+// the statement itself, or the rollback of the transaction it failed.
+type StatementGate struct {
+	mu          sync.Mutex
+	match       func(pgx.TraceQueryStartData) bool
+	at          func(context.Context, *pgx.Conn)
+	held        *pgx.Conn
+	rollingBack bool
+	rolledBack  chan error
+}
+
+// NewStatementGate is a StatementGate that is not armed yet.
+func NewStatementGate() *StatementGate {
+	return &StatementGate{rolledBack: make(chan error, 1)}
+}
+
+// IsRollback matches the ROLLBACK pgx sends to end a transaction (pgx.Tx.Rollback).
+func IsRollback(data pgx.TraceQueryStartData) bool { return data.SQL == "rollback" }
+
+// Arm makes the gate stop at the first statement match accepts from now on.
+func (g *StatementGate) Arm(match func(pgx.TraceQueryStartData) bool, at func(context.Context, *pgx.Conn)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.match, g.at = match, at
+}
+
+// RolledBack delivers, once, the error the first ROLLBACK pgx starts on the connection the gate
+// stopped at, from the statement it stopped at on, ended with: nil where the database rolled it back.
+func (g *StatementGate) RolledBack() <-chan error { return g.rolledBack }
+
+func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	g.mu.Lock()
+	var at func(context.Context, *pgx.Conn)
+	if g.at != nil && g.match(data) {
+		at, g.at, g.held = g.at, nil, conn
+	}
+	if conn == g.held && IsRollback(data) {
+		g.rollingBack = true
+	}
+	g.mu.Unlock()
+	if at != nil {
+		at(ctx, conn)
+	}
+	return ctx
+}
+
+func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	g.mu.Lock()
+	ended := conn == g.held && g.rollingBack
+	if ended {
+		g.held, g.rollingBack = nil, false
+	}
+	g.mu.Unlock()
+	if ended {
+		g.rolledBack <- data.Err
+	}
+}
