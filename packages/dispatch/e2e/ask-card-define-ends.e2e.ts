@@ -13,10 +13,11 @@ const cases: readonly (readonly [DefineCase, string])[] = [
   ["e", "the insert sleeps for 200 seconds or until Dispatch ends it"],
   ["f", "the database refuses every insert"],
   ["h", "a second press after 35 seconds joins the held Define"],
+  ["i", "the model answers after 20 seconds and the database refuses every insert"],
 ];
 
 for (const [letter, fault] of cases) {
-  // SLOW(>=2s): real 40/45/200-second faults and 30 seconds of sends watched after the answer.
+  // SLOW(>=2s): real 20/40/45/200-second faults and 30 seconds of sends watched after the answer.
   test(`Define ends (${letter}): ${fault}`, async ({ browser }, testInfo) => {
     test.setTimeout(DEFINE_ROW_TIMEOUT_MS);
     await checkDefineEnds(browser, testInfo, letter);

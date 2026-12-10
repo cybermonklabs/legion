@@ -173,8 +173,9 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
 
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
+It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
 It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; neither `bun run e2e:ask-card` nor the pull-request lane runs it.
-The before-merge proof of check df2038f1 also runs it by name: `bun run e2e:define-ends:run` runs those seven rows over an already-built dashboard, with four isolated stacks and no retries.
+The before-merge proof of check df2038f1 also runs it by name: `bun run e2e:define-ends:run` runs those eight rows over an already-built dashboard, with four isolated stacks and no retries.
 Each row asserts the fault's own evidence before the outcome: an answer within 150 seconds of the first press, visible defining words until then, no pending-change card for Define, no send under its key after the answer or the bound, and the case's definition, failure reason, model-call count and stored-row count.
 The test measures the actual browser keydown and records page mutations, every keyed send and its answer, the stand-in's actual response and times, and every trigger attempt.
 It observes sends until 30 seconds after the popover answers or 210 seconds after the press, whichever comes first, and leaves the page open until held inserts finish or Dispatch cancels them before counting rows.

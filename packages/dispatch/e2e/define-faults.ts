@@ -38,6 +38,9 @@ const RELEASE_BY_MS = WATCH_MS + 60_000;
 export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + 60_000;
 const AFTER_ANSWER_MS = 30_000;
 const AGAIN_MS = 35_000;
+/** How long the page waits for an answer to one Define send before it sends again under the same
+ *  key: the web app's `KEYED_SEND_ATTEMPT_MS`. */
+const PAGE_TRY_MS = 15_000;
 const POLL_MS = 250;
 const SCHEMA = "define_fault";
 // Even a broken page retrying once a second fits the entire 210-second observation.
@@ -45,7 +48,10 @@ const RECORD_SLOTS = 256;
 const NOW_MS = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
 
 type Fields = Record<string, unknown>;
-export type DefineCase = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h";
+export type DefineCase = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i";
+/** How long the stand-in waits before it answers a Define, in the cases whose fault is a slow
+ *  model: (i)'s 20 seconds outlast the page's 15-second try. */
+const MODEL_DELAY_MS: Partial<Record<DefineCase, number>> = { a: 40_000, i: 20_000 };
 
 interface Entry {
   readonly at: number;
@@ -272,8 +278,9 @@ async function installTrigger(
   timeline: Timeline
 ): Promise<Fault> {
   const table = letter === "g" ? "request_keys" : "definitions";
-  const seconds = letter === "d" ? 45 : 200;
-  const action = letter === "f" ? "refuse" : "hold";
+  const action = letter === "f" || letter === "i" ? "refuse" : "hold";
+  // A refused insert sleeps for no time, so only a held one has seconds.
+  const seconds = action === "hold" ? (letter === "d" ? 45 : 200) : null;
   const condition =
     letter === "g"
       ? `old.status is null and new.status is not null and new.method = 'POST' and new.path = '${DEFINITIONS_PATH}'`
@@ -321,7 +328,7 @@ async function installTrigger(
       for each row execute function ${SCHEMA}.fault()`,
     "commit"
   );
-  timeline.add("trigger-installed", { action, seconds: action === "hold" ? seconds : null, table });
+  timeline.add("trigger-installed", { action, seconds, table });
   // A statement Dispatch ends can leave no sequence record: a second interrupt can land in the
   // handler before its setval, or the connection can close. Such an end shows only in the reads:
   // an insert seen sleeping, then not sleeping with no record of how it stopped. Its last read
@@ -429,7 +436,8 @@ function rulesFor(letter: DefineCase, link: string): FakeModelRule[] {
     ];
   }
   const rule = defineRule(WORDS, MEANING, [link]);
-  return [{ ...rule, reply: { ...rule.reply, ...(letter === "a" ? { delayMs: 40_000 } : {}) } }];
+  const delayMs = MODEL_DELAY_MS[letter];
+  return [{ ...rule, reply: { ...rule.reply, ...(delayMs === undefined ? {} : { delayMs }) } }];
 }
 
 /** The stand-in model's calls that carry the Define prompt. */
@@ -521,7 +529,7 @@ export async function checkDefineEnds(
     const hand = await openSurface(page, "inbox row", seeded);
     await hand.grab();
     await selectWords(hand.question, WORDS);
-    if (["d", "e", "f", "g", "h"].includes(letter)) {
+    if (["d", "e", "f", "g", "h", "i"].includes(letter)) {
       fault = await installTrigger(letter, seeded.askId, timeline);
     }
     await watchPage(page);
@@ -632,14 +640,17 @@ export async function checkDefineEnds(
     const first = lastFault?.inserts[0];
 
     // Fault assertions come before all assertions about the popover or the retry policy.
-    if (letter === "a") {
-      expect(calls.length, "(a) the stand-in received a Define").toBeGreaterThan(0);
+    const modelDelayMs = MODEL_DELAY_MS[letter];
+    if (modelDelayMs !== undefined) {
+      expect(calls.length, `(${letter}) the stand-in received a Define`).toBeGreaterThan(0);
       for (const call of calls) {
-        expect(call.answeredAt, "(a) the stand-in actually answered").toEqual(expect.any(Number));
+        expect(call.answeredAt, `(${letter}) the stand-in actually answered`).toEqual(
+          expect.any(Number)
+        );
         expect(
           (call.answeredAt ?? 0) - call.receivedAt,
-          "(a) its answer came at least 40 seconds after its call"
-        ).toBeGreaterThanOrEqual(40_000);
+          `(${letter}) its answer came at least ${modelDelayMs / 1_000} seconds after its call`
+        ).toBeGreaterThanOrEqual(modelDelayMs);
         expect(call.status).toBe(200);
       }
     }
@@ -698,15 +709,31 @@ export async function checkDefineEnds(
         "the trigger has released before rows are counted"
       ).toBe(false);
     }
-    if (letter === "f") {
+    if (letter === "f" || letter === "i") {
       expect(
         lastFault?.inserts.every((insert) => insert.refusedAt !== null && insert.leftAt === null),
-        "(f) the trigger refused every insert"
+        `(${letter}) the trigger refused every insert`
       ).toBe(true);
+    }
+    if (letter === "f") {
       expect(
         network.sends.some((send) => (send.status ?? 0) >= 500),
         "(f) Dispatch answered a 5xx"
       ).toBe(true);
+    }
+    if (letter === "i") {
+      const firstSend = network.sends.find(
+        (send) => send.method === "POST" && send.path === DEFINITIONS_PATH && send.key !== undefined
+      );
+      expect(firstSend, "(i) the page sent the Define under a key").toBeDefined();
+      const sends = network.sends.filter((send) => send.key === firstSend?.key);
+      expect(
+        (firstSend?.answeredAt ?? Infinity) - (firstSend?.at ?? 0),
+        `(i) the page's first send got no answer within its ${PAGE_TRY_MS / 1_000}-second try`
+      ).toBeGreaterThan(PAGE_TRY_MS);
+      expect(sends.length, "(i) so the page sent again under the same key").toBeGreaterThanOrEqual(
+        2
+      );
     }
     if (letter === "g") {
       expect(killedAt, "(g) the committing process stopped while its answer was held").toEqual(
@@ -780,7 +807,7 @@ export async function checkDefineEnds(
     if (success) {
       expect(answered?.popover?.paragraphs).toContain(MEANING);
       expect(rows).toHaveLength(1);
-    } else if (letter === "f") {
+    } else if (letter === "f" || letter === "i") {
       expect(rows).toHaveLength(0);
       const refusal = network.sends.find((send) => (send.status ?? 0) >= 500)?.answer;
       expect(refusal, "Dispatch's 5xx carried its refusal").toBeDefined();
