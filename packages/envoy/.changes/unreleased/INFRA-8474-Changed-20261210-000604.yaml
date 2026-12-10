@@ -1,0 +1,33 @@
+kind: Changed
+body: |-
+  The listener stores each wake report of a known Legion project twice: on
+  `notifications.legion.wake`, as before, and on that project's own wake subject,
+  `notifications.legion.<project>.wake`, so the stream holds a second copy of each such wake. The
+  two copies are one envelope with one event id, but for its topic, which names the subject that
+  holds the copy. A role wake's project comes from its role's name, and an agent or followed-topic
+  wake's from the session's entry in the Legion agent registry. A wake of no project the listener
+  knows, and `listener_ready`, stay on `notifications.legion.wake` alone, so a daemon that reads
+  only that subject, as every daemon does today, still gets every wake and needs no change. The
+  listener counts each wake of no known project on the new counter
+  `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
+  `no_entry` or `unread`), and each of its five series reads 0 from the listener's start. Each
+  listener counts its own decisions, whether or not the publish succeeds. An agent wake is keyed
+  on the stored message's event id, so the send route and every listener that judges that message
+  store one wake on each subject. Stored-report log lines list those subjects in `subjects`.
+
+  The publish route refuses every wake subject, each `notifications.legion.<project>.wake` as well
+  as `notifications.legion.wake`, with `400` naming the subject, or an edge listener's earlier
+  `403`. A publish under a Legion daemon's own secrets-broker token no longer carries `recipients`
+  or `recipients_connected`, which the daemon does not read, and costs the listener no count.
+  Other callers, including a daemon under the shared bearer, keep the existing count rules.
+  The count matches the interest rows of every machine in one walk.
+
+  The consumer sweep lists the stream's consumers only for a cause: a session record that lapsed
+  with no delete, or a pass that could not finish. Its first pass after a listener gains its
+  machine's durable binding reads the list that gain made, so a fleet whose sessions all live
+  costs no list after the start while no cause is armed. A failed consumer delete is retried by
+  the consumer's name at the next interval, with no list, on every listener. An edge listener runs
+  that retry and no sweep pass.
+time: 2026-12-10T00:06:04Z
+custom:
+    Issue: INFRA-8474

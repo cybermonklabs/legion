@@ -25,16 +25,15 @@ import (
 )
 
 // defaultSessionConsumerSweepInterval is the sweep's interval when
-// ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL names no other period. It is the bound this sweep
-// promises: a session that ended without deregistering holds its slot of the stream's consumer
-// cap until one interval after its record leaves the envoy_sessions bucket. A record the session
-// reaper deletes, at its first pass past the gone horizon, takes the consumer with it, or leaves
-// its name for the next interval's retry when that delete failed; a record the bucket's own
-// maximum age drops lapses in the session cache with no delete, and that lapse arms the next
-// pass's list (session.SessionRegistry.OnLapse). A pass deletes only where the bucket answers
-// nats.ErrKeyNotFound. The server's own inactive threshold is derived to stand above that bound
-// and backs it up (inactiveThresholdFor, main.go). Five minutes is the cadence the listener's
-// other backstop loops run at; a pass with no cause costs nothing.
+// ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL names no other period. A record the session reaper deletes
+// takes a consumer-delete attempt with it, or leaves its name for the next interval's retry when
+// that delete failed. A record the bucket's own maximum age drops lapses in the session cache
+// with no delete, and that lapse arms the next pass's list (session.SessionRegistry.OnLapse).
+// The pass deletes only where the bucket answers nats.ErrKeyNotFound; its cap and any failed
+// prerequisite leave work for later intervals. The server's inactive threshold includes one
+// sweep interval and a margin for those later attempts (inactiveThresholdFor, main.go), and
+// removes consumers no listener delete reaches without recording a resume floor. Five minutes
+// is the cadence the listener's other backstop loops run at; a pass with no cause costs no list.
 const defaultSessionConsumerSweepInterval = 5 * time.Minute
 
 // sessionConsumerSweepCap is how many consumers one pass deletes, and how many names one retry

@@ -5528,10 +5528,16 @@ starts again at. Only a listener that holds the session consumers' calls writes 
 user that could would write a whole record, a floor and the stream's id, which
 `$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
 while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
-lane, `notifications.envoy.kept.>`, and the wake topic, `notifications.legion.wake`, since this
-user publishes both: the outbox keeps a role route's copy on the kept lane, and the listener beside
-`envoy-dispatch` keeps a role message with no holder there, moves the kept lane's drain cursors,
-and reports role and agent wakes and its `listener_ready` on the wake topic.
+lane, `notifications.envoy.kept.>`, and the wake subjects, `notifications.legion.wake` and each
+project's `notifications.legion.<project>.wake`, since this user publishes them.
+The outbox keeps a role route's copy on the kept lane.
+The listener beside `envoy-dispatch` keeps a role message with no holder there and moves the kept
+lane's drain cursors.
+It reports role, agent and followed-topic wakes on the shared wake subject and on the wake subject
+of each wake's known project.
+It uses the base entries' stored-message get to read a shared copy the stream already held before
+storing that envelope as the project's copy.
+It reports `listener_ready` on the shared wake subject alone.
 Whatever holds its seed, `envoy-dispatch` or the listener beside it, can still read every session's
 frames and send control to any session; its filtered create on `delivery-events` lets it create
 that durable on any filter, so it can read any retained notification; and, since NATS checks no

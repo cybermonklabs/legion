@@ -521,14 +521,27 @@ A session registers no port of its own, and the listener opens no connection to 
 registration naming a port above 0 is refused `400` naming the `port` field, and the answer's
 `port` is always 0.
 
-The consumer itself does not outlive the session: the listener deletes it when the session
-deregisters, and a sweep deletes the consumer of every session whose registration record has gone
-quiet long enough to read `gone` (`ENVOY_SESSION_GONE_HORIZON`, an hour by default) and has left
-the `envoy_sessions` bucket, within one `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` of that. The
-record leaves the bucket at the session reaper's first pass after the horizon (within one
-`ENVOY_SESSION_REAP_INTERVAL`), or earlier when the bucket's `ENVOY_SESSION_MAX_AGE` drops it
-first. What outlives the consumer is the place in the stream the
-session had reached: before each delete the listener records that place on a lane of the stream
+The listener deletes the consumer when the session deregisters. Otherwise it deletes it once the
+session's registration record, quiet long enough to read `gone` (`ENVOY_SESSION_GONE_HORIZON`, an
+hour by default), has left the `envoy_sessions` bucket. The record leaves the bucket at the session
+reaper's first pass after the horizon (within one `ENVOY_SESSION_REAP_INTERVAL`), which tries to
+delete the consumer with the record, or earlier when the bucket's `ENVOY_SESSION_MAX_AGE` drops it
+first, which deletes nothing: the listener's consumer sweep then makes its first attempt at that
+consumer at its next `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL`, with a list of the stream's
+consumers. A pass deletes at most 256 consumers and leaves the rest to later passes. A pass skipped
+because the listener's copy of the sessions is not to be trusted, or because the server refused
+the listener a consumer call, and a pass whose read of the bucket's leader did not answer or
+whose delete the server refused, leave their cause for a later pass too. A failed delete is tried
+again by the consumer's name at the next interval, with no list, on every listener, the edge
+included.
+The sweep lists only for such a lapsed record or after a pass that could not finish.
+Its first pass after each gain of the machine's durable binding uses the session relays' list
+from that gain, so a start adds no second list and later intervals with no cause list nothing.
+An edge listener runs the retry by name but no sweep pass.
+A consumer that no delete of the listener's reaches goes at the server's inactive threshold, which
+records no resume point: only the listener's own delete records one.
+What outlives the consumer is the place in the stream the session had reached: before each delete
+the listener records that place on a lane of the stream
 only it reads, `notifications.envoy.resume.<session_id>`, which the stream keeps for its 72 hours,
 which no session may follow and which the publish route refuses. A session that comes back is
 given a new consumer starting where the old one stopped: at the lower of the resume point its own
@@ -733,7 +746,8 @@ Legion's daemon reads Dispatch, GitHub and listener events from the stream throu
 consumer per project for each: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
 the project works in) and
-`legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
+`legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
+subject).
 The listener reports three kinds of wake there: `role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
@@ -742,7 +756,34 @@ listener or a listener of an earlier release reports none. The listener also pub
 `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
-So the NATS user the daemon connects as needs these permissions:
+The listener stores each wake of a known project a second time, on that project's own wake
+subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes
+there. The two copies are one envelope with one event id, but for its topic, which names the
+subject that holds the copy.
+The shared copy's stream message id is the report's key, and the project copy's is that key, a
+colon and the project's subject.
+A report counts as stored only when both copies are stored.
+A role wake's project is the token in its role's name, `legion-<project>-…`.
+An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
+entry. One message to a gone session stores one `agent_message` wake on each
+subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
+not a Legion role or of a session whose entry is missing or could not be read, goes on
+`notifications.legion.wake` alone, and the listener counts it on
+`envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
+`no_entry` or `unread`); the five possible series read 0 from the listener's start.
+`unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
+not decode.
+Each listener counts each no-project wake it decides, whether or not the publish succeeds.
+`listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
+start and every five minutes.
+So a daemon that reads only
+`notifications.legion.wake`, as every daemon does today, still gets every wake and every
+`listener_ready`. The listener's publish route refuses every wake subject, the shared one and each
+`notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
+An edge listener's earlier `403` can refuse it first.
+Neither refusal stores a message or raises a wake.
+
+For those consumers, the NATS user the daemon connects as needs these permissions:
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
 `daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
@@ -848,7 +889,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
 | `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe, a deregistration and an edge listener's registration release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
-| `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | How often the listener deletes the stream consumers of sessions that read `gone`, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and one that simply ended — its pane closed, its box rebooted — deregisters nothing, so this sweep is what frees the slot it holds, within one pass of the session's record leaving the `envoy_sessions` bucket ([Messages a session missed](#messages-a-session-missed)). A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on the listener task that holds its machine's durable binding; the rest wait for the next pass. |
+| `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | The interval of the listener's consumer sweep, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and a session whose record the session reaper deletes has its consumer's delete tried with that record. One that simply ended — its pane closed, its box rebooted — and whose record the bucket's `ENVOY_SESSION_MAX_AGE` dropped first deregisters nothing, so this sweep is what frees the slot it holds: its first attempt at that consumer comes at the first interval after the session's record leaves the `envoy_sessions` bucket ([Messages a session missed](#messages-a-session-missed)). A pass lists the stream's consumers only after such a record, or after a pass that could not finish; the first pass after a listener task gains its machine's durable binding reads the list that gain made, so a fleet whose sessions all live costs no list after it. A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on a shared listener's task that holds its machine's durable binding, over a copy of the sessions it can trust; the rest, and those a leader read that did not answer or a refused grant left, wait for a later pass. A consumer whose delete failed is tried again by its name at the next interval, with no list, on every listener; an edge listener runs that retry and no pass. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
 | `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. Unset, the listener leaves an existing bucket as it is, and creates a missing one at `2h`, an hour past the default gone horizon. A bucket an older listener created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
 | `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. A session on a host user that it shares with the host's listener can still have a message stored under that lane, by a stream update that adds a subject transform, since that user keeps the stream's update. A session the auth service admits holds no stream update. For the host's sessions the gap stays open until dispatch://INFRA-840. |
@@ -918,12 +959,16 @@ stops the program.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
-but the deletes: a session's consumer goes with its deregistration, and the listener's sweep
-deletes the consumer of every session that reads `gone` within one
-`ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` of its record leaving the `envoy_sessions` bucket, so
-what the stream carries is the live sessions, those that ended without deregistering within
-about the last `ENVOY_SESSION_GONE_HORIZON` and one sweep interval, and whatever a long-running
-hub still holds from before that sweep, which drains 256 a pass. What a stream whose cap reads
+but the deletes: a session's consumer goes with its deregistration or with its record at the
+session reaper's pass, and the listener's sweep makes its first attempt at the consumer of every
+other session that reads `gone` at its first `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` after the
+record leaves the `envoy_sessions` bucket. A pass deletes at most 256 consumers, and the cap, a
+copy of the sessions not to be trusted, a leader read that did not answer or a refused grant
+leaves the rest to later passes; a failed delete is tried again by name at the next interval. So
+what the stream carries is the live sessions, those that ended without deregistering within about
+the last `ENVOY_SESSION_GONE_HORIZON` and one sweep interval, those a pass left to a later one, and
+whatever a long-running hub still holds from before that sweep, which drains 256 a pass. What a
+stream whose cap reads
 `-1` or `0` means is the NATS
 server's: from nats-server 2.15 the server caps such a stream at its own default of 1000, and
 every server before that leaves it with no limit at all. So a start and the keeper raise a `-1`
