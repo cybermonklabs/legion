@@ -667,37 +667,42 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as
-// OwedBlockNode built it, whose Text and TextMath the caller set to its whole text at the owed
-// version and that text's grammar, the last change the block-index reconciliation records for it
-// when it indexes that version, by the rule planBlockTexts keeps a row's changed version by: where
-// the index holds a row of the block (document_blocks) whose text_sha256 is that text's sha256
-// (BlockTextSum), and whose changed version's grammar (pmdoc.StampReadsMath of its renderer stamp)
-// reads that text as the owed version's does (pmdoc.ReadsApart), the block answers the row's
-// changed version, that change's time and that version's authors, and belongs to its document at
-// that version; a block the index holds no row of, or one whose text the owed version moved, in
-// its bytes or in the grammar they are read in, keeps the owed version OwedBlockNode gave it. The
-// reconciliation also keeps the changed version of a block whose text only another renderer
-// version's spelling moved (KeepRespelled), by reading both texts' trees (pmdoc.FragmentReadsAs)
-// and the earlier version's whole markdown; this read makes neither, so such a block answers the
-// owed version while the index is owed. Authors that do not decode (storedActors) fail.
+// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version
+// (node.ChangedVersion), the last change the block-index reconciliation records for it when it
+// indexes that version, by the rule planBlockTexts keeps a row's changed version by: where the
+// index holds a row of the block (document_blocks) whose text_sha256 is that text's sha256
+// (BlockTextSum), and whose changed version's grammar reads that text as the owed version's
+// grammar does (pmdoc.ReadsApart), each grammar the one its version's renderer stamp names
+// (pmdoc.StampReadsMath), as planBlockTexts reads both, the block answers the row's changed
+// version, that change's time and that version's authors, and belongs to its document at that
+// version; a block the index holds no row of, or one whose text the owed version moved, in its
+// bytes or in the grammar they are read in, keeps the owed version OwedBlockNode gave it. The
+// grammar node.TextMath names is the one its text is drawn in, which this build's render of the
+// owed version writes, and it decides no version here. The reconciliation also keeps the changed
+// version of a block whose text only another renderer version's spelling moved (KeepRespelled),
+// by reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown;
+// this read makes neither, so such a block answers the owed version while the index is owed.
+// Authors that do not decode (storedActors) fail.
 func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
 	var sum string
 	var changed int
 	var changedAt time.Time
 	var authors []byte
-	var stamp *int
+	var stamp, owedStamp *int
 	err := q.QueryRow(ctx, `
-		select b.text_sha256, b.changed_version, b.changed_at, v.authors, v.renderer_version
+		select b.text_sha256, b.changed_version, b.changed_at, v.authors, v.renderer_version,
+		       (select o.renderer_version from artifact_versions o where o.artifact_id = b.artifact_id and o.number = $3)
 		from document_blocks b
 		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors, &stamp)
+		where b.artifact_id = $1::uuid and b.block_id = $2`,
+		node.Parent.ID, node.BlockID, node.ChangedVersion).Scan(&sum, &changed, &changedAt, &authors, &stamp, &owedStamp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
 	}
-	if sum != BlockTextSum(node.Text) || pmdoc.ReadsApart(node.Text, pmdoc.StampReadsMath(stamp), node.TextMath) {
+	if sum != BlockTextSum(node.Text) || pmdoc.ReadsApart(node.Text, pmdoc.StampReadsMath(stamp), pmdoc.StampReadsMath(owedStamp)) {
 		return nil
 	}
 	changers, err := storedActors(authors)
