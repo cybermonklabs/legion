@@ -60,30 +60,13 @@ cat > "$work/bin/gh" <<GH
 # \`stderr.<n>\` for the n-th call, counting from 0, and that file answers in place of
 # \`stderr\` for that call alone.
 #
-# A case that writes \`kill-wrapper.<n>\` stages, for that call, a wrapper killed during the
-# attempt: the stand-in kills its own grandparent, which is the script's \`bash -c\` wrapper,
-# so that attempt's redirection has made \`stderr.<n>\` and nothing writes \`status.<n>\`. Two
-# things are what let that kill reach the wrapper. The pid comes out of field 4 of
-# \`/proc/<pid>/stat\`, the parent pid of this stand-in's own parent, so a host without
-# \`/proc\` cannot stage the case at all and is refused by name below; and the stand-in
-# \`timeout\` runs the real one with \`exec\`, so the process between gh and the wrapper is the
-# real \`timeout\` itself rather than a stand-in holding the wrapper one generation further
-# off. A kill that fails is this harness failing to stage the case and not the script
-# misbehaving, so it says that in its own words and exits 70, a status nothing else in this
-# file answers with. Those words reach the drive's output - the script's wrapper redirects
-# this stand-in's stderr to a file of its own and puts that file back on stderr afterwards -
-# and both cases that stage a kill check that they are not in it, so a kill that failed is
-# red under a name that says this harness could not stage the case.
-#
-# A case that wrote \`stderr.<n>\` for the same call gets that file printed before the kill,
-# which stages a killed wrapper whose gh had printed a status. The two numberings differ:
-# \`kill-wrapper.<n>\` and \`stderr.<n>\` count this stand-in's own calls from 0, while the
-# script's \`stderr.<n>\` and \`status.<n>\`, in its own work directory, are per-attempt files
-# counting from 1, so \`kill-wrapper.2\` is the attempt that leaves the script's \`stderr.3\`
-# and no \`status.3\` where the same drive wrote no \`stub-timeout.<n>\` file. An attempt the
-# stand-in \`timeout\` answers itself calls no gh, so each such attempt before this one moves
-# the attempt a \`kill-wrapper.<n>\` reaches one further on: the same drift the stand-in
-# \`timeout\`'s own head describes for \`stderr.<n>\`. No case in this file writes both.
+# A case that writes \`kill-wrapper.<n>\` asks the timeout stand-in to kill its direct parent,
+# the browser bash wrapper, only after joining the real timeout/helper subtree. This stages a
+# missing wrapper status after gh has finished, not an arbitrary mid-gh death. Ordinary timeout
+# calls exec. The kill counter is timeout calls, from 0, exactly the attempts it wraps.
+# The script's stderr/status files count attempts from 1. Gh stderr fixtures still count gh
+# calls from 0, so a timeout answered without gh moves only that numbering.
+# A failed kill emits the explicit staging diagnostic and exits 70.
 #
 # \`gh api rate_limit\`, which gh-read.sh's wait reads a spent budget's reset from, is answered
 # apart: it prints \`reset\` (what gh's \`--jq\` would print, the reset of a budget at 0, or 0) and
@@ -105,16 +88,6 @@ if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
 fi
 calls=\$(find "$work/calls" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/calls/call.\$calls"
-if [ -f "$work/kill-wrapper.\$calls" ]; then
-  [ ! -f "$work/stderr.\$calls" ] || cat "$work/stderr.\$calls" >&2
-  if ! kill -9 "\$(awk '{print \$4}' "/proc/\$PPID/stat")"; then
-    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: the kill of" \
-      "the wrapper this stand-in was run by failed, so what follows is this harness failing" \
-      "and not the script" >&2
-    exit 70
-  fi
-  exit 1
-fi
 if [ "\$((calls + 1))" -le "\$(cat "$work/refuse")" ]; then
   if [ -f "$work/stderr.\$calls" ]; then
     cat "$work/stderr.\$calls" >&2
@@ -153,18 +126,6 @@ chmod +x "$work/bin/gh"
 # `timeout: command not found` that it got before the stand-in existed.
 real_timeout=$(type -P timeout) ||
   { echo "dispatch-browser-run-reads.test.sh needs timeout (GNU coreutils) on PATH" >&2
-    exit 1; }
-
-# The kill the stand-in gh above stages reads the wrapper's pid out of `/proc/<pid>/stat`, so a
-# host without `/proc` is refused here by name too, in the same shape. Measured 2026-11-08 with
-# this guard taken off a scratch copy and the kill given a `/proc` path that is not there, the
-# awk cannot open the file, the kill is given no pid and fails, and both cases that stage a
-# killed wrapper go red: 5 checks fail, three in the first and two in the second. Two of those
-# reds name the staging, and none of them names the host this was run on, which is what this
-# line is for.
-[ -r /proc/self/stat ] ||
-  { echo "dispatch-browser-run-reads.test.sh needs /proc (Linux) for the cases that stage a" \
-      "killed wrapper" >&2
     exit 1; }
 
 # The control's tracer, refused by name where there is none, in the shape of the guards above.
@@ -303,8 +264,8 @@ timed_waits() {
 #
 # A case asks for call `<n>` to be stood in for by writing `$work/stub-timeout.<n>`, counting
 # from 0, so `stub-timeout.<n>` names attempt n + 1 of the ladder: this stand-in is called
-# once for every attempt, whether it stands in for that call or execs the real timeout. An
-# empty file is the bound firing, which is 124, and a file holding a status is answered with
+# once for every attempt, whether it stands in for that call, joins a kill branch, or execs.
+# An empty file is the bound firing, which is 124, and a file holding a status is answered with
 # that status instead, which is how the case about an attempt exiting 127 is staged.
 #
 # The stand-in gh's `stderr.<n>` counts from 0 too and counts something else - gh's own calls,
@@ -324,6 +285,20 @@ if [ "\${2:-} \${3:-} \${4:-}" = "gh api rate_limit" ]; then
 fi
 calls=\$(find "$work/timeout-calls" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/timeout-calls/call.\$calls"
+if [ -f "$work/kill-wrapper.\$calls" ]; then
+  wrapper=\$PPID
+  status=0
+  $real_timeout "\$@" &
+  child=\$!
+  wait "\$child" || status=\$?
+  if ! kill -9 "\$wrapper"; then
+    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: the kill of" \
+      "the wrapper this stand-in was run by failed, so what follows is this harness failing" \
+      "and not the script" >&2
+    exit 70
+  fi
+  exit "\$status"
+fi
 if [ ! -f "$work/stub-timeout.\$calls" ]; then
   exec $real_timeout "\$@"
 fi
@@ -419,9 +394,9 @@ outer_page() {
 # also puts the ladder's wait back to 0, so a case that does not ask for one waits not at all
 # and the three that do set `retry_seconds` themselves after calling it. Any per-call `stderr.<n>`
 # an earlier case wrote goes with it, so one case's faults never answer another's call, and so
-# do the stand-in `timeout`'s per-call `stub-timeout.<n>` files and its own call log, and the
-# stand-in gh's per-call `kill-wrapper.<n>` files, and the stand-in `sleep`'s call log, and the
-# job list a case wrote for the stand-in to page, so a later case is answered from its own page.
+# do the stand-in `timeout`'s per-call `stub-timeout.<n>` and `kill-wrapper.<n>` files and its own
+# call log, and the stand-in `sleep`'s call log, and the job list a case wrote for the stand-in
+# to page, so a later case is answered from its own page.
 fixture() {
   rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
   rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json"
@@ -719,17 +694,12 @@ check "the later attempts' too" \
   "$(is "$(grep -c '^error connecting to api.github.com$' <<<"$out" || true)" 2)"
 
 echo "case: an attempt the 30 s bound ended is reported as a timeout and not as a bare refusal"
-# The first of the three cases that read the script's own `timeout 30` as the bound firing,
-# through the stand-in timeout they opt into per call. When this case was written nothing else
-# in this file held the bound: `timeout 30` taken out of a scratch copy of the script on
-# 2026-11-08 failed no check. The two cases that stage a killed wrapper now fail without it
-# as well, the kill they stage reaching the wrapper only through the `timeout` process between
-# gh and the wrapper, and with `timeout 30` taken out of a scratch copy on 2026-11-08 32 checks
-# fail, in this case and the five after it, the two killed-wrapper cases among them. The
-# stand-in answers 124 at once, so this case costs none of the 90 s a hanging gh under the real
-# bound would, and it bites either way the bound could go - dropped, and the stand-in is never
-# called at all; changed, and the 30 it recorded is not a 30. The gh here would answer, so the
-# bound is the only thing that can fail this drive.
+# The stand-in answers 124 at once without gh, so this case costs none of the 90 s a hanging gh
+# under the real bound would. These count/argument checks fail if the production bound is
+# dropped (the stand-in is never called) or changed (the recorded bound is no longer 30).
+# The gh here would answer, so the bound is the only thing that can fail this drive.
+# The killed-wrapper cases opt into the same timeout boundary, where the stand-in joins the
+# real helper before killing its captured direct parent.
 #
 # All three calls are asked for, so every attempt ends at the bound and the line has one thing
 # to say about all three. That is why this case alone holds nothing about which attempt the
@@ -836,25 +806,19 @@ check "while the two that were answered a status are named with their own number
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 
 echo "case: an attempt whose wrapper was killed leaves no exit status on record"
-# describe_attempt's fourth branch, the one shape no stand-in gh can reach by answering
-# differently: the wrapper writes `status.<n>` after gh returns, so leaving that file unwritten
-# needs a gh that does not return. The stand-in kills the wrapper instead, which is the shape
-# the branch exists for - the attempt's redirection has made `stderr.<n>`, gh has put nothing
-# on it, and nothing has written `status.<n>`.
+# The timeout stand-in waits for gh/helper completion, then kills its captured direct parent
+# before the wrapper can record status. The quiet third gh writes an empty stderr file.
+# This holds the missing-status description, not arbitrary death while gh is still running.
 #
-# The lock is not an empty one: with the fourth branch removed, so that the third branch
-# prints the empty status it holds, this case reads `exited , printing no HTTP status` and the
-# suite fails 2 checks, both in this case, measured 2026-11-08.
-#
-# The kill is held as well, because a kill that does not reach the wrapper leaves a case that
-# holds nothing: the stand-in then says it could not stage the case and exits 70, the wrapper
-# writes that 70 to `status.3`, and the line reads `exited 70, printing no HTTP status`. With
-# the kill pointed at pid 999999 in a scratch copy on 2026-11-08, both cases that stage a
-# killed wrapper go red - three checks here and two in the one after it, 5 in all.
+# The kill is held as well: the timeout stand-in captures its direct parent from `$PPID` in
+# `wrapper`, waits for its real timeout/helper child, then calls `kill -9 "$wrapper"`.
+# If that kill fails, the stand-in prints a staging diagnostic and exits 70. The wrapper then
+# records that status, so the missing-status and staging checks fail.
 #
 # The attempt is still counted, because the wrapper counts it before it runs gh, so the line
 # says three attempts and names the two that answered.
 fixture 3 "HTTP 502"
+: > "$work/stderr.2"
 touch "$work/kill-wrapper.2"
 drive jobs "$work/out.json" "$caller"
 check "the harness staged the kill" \
@@ -910,6 +874,20 @@ check "while the two earlier attempts keep the status they were answered" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 check "and the attempt the wrapper never finished is still counted" \
   "$(contains "$(error_line)" 'the ladder made 3 attempts')"
+
+for capture in api-404 pages-json-404-slurp; do
+  echo "case: permanent browser read emits one failure with no output ($capture)"
+  fixture 1
+  # Route-pairing variant: unchanged captured SDK bytes answer the counted consumer command.
+  # A second command would receive happy_page.
+  cp "$script_dir/testdata/gh-read/$capture.stderr" "$work/stderr.0"
+  drive jobs "$work/out.json" "$caller"
+  check "reader normalizes its result to 1" "$(is "$status" 1)"
+  check "one command and no budget probe or pause" "$(is "$(calls)|$(rate_calls)|$(sleeps)" '1|0|')"
+  check "no output file" "$(is "$(wrote_out_file)" no)"
+  check "one contextual error" "$(is "$(errors)" 1)"
+  check "failure context names this attempt's jobs route" "$(contains "$(error_line)" 'of GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30, attempt 1')"
+done
 
 echo "case: refused once, answered on the second attempt"
 fixture 1

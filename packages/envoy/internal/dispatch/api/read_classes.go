@@ -8,9 +8,10 @@ import (
 )
 
 // readWrites is what one GET row of the table writes when it serves a request: whether it is a
-// read, which a read-only token may call, or a GET that writes, which no read-only token may
-// call. A read-only token is any credential that holds read: a token the secrets broker minted
-// from a read entry or narrowed on request, and a personal token minted with read.
+// read, which a read-only token may call, or a GET that writes, which the limited-token gate
+// refuses to that token unless marked for caller introspection. A read-only token is any
+// credential that holds read: a token the secrets broker minted from a read entry or narrowed on
+// request, and a personal token minted with read.
 type readWrites int
 
 const (
@@ -42,8 +43,8 @@ const (
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
-	// other GET route is a GET that writes (readWritesState), which no read-only credential may
-	// call.
+	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
+	// admits a read-only credential on such a route.
 	readWritesNothing
 	// readWritesState is a GET that writes: anything a read may not, wherever it runs. Its
 	// WriteNote names what it writes.
@@ -65,8 +66,9 @@ const (
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
 	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
-	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded), and refuses a read-only
-	// token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken).
+	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded). On a read of this
+	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
+	// AS_OF_TOKEN_NOT_SERVED, unless the route is marked for caller introspection.
 	asOfNoHistory
 	// asOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
 	// (asOfCallerRows): each describes the caller now, the cut its token carries included, and
@@ -88,6 +90,19 @@ const asOfCallerV2Row = "GET /api/v2/me"
 // asOfCaller: GET /api/v1/whoami and GET /api/v2/me.
 func asOfCallerRows(name string) bool {
 	return name == asOfCallerRow || name == asOfCallerV2Row
+}
+
+// callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
+// state CallerIntrospection (readClassRefusals): only the routes that tell a caller what its own
+// credential may do, which every credential class must reach. They are the OpenAPI document,
+// the capability checks and the invocation read; a route of the three that is not mounted yet
+// is no fault.
+func callerIntrospectionRoutes(name string) bool {
+	switch name {
+	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":
+		return true
+	}
+	return false
 }
 
 // readEntry is the read class of one GET row of the table: what the row writes, the note that
@@ -294,9 +309,10 @@ func declaredRead(name string) readEntry {
 // freeze, which answered no read at a past time, and a past-time answer names the
 // members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
-// hold. So a /api/v2 row refuses a read-only token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED
-// (refuseLimitedToken) and an as_of 400 QUERY_KEY_UNKNOWN (asOfGate), and never answers either
-// with the present.
+// hold. A /api/v2 read of kind asOfNoHistory refuses a read-only token that carries a cut with
+// 403 AS_OF_TOKEN_NOT_SERVED unless marked for caller introspection, in which case it answers
+// with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
+// a route whose query it reads (asOfGate). Neither refusal answers with the present.
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""

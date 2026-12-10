@@ -89,6 +89,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
@@ -330,6 +332,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:all_files",
         "//packages/envoy/internal/fixtureenv:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/ghrename:all_files",
         "//packages/envoy/internal/githubappjwt:all_files",
         "//packages/envoy/internal/githubtest:all_files",
@@ -473,6 +476,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:context_files",
         "//packages/envoy/cmd/natstail:context_files",
         "//packages/envoy/cmd/spec-check:context_files",
+        "//packages/envoy/consumernames:context_files",
+        "//packages/envoy/consumernames/pgstore:context_files",
         "//packages/envoy/deploy/scripts:context_files",
         "//packages/envoy/dispatchblocks:context_files",
         "//packages/envoy/dispatchbody:context_files",
@@ -714,6 +719,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:context_files",
         "//packages/envoy/internal/fixtureenv:context_files",
         "//packages/envoy/internal/fold:context_files",
+        "//packages/envoy/internal/forcedorder:context_files",
         "//packages/envoy/internal/ghrename:context_files",
         "//packages/envoy/internal/githubappjwt:context_files",
         "//packages/envoy/internal/githubtest:context_files",
@@ -1297,9 +1303,8 @@ go_srcs(
     ],
 )
 
-# The listener alone (scripts/e2e/lib/held-port.test.ts and the tests of infra/gcp,
-# infra/host/heldportwrapper and packages/daemon/internal/testenvoy, which build it with the host
-# go).
+# The listener alone (the tests of infra/gcp, infra/host/heldportwrapper and
+# packages/daemon/internal/testenvoy, which build it with the host go).
 # keep
 go_srcs(
     name = "listener_go_srcs",
@@ -1307,7 +1312,6 @@ go_srcs(
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )
@@ -1395,6 +1399,8 @@ go_srcs(
         "//packages/envoy/cmd/natsprobe",
         "//packages/envoy/cmd/natstail",
         "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
@@ -1612,6 +1618,7 @@ go_srcs(
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
@@ -1751,6 +1758,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:go_files",
         "//packages/envoy/cmd/natstail:go_files",
         "//packages/envoy/cmd/spec-check:go_files",
+        "//packages/envoy/consumernames:go_files",
+        "//packages/envoy/consumernames/pgstore:go_files",
         "//packages/envoy/deploy/scripts:go_files",
         "//packages/envoy/dispatchblocks:go_files",
         "//packages/envoy/dispatchbody:go_files",
@@ -1973,6 +1982,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:go_files",
         "//packages/envoy/internal/fixtureenv:go_files",
         "//packages/envoy/internal/fold:go_files",
+        "//packages/envoy/internal/forcedorder:go_files",
         "//packages/envoy/internal/ghrename:go_files",
         "//packages/envoy/internal/githubappjwt:go_files",
         "//packages/envoy/internal/githubtest:go_files",
