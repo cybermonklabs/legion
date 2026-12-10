@@ -658,8 +658,9 @@ func NewAttributor(renames refs.Renames) *Attributor {
 // WithMergeWindow gives a the repositories the merge window runs for: the boot's
 // DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
 // it does not. They are the one list that says which open pull requests a link change owes the
-// window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
-// same list (cmd/dispatch's main, api.NewDeps). It answers a.
+// window a read of (QueueLinkedReads), and which head writes record the window's checks of their
+// head (windowRepoOf, UpsertPullRequestHead), so the API's Attributor and the process's own are
+// given the same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a
@@ -668,9 +669,7 @@ func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 // WithApprovalCheck gives a the merge window's approval check: the boot's
 // DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
 // runs, and none where it does not. The window's snapshot reads each pull request's approval by it
-// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
-// reconcile for a read of it where a settlement names a run of it (Intake.route,
-// recordWindowChecks). It answers a.
+// in a repository whose rules require it (LoadWindowSnapshot). It answers a.
 func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
 	a.approvalCheck = check
 	return a

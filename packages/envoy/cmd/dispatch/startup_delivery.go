@@ -129,7 +129,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		revisionsDone := make(chan struct{})
 		go func() {
 			defer close(revisionsDone)
-			delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).Run(ctx)
+			delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).
+				WithMergeWindow(state.mergeWindow, state.approvalCheck).Run(ctx)
 		}()
 		// The CI head backfill asks intake's read for each head a results read enrolled and the
 		// copy holds no revision of, through Dispatch's one sender of the read request

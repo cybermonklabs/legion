@@ -97,6 +97,11 @@ type PullRequestHead struct {
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
+	// windowRepo is the merge window's spelling of Repo, as DISPATCH_MERGE_WINDOW_REPOS names it,
+	// where the window runs for it, and "" otherwise: set by each writer that knows the window
+	// (recordPullRequestHead, freshPullRequestHead, ReadCommitPulls), it has the write record the
+	// window's checks of an open head from intake's copy last (recordHeadWindowChecks).
+	windowRepo string
 }
 
 type headAttributionCheck struct {
@@ -303,8 +308,15 @@ func markHeadNotStored(err error) error {
 // owes its own read; that read cannot publish its head row until this write releases the lock.
 // The issue-link API still takes no head-row lock in its transaction.
 //
-// Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
-// events was written, and the caller may write all three again.
+// A write that applies an open head of a repository of the merge window (windowRepo, which the
+// writers that know the window set) records the window's checks of that head from Dispatch's copy
+// of intake's record, last, just before its commit (recordHeadWindowChecks): a head's checks can
+// settle before the push that makes it the pull request's head reaches Dispatch, and the window
+// records them at whichever of the two comes second. That step takes no head row, owner or link
+// read after the head's window lock, so the lock comes after every lock the write takes before it.
+//
+// Every error this function answers is ErrHeadNotStored: nothing of the row, the seed, the events
+// and the window's checks was written, and the caller may write all of them again.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
@@ -386,6 +398,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
+	if applied && head.windowRepo != "" && head.State == "open" && head.HeadSHA != "" {
+		if err := recordHeadWindowChecks(ctx, tx, head); err != nil {
+			return markHeadNotStored(err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
@@ -393,6 +410,22 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		broker.Publish(event)
 	}
 	return nil
+}
+
+// recordHeadWindowChecks records the merge window's checks of head, an open head of a repository
+// of the window that a write applied, in tx, the write's transaction, last before its commit: it
+// takes the head's window lock (ciHeadWindowLock), as a revision of the head stored in the copy
+// takes it, so whichever of the two comes second reads what the other committed, and then records
+// the head's checks from the copy where its newest revision has settled (recordWindowCopy), keyed by
+// the window's spelling of the repository. A failure is the write's: the caller answers it as
+// ErrHeadNotStored, so the envelope is delivered again.
+func recordHeadWindowChecks(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	copyHead := CIHeadOf(head.Repo, head.HeadSHA)
+	if _, err := tx.Exec(ctx, ciHeadWindowLock, copyHead.Repo, copyHead.HeadSHA); err != nil {
+		return fmt.Errorf("take the window lock of %s@%s: %w", copyHead.Repo, copyHead.HeadSHA, err)
+	}
+	_, err := recordWindowCopy(ctx, tx, CopiedCIRecords{}, true, nil, head.windowRepo, head.Number, copyHead)
+	return err
 }
 
 // seedsBranch is whether writing head records its merge commit as on its base branch, for good:
@@ -2204,7 +2237,16 @@ func (a *Attributor) FreshPullRequestHead(
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
-	return slices.ContainsFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) })
+	return a.windowRepoOf(repo) != ""
+}
+
+// windowRepoOf is the merge window's spelling of repo (WithMergeWindow), compared without case as
+// GitHub compares repository names, and "" where the window does not run for repo.
+func (a *Attributor) windowRepoOf(repo string) string {
+	if i := slices.IndexFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) }); i >= 0 {
+		return a.mergeWindow[i]
+	}
+	return ""
 }
 
 // refreshPullRequestHead also reports whether the read completed attribution.
@@ -2245,6 +2287,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
+	head.windowRepo = a.windowRepoOf(head.Repo)
 	if err := upsertHeadUnderCanonicalName(ctx, pool, broker, *head, repoFull); err != nil {
 		return FreshHead{}, false, err
 	}
@@ -2457,6 +2500,7 @@ func (a *Attributor) ReadCommitPulls(
 			return pulls, err
 		}
 		head := headRow(canonical, payload, attributed, nil)
+		head.windowRepo = a.windowRepoOf(canonical)
 		if attributed.complete {
 			facts := payloadFacts(canonical, payload)
 			facts.CommitMessages = attributed.messages
@@ -2599,7 +2643,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
-		FromEvent: true, attributionCheck: check,
+		FromEvent: true, attributionCheck: check, windowRepo: in.attributor.windowRepoOf(repoFull),
 	}, given)
 }
 

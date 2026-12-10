@@ -888,8 +888,19 @@ Six tables hold the facts, beside `pull_request_heads`, which stays the record o
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base conflict observations.
 It also stores complete historical approval evidence separately from standing opinions, with the first-approved boundary and a freshness timestamp.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
-Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
-`pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
+Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that intake's copied revision asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
+`pull_request_window_checks` holds checks by pull request and head.
+Both window reads take CI evidence from Dispatch's copy of intake's record (`delivery.ReadCIHeadCopies`, `ci_heads`, `ci_head_checks` and `ci_head_statuses`), never the listener's CI bucket or the checks envelope.
+The revision consumer records the checks of each open pull request naming a head once the copy's newest revision is settled.
+If the settled revision arrived before the pull request's head row, the head writer records those checks as its last step before commit.
+Both arrival paths first take the same transaction advisory lock for the repository and head, then read in a separate statement, so whichever commits second sees the first arrival.
+The reconcile reads the copy at approved heads, settled or not, so a run still in progress stays running.
+Each write first locks the existing window-check row, then reads the copy in a separate statement in the same READ COMMITTED transaction.
+A copy revision committed while the row lock was awaited is therefore visible to that read.
+Checks and statuses come from one SQL statement and one snapshot; no check is repeated for each status.
+The stored JSON keeps the previous release's settlement field names and shapes, so either release decodes rows the other wrote.
+The reducer keeps the held row's listener generation, orders runs by each name's greatest check-run id, and orders statuses by each context's creation time.
+An observation of the copy applies at equal run ids too, and unchanged content writes nothing.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
 A queue read marks a group destroyed if no entry heads it and its record is more than an hour old.
@@ -924,8 +935,8 @@ The omitted case includes an approval from an account that cannot write.
 
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed, or while the pull request holds an approval and an approval history an event overtook.
 The last observed membership stays unread until a queue read answers it at the current head.
-The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
-A sparse record preserves failed checks it omits.
+The copy retains check runs omitted by a later revision, and the window's view chooses the highest check-run id of each name, whichever App made it.
+The reduced window row also preserves failed checks a sparse view omits.
 A push moves the recorded base only from the commit it extends.
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
@@ -941,11 +952,13 @@ A pass due while the lease is held elsewhere, by a sibling's refresh say, stays 
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
 For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, and each open pull request with an approval whose approval history is out of date (`approval_history_at` differs from `updated_at`), then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
 A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit ends that repository's reads and marks unread each approval of it the refresh did not read, and the refresh goes on to the next repository; the refresh's deadline ends it and marks unread each approval it did not read; and any other failure leaves its other reads to run.
-In a repository in check mode, a checks settlement at the head of a pull request's facts that names a run of the approval check asks a refresh for one direct read of that pull request (`approval_check_asked`, `askWindowApprovalCheckRead`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed; so the run counts within a refresh, not at the next complete pass.
+In a repository in check mode, the revision consumer asks a refresh for one direct read of a pull request whose recorded head matches the copied head and whose settled copy names a run of the approval check (`approval_check_asked`, `askWindowApprovalCheckRead`).
+It asks after the checks write, in that transaction under a savepoint, where the run's id is greater than any asked for before and the read stored at that head holds neither a newer run nor this run completed where the copy says it completed.
+The run therefore counts within a refresh, not at the next complete pass.
 Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks at most once.
 No read writes `approval_check_asked`, so a read that stored a run still running stops no ask of that run's completion.
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
-An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
+An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, and no wake repeats the read of that run: a revision holding a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
@@ -1004,19 +1017,21 @@ An App has one check suite at a commit unless it creates more, and the runs' fil
 An answer GitHub refused a part of, one whose last commit is not the head, or one with more than two suites or two runs is no read: it marks the check unread, never that no run counts.
 The read is written with the other facts under the same event fence, at the head it read, and the window reads it only at the head row's head.
 In check mode a pull request with no read of the check at its head has it unread where its head's checks name a run of the check's name, or its last read found a run at another head; with neither, it has no run of the check.
-One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the listener's CI record still holds it running.
-A settlement asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
+One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the copied view still holds it running.
+A copied revision asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
 A read answers each run the head's checks named before it began only where the head's checks did not change during the read, so a run of another App's is unread until one such read.
-The listener's CI record keeps only the newest run id of each check name, so where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
+The window's view keeps only the newest run id of each check name, although the copy and `delivery.CIRecords` keep every candidate run with its App, suite, workflow, times, output and observation metadata.
+Where another App's run of the check's name is newer than the trusted App's run at the same head, the window's view no longer names the trusted App's run: no revision asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
 The bound is that pass, which reaches `readRetained`: a complete pass starts every `WindowReconcileInterval` (5 minutes) and ends within `windowPassTimeout` (4 minutes), and a pass that a rate limit, its deadline or a failed read stops does not read the repository whole.
 Where no pass reads it whole, the window gives way `mergewindow.GitHubReadBound` (15 minutes) after the last complete read began, and then holds no head (`BuildSnapshot`, below).
-In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds with another conclusion than the checks give it, each whose check is unread, and each whose last read found a run at another head: the listener's CI record keys runs by name and names no App, so GitHub's answer decides.
+In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds with another conclusion than the checks give it, each whose check is unread, and each whose last read found a run at another head: the window's view keeps one run per name, not per App, so GitHub's answer decides.
 A run of that name by another App is read again at each pass while the head's checks name it, since no read holds it.
 In review mode, or with no approval check, the pass reads nothing more, and with none configured every query is byte for byte the query of a window without one.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
+Dispatch's copy of intake's record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
 It also supplies the checks of a head with a run of the approval check read there.
-An absent, expired or failed CI read does not establish readiness.
+A head the copy does not hold, one its retention deleted included, or a failed copy read marks an existing window-check row unread and establishes no readiness.
+The daemon's reader of the settled checks envelope is unchanged.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.
@@ -1094,7 +1109,7 @@ A pull request in the merge queue stays ready by its place there, whatever its c
 In a repository in check mode, approval is only a run of the approval check by its App at the current head, concluded `success`, and the line's basis says `approval check <name> passed at <sha7>`.
 An approving review alone, a run of the same name by another App and a run at an older head supply no approval, and the window carries no approval across a merge of the base, so the evaluator asks the conflict worker for no approval proof there: the check's writer posts the check at the resulting head.
 A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and the verdict names the check and how it stands; an approval check that was not read leaves readiness unread.
-Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
+Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the window's per-name CI view.
 A pull request in the merge queue stays ready by its place there in both modes.
 
 In review mode, each conflict-resolving base merge strictly after the first approved commit needs an independent read; in check mode the window reads no merge.

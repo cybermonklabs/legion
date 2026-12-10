@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,7 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -406,74 +405,99 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	}
 }
 
-// CIRecords is the harness's fake of the listener's CI record. A head has no record until
-// Failed gives it one; Absent and Refuse can override that record.
+// CIRecords stores the harness's intake revisions in the real copy through CIRevisions.Apply
+// and ApplyCIHeadRevision. Reads delegate to CopiedCIRecords; only per-head read failures are
+// injected. No check evidence is held outside the database.
 type CIRecords struct {
 	mu      sync.Mutex
-	states  map[string]cistore.State
-	next    cistore.Check
-	absent  map[string]bool
+	t       *testing.T
+	pool    *store.Pool
+	next    int64
 	refused map[string]bool
 }
 
-// Failed gives head's record the failed checks names, a record present again. Every other check
-// the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
-// head's record holds a passing run of each required check unless names fails it.
+func (c *CIRecords) apply(rev delivery.CIHeadRevision) {
+	c.t.Helper()
+	reader := delivery.NewCIRevisions(nil, c.pool, refs.Renames{}, nil, nil, nil).
+		WithMergeWindow([]string{Repo}, mergewindow.ApprovalCheck{})
+	if _, err := reader.Apply(c.t.Context(), rev); err != nil {
+		c.t.Fatalf("apply intake's copied revision of %s: %v", rev.Head.HeadSHA, err)
+	}
+}
+
+// Failed records the next copied revision of head. ci-ok and every previously recorded check
+// passed unless names fails it. An authoritative read orders a changed conclusion of a run.
 func (c *CIRecords) Failed(head string, names ...string) {
+	c.t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	state := c.states[head]
-	if state.Checks == nil {
-		state.Checks = map[string]cistore.Check{}
+	key := delivery.CIHeadOf(Repo, head)
+	held, err := (delivery.CopiedCIRecords{}).Head(c.t.Context(), c.pool, key)
+	if err != nil {
+		c.t.Fatal(err)
 	}
+	checks := slices.Clone(held.Checks)
 	for _, name := range append([]string{"ci-ok"}, names...) {
-		if _, known := state.Checks[name]; !known {
-			c.next.CheckRunID++
-			state.Checks[name] = cistore.Check{Name: name, CheckRunID: c.next.CheckRunID}
+		if !slices.ContainsFunc(checks, func(check delivery.CopiedCheck) bool { return check.Name == name }) {
+			c.next++
+			checks = append(checks, delivery.CopiedCheck{AppID: 15368, Name: name, CheckRunID: c.next})
 		}
 	}
-	for name, check := range state.Checks {
-		check.Status, check.Conclusion = "completed", "success"
-		if slices.Contains(names, name) {
-			check.Conclusion = "failure"
+	revision := held.Revision + 1
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(revision) * time.Second)
+	for i := range checks {
+		checks[i].Status, checks[i].Conclusion = "completed", "success"
+		if slices.Contains(names, checks[i].Name) {
+			checks[i].Conclusion = "failure"
 		}
-		state.Checks[name] = check
+		checks[i].Seq = uint64(revision)
+		checks[i].Read = &cievidence.ReadPoint{Boundary: uint64(held.Revision), ReadAt: at}
 	}
-	state.Generation++
-	state.Owner, state.Repo, state.SHA = "o", "r", head
-	c.states[head], c.absent[head], c.refused[head] = state, false, false
+	c.apply(delivery.CIHeadRevision{Head: key, Revision: revision, RevisionAt: at,
+		Settled: true, Complete: true, Checks: checks})
+	c.refused[head] = false
 }
 
-// Absent makes head's record absent, as before the CI cycle reached it or after it expired.
+// Absent deletes head's copied rows, as the copy's retention does.
 func (c *CIRecords) Absent(head string) {
+	c.t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.absent[head], c.refused[head] = true, false
+	if _, err := c.pool.Exec(c.t.Context(), `delete from ci_heads where repo = $1 and head_sha = $2`, Repo, head); err != nil {
+		c.t.Fatal(err)
+	}
+	c.refused[head] = false
 }
 
-// Refuse makes every read of head's record fail.
+// Refuse makes a read of head fail, without supplying or replacing evidence.
 func (c *CIRecords) Refuse(head string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refused[head] = true
 }
 
-// Head answers head's record as delivery.CIRecords does.
-func (c *CIRecords) Head(_ context.Context, _, _, _, sha string) (cistore.State, bool, error) {
+func (c *CIRecords) Head(ctx context.Context, q store.Queryer, head delivery.CIHead) (delivery.CopiedHead, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	switch {
-	case c.refused[sha]:
-		return cistore.State{}, false, fmt.Errorf("the CI record of %s cannot be read", sha)
-	case c.absent[sha]:
-		return cistore.State{}, false, nil
+	refused := c.refused[head.HeadSHA]
+	c.mu.Unlock()
+	if refused {
+		return delivery.CopiedHead{}, fmt.Errorf("intake's copied record of %s cannot be read", head.HeadSHA)
 	}
-	state, found := c.states[sha]
-	if !found {
-		return cistore.State{}, false, nil
+	return (delivery.CopiedCIRecords{}).Head(ctx, q, head)
+}
+
+// replay drives the consumer's idempotent window write after a harness-only direct head upsert.
+// Production head producers set their window gate; the harness upsert supplies its own issue.
+func (c *CIRecords) replay(head string) {
+	c.t.Helper()
+	key := delivery.CIHeadOf(Repo, head)
+	held, err := (delivery.CopiedCIRecords{}).Head(c.t.Context(), c.pool, key)
+	if err != nil {
+		c.t.Fatal(err)
 	}
-	state.Checks = maps.Clone(state.Checks)
-	return state, true, nil
+	if held.Held {
+		c.apply(delivery.CIHeadRevision{Head: key, Revision: held.Revision})
+	}
 }
 
 // headRow is what the harness keeps of a pull request's head row, so a later event names its
@@ -511,7 +535,8 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}}
-	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
+	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh,
+		CI:    &CIRecords{t: t, pool: database.Pool, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.client = appClient(t, gh)
 	attributor := delivery.NewAttributor(refs.Renames{})
@@ -573,6 +598,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 		if err := delivery.UpsertPullRequestHead(ctx, h.Store.Pool, nil, head); err != nil {
 			h.t.Fatalf("write the head row of #%d: %v", number, err)
 		}
+		h.CI.replay(head.HeadSHA)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -756,25 +782,11 @@ func (h *Harness) Dismiss(n int) {
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(row.reviewID), "head_sha": row.head})
 }
 
-// Settle delivers the checks settlement of pull request n at head, failed naming its failed
-// checks; every other check of head's record (CIRecords.Failed), ci-ok among them, passed.
+// Settle records intake's settled copied revision of head. The consumer records the window's
+// checks of every open pull request naming it; every check not named in failed passed.
 func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)
-	state, _, _ := h.CI.Head(h.t.Context(), "o", "r", strconv.Itoa(n), head)
-	summary := cistore.SummaryOf(state)
-	// The fake CI record is per head and carries no pull request number; its owner, repository
-	// and SHA (CIRecords.Failed) give the settlement Repo and head.
-	summary.Number = strconv.Itoa(n)
-	raw, err := json.Marshal(summary)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		h.t.Fatal(err)
-	}
-	h.Deliver(payload)
 }
 
 // PushMain delivers a push of the default branch from before to after, which the fake GitHub's

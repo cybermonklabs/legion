@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's merge window takes each head's checks from Dispatch's copy of intake's CI record, and no longer from the listener's CI bucket or the checks envelope.
+  The revision consumer records the window's checks of each open pull request once a revision of its head settles, and a head row that arrives after the settled revision records them before it commits, so the second of the two arrivals records them.
+  The reconcile reads the copy at each approved head, settled or not; a head the copy does not hold, or a failed read of the copy, marks that head's checks unread.
+  Rows that the release before wrote decode unchanged.
+time: 2026-12-10T06:37:43Z
+custom:
+    Issue: INFRA-7401

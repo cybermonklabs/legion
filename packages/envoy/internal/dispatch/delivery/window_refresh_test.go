@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// windowKeyedCI is a fake of the listener's CI record bucket that keys each record as the bucket
-// does (cistore.Key), so a read under another spelling of the repository finds nothing.
-type windowKeyedCI map[string]cistore.State
-
-func (c windowKeyedCI) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	state, ok := c[cistore.Key(owner, repo, number, sha)]
-	return state, ok, nil
-}
 
 // A writers-only read GitHub refuses leaves the approval it was to confirm unknown, not absent:
 // ReadWindow answers #7 with its reviews unread, and Ready names them rather than finding #7
@@ -232,16 +223,14 @@ func TestARefreshFencedOffAnOvertakenHistoryAsksForAnotherRefresh(t *testing.T) 
 	}
 }
 
-// A refresh reads a head's CI record under the repository's name as the direct read's own answer
-// spells it, which can differ in case from the setting's lower-cased one. On a process that has
-// made no complete pass, since another replica served every period, the record of Acme/Widgets#7
-// at head-7 is found and #7's checks are read. Negative control: a key built from the setting's
-// acme/widgets finds no record and leaves #7's checks unread.
+// GitHub may spell the repository differently from the configured window repository. The copy
+// uses its lower-cased key in either case, including before this process's first complete pass.
 func TestARefreshReadsTheCIRecordUnderGitHubsSpelling(t *testing.T) {
 	t.Parallel()
-	record := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: "head-7", Generation: 1,
-		Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
-	r, fake := newWindowTestReconcile(t, windowKeyedCI{cistore.Key("Acme", "Widgets", "7", "head-7"): record})
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	seedCIRevision(t, t.Context(), r.pool, ciTestRevision(
+		cievidence.Head{Owner: "Acme", Repo: "Widgets", SHA: "head-7"}, 1,
+		[]cievidence.CheckRun{windowCopyRun(1, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)}))
 	recordWindowApproval(t, r, "alice", 7, 7)
 	fake.mu.Lock()
 	fake.spelling, fake.pulls, fake.direct[7] = "Acme/Widgets", nil, windowTestPull(7, "main")

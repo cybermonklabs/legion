@@ -10,8 +10,8 @@ package delivery
 // the reviews of accounts that can write to the repository alone (writersOnly), the one source of
 // an approval that counts. Historical approvals instead carry each review's
 // authorCanPushToRepository evidence. For approved pull requests, and those with a run of the
-// approval check read at their head, it reads the checks from the listener's CI record, not
-// GitHub's check rollup. An open pull request with no head row gets one through
+// approval check read at their head, it reads the checks from Dispatch's copy of intake's record
+// (readChecks), not GitHub's check rollup. An open pull request with no head row gets one through
 // Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
 // head, head branch or base than the read answered, a pull request the read answered closed or
 // merged over an open head row (headRow), and an open pull request an issue link changed
@@ -28,11 +28,11 @@ package delivery
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
 // lease, the same deadline and the same GraphQL pace: for each repository in turn, it reads
-// directly each pull request with an unconfirmed approval or overtaken approval history, or a
-// settlement's ask of a read of the approval check, then that repository's merge queue where a
-// queue move is due (window_queue.go), then each pull request an issue link owes the window a read
-// of. A refresh that stops leaves each approval it did not read unknown, and each link's read it
-// did not end owed.
+// directly each pull request with an unconfirmed approval or overtaken approval history, or an ask
+// of a read of the approval check that a settled revision of intake's copy made, then that
+// repository's merge queue where a queue move is due (window_queue.go), then each pull request an
+// issue link owes the window a read of. A refresh that stops leaves each approval it did not read
+// unknown, and each link's read it did not end owed.
 
 import (
 	"cmp"
@@ -53,7 +53,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -82,18 +81,11 @@ const windowRulePages = 10
 // reviews unread rather than silently discard older approval evidence or consume the whole pass.
 const windowReviewPages = 10
 
-// windowReplayHorizon is how long Dispatch's webhook redelivery can bring a GitHub event back:
-// GitHub lists and redelivers a delivery for 72 hours (redeliver's retention). A destroyed merge
-// group, and the checks of a head that is no open pull request's head, are kept that long, so a
-// late delivery finds them and does not record them afresh.
+// windowReplayHorizon is how long intake's webhook redelivery sweep can bring a GitHub event back:
+// GitHub lists and redelivers a delivery for 72 hours. A destroyed merge group, and the checks of a
+// head that is no open pull request's head, are kept that long, so a late delivery finds them and
+// does not record them afresh.
 const windowReplayHorizon = 72 * time.Hour
-
-// CIRecords is what the reconcile reads failed checks from: the listener's CI record bucket
-// (cistore.Reader) in the server, a fake in a test. Head answers false where the bucket holds no
-// record of the head, and an error for a read that failed.
-type CIRecords interface {
-	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
-}
 
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
@@ -136,9 +128,10 @@ type WindowReconcile struct {
 	selection     string
 }
 
-// NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
-// attributor, until WithHeads gives it the process's own, is one of no renames whose merge window
-// is repos (Attributor.WithMergeWindow).
+// NewWindowReconcile builds the reconcile of repos, reading each head's checks through ci: the
+// server's CopiedCIRecords, Dispatch's copy of intake's record. A nil logger is the default logger.
+// Its attributor, until WithHeads gives it the process's own, is one of no renames whose merge
+// window is repos (Attributor.WithMergeWindow).
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor(refs.Renames{}).WithMergeWindow(repos), clock: clock.Real(), share: WindowGraphQLTimePerMinute,
@@ -157,8 +150,9 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 // (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), from GitHub's
 // check runs in the fields of each pull request's reviews (windowApprovalCheckSelection), and
 // write it with them (writePull). In a repository whose rules require it, it also reads the pull
-// requests the head's checks name a run of it for (readRetained) and those a settlement asks a read
-// of (Refresh). Name "" reads nothing more, and asks GitHub what a reconcile without it asks.
+// requests the head's checks name a run of it for (readRetained) and those a settled revision of
+// intake's copy asks a read of (Refresh). Name "" reads nothing more, and asks GitHub what a
+// reconcile without it asks.
 func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *WindowReconcile {
 	r.approvalCheck, r.selection = check, windowPullSelection
 	if check.Name != "" {
@@ -170,7 +164,7 @@ func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *Wi
 // windowRepo is a repository of the setting: full as the setting names it, which keys the
 // window's rows, and owner and name as the read at hand spells them: the setting's spelling for a
 // read, which GitHub matches without case, and GitHub's own (spelledAs) for what is recorded of the
-// read's answer, since the listener keys its CI records by GitHub's spelling.
+// read's answer, such as the head row a read repairs (headRow).
 type windowRepo struct{ full, owner, name string }
 
 // gitHubName is the repository as GitHub spells it.
@@ -245,7 +239,7 @@ const (
 //   - Between them, on each wake (the hub's on MergeWindowRefreshChannel, which a queue move, a
 //     submitted approval or request for changes, a dismissal, a writers-only read an event fenced
 //     off, an issue write that owes the window the read of a pull request whose link it changed and
-//     a checks settlement that asks a read of the approval check (recordWindowChecks) notify, and
+//     a settled revision of intake's copy that asks a read of the approval check (CIRevisions.Apply) notify, and
 //     which the hub also signals after each LISTEN), one Refresh under the same lease
 //     with no period. A wake during a pass or a refresh is kept, so a move a running read began
 //     too early for is read after it. A complete pass that succeeds serves every wake before it
@@ -327,13 +321,13 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 //     (approval_history_at is not updated_at), so a writer's approval counts once GitHub says the
 //     reviewer can write to the repository, an approval of an account that cannot write never
 //     does, and an overtaken history is read again; and in the same reads, where an approval check
-//     is configured, each open pull request a checks settlement asked a read of that check for
-//     (approval_check_asked_at, recordWindowChecks), so a run of it counts at the refresh its
-//     settlement wakes rather than at the next complete pass. The read ends each ask it took,
+//     is configured, each open pull request a settled revision of intake's copy asked a read of that
+//     check for (approval_check_asked_at, CIRevisions.Apply), so a run of it counts at the refresh
+//     that revision wakes rather than at the next complete pass. The read ends each ask it took,
 //     whether it wrote, GitHub answered no pull request or it failed, and an ask it did not answer
 //     ends with the check marked unread (answerApprovalCheckAsks), which the complete pass reads
 //     (readRetained) rather than each wake. Only an ask an event's fence stamped again (writePull)
-//     or a later settlement asked again stays due;
+//     or a later revision asked again stays due;
 //   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
 //     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
 //     which answers every move recorded before it began;
@@ -432,7 +426,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 }
 
 // refreshReads is one repository's reads of a refresh, in Refresh's order, and the errors they
-// met: the direct read of approvals and of the pull requests whose approval check a settlement
+// met: the direct read of approvals and of the pull requests whose approval check a revision
 // asked a read of (asks), after which it ends each ask it took whether or not that read failed
 // (answerApprovalCheckAsks), then the queue, then the linked pull requests. A rate limit, or the
 // end of ctx, at a read ends the repository's reads where they stand; any other failure leaves the
@@ -465,8 +459,8 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 	return errs
 }
 
-// windowApprovalCheckAsks is the reads of the approval check that settlements asked of a
-// repository and a refresh takes (recordWindowChecks): each open pull request's number, and when
+// windowApprovalCheckAsks is the reads of the approval check that revisions of intake's copy asked
+// of a repository and a refresh takes (CIRevisions.Apply): each open pull request's number, and when
 // its ask was recorded (approval_check_asked_at), in number order.
 type windowApprovalCheckAsks struct {
 	numbers []int
@@ -484,7 +478,7 @@ func (asks windowApprovalCheckAsks) with(approvals []int) []int {
 	return slices.Compact(numbers)
 }
 
-// approvalCheckAsks is the reads of the approval check settlements asked of repo's open pull
+// approvalCheckAsks is the reads of the approval check revisions of intake's copy asked of repo's open pull
 // requests and no read has answered: none where no approval check is configured.
 func (r *WindowReconcile) approvalCheckAsks(ctx context.Context, repo string) (windowApprovalCheckAsks, error) {
 	var asks windowApprovalCheckAsks
@@ -518,7 +512,7 @@ func (r *WindowReconcile) approvalCheckAsks(ctx context.Context, repo string) (w
 // one no read of an open pull request answered: the read failed or was cut short, or GitHub
 // answered no pull request or a closed one. The mark keeps the check unread until a read answers
 // it (windowApprovalCheck), and the complete pass reads it (readRetained) rather than each wake. A
-// settlement that asked again during the read, or an event that fenced the read off and stamped
+// revision that asked again during the read, or an event that fenced the read off and stamped
 // the ask again (writePull), keeps its ask due and gets no mark. It writes on a context of its
 // own, as markReviewsUnread does, so a read cut short by its deadline still ends the asks it took
 // and asks nothing more, and it leaves updated_at as it is: the mark is no read of the pull
@@ -1165,12 +1159,12 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 //
 // In a repository in check mode (mergewindow.ApprovalCheck.CheckMode), where the list records a
 // pull request by its approving reviews alone, never by a run of the approval check, it also
-// reads each pull request whose head's checks (pull_request_window_checks, from the listener's CI
-// record) name a run of the approval check's name that the window's last read of the
+// reads each pull request whose head's checks (pull_request_window_checks, from Dispatch's copy of
+// intake's record) name a run of the approval check's name that the window's last read of the
 // check at that head does not hold, or holds with another conclusion than the checks give it; each
 // whose approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found
-// a run at another head than the head row's, or of another name. The CI record keys runs by name
-// and names no App, so GitHub's answer decides (windowApprovalCheckOf). The loader takes each of
+// a run at another head than the head row's, or of another name. The head's checks keep one run of
+// each name, whichever App made it, so GitHub's answer decides (windowApprovalCheckOf). The loader takes each of
 // these as unread until a read answers it (windowApprovalCheck), but for a run an earlier read
 // answered, as one read answers a run of that name by another App: this reads such a run again at
 // each pass while the checks name it, since no read holds it. In review mode, or with no approval
@@ -1224,8 +1218,8 @@ const windowRetainedCheckArms = `
 
 // readDirect reads numbers directly, 20 to a query as aliased pullRequest fields of the
 // reconcile's selection (WindowReconcile.selection) beside the repository's nameWithOwner, and
-// records each pull request GitHub answers (readPull) under that name, which the listener keys its
-// CI records by. A pull request GitHub answers null for has its state and reviews marked unread,
+// records each pull request GitHub answers (readPull) under that name. A pull request GitHub
+// answers null for has its state and reviews marked unread,
 // unless an event reached its row since the read began (markUnread). Any error, a refused or
 // rate-limited query, a deadline or a failed write among them, marks unread the reviews of every
 // number this read did not write, the rest of its batch and every later batch included
@@ -1579,7 +1573,7 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 // history (notifyFencedReviewRead), and its reviews are read, the read asks for another refresh
 // (MergeWindowRefreshChannel), which reads it again a windowWakeGap later at the reconcile's pace;
 // an event that touches the row again fences that read too, so the reads go on only while events
-// do. So does a fenced read of a pull request a settlement asked a read of the approval check for
+// do. So does a fenced read of a pull request a revision of intake's copy asked a read of the approval check for
 // (askFencedApprovalCheckRead), whose ask the refresh that took it would otherwise end.
 //
 // A read that did not reach the end of an open pull request's reviews or approval history
@@ -1613,11 +1607,11 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 // answered after each of those runs, so its answer holds the trusted App's newest run, and a run
 // of another App among them is answered too (windowApprovalCheckOvertaken). That time is the whole
 // row's, so a read answers those runs only where the head's checks did not change during the read:
-// a settlement written during it leaves each of them to a later read. The read writes no
+// a view of intake's copy written during it leaves each of them to a later read. The read writes no
 // approval_check_asked, which the asks alone write (askWindowApprovalCheckRead), so it stops no
-// ask: the settlement of the completion of a run this read found still running asks a read as it
-// would without this read. Either way the write of an open pull request ends a settlement's ask
-// recorded before this read began (approval_check_asked_at, recordWindowChecks): the read
+// ask: the revision of the completion of a run this read found still running asks a read as it
+// would without this read. Either way the write of an open pull request ends a revision's ask
+// recorded before this read began (approval_check_asked_at, CIRevisions.Apply): the read
 // answered what the ask asked for, and one that is no read leaves the check to the next
 // complete pass (readRetained). With none configured, this read asks GitHub nothing of it and
 // writes nothing of it.
@@ -2074,28 +2068,41 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	return err
 }
 
-// readChecks reads a head's checks from the listener's CI record: the view of the head's checks
-// the record renders (cistore.SummaryOf), which gives the window the head's failed, passed and
-// running check names (windowCheckResults). A record's view is reduced into that head's checks
-// fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
-// read writes no checks fact and marks checks unread, since absence is no proof that nothing
-// failed.
+// readChecks reads a head's checks from Dispatch's copy of intake's record, through r.ci, in a
+// transaction of its own at READ COMMITTED (recordWindowCopy): the view of the copy, settled or not,
+// a run still running taken as running, reduced into the head's checks fact under its lock, which
+// gives the window the head's failed, passed and running check names (windowCheckResults). A head
+// the copy holds no revision of, one the copy's retention deleted included, or a read of the copy
+// that failed, writes no view and marks checks unread, since absence is no proof that nothing
+// failed; a row a write reached after the read began stays as that write left it.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	started, err := r.windowClock(ctx)
 	if err != nil {
 		return err
 	}
-	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
-	if err != nil || !present {
-		cost.checksUnread++
-		_, err := r.pool.Exec(ctx, `
-			update pull_request_window_checks set unread = true
-			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
-			repo.full, number, head, started)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
 		return err
 	}
-	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
-	return err
+	defer rollbackOnItsOwnContext(ctx, tx)
+	recorded, err := recordWindowCopy(ctx, tx, r.ci, false, &started, repo.full, number, CIHeadOf(r.attributor.canonical(repo.full), head))
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	switch {
+	case errors.Is(err, errWindowCopyRead):
+		_ = tx.Rollback(ctx)
+		cost.checksUnread++
+		r.logger.Warn("dispatch: merge window reconcile: a head's checks are left unread: the read of intake's copy failed",
+			"repo", repo.full, "number", number, "head", head, "error", err)
+		_, err := r.pool.Exec(ctx, markWindowChecksUnreadStatement, repo.full, number, head, started)
+		return err
+	case err != nil:
+		return err
+	case recorded == nil:
+		cost.checksUnread++
+	}
+	return nil
 }
 
 // notifyFencedReviewRead asks for another refresh (MergeWindowRefreshChannel) of a pull request
@@ -2118,10 +2125,10 @@ func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, num
 }
 
 // askFencedApprovalCheckRead stamps again the ask of a pull request whose read an event fenced off
-// while a settlement's ask of a read of its approval check is due (approval_check_asked_at,
-// recordWindowChecks), and asks for another refresh (MergeWindowRefreshChannel): the refresh that
+// while a revision's ask of a read of its approval check is due (approval_check_asked_at,
+// CIRevisions.Apply), and asks for another refresh (MergeWindowRefreshChannel): the refresh that
 // took the ask ends only the ask as it took it (answerApprovalCheckAsks), so the read the
-// settlement asked for follows at the next refresh, which an event that touches the row again
+// revision asked for follows at the next refresh, which an event that touches the row again
 // fences too, so the reads go on only while events do. It runs in writePull's transaction, which
 // holds the facts row locked (for update), and moves no updated_at, so it fences no read.
 func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {

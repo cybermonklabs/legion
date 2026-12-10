@@ -7,13 +7,16 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -202,25 +205,25 @@ func requireApprovalCheck(t *testing.T, step string, r *WindowReconcile, number 
 	}
 }
 
-// recordApprovalSettlement records the settlement of acme/widgets#number at head, as the intake
-// records one with windowTestApprovalCheck configured (Intake.route): ci-ok and CodeQL passed, as
-// windowGreenRecord has them, and run of the approval check's name concluded conclusion, "" for a
-// run still in progress. The CI record keys the run by its name and names no App.
+// recordApprovalSettlement applies intake's copied revision through the real consumer with the
+// deployment's approval check configured. The revision holds the required green checks and the
+// approval run, and its read point orders a changed conclusion of that same run.
 func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, run uint64, conclusion string) {
 	t.Helper()
-	s := cistore.SummaryOf(windowGreenRecord)
-	s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: windowTestApprovalCheck.Name, ID: run, Conclusion: conclusion})
-	s.Repo, s.Number, s.SHA, s.Generation = "acme/widgets", strconv.Itoa(number), head, run
-	raw, err := json.Marshal(s)
-	if err != nil {
-		t.Fatal(err)
+	rev := nextWindowCopyRevision(t, ctx, pool, windowChecks{SHA: head})
+	rev.Checks = slices.Clone(windowGreenRecord)
+	status := "completed"
+	if conclusion == "" {
+		status = "in_progress"
+		rev.Settled = false
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := recordWindowFields(ctx, pool, []string{"acme/widgets"}, windowTestApprovalCheck, flatPayload(fields), fields); err != nil {
-		t.Fatalf("record the settlement %s: %v", raw, err)
+	rev.Checks = append(rev.Checks, CopiedCheck{AppID: windowTestApprovalCheck.AppID,
+		CheckRunID: int64(run), Name: windowTestApprovalCheck.Name, Status: status, Conclusion: conclusion,
+		Seq: uint64(rev.Revision), Read: &cievidence.ReadPoint{Boundary: uint64(rev.Revision - 1), ReadAt: rev.RevisionAt}})
+	consumer := NewCIRevisions(nil, pool, refs.Renames{}, nil, clocktest.New(ciTestStart), nil).
+		WithMergeWindow([]string{"acme/widgets"}, windowTestApprovalCheck)
+	if _, err := consumer.Apply(ctx, rev); err != nil {
+		t.Fatalf("record copied approval run %d at %s: %v", run, head, err)
 	}
 }
 
@@ -254,7 +257,7 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //     that refresh; a second settlement of the same run asks none; a newer run id, another App's
 //     that the filtered read never returns, asks one; and a second settlement of that one asks
 //     none.
-//   - A run two reads stored running: while the listener's CI record holds the trusted App's run
+//   - A run two reads stored running: while intake's copy holds the trusted App's run
 //     701 in progress, two complete passes store it running, and the second finds the head's
 //     checks naming it before it began; the settlement of 701's completion still asks a read, and
 //     the refresh reads #7 directly once and makes it ready on 701.
@@ -269,8 +272,8 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //     read, and the complete pass reads run 801's failure.
 //   - Another App's newer run of the check's name: after a read stored run 701's success, another
 //     App's run 705 of that name settles at the same head, and the read it asks answers it. The
-//     trusted App then changes run 701 to failure, which the CI record, keeping the newest run id
-//     of each name, does not show: a refresh reads nothing and #7 stays ready on 701's success,
+//     trusted App then changes run 701 to failure, which the window's view, keeping the newest run
+//     id of each name, does not show: a refresh reads nothing and #7 stays ready on 701's success,
 //     and the next complete pass reads the failure. The bound is that one complete pass.
 //   - The same where the check is the only approval: #8, which has no approving review, so the
 //     list of open pull requests does not read it, keeps run 801's success through another App's
@@ -463,19 +466,8 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		t.Parallel()
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
-		// record is the listener's CI record of head-7 holding ci-ok's and CodeQL's passed runs and
-		// the approval check's run 701, in progress where conclusion is "", keyed by its name alone.
-		record := func(generation uint64, conclusion string) cistore.State {
-			checks := maps.Clone(windowGreenRecord.Checks)
-			status := "completed"
-			if conclusion == "" {
-				status = "in_progress"
-			}
-			checks[check.Name] = cistore.Check{Name: check.Name, CheckRunID: 701, Status: status, Conclusion: conclusion}
-			return cistore.State{Generation: generation, Checks: checks}
-		}
-		ci := r.ci.(*windowTestCI)
-		ci.set(record(2, ""), true, nil)
+		// An unsettled copied revision holds run 701 in progress. Complete passes still read it.
+		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 701, "")
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{answer(approvalCheckRun(701, ""))}
 		fake.mu.Unlock()
@@ -494,7 +486,6 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		fake.mu.Lock()
 		fake.pulls, fake.direct[7] = []map[string]any{done}, done
 		fake.mu.Unlock()
-		ci.set(record(3, "success"), true, nil)
 		before := directReadsOf(fake)
 		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 701, "success")
 		if err := r.Refresh(ctx); err != nil {
@@ -531,8 +522,8 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		}
 		requireApprovalCheck(t, "after the read of run 705", r, 7, passed, ready)
 
-		// The trusted App changes run 701 to failure. The CI record keeps the newest run id of
-		// each name, 705, so it drops the change and no settlement names it.
+		// The trusted App changes run 701 to failure. The window's view keeps the newest run id
+		// of each name, 705, so no copied view names the change.
 		failed := answer(approvalCheckRun(701, "failure"))
 		fake.mu.Lock()
 		fake.pulls, fake.direct[7] = []map[string]any{failed}, failed
@@ -593,8 +584,8 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		}
 		requireApprovalCheck(t, "after the read of run 805", r, 8, passed8, ready8)
 
-		// The trusted App changes run 801 to failure. The CI record keeps run 805 for the name, so
-		// no settlement names the change.
+		// The trusted App changes run 801 to failure. The window's view keeps run 805 for the name,
+		// so it does not name the change.
 		fake.mu.Lock()
 		fake.direct[8] = only("failure")
 		fake.mu.Unlock()
@@ -675,13 +666,9 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	})
 
 	t.Run("the trusted App's run changes its conclusion at the same head", func(t *testing.T) {
-		// The App that made a check run can change its conclusion (GitHub's update of a check run,
-		// PATCH /repos/{owner}/{repo}/check-runs/{check_run_id}), and the listener's CI record takes a
-		// later observation of the same run over the earlier one (cistore's applyCheckRun). #8's only
-		// approval is the check, so the list of open pull requests does not read it again. After a
-		// read stored run 801's success, the App changes run 801 to failure: no passing run of the
-		// check stands at the head, so #8 is not ready on the success the read stored, and the next
-		// complete pass reads the failure.
+		// An authoritative read in intake's next revision replaces the completed observation of
+		// the same run. #8's only approval is the check, so the list does not read it again.
+		// Its stale passing read must stop counting until the next complete pass reads the failure.
 		t.Parallel()
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
@@ -704,24 +691,11 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 			&mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "success", CompletedAt: windowTestApprovalCompleted},
 			mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-8", Since: windowTestApprovalCompleted})
 
-		// The App changes run 801 to failure, and the CI record's next generation settles it.
+		// The App changes run 801 to failure, and intake's next copied revision records it.
 		fake.mu.Lock()
 		fake.direct[8] = answer("failure")
 		fake.mu.Unlock()
-		s := cistore.SummaryOf(windowGreenRecord)
-		s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: check.Name, ID: 801, Conclusion: "failure"})
-		s.Repo, s.Number, s.SHA, s.Generation = "acme/widgets", "8", "head-8", 802
-		raw, err := json.Marshal(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := recordWindowFields(ctx, r.pool, []string{"acme/widgets"}, check, flatPayload(fields), fields); err != nil {
-			t.Fatalf("record the settlement %s: %v", raw, err)
-		}
+		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "failure")
 		snapshot, p := approvalCheckPull(t, r, 8)
 		if ready := mergewindow.Ready(p, snapshot.RequiredChecks, snapshot.ApprovalCheck); ready.Ready {
 			t.Fatalf("after run 801's failure settled, before any read: #8 is %+v, ready on the success its run no longer holds", ready)

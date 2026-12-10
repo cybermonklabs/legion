@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +16,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // windowCopyIntake uses the real head writer and window routing, without delivery settings.
@@ -55,7 +55,8 @@ func routeWindowCopyHead(t *testing.T, ctx context.Context, in *Intake, head str
 // windowCopyConsumer is the production revision writer on a held clock. Its write method
 // applies the contract's order and commits the same transaction that the stream handler uses.
 func windowCopyConsumer(pool *store.Pool) *CIRevisions {
-	return NewCIRevisions(nil, pool, refs.Renames{}, nil, clocktest.New(ciTestStart), nil)
+	return NewCIRevisions(nil, pool, refs.Renames{}, nil, clocktest.New(ciTestStart), nil).
+		WithMergeWindow([]string{"acme/widgets"}, mergewindow.ApprovalCheck{})
 }
 
 func writeWindowCopyRevision(t *testing.T, ctx context.Context, consumer *CIRevisions, rev cievidence.Revision) {
@@ -65,11 +66,11 @@ func writeWindowCopyRevision(t *testing.T, ctx context.Context, consumer *CIRevi
 	}
 }
 
-// windowCopyReconcile retains the listener-backed seam until the server's adapter switches.
-// Its green listener answer deliberately disagrees with the copy seeded by each test.
+// windowCopyReconcile reads only the copy explicitly seeded by the test.
 func windowCopyReconcile(t *testing.T) *WindowReconcile {
 	t.Helper()
-	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, _ := newWindowTestReconcile(t, &windowTestCI{})
+	r.ci = CopiedCIRecords{}
 	return r
 }
 
@@ -94,7 +95,7 @@ func assertWindowCopyRow(t *testing.T, ctx context.Context, pool *store.Pool, he
 	if err != nil {
 		t.Fatal(err)
 	}
-	var view cistore.Summary
+	var view windowChecks
 	if err := json.Unmarshal(raw, &view); err != nil {
 		t.Fatalf("decode the stored checks row: %v", err)
 	}
@@ -283,7 +284,7 @@ func TestAWindowRowWrittenByTheReleaseBeforeDecodes(t *testing.T) {
 	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h1 failed=[legacy] passed=[ci-ok] running=[] unread=false"; got != want {
 		t.Errorf("the prior release's checks decode as %s, want %s", got, want)
 	}
-	var view cistore.Summary
+	var view windowChecks
 	if err := json.Unmarshal(raw, &view); err != nil {
 		t.Fatalf("decode the prior release's view: %v", err)
 	}
@@ -306,44 +307,40 @@ func TestTheCIRecordsAnswerKeepsEachFieldFromTheCopy(t *testing.T) {
 	ctx := t.Context()
 	head := cievidence.Head{Owner: "acme", Repo: "widgets", SHA: "head-7"}
 	first := windowCopyRun(701, cievidence.RunCompleted, cievidence.ConclusionFailure, 1)
+	first.Unresolved = true
+	first.Read = &cievidence.ReadPoint{Boundary: 10, ReadAt: ciTestStart.Add(10 * time.Minute)}
 	second := windowCopyRun(702, cievidence.RunInProgress, "", 2)
 	second.AppID, second.AppSlug, second.CheckSuiteID, second.WorkflowEvent = 222, "other-ci", 9902, "push"
 	older := ciTestStatus(801, cievidence.StateSuccess, ciTestStart)
 	newer := ciTestStatus(802, cievidence.StatePending, ciTestStart.Add(time.Minute))
 	seedCIRevision(t, ctx, r.pool, ciTestRevision(head, 1, []cievidence.CheckRun{first}, older))
 	rev := ciTestRevision(head, 2, []cievidence.CheckRun{first, second}, newer)
-	rev.Settled = false
+	rev.Settled, rev.Complete = false, false
 	seedCIRevision(t, ctx, r.pool, rev)
 
-	state, present, err := r.ci.Head(ctx, "acme", "widgets", "7", head.SHA)
-	if err != nil || !present {
-		t.Fatalf("CIRecords.Head = present %t, %v; want intake's copied head", present, err)
+	counter := &storetest.StatementCounter{}
+	q := storetest.Traced(t, r.pool, counter, nil)
+	state, err := r.ci.Head(ctx, q, ciKeyOf(head))
+	if err != nil || !state.Held {
+		t.Fatalf("CIRecords.Head = held %t, %v; want intake's copied head", state.Held, err)
 	}
-	// Assert every run field this base's CIRecords answer exposes. The fixture also
-	// holds suite, workflow, output and creator fields for the copy-backed answer.
+	if got := counter.Count(); got != 1 {
+		t.Errorf("CIRecords.Head used %d statements, want one snapshot for checks and statuses", got)
+	}
+	wantHeadAt(t, state, 2, false, false)
+	if len(state.Checks) != 2 {
+		t.Errorf("CIRecords returned %d candidates, want both copied runs", len(state.Checks))
+	}
 	for _, run := range []cievidence.CheckRun{first, second} {
-		found := false
-		for _, got := range state.Checks {
-			if int64(got.CheckRunID) != run.ID {
-				continue
-			}
-			found = true
-			observed := run.CompletedAt
-			if observed.IsZero() {
-				observed = run.StartedAt
-			}
-			if got.Name != run.Name || got.AppID != strconv.FormatInt(run.AppID, 10) || got.URL != run.URL ||
-				got.Status != string(run.Status) || got.Conclusion != string(run.Conclusion) || got.ObservedAt != observed.Format(time.RFC3339) {
-				t.Errorf("CIRecords lost fields of run %d: got %+v, want %+v", run.ID, got, run)
-			}
-		}
-		if !found {
+		i := slices.IndexFunc(state.Checks, func(got CopiedCheck) bool { return got.CheckRunID == run.ID && got.AppID == run.AppID })
+		if i < 0 {
 			t.Errorf("CIRecords lost candidate run %d of %q from intake's copy", run.ID, run.Name)
+			continue
 		}
+		wantCopiedRun(t, state.Checks[i], run, run.Unresolved, 2)
 	}
-	got, present := state.Statuses[newer.Context]
-	if !present || got.Context != newer.Context || got.State != string(newer.State) || got.CreatedAt != newer.CreatedAt.Format(time.RFC3339) ||
-		got.URL != newer.TargetURL || got.Description != newer.Description {
-		t.Errorf("CIRecords status = %+v, present %t; want the newest pending status from intake's copy: %+v", got, present, newer)
+	if len(state.Statuses) != 1 {
+		t.Fatalf("CIRecords returned %d statuses, want the one newest context", len(state.Statuses))
 	}
+	wantCopiedStatus(t, state.Statuses[0], newer, 2)
 }

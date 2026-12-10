@@ -97,14 +97,16 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
-// A settlement's running and queued checks are no failed checks, nor passed ones: they still run,
-// so a pull request that requires one is not ready until it passes.
+// A copied head's running and queued checks are no failed checks, nor passed ones: they still
+// run, so a pull request that requires one is not ready until it passes.
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
-		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":1},{"name":"lint","id":3,"conclusion":"failure"},{"name":"pr-title","id":2}],"failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
+	rev := nextWindowCopyRevision(t, ctx, pool, windowSettlement("h1", 1,
+		[]windowSettledRun{{"ci-ok", 1, ""}, {"lint", 3, "failure"}, {"pr-title", 2, ""}}))
+	rev.Checks[2].Status = "queued"
+	if _, err := windowCopyConsumer(pool).Apply(ctx, rev); err != nil {
 		t.Fatal(err)
 	}
 	p := windowCurrentChecks(t, ctx, pool)

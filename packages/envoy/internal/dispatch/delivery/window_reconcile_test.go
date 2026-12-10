@@ -20,64 +20,66 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestCI is a fake of the listener's CI record: every head answers the same, state where a
-// test gives one, and otherwise windowGreenRecord, so a head the window reads from the record
-// alone has each check its repository requires passed there.
+// windowTestCI reads the real copy. present arranges a green copied revision for each head the
+// GitHub fixture answers, unless the test already supplied a revision of that head. err injects
+// only a read failure; it never supplies CI evidence instead of the copy.
 type windowTestCI struct {
 	mu      sync.Mutex
-	state   cistore.State
 	present bool
 	err     error
 }
 
-func (c *windowTestCI) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+func (c *windowTestCI) Head(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state.Checks == nil {
-		return windowGreenRecord, c.present, c.err
+	err := c.err
+	c.mu.Unlock()
+	if err != nil {
+		return CopiedHead{}, err
 	}
-	return c.state, c.present, c.err
+	return (CopiedCIRecords{}).Head(ctx, q, head)
 }
 
-func (c *windowTestCI) set(state cistore.State, present bool, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.state, c.present, c.err = state, present, err
+// windowGreenRecord is the copied evidence that the fixture supplies for a head whose checks
+// the test does not otherwise specify.
+var windowGreenRecord = []CopiedCheck{
+	{AppID: 15368, Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
+	{AppID: 15368, Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
 }
 
-// windowGreenRecord is a CI record in which each check the window's repository requires passed:
-// ci-ok, which seedWindowRepository and windowTestGitHub's rules require, run 1, and CodeQL, the
-// code scanning tool those rules require too, run 2, at generation 1.
-var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.Check{
-	"CodeQL": {Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
-	"ci-ok":  {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
+func (c *windowTestCI) seed(ctx context.Context, pool *store.Pool, repo string, pull map[string]any) error {
+	if c == nil || !c.present {
+		return nil
+	}
+	head, _ := pull["headRefOid"].(string)
+	if head == "" {
+		return nil
+	}
+	_, err := NewCIRevisions(nil, pool, refs.Renames{}, nil, nil, nil).Apply(ctx, CIHeadRevision{
+		Head: CIHeadOf(repo, head), Revision: 1, Settled: true, Complete: true, RevisionAt: ciTestStart,
+		Checks: slices.Clone(windowGreenRecord),
+	})
+	return err
+}
 
-// recordGreenSettlement records the settlement of acme/widgets#number at head that
-// windowGreenRecord renders (cistore.SummaryOf), so each required check passed there and a later
-// read of that record is the same observation again.
+// recordGreenSettlement stores a settled copied revision and lets the revision consumer record
+// the checks row of each open pull request naming that head.
 func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
-	s := cistore.SummaryOf(windowGreenRecord)
-	s.Repo, s.Number, s.SHA = "acme/widgets", strconv.Itoa(number), head
-	raw, err := json.Marshal(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
-		t.Fatalf("record the settlement %s: %v", raw, err)
-	}
+	recordWindowSettlement(t, ctx, pool, windowSettlement(head, 1,
+		[]windowSettledRun{{"CodeQL", 2, "success"}, {"ci-ok", 1, "success"}}))
 }
 
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
@@ -200,7 +202,7 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 // beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
 // client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
 // reconcile takes for GitHub's own failure.
-func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
+func newWindowTestReconcile(t *testing.T, ci *windowTestCI, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {
 		repos = []string{"acme/widgets"}
@@ -329,6 +331,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				nodes[i] = windowWritersPull(body.Query, pull, state.readers, "")
+				if err := ci.seed(req.Context(), pool, state.nameWithOwner(body.Variables), pull); err != nil {
+					t.Errorf("seed the copied checks of a listed head: %v", err)
+				}
 			}
 			if state.stackRefused && len(nodes) > 0 {
 				refused := maps.Clone(nodes[0].(map[string]any))
@@ -348,6 +353,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
 				if pull, found := state.direct[n]; found {
+					if err := ci.seed(req.Context(), pool, state.nameWithOwner(body.Variables), pull); err != nil {
+						t.Errorf("seed the copied checks of a directly read head: %v", err)
+					}
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers, "")
 					continue
 				}
@@ -538,35 +546,41 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 	}
 }
 
-// A head's failed checks come from the listener's CI record, never from GitHub: a record of 150
-// runs whose ci-ok failed writes ci-ok at the head, and Ready finds #7 not ready with nothing
-// unread. A failed read, an absent record and a record that expired after an earlier pass each
-// write no checks fact, keep the fields as they were and mark checks unread, so Ready has
-// something unread to name. A later record clears the entry and gives the real list.
+// A head's failed checks come from intake's copied record, never from GitHub: a copy of 150 runs
+// whose ci-ok failed writes ci-ok at the head, and Ready finds #7 not ready with nothing unread.
+// A failed read, an absent copy and a copy deleted after an earlier pass keep the prior checks
+// and mark them unread. A later copied revision clears the mark and gives the real list.
 func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 	t.Parallel()
-	failing := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {CheckRunID: 1, Status: "completed", Conclusion: "failure"}}}
+	failing := []cievidence.CheckRun{windowCopyRun(1, cievidence.RunCompleted, cievidence.ConclusionFailure, 1)}
 	for i := range 149 {
-		failing.Checks[fmt.Sprintf("check-%d", i)] = cistore.Check{Status: "completed", Conclusion: "success"}
+		run := windowCopyRun(int64(i+10), cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)
+		run.Name = fmt.Sprintf("check-%d", i)
+		failing = append(failing, run)
 	}
 	for _, mode := range []string{"present", "failed read", "absent", "expired"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			ci := &windowTestCI{state: failing, present: true}
+			ci := &windowTestCI{}
 			r, _ := newWindowTestReconcile(t, ci)
+			head := cievidence.Head{Owner: "acme", Repo: "widgets", SHA: "head-7"}
+			if mode != "absent" {
+				seedCIRevision(t, t.Context(), r.pool, ciTestRevision(head, 1, failing))
+			}
 			want := "head=head-7 queued=false failed=[ci-ok] checks=head-7 unread=[]"
 			switch mode {
 			case "failed read":
-				ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
+				ci.err = errors.New("the copied CI record could not be read")
 				want = "head=head-7 queued=false failed=[] checks= unread=[checks]"
 			case "absent":
-				ci.set(cistore.State{}, false, nil)
 				want = "head=head-7 queued=false failed=[] checks= unread=[checks]"
 			case "expired":
 				if err := r.Pass(t.Context()); err != nil {
 					t.Fatalf("the pass before the record expired: %v", err)
 				}
-				ci.set(cistore.State{}, false, nil)
+				if _, err := r.pool.Exec(t.Context(), `delete from ci_heads where repo = 'acme/widgets' and head_sha = 'head-7'`); err != nil {
+					t.Fatal(err)
+				}
 				want = "head=head-7 queued=false failed=[ci-ok] checks=head-7 unread=[checks]"
 			}
 			if err := r.Pass(t.Context()); err != nil {
@@ -582,7 +596,9 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 			if ready.Ready || (mode == "present") != (ready.Unread == "") {
 				t.Fatalf("Ready(#7) = %+v; want not ready, with something unread unless the record was read", ready)
 			}
-			ci.set(cistore.State{Generation: 2, Checks: map[string]cistore.Check{"ci-ok": {CheckRunID: 2, Status: "completed", Conclusion: "success"}}}, true, nil)
+			ci.err = nil
+			seedCIRevision(t, t.Context(), r.pool, ciTestRevision(head, 2,
+				[]cievidence.CheckRun{windowCopyRun(2, cievidence.RunCompleted, cievidence.ConclusionSuccess, 2)}))
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatalf("the pass after the record came: %v", err)
 			}
@@ -1100,34 +1116,44 @@ func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 	}
 }
 
-// The reconcile's read of a head's CI record and the head's settlements reduce into one checks
-// fact by the same order (packages/contracts/README.md): the listener's record can be a partial
-// view of the head (recreated after its TTL, or read before a webhook reached it), so a record
-// that leaves out a check the settlements found failed keeps that failure, a record older than a
-// settlement of the same runs changes nothing, and a newer run of the check clears it.
+// A later copy revision can omit a check, carry an older observation of the same run, or add a
+// newer run. The consumer's stored window view and the reconcile's later read must agree in each
+// case. The copy retains omitted runs and uses the contract's order within a run.
 func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 	t.Parallel()
 	red := windowSettlement("head-7", 3, []windowSettledRun{{"ci-ok", 900, "failure"}})
 	for _, row := range []struct {
 		name       string
-		settlement cistore.Summary
-		record     cistore.State
+		settlement windowChecks
+		record     windowChecks
 		want       string
 	}{
 		{"a readable record that leaves out the red check", red,
-			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"lint": {Name: "lint", CheckRunID: 950, Status: "completed", Conclusion: "success"}}},
+			windowSettlement("head-7", 4, []windowSettledRun{{"lint", 950, "success"}}),
 			"checks=head-7 failed=[ci-ok] passed=[lint] running=[] unread=false"},
 		{"a record of the same run at an older generation", windowSettlement("head-7", 5, []windowSettledRun{{"ci-ok", 900, "failure"}}),
-			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 900, Status: "in_progress"}}},
+			windowSettlement("head-7", 4, []windowSettledRun{{"ci-ok", 900, ""}}),
 			"checks=head-7 failed=[ci-ok] passed=[] running=[] unread=false"},
 		{"a later green run of the red check", red,
-			cistore.State{Generation: 6, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 901, Status: "completed", Conclusion: "success"}}},
+			windowSettlement("head-7", 6, []windowSettledRun{{"ci-ok", 901, "success"}}),
 			"checks=head-7 failed=[] passed=[ci-ok] running=[] unread=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, _ := newWindowTestReconcile(t, &windowTestCI{state: row.record, present: true})
+			r, _ := newWindowTestReconcile(t, &windowTestCI{})
 			recordWindowSettlement(t, t.Context(), r.pool, row.settlement)
+			rev := nextWindowCopyRevision(t, t.Context(), r.pool, row.record)
+			tx, err := r.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackOnItsOwnContext(t.Context(), tx)
+			if _, err := ApplyCIHeadRevision(t.Context(), tx, rev, ciCheckByContract, ciStatusByContract); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatalf("Pass: %v", err)
 			}
@@ -1465,6 +1491,14 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	}
 	if len(pulls) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
 		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(pulls), len(queued.Data.Repository.Queue.Entries.Nodes))
+	}
+	for _, pull := range pulls {
+		if _, err := NewCIRevisions(nil, pool, refs.Renames{}, nil, nil, nil).Apply(ctx, CIHeadRevision{
+			Head: CIHeadOf("cybermonklabs/legion", pull.Head), Revision: 1, Settled: true, Complete: true,
+			RevisionAt: ciTestStart, Checks: slices.Clone(windowGreenRecord),
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {

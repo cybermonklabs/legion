@@ -85,36 +85,61 @@ type CopiedStatus struct {
 // revision made it, or a results read enrolled it. Held is whether a revision of the head has been
 // applied, so a head that is Known and not Held is one intake has sent nothing of, a gap of the
 // copy, where a Held head with no check of a name is one on which intake holds no run of that name.
-// Revision, Settled and Complete are the newest applied revision's, and Checks are the head's
-// checks of the names asked for, by name, App id and check-run id.
+// Revision, Settled and Complete are the newest applied revision's. Checks are the head's checks
+// that the read asked for, every candidate run of each name, by name, App id and check-run id, and
+// Statuses the newest status of each of its contexts, in any state, pending included, by context,
+// which a read with names nil reads (ReadCIHeadCopies).
 type CopiedHead struct {
 	Known, Held       bool
 	Revision          int64
 	Settled, Complete bool
 	Checks            []CopiedCheck
+	Statuses          []CopiedStatus
 }
 
-// readCIHeadCopiesStatement answers one row for each head of $1 and $2, joined to its row of
-// ci_heads and to each of its checks whose name $3 holds, through ci_head_checks_name, the checks
-// by name, App id and check-run id: a head with no row or no such check answers one row whose
-// check columns are null.
+// The kinds of the rows readCIHeadCopiesStatement answers.
+const (
+	ciCopyHeadRow = iota
+	ciCopyCheckRow
+	ciCopyStatusRow
+)
+
+// readCIHeadCopiesStatement answers, in one statement and so from one snapshot, a flat stream of
+// rows for the heads of $1 and $2: for each head its row of ci_heads (ciCopyHeadRow), null where it
+// has none; a row for each of its checks (ciCopyCheckRow), every check where $4 and else each whose
+// name $3 holds, through ci_head_checks_name; and, where $4, a row for each of its statuses
+// (ciCopyStatusRow). Each row carries the columns of every kind, those of the other kinds empty, so
+// no row repeats a head's checks for each of its statuses. The rows come by kind, the checks by
+// name, App id and check-run id, and the statuses by context.
 const readCIHeadCopiesStatement = `
-	select want.repo, want.head_sha, h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
-		coalesce(h.settled, false), coalesce(h.complete, false), c.repo is not null,
-		coalesce(c.app_id, 0), coalesce(c.check_run_id, 0), coalesce(c.app_slug, ''),
-		coalesce(c.check_suite_id, 0), coalesce(c.workflow_event, ''), coalesce(c.name, ''),
-		coalesce(c.status, ''), coalesce(c.conclusion, ''), c.started_at, c.completed_at,
-		coalesce(c.url, ''), coalesce(c.output_title, ''), coalesce(c.output_summary, ''),
-		coalesce(c.unresolved, false), coalesce(c.seq, 0), c.read_boundary, c.read_at, coalesce(c.revision, 0)
-	from unnest($1::text[], $2::text[]) as want(repo, head_sha)
-	left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
-	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and c.name = any($3::text[])
-	order by c.name, c.app_id, c.check_run_id`
+	with want as (select * from unnest($1::text[], $2::text[]) as w(repo, head_sha))
+	select 0 as kind, want.repo, want.head_sha, h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
+		coalesce(h.settled, false), coalesce(h.complete, false),
+		0::bigint as app_id, 0::bigint as check_run_id, ''::text, 0::bigint, ''::text, ''::text as name, ''::text, ''::text,
+		null::timestamptz, null::timestamptz, ''::text, ''::text, ''::text, false, 0::bigint, null::bigint, null::timestamptz,
+		''::text as context, ''::text, ''::text, ''::text, null::timestamptz, 0::bigint, ''::text, 0::bigint, 0::bigint
+	from want left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
+	union all
+	select 1, c.repo, c.head_sha, true, true, 0, false, false,
+		c.app_id, c.check_run_id, c.app_slug, coalesce(c.check_suite_id, 0), c.workflow_event, c.name, c.status, c.conclusion,
+		c.started_at, c.completed_at, c.url, c.output_title, c.output_summary, c.unresolved, c.seq, c.read_boundary, c.read_at,
+		'', '', '', '', null, 0, '', 0, c.revision
+	from want join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and ($4::boolean or c.name = any($3::text[]))
+	union all
+	select 2, s.repo, s.head_sha, true, true, 0, false, false,
+		0, 0, '', 0, '', '', '', '', null, null, '', '', '', false, 0, null, null,
+		s.context, s.state, s.target_url, s.description, s.created_at, s.status_id, s.creator_login, coalesce(s.creator_id, 0), s.revision
+	from want join ci_head_statuses s on s.repo = want.repo and s.head_sha = want.head_sha
+	where $4::boolean
+	order by kind, name, app_id, check_run_id, context`
 
 // ReadCIHeadCopies reads, in one statement, what the copy holds of each of heads and of their
-// checks named in names. It answers every head given, a head the copy has no row of as the zero
+// checks named in names. With names nil it reads every check and every context's newest status,
+// including pending, in that same snapshot. A non-nil list restricts checks to those names and
+// reads no statuses. It answers every head given, a head the copy has no row of as the zero
 // CopiedHead; a head given twice is read once.
 func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, names []string) (map[CIHead]CopiedHead, error) {
+	whole := names == nil
 	copies := make(map[CIHead]CopiedHead, len(heads))
 	repos := make([]string, 0, len(heads))
 	shas := make([]string, 0, len(heads))
@@ -129,35 +154,44 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 	if len(repos) == 0 {
 		return copies, nil
 	}
-	rows, err := q.Query(ctx, readCIHeadCopiesStatement, repos, shas, names)
+	rows, err := q.Query(ctx, readCIHeadCopiesStatement, repos, shas, names, whole)
 	if err != nil {
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var (
+			kind               int
 			head               CIHead
-			copied             CopiedHead
-			hasCheck           bool
+			row                CopiedHead
 			check              CopiedCheck
+			status             CopiedStatus
 			started, completed pgtype.Timestamptz
 			seq                int64
 			boundary           pgtype.Int8
-			readAt             pgtype.Timestamptz
+			readAt, createdAt  pgtype.Timestamptz
+			revision           int64
 		)
-		if err := rows.Scan(&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
-			&copied.Settled, &copied.Complete, &hasCheck,
+		if err := rows.Scan(&kind, &head.Repo, &head.HeadSHA, &row.Known, &row.Held, &row.Revision, &row.Settled, &row.Complete,
 			&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
 			&check.Name, &check.Status, &check.Conclusion, &started, &completed,
 			&check.URL, &check.OutputTitle, &check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt,
-			&check.Revision); err != nil {
+			&status.Context, &status.State, &status.TargetURL, &status.Description, &createdAt, &status.StatusID,
+			&status.CreatorLogin, &status.CreatorID, &revision); err != nil {
 			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 		}
-		copied.Checks = copies[head].Checks
-		if hasCheck {
+		copied := copies[head]
+		switch kind {
+		case ciCopyHeadRow:
+			row.Checks, row.Statuses = copied.Checks, copied.Statuses
+			copied = row
+		case ciCopyCheckRow:
 			check.StartedAt, check.CompletedAt = started.Time, completed.Time
-			check.Seq, check.Read = uint64(seq), ciReadPointOf(boundary, readAt)
+			check.Seq, check.Read, check.Revision = uint64(seq), ciReadPointOf(boundary, readAt), revision
 			copied.Checks = append(copied.Checks, check)
+		case ciCopyStatusRow:
+			status.CreatedAt, status.Revision = createdAt.Time, revision
+			copied.Statuses = append(copied.Statuses, status)
 		}
 		copies[head] = copied
 	}
@@ -165,6 +199,27 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
 	return copies, nil
+}
+
+// CIRecords is how the merge window's reconcile, and the settler of check states, read a head's CI
+// evidence: the head whole as Dispatch's copy of intake's record holds it, read on q, the caller's
+// transaction or pool, in one statement. Head answers the zero CopiedHead for a head the copy has
+// no row of, Held false for one that holds no revision, and an error for a read that failed.
+// CopiedCIRecords is its one implementation.
+type CIRecords interface {
+	Head(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error)
+}
+
+// CopiedCIRecords reads Dispatch's copy of intake's record through ReadCIHeadCopies.
+type CopiedCIRecords struct{}
+
+// Head reads head whole from the copy on q.
+func (CopiedCIRecords) Head(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error) {
+	copies, err := ReadCIHeadCopies(ctx, q, []CIHead{head}, nil)
+	if err != nil {
+		return CopiedHead{}, err
+	}
+	return copies[head], nil
 }
 
 // CIParityRow is one difference a results read found between its CI answer from GitHub and the

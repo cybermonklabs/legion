@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -105,7 +104,7 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 
 // TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting: the durable is handed every GitHub
 // notification on the bus (githubIntakeSubject), CI settlements and comments among them. A CI
-// settlement's payload carries arrays (cistore.Summary), which no handler here reads. It and a
+// settlement's payload carries arrays, which no handler here reads. It and a
 // comment are acknowledged with no ERROR line, no GitHub call and no database write, the freshness
 // row's last_event_at included.
 func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
@@ -118,14 +117,14 @@ func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
 	awaitBoundDurable(t, natsClient)
 
-	checks, err := json.Marshal(cistore.Summary{
+	checks, err := json.Marshal(windowChecks{
 		Kind: "checks", Repo: "acme/widgets", Number: "7", SHA: "abc123",
-		CheckRuns:  []cistore.CheckRunRef{{Name: "test", ID: 11}},
+		CheckRuns:  []windowCheckRun{{Name: "test", ID: 11}},
 		Generation: 3, Snapshot: "snapshot",
-		Passed: cistore.StatusGroup{Count: 1, Checks: []string{"test"}},
-		Failed: cistore.StatusGroup{Checks: []string{}}, Running: cistore.StatusGroup{Checks: []string{}},
-		Queued: cistore.StatusGroup{Checks: []string{}}, Cancelled: cistore.StatusGroup{Checks: []string{}},
-		Skipped: cistore.StatusGroup{Checks: []string{}}, FailingChecks: []cistore.FailingCheck{},
+		Passed: windowCheckGroup{Count: 1, Checks: []string{"test"}},
+		Failed: windowCheckGroup{Checks: []string{}}, Running: windowCheckGroup{Checks: []string{}},
+		Queued: windowCheckGroup{Checks: []string{}}, Cancelled: windowCheckGroup{Checks: []string{}},
+		Skipped: windowCheckGroup{Checks: []string{}}, FailingChecks: []windowFailingCheck{},
 	})
 	if err != nil {
 		t.Fatalf("encode the checks settlement: %v", err)
@@ -499,14 +498,11 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	}
 }
 
-// The merge window's facts as the intake records them (RecordWindowEnvelope), one envelope after
-// another, the rows exactly after each: a review approved at h1, which counts for nothing until a
-// writers-only read answers it, so its row is no writer's; a settlement at h1 that failed ci-ok,
-// cancelled a run and failed a status; the queue's enqueue and dequeue, each of which takes the
-// next queue request and asserts no membership; a push to h2 that read the pull request's stack,
-// a queue move too, since a queue read is still due; that head's settlement; a merge group asked
-// checks of and then destroyed, whose row stays, marked destroyed. A late settlement of h1 does
-// not replace h2's checks, and an envelope of a repository outside the setting writes nothing.
+// The merge window's facts after each intake observation: a review approved at h1; intake's copied
+// revision at h1 with a failed run, a cancelled run and a failed status; queue moves that assert no
+// membership; a push to h2 and its copied revision; and a merge group asked checks of and then
+// destroyed. A late revision of h1 does not replace h2's checks, and an envelope of a repository
+// outside the setting writes nothing.
 // Negative control: a queue move that takes no request leaves request=<nil> after the enqueue,
 // and one that takes no new request after a dequeue leaves request=1.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
@@ -554,8 +550,29 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(payload)); err != nil || !wrote {
-			t.Fatalf("%s: wrote %t, %v; want a write", step.name, wrote, err)
+		if step.payload["kind"] == "checks" {
+			view := windowChecks{SHA: fmt.Sprint(step.payload["sha"]), Generation: 1}
+			switch step.name {
+			case "a settlement at h1":
+				view.CheckRuns = []windowCheckRun{{Name: "ci-ok", ID: 1, Conclusion: "failure"}, {Name: "lint", ID: 2, Conclusion: "cancelled"}}
+				view.Statuses = []windowStatus{
+					{Context: "legacy", State: "error", CreatedAt: "2026-01-01T00:00:00Z"},
+					{Context: "fine", State: "success", CreatedAt: "2026-01-01T00:00:00Z"},
+				}
+			case "a late settlement of h1":
+				view.CheckRuns = []windowCheckRun{{Name: "older-head-check", ID: 3, Conclusion: "failure"}}
+			}
+			recordWindowSettlement(t, ctx, pool, view)
+		} else {
+			if step.payload["kind"] == "pr" && step.payload["head_sha"] == "h2" {
+				if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7,
+					HeadSHA: "h2", HeadRef: "feature", BaseRef: "feature-base", State: "open", windowRepo: "acme/widgets"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(payload)); err != nil || !wrote {
+				t.Fatalf("%s: wrote %t, %v; want a write", step.name, wrote, err)
+			}
 		}
 		if got := windowRows(t, ctx, pool); got != step.want {
 			t.Fatalf("the window's rows after %s:\n%s\nwant\n%s", step.name, got, step.want)
@@ -570,9 +587,9 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// The intake hands the merge window a review, a settlement and a merge group of its repositories,
-// and answers each not handled: none is a delivery fact, so none moves the event freshness. With
-// no window repositories it records none of them.
+// The route records reviews and merge groups of window repositories without claiming a delivery
+// fact. The copy consumer records checks independently of the checks envelope, which the route
+// ignores. With no window repositories it records none of these facts.
 func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -583,6 +600,13 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
 			`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":"group","head_ref":"queue","base_sha":"base"}`,
 		} {
+			if repos != nil && strings.Contains(payload, `"kind":"checks"`) {
+				if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7,
+					HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open", windowRepo: "acme/widgets"}); err != nil {
+					t.Fatal(err)
+				}
+				recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 1, "failure"}}))
+			}
 			if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil || handled {
 				t.Fatalf("route(%s) with window repositories %v = %t, %v; want not handled and no error", payload, repos, handled, err)
 			}
