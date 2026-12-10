@@ -109,6 +109,9 @@ func init() {
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
 		fromMemory: "the drive rig has no conflict worker configured, so the read answers read=false without touching Postgres",
 	}
+	readRowDrives["GET /api/v2/openapi"] = rowDrive{
+		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
+	}
 	// The reads of a person's definitions and of a reader's words are rows served at both versions
 	// by one declaration, so each version's mount takes the same drive.
 	for _, both := range []struct{ pattern, target, sql string }{

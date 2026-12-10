@@ -29,7 +29,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	landed := record.MergeForwardMessage{
 		Role: claim.RoleMerger, Step: record.MergeForwardLanded,
 		Head: conflictHead, Landed: forwardHead, Base: "main",
-		Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext,
+		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext,
 	}
 	seedApproved := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()

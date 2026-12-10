@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -571,7 +572,7 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 		{"a page of one", url.Values{"limit": {"1"}}, "", "1", []string{"by_project", "count"}, []string{"by_priority", "count"}},
 	} {
 		answer := read(want.query)
-		var items []model.PriorityRow
+		var items []displaymodel.PriorityRow
 		if err := json.Unmarshal(answer["items"], &items); err != nil {
 			t.Fatalf("%s: read the items %s: %v", want.name, answer["items"], err)
 		}

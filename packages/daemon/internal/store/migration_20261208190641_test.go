@@ -49,7 +49,16 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBac
 	}
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		for _, key := range slices.Sorted(maps.Keys(held)) {
+		for at, key := range slices.Sorted(maps.Keys(held)) {
+			pr := held[key]
+			// Each issue holds a distinct pull request under the repository-and-number key.
+			pr.Number = 42 + at
+			if pr.ForwardRead != nil {
+				read := *pr.ForwardRead
+				read.Number = pr.Number
+				pr.ForwardRead = &read
+			}
+			held[key] = pr
 			if err := records.PutIssue(ctx, tx, record.Issue{
 				Key: key, Project: strings.Split(key, "-")[0], Tree: key, Repo: "acme/widgets",
 				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: key, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U",
@@ -58,8 +67,8 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBac
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-				State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42,
-				Branch: "legion/" + key, HeadSHA: "b0", Failing: []string{}, MergeForward: held[key].MergeForward, ForwardRead: held[key].ForwardRead,
+				State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: pr.Number,
+				Branch: "legion/" + key, HeadSHA: "b0", Failing: []string{}, MergeForward: pr.MergeForward, ForwardRead: pr.ForwardRead,
 			}); err != nil {
 				return err
 			}
@@ -68,8 +77,8 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBac
 			issue   string
 			payload record.OutboxPayload
 		}{
-			{"LEGION-1", pending},
-			{"OTHER-1", pending},
+			{"LEGION-1", held["LEGION-1"].ForwardRead.ForwardMergeRead},
+			{"OTHER-1", held["OTHER-1"].ForwardRead.ForwardMergeRead},
 			{"LEGION-1", record.MergeQueueRead{Number: 42, Head: "b0"}},
 		} {
 			row, err := record.NewOutboxRow(payload.issue, payload.payload, time.Now().UTC())
