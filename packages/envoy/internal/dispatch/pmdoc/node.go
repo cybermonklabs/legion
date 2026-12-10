@@ -878,6 +878,32 @@ func attrsEqualButBlockID(a, b Attrs) bool {
 	return attrsEqualBut(a, b, func(name string) bool { return name == BlockIDAttr })
 }
 
+// attrsEqualOutsideDerived is attrsEqualButBlockID leaving out derived, the attributes the browser
+// editor derives on a node of the type a and b belong to (derivedAttrs), of their core fields and
+// their carried values alike. Only a list item's core holds such fields.
+func attrsEqualOutsideDerived(a, b Attrs, derived map[string]struct{}) bool {
+	ignored := func(name string) bool {
+		_, out := derived[name]
+		return out || name == BlockIDAttr
+	}
+	if a.Core == nil {
+		a, b = b, a
+	}
+	switch core := a.Core.(type) {
+	case nil:
+	case ListItemAttrs:
+		if !core.equalOutsideDerived(b.Core) {
+			return false
+		}
+	default:
+		if !core.equal(b.Core) {
+			return false
+		}
+	}
+	return sameAttrMap(a.Block, b.Block, ignored, sameBlockValue) &&
+		sameAttrMap(a.carried, b.carried, ignored, sameCarriedValue)
+}
+
 func attrsEqual(a, b Attrs) bool {
 	return attrsEqualBut(a, b, func(string) bool { return false })
 }

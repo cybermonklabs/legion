@@ -17,6 +17,16 @@ import (
 // y-prosemirror's updateYFragment produces. Unchanged Yjs types are retained. It validates want
 // first, and refuses a want holding an element this build may not create yet that frag does not
 // hold already (refuseUncreatable).
+//
+// Its match of an element with a node leaves out what y-prosemirror's patched diff leaves out: the
+// attributes the browser editor derives on a node (derivedAttrs), which mirrors derivedAttrs on the
+// list item's spec in packages/proof-editor/src/empty-list-paragraph.ts. A tree parsed from
+// markdown holds "•" and "bullet" for every list item, while a page has written "1." and
+// "ordered" into an ordered list's items, so a match that compared them would keep no element of
+// that list and would rewrite another paragraph's element in place of the one the write drops.
+// Unlike the page, whose patched diff still writes each derived attribute that differs inside a
+// child it matched, Update writes no derived attribute on an element it matches. An element it
+// updates (updateElement) still takes every attribute of want's node.
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -380,6 +390,23 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	return child == len(ychildren)
 }
 
+// derivedAttrs is, by node type, the attributes the browser editor derives from the document
+// rather than holds: a list item's label and list type, which Milkdown's syncListOrderPlugin sets
+// to its number and "ordered" on every item of an ordered list at a page's first caret move or
+// edit. A tree parsed from markdown holds "•" and "bullet" for every list item
+// (tightListItemCore), so the matches that decide which element a write keeps for a node
+// (equalYElementAttrs) and which block's id an upload carries (unchangedAttrs) leave them out. It
+// is the list derivedAttrs on the list item's spec names in
+// packages/proof-editor/src/empty-list-paragraph.ts, which y-prosemirror's patched diff leaves out
+// of its own match. A list item's checked and spread, a heading's id and a footnote's label stay
+// in.
+var derivedAttrs = map[string]map[string]struct{}{
+	"list_item": {"label": {}, "listType": {}},
+}
+
+// equalYElementAttrs reports whether raw, an element's attributes, hold what node's attributes
+// say, but for the ones the browser editor derives on a node of its type (derivedAttrs), whose
+// values on either side decide nothing.
 func equalYElementAttrs(raw map[string]any, node *Node) bool {
 	a := node.Attrs
 	wantID, wantIDHeld := a.BlockID.Get()
@@ -417,9 +444,9 @@ func equalYElementAttrs(raw map[string]any, node *Node) bool {
 		return true
 	}
 	if c, ok := nodeAttrCodecs[node.Type]; ok {
-		return c.matches(raw, a.Core, a.carried, true, skipID)
+		return c.matches(raw, a.Core, a.carried, true, skipID, derivedAttrs[node.Type])
 	}
-	return matchCarried(raw, a.carried, nil, skipID, 0)
+	return matchCarried(raw, a.carried, nil, nil, skipID, 0)
 }
 
 func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
@@ -525,7 +552,7 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 
 func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 	if c, ok := markAttrCodecs[mark.Type]; ok {
-		return c.matches(raw, mark.Attrs.Core, mark.Attrs.carried, false, false)
+		return c.matches(raw, mark.Attrs.Core, mark.Attrs.carried, false, false, nil)
 	}
 	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
 }

@@ -303,6 +303,7 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "offset_blocks_test.go",
+        "ordered_list_keystroke_test.go",
         "own_text_link_whole_find_test.go",
         "page_drop_test.go",
         "panicked_fork_test.go",

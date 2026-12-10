@@ -225,6 +225,7 @@ go_test(
         "typed_nesting_test.go",
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
+        "update_derived_labels_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",

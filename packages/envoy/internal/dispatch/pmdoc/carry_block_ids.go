@@ -14,10 +14,11 @@ import "slices"
 //
 // next's children are paired with live's as Update's updateChildren aligns them (carryChildren), so
 // the ids land where Update keeps elements. live is compared with its anchor marks stripped, which
-// the markdown never holds, with every untyped block's id masked, and with a typed block's id
-// masked too where next names none for it, along with the whole of that block's server state,
-// which an upload resets (unchangedAttrs). An id goes to unchanged content at its paired
-// position, and to an untyped container the alignment keeps at that position though its
+// the markdown never holds, with every untyped block's id masked, along with the attributes the
+// browser editor derives on it, which Update's match leaves out too (derivedAttrs), and with a
+// typed block's id masked too where next names none for it, along with the whole of that block's
+// server state, which an upload resets (unchangedAttrs). An id goes to unchanged content at its
+// paired position, and to an untyped container the alignment keeps at that position though its
 // contents changed, whose identity is that place rather than what it holds (carryKept). It goes
 // onto nothing else: every other changed untyped block, a leaf included - an edited, moved,
 // swapped or retyped paragraph, heading, code block or frontmatter, and every one a moved block
@@ -250,19 +251,26 @@ func unchangedNode(next, live *Node) bool {
 }
 
 // unchangedAttrs compares a block's attributes in next and live: an untyped block's but for its
-// id, which is what is carried; a typed block's whose markdown names an id, the one that markdown
-// wrote and so part of what the block is, but for the server attributes an upload resets, the
-// answer itself apart (attrsEqualOutsideServerState); and a typed block's that names no id but for
-// its id, which is then carried like an untyped block's, and the whole of its server state, the
-// answer included. The answer is held apart there because an upload resets a typed block's server
-// state and the settlement writes back, from the ask's node, what the stored bytes keep of it
-// (docs.rollWindowAskAttributes while another build serves, docs.keptAskState once one does), and an
-// agent composing a document body cannot know the answer a person gave: an answered ask whose
-// question text is unchanged must still read as unchanged, or it takes a fresh id, orphans the row
-// holding that answer and opens a second row on the same question.
+// id, which is what is carried, and for the attributes the browser editor derives on a block of
+// its type (derivedAttrs); a typed block's whose markdown names an id, the one that markdown wrote
+// and so part of what the block is, but for the server attributes an upload resets, the answer
+// itself apart (attrsEqualOutsideServerState); and a typed block's that names no id but for its
+// id, which is then carried like an untyped block's, and the whole of its server state, the answer
+// included. The derived attributes are left out because the markdown never names them: the parse
+// labels every list item "•" and "bullet", while live holds the labels a page derived for an
+// ordered list, and a list whose labels alone differ is unchanged, so the blocks beside it keep
+// their ids where Update keeps their elements. The answer is held apart because an upload resets a
+// typed block's server state and the settlement writes back, from the ask's node, what the stored
+// bytes keep of it (docs.rollWindowAskAttributes while another build serves, docs.keptAskState once
+// one does), and an agent composing a document body cannot know the answer a person gave: an
+// answered ask whose question text is unchanged must still read as unchanged, or it takes a fresh
+// id, orphans the row holding that answer and opens a second row on the same question.
 func unchangedAttrs(next, live *Node) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {
+		if derived, held := derivedAttrs[next.Type]; held {
+			return attrsEqualOutsideDerived(next.Attrs, live.Attrs, derived)
+		}
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
 	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
