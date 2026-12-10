@@ -1060,13 +1060,16 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 // nats-server v2.15.1 answers 256 consumers a page) and hands read each consumer the server read,
 // once. It returns the names the server named missing, each once, and the offline ones with their
 // reasons. The server counts a page's consumers from the read's offset in name order, and a page
-// holds each of them read or missing, or both where a hub whose servers for one are all down
-// places an entry for it with its configuration and none of its position: such an entry is
-// missing and is not read. So each page starts past every name the page before held, read or
-// missing, and the read ends once that passes the server's count, or at a page that held no name:
-// a page whose consumers are all missing ends nothing. A page the server refuses, or that does not
-// come, fails the whole read, so no list a page left out of is returned. It is ListConsumers'
-// paging; ListSessionConsumers pages with a loop of its own.
+// holds each of them read, missing, or both: a hub whose servers for a consumer are all down names
+// it missing and also places an entry for it that it builds from the consumer's assignment, with
+// its configuration and no top-level name (server/jetstream_cluster.go,
+// jsClusteredConsumerListRequest). Such an entry is missing and is never read, and it holds the
+// one position its name in Missing holds. So a page's positions are the distinct names it holds,
+// in Missing and in its entries' names together, each page starts past them all, and the read ends
+// once that passes the server's count, or at a page that held no name: a page whose consumers are
+// all missing ends nothing. A page the server refuses, or that does not come, fails the whole
+// read, so no list a page left out of is returned. It is ListConsumers' paging;
+// ListSessionConsumers pages with a loop of its own.
 func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstream.ConsumerInfo)) (missing []string, offline map[string]string, err error) {
 	seen := map[string]bool{}
 	for offset := 0; ; {
@@ -1074,18 +1077,22 @@ func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstre
 		if err != nil {
 			return nil, nil, err
 		}
-		held := len(page.Missing)
+		held := map[string]bool{}
 		for _, name := range page.Missing {
+			if name == "" {
+				continue
+			}
+			held[name] = true
 			if !seen[name] {
 				seen[name] = true
 				missing = append(missing, name)
 			}
 		}
 		for _, info := range page.Consumers {
-			if slices.Contains(page.Missing, info.Name) {
+			if info.Name == "" || held[info.Name] {
 				continue
 			}
-			held++
+			held[info.Name] = true
 			if !seen[info.Name] {
 				seen[info.Name] = true
 				read(info)
@@ -1097,8 +1104,8 @@ func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstre
 			}
 			offline[name] = reason
 		}
-		offset += held
-		if held == 0 || offset >= page.Total {
+		offset += len(held)
+		if len(held) == 0 || offset >= page.Total {
 			return missing, offline, nil
 		}
 	}
