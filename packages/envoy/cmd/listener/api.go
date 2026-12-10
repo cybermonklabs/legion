@@ -1062,7 +1062,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		_, _, sizeExpectsReply := validateMessageBody(body)
 		sizeProbe := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, sizeExpectsReply))
 		sizeProbe.Role = request.Role
-		if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+		if d.client != nil && refuseTooLargeToPublish(w, d, record, sizeProbe) {
 			return
 		}
 		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
@@ -1712,7 +1712,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if request.DispatchPost != nil {
 			sizeProbe.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
-		if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+		if d.client != nil && refuseTooLargeToPublish(w, d, record, sizeProbe) {
 			return
 		}
 		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
