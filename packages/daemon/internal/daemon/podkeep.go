@@ -122,10 +122,11 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 //     for these waits, so the round opens, and its own read keeps the pod again or replaces it.
 //
 // The decline is the issue's one row, as podDeclineStands reads it. A round over drift that breaks
-// the pod is held back by a decline only where a stop of a project's pause covers the pod, where
-// the decline that stands is enough (podDeclineStands), and never asks this; nor does a round the
-// project's controller asks for (requestPodUpdate). group is the issue's claims as the sweep read
-// them (podUpdateGroups, which leaves the retired out: they run nothing that could change the
+// the pod is held back by a decline only where a stop of a project's pause covers the pod, and
+// there only while the decline stands and either told the controller or has no launch waiting for
+// the round (reconcileIssuePodUpdate), and never asks this; nor does a round the project's
+// controller asks for (requestPodUpdate). group is the issue's claims as the sweep read them
+// (podUpdateGroups, which leaves the retired out: they run nothing that could change the
 // workspace).
 func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (bool, error) {
 	declined, stands, err := s.podDeclineStands(ctx, declineView(issue, pod, group), now)
@@ -197,7 +198,7 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // that the turn did.
 func launchDeclineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 	view := declineView(issue, pod, group)
-	for i, c := range group {
+	for i, c := range view.Claims {
 		if c.State == supervise.StateWorking {
 			view.Claims[i].LastTurnStart = time.Time{}
 		}

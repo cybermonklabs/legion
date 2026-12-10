@@ -171,8 +171,8 @@ func (r *idleRig) wantReadOnceWhole(t *testing.T) {
 // wantKeptAfterEveryHead holds the drained release of P to its decline: no teardown asked, the
 // decline on record naming P and what the read found, P held under c's hold (unowned: the unowned_
 // names, where no role runs in P), and one decline line that names P, the read of every head and
-// what it found, and told nobody.
-func (r *idleRig) wantKeptAfterEveryHead(t *testing.T, logs *syncBuffer, c stoppedReleaseCase, unowned bool) {
+// what it found, and told nobody. It returns that decline line.
+func (r *idleRig) wantKeptAfterEveryHead(t *testing.T, logs *syncBuffer, c stoppedReleaseCase, unowned bool) map[string]any {
 	t.Helper()
 	hold := c.hold(unowned)
 	if asked := r.rt.teardownsAsked(); len(asked) != 0 {
@@ -208,6 +208,7 @@ func (r *idleRig) wantKeptAfterEveryHead(t *testing.T, logs *syncBuffer, c stopp
 	if publisher, ok := r.runner.notices.(*outboxPublisher); ok && len(publisher.publishes()) != 0 {
 		t.Errorf("the decline published %+v, want nothing: the read of every head tells no role", publisher.publishes())
 	}
+	return declined[0]
 }
 
 // declineReason is the reason the decline of c's read records (declineOf).
@@ -234,8 +235,8 @@ func (c stoppedReleaseCase) hold(unowned bool) workflow.IdleHold {
 
 // wantReleasedAfterEveryHead holds the drained release of P to its teardown, once, and to the
 // lines of its check and of its teardown, line, each naming P, the read of every head and that it
-// found nothing origin lacks.
-func (r *idleRig) wantReleasedAfterEveryHead(t *testing.T, logs *syncBuffer, line string) {
+// found nothing origin lacks. It returns the check's line.
+func (r *idleRig) wantReleasedAfterEveryHead(t *testing.T, logs *syncBuffer, line string) map[string]any {
 	t.Helper()
 	if asked, suspended := r.rt.teardownsAsked(), r.rtSuspended(); !slices.Equal(asked, []string{"ReleaseIssue"}) || suspended != 1 {
 		t.Fatalf("the runtime was asked for the teardowns %v and took %d pods, want P's one release", asked, suspended)
@@ -250,6 +251,7 @@ func (r *idleRig) wantReleasedAfterEveryHead(t *testing.T, logs *syncBuffer, lin
 		t.Fatalf("the release was logged %d times, want once: %+v", len(released), released)
 	}
 	wantRead(t, "the release's line", released[0], stoppedReleasePod, "allHeads", "found no work")
+	return checked[0]
 }
 
 // rtSuspended is how many pods the rig's runtime took down.
@@ -373,7 +375,7 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 				t.Fatalf("the store holds %d stopped rows of the issue, %v; want none: the stop is owed", stops, err)
 			}
 			if wired {
-				rig.w.outbox, rig.runner.pauseStopViews = rig.runner, (&supervision{supervisor: rig.sup}).issueStopViews
+				rig.wireStopReads()
 			}
 
 			rig.w.releaseIdlePod(ctx, rig.issue.Key)

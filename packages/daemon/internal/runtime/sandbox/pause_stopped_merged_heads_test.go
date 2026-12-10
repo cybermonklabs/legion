@@ -26,7 +26,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -104,19 +103,13 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadForItsOwnRe
 			var took tookLaunches
 			var recorded atomic.Int32
 			logs := &lockedLog{}
-			g := newRig(t, nil, append(withStoppedLaunchOf(&stops, logs, diskStandingOn(tc.onDisk)), withOptions(func(o *Options) {
+			act := stageOwnReplacement(t, append(withStoppedLaunchOf(&stops, logs, diskStandingOn(tc.onDisk)), withOptions(func(o *Options) {
 				o.LaunchTook = took.record
 				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return nil }
-			}))...)
-			testerLoc := g.spawn(workerSpec(t))
-			name, pod := testerLoc.Sandbox.Name, testerLoc.Sandbox.PodUID
+			})))
+			g, name, pod := act.g, act.name, act.pod
 			stops.cover(pod, stopBefore)
-			editSecret(g, roleSecretName(name, claim.RoleReviewer), func(s *corev1.Secret) {
-				s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
-			})
-			g.launcher(otherToken)
-			g.clearActions()
-			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			spec := testSpec(t, act.token, claim.RoleReviewer, act.issue)
 			spec.MergedHeads = []string{squashMergedHead}
 			reviewerLoc, err := g.r.Spawn(g.ctx, spec)
 			wantEveryHeadReadSentTheMergedHead(t, g, logs, pod, tc.keeps)

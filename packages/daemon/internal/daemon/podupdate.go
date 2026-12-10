@@ -532,13 +532,13 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // podPause is what a project's pause did to one issue's pod as one read of the pause's holds takes
 // it (podPauseHolds): the holds of the pod (podHolds), what the stops of the project's pauses that
 // stopped a role of the issue say of the issue's pods (pods.PauseStopPods, pauseStopPods), and
-// the issue's part of that read's one reading of the supervised machines (machines, stopViews),
-// made before the store's holds and stopped rows: the pods their owed stops cover and the first
-// claim whose machine is in a decision.
+// the first claim of the issue whose machine was in a decision at that read's one reading of the
+// supervised machines, made before the store's holds and stopped rows (machines, decidingClaim).
+// The stops those machines owe are in the holds and the stops already.
 type podPause struct {
 	holds    podHolds
 	stops    pods.PauseStopPods
-	machines stopViews
+	machines decidingClaim
 }
 
 // podPauseHolds is what a project's pause did to the project's pods, by issue (podPause). The
@@ -557,14 +557,14 @@ type podPause struct {
 // may be replaced only over a clean read of every head of its disk (roundClock.needsAllHeads).
 //
 // One pass over every supervised machine (claimStopViews) is made first, before the store's holds
-// and stopped rows. It supplies both protections, and each issue's part of it is kept on the
-// issue's podPause (machines), which a round clock carries (roundClockAt), so a replacement reads
-// a decision in flight from the same reading. The stops are read for the issues of claims and for
-// forIssue, the issue a caller reads the holds for ("" for none), owed stops among them
-// (pauseStopPods): a caller's claims of forIssue leave out its retired claims (roundGroup), so a
-// pod whose every claim has retired still has its stops read. The holds and the reading of the
-// machines are of every issue. A stop whose repair lands between that reading and the store's reads
-// is found in one of them, where the other order could find it in neither.
+// and stopped rows. It supplies both protections, and each issue's first claim in a decision at it
+// is kept on the issue's podPause (machines), which a round clock carries (roundClockAt), so a
+// replacement reads a decision in flight from the same reading. The stops are read for the issues
+// of claims and for forIssue, the issue a caller reads the holds for ("" for none), owed stops
+// among them (pauseStopPods): a caller's claims of forIssue leave out its retired claims
+// (roundGroup), so a pod whose every claim has retired still has its stops read. The holds and the
+// reading of the machines are of every issue. A stop whose repair lands between that reading and
+// the store's reads is found in one of them, where the other order could find it in neither.
 func (s *supervision) podPauseHolds(ctx context.Context, forIssue string, claims []supervise.Claim, now time.Time) (map[string]podPause, error) {
 	views := s.claimStopViews("", "")
 	if s.afterMachinesRead != nil {
@@ -608,7 +608,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, forIssue string, claims
 	if err != nil {
 		return nil, err
 	}
-	byIssue := make(map[string]podPause, len(holds)+len(stops)+len(views.covers)+len(views.deciding))
+	byIssue := make(map[string]podPause, len(holds)+len(stops)+len(views.deciding))
 	for issue, of := range holds {
 		byIssue[issue] = podPause{holds: of}
 	}
@@ -617,9 +617,9 @@ func (s *supervision) podPauseHolds(ctx context.Context, forIssue string, claims
 		pause.stops = of
 		byIssue[issue] = pause
 	}
-	for issue := range views.issues {
+	for issue, deciding := range views.deciding {
 		pause := byIssue[issue]
-		pause.machines = views.of(issue)
+		pause.machines = deciding
 		byIssue[issue] = pause
 	}
 	return byIssue, nil
@@ -1649,14 +1649,14 @@ func readRoundEnd(group []supervise.Claim, round string, clock roundClock) round
 // roundClock is what one issue's update round is read against at one moment: the moment itself
 // (now), the project's pod_update_grace_minutes (grace), what a project's pause did to the issue's
 // pod (holds, podHolds), what the stops of the project's pauses that stopped a role of the issue
-// say of its pods (stops, pods.PauseStopPods), and the reading of the issue's supervised machines
-// that the same read of the holds made before the store's (machines, stopViews). It answers the
-// four questions the round's flow asks of a pause: whether a hold stands on the pod (held), when a
-// round ends (roundBound, pastBound), whether the round passes over a claim the pause stopped
-// (passesOver), and whether the read before a replacement of the pod must read every head of its
-// disk (needsAllHeads). A replacement reads from machines whether a claim's machine is in a
-// decision. Each step of the flow takes this one value, never the moment, the holds, the stops and
-// the machines apart.
+// say of its pods (stops, pods.PauseStopPods), and the first claim of the issue whose machine was
+// in a decision at the reading of the supervised machines that the same read of the holds made
+// before the store's (machines, decidingClaim). It answers the four questions the round's flow
+// asks of a pause: whether a hold stands on the pod (held), when a round ends (roundBound,
+// pastBound), whether the round passes over a claim the pause stopped (passesOver), and whether
+// the read before a replacement of the pod must read every head of its disk (needsAllHeads). A
+// replacement reads from machines whether a claim's machine is in a decision. Each step of the
+// flow takes this one value, never the moment, the holds, the stops and the machines apart.
 //
 // Each reading of the claims builds its own (roundClockAt), and a step that may delete the pod's
 // disk builds it over the machines, the holds and the stops it reads after its own read of the
@@ -1668,7 +1668,7 @@ type roundClock struct {
 	grace    time.Duration
 	holds    podHolds
 	stops    pods.PauseStopPods
-	machines stopViews
+	machines decidingClaim
 }
 
 // roundClockAt is the round clock of an issue at now, over what a project's pause did to the
@@ -2105,7 +2105,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// the project is in force.
 	if s.decidingWhilePaused(clock.machines) {
 		s.log.Info("supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop with the pod's hold not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "deciding", []string{string(clock.machines.decidingRole)})
+			"issue", issue, "round", round, "pod", pod, "deciding", []string{string(clock.machines.role)})
 		return
 	}
 	// The decision (readReplacement, replacementDue) reads the claims masked (live), because what
@@ -2844,7 +2844,7 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 			return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
 		}
 		if s.decidingWhilePaused(clock.machines) {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, decidingWhilePausedKeeps(clock.machines.decidingRole))
+			return fmt.Errorf("%w: %s", errReplacementNotDue, decidingWhilePausedKeeps(clock.machines.role))
 		}
 		if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
 			return err
@@ -3047,8 +3047,8 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 // round's pod, or whose launch waits on it, keeps the pod too: the round is then an ordinary round,
 // replaced through that claim once it is over.
 func issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
-	if views := clock.machines; views.deciding != "" {
-		return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, views.decidingRole)
+	if deciding := clock.machines; deciding.token != "" {
+		return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, deciding.role)
 	}
 	if through, reached := podProcess(group, round); reached {
 		return fmt.Errorf("%w: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, through.Token)
@@ -3548,25 +3548,25 @@ func (s *supervision) decidingSiblingWhilePaused(token claim.Token, issue string
 		return claimStops{}, false
 	}
 	machines := s.claimStopViews(issue, token)
-	return machines, s.decidingWhilePaused(machines.of(issue))
+	return machines, s.decidingWhilePaused(machines.deciding[issue])
 }
 
-// decidingWhilePaused is whether views, one reading of an issue's supervised machines
-// (claimStopViews), keeps the issue's pod for a claim whose machine is in a decision while a pause
-// of the project is in force (stopViews.decidingRole names its role). It is the one statement of
-// that check. A replacement by issue keeps the pod for any machine in a decision, paused or not
-// (issuePodKept).
+// decidingWhilePaused is whether deciding, the first claim of an issue whose machine was in a
+// decision at one reading of the issue's supervised machines (claimStopViews), keeps the issue's
+// pod while a pause of the project is in force (decidingClaim.role names its role). It is the one
+// statement of that check. A replacement by issue keeps the pod for any machine in a decision,
+// paused or not (issuePodKept).
 //
 // A pause's stop of a claim is a decision of its machine that begins only while its pause is in
 // force, and its stop is published, owed or recorded, only once the stop's write has answered; a
 // write that fails leaves no row for any record to read. The machines are read before the pause:
-// views before the call, and the pause in it. A pause's stop seen deciding began while its pause
-// was in force, so a pause read after the machines finds it in force unless it ended since, the
-// window docs/kubernetes.md names. In the other order, a pause that began between the two reads
-// would read as no pause while a sibling's stop of it was already deciding, and the relabel, which
-// reads the stops once, would never see that stop.
-func (s *supervision) decidingWhilePaused(views stopViews) bool {
-	return views.deciding != "" && s.pauseInForce()
+// deciding before the call, and the pause in it. A pause's stop seen deciding began while its
+// pause was in force, so a pause read after the machines finds it in force unless it ended since,
+// the window docs/kubernetes.md names. In the other order, a pause that began between the two
+// reads would read as no pause while a sibling's stop of it was already deciding, and the relabel,
+// which reads the stops once, would never see that stop.
+func (s *supervision) decidingWhilePaused(deciding decidingClaim) bool {
+	return deciding.token != "" && s.pauseInForce()
 }
 
 // decidingWhilePausedKeeps is why a pod is kept for a claim of role whose machine is in a decision

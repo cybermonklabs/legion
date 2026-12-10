@@ -184,7 +184,7 @@ type owedClaimStops struct {
 }
 
 // decidingClaim is the first claim of an issue whose machine was in a decision at a reading of the
-// machines (claimStops.deciding).
+// machines (claimStops.deciding, podPause.machines).
 type decidingClaim struct {
 	token claim.Token
 	role  claim.Role
@@ -206,21 +206,6 @@ type claimStops struct {
 func (r claimStops) of(issue string) stopViews {
 	deciding := r.deciding[issue]
 	return stopViews{owed: r.covers[issue], deciding: deciding.token, decidingRole: deciding.role}
-}
-
-// issues yields each issue the reading names once: one whose machines owe a stop or one of whose
-// machines is in a decision.
-func (r claimStops) issues(yield func(string) bool) {
-	for issue := range r.covers {
-		if !yield(issue) {
-			return
-		}
-	}
-	for issue := range r.deciding {
-		if _, owes := r.covers[issue]; !owes && !yield(issue) {
-			return
-		}
-	}
 }
 
 // claimStopViews reads every supervised machine whose published claim names issue, including

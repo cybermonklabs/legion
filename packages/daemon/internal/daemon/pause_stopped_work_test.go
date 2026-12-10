@@ -557,8 +557,10 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 // (recordPauseStopKept): the daemon writes the issue's decline of P, naming P, the work and the
 // read's moment, as the architect's and telling no role. The launch's claim waits for P's update
 // round and is tried again every minute, and with nothing changed the daemon keeps P now, with no
-// read, and says the decline stands. Once a live claim of the issue starts a turn, which can push
-// the work, the decline no longer stands, and the daemon has the launcher read every head again.
+// read, and says the decline stands. Once a live claim of the issue has had a turn, which can push
+// the work, the decline no longer stands, and the daemon has the launcher read every head again: a
+// launch's view ends the decline only once that turn has ended (launchDeclineView), and turnOf
+// starts the turn and ends it.
 //
 // Where the answer ignores the decline, every try reads every head of P's disk again.
 func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsRead(t *testing.T) {

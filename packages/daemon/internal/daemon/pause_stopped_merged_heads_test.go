@@ -135,16 +135,10 @@ func releaseOverASquashMergedHead(t *testing.T, c stoppedReleaseCase, unowned bo
 		t.Errorf("the launcher's reads of P were sent the merged heads %q, want one read sent the merge snapshot's head %s", sent, snapshotHead)
 	}
 	if c.keeps() {
-		rig.wantKeptAfterEveryHead(t, logs, c, unowned)
-		if declined := loggedMessages(t, logs.String(), releaseDeclinedLine); len(declined) == 1 {
-			wantNamesTheMergedHead(t, "the decline's line", declined[0])
-		}
+		wantNamesTheMergedHead(t, "the decline's line", rig.wantKeptAfterEveryHead(t, logs, c, unowned))
 		return
 	}
-	rig.wantReleasedAfterEveryHead(t, logs, teardown)
-	if checked := loggedMessages(t, logs.String(), releaseCheckCleanLine); len(checked) == 1 {
-		wantNamesTheMergedHead(t, "the check's line", checked[0])
-	}
+	wantNamesTheMergedHead(t, "the check's line", rig.wantReleasedAfterEveryHead(t, logs, teardown))
 	if !unowned {
 		if got := rig.machine.Claim(); !got.Released() {
 			t.Errorf("the implementer = %s by %s, want it released with P", got.State, got.SuspendedBy)
