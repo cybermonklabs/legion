@@ -211,6 +211,12 @@ const tables = [
   // delivery of the same key a repeat, or a run of the same id one already called.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  // Dispatch's copy of intake's CI evidence and the retained parity table
+  // (migration 20261209213309_ci_head_checks). The closure below reaches ci_head_checks and
+  // ci_head_statuses through ci_heads' foreign keys; ci_parity_mismatches has none, so it is named
+  // here. A copied head left by one scenario must not answer the next scenario's CI read.
+  "ci_heads",
+  "ci_parity_mismatches",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
