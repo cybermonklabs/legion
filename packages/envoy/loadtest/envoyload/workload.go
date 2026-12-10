@@ -1326,6 +1326,22 @@ type workloadSessions struct {
 	specs         map[string]SessionSpec
 	roles         map[string]string
 	registrations int
+	// step is how the current step came by its sessions, and preparing is whether its schedule's
+	// clock has yet to start: the starts before it are the step's own, the starts after it churn.
+	step      stepSessions
+	preparing bool
+}
+
+// stepSessions is how a step came by its sessions, the phase record's "sessions": how many it
+// carried from the step before, started and dropped before its schedule's clock started, and when
+// the deregistrations of its drops began and ended. A step's drops end before its window, so no
+// window counts one among its session ends.
+type stepSessions struct {
+	Carried        int        `json:"carried"`
+	Started        int        `json:"started"`
+	Dropped        int        `json:"dropped"`
+	DropsStartedAt *time.Time `json:"drops_started_at"`
+	DropsEndedAt   *time.Time `json:"drops_ended_at"`
 }
 
 // keepAliveInterval is how long a session whose schedule registers it every interval goes with no
@@ -1389,6 +1405,9 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
+	if s.preparing {
+		s.step.Started++
+	}
 	s.mu.Unlock()
 	s.work.tracker.RecordSessionStart(time.Now().UTC())
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
@@ -1420,6 +1439,7 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 	spec.Topics = current.Topics
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
+	s.step.Carried++
 	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
 	return nil
@@ -1477,6 +1497,11 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 			dropped = append(dropped, id)
 		}
 	}
+	s.step, s.preparing = stepSessions{Dropped: len(dropped)}, true
+	if len(dropped) > 0 {
+		at := time.Now().UTC()
+		s.step.DropsStartedAt = &at
+	}
 	s.mu.Unlock()
 	errs := make([]error, len(dropped), len(dropped)+1)
 	next := make(chan int)
@@ -1496,6 +1521,12 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	}
 	close(next)
 	workers.Wait()
+	if len(dropped) > 0 {
+		at := time.Now().UTC()
+		s.mu.Lock()
+		s.step.DropsEndedAt = &at
+		s.mu.Unlock()
+	}
 	if err := errors.Join(append(errs, ctx.Err())...); err != nil {
 		return err
 	}
@@ -2284,7 +2315,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			replayRatePerS = replayRate
 		}
 		sessions.mu.Lock()
-		live, held := len(sessions.specs), len(sessions.roles)
+		live, held, cameBy := len(sessions.specs), len(sessions.roles), sessions.step
 		sessions.mu.Unlock()
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
@@ -2293,7 +2324,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
-			"offered": w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
+			"sessions": cameBy,
+			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
 			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": fault,
@@ -2302,6 +2334,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
+		sessions.mu.Lock()
+		sessions.preparing = false
+		sessions.mu.Unlock()
 		close(scheduleStarted)
 	}
 	firstClient := func() (*listenerclient.Client, error) {

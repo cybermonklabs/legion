@@ -505,6 +505,18 @@
         "prepared_at": { "$ref": "#/$defs/time" },
         "started_at": { "$ref": "#/$defs/time" },
         "ramp_end_at": { "$ref": "#/$defs/nullable_time" },
+        "sessions": {
+          "type": "object",
+          "required": ["carried", "started", "dropped", "drops_started_at", "drops_ended_at"],
+          "additionalProperties": false,
+          "properties": {
+            "carried": { "type": "integer", "minimum": 0 },
+            "started": { "type": "integer", "minimum": 0 },
+            "dropped": { "type": "integer", "minimum": 0 },
+            "drops_started_at": { "$ref": "#/$defs/nullable_time" },
+            "drops_ended_at": { "$ref": "#/$defs/nullable_time" }
+          }
+        },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
         "replay_rate_per_s": { "type": ["number", "null"] },
         "offered": { "$ref": "#/$defs/offered" },

@@ -441,7 +441,9 @@ A gap notice counts once as the client reads it: an answer's gap and the next fr
 `sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
 
 Sessions carry across the steps and phases of a run.
-A step starts the sessions its schedule adds and deregisters the ones it drops, before its window begins.
+A step starts the sessions its schedule adds and deregisters the ones it drops, and every drop's deregistration ends before its window begins, so no window counts one among its session ends.
+Each phase's record gives how its step came by its sessions under `sessions`: `carried` from the step before, `started` before its schedule's clock, `dropped`, and `drops_started_at` and `drops_ended_at`.
+The same seed gives the same carried population, since each step's sessions are its schedule's and its listener assignment depends on no population.
 A step that drops a held role, or a session that holds one, is refused: the harness makes no role release.
 The run's end closes every session's connection without a deregistration, since the cluster ends with the Job.
 Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
