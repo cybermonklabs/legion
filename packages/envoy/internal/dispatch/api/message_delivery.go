@@ -903,6 +903,12 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // leaves the attempt pending and unclaimed for the delivery sweep to send again
 // (awaitRoleHolder) while it opened less than roleHolderWait ago, and is answered as it stands,
 // pending; past that wait it settles with the listener's reason as any refusal does.
+//
+// Beside an earlier build, the claim's owner call that finds the issue's row held rolls the claim
+// back and answers a busy (store.HoldRowsBusy); the claim then waits for that row holding nothing
+// and resolves and claims again, with a fresh budget of resolutions (store.RetryHeld), on ctx,
+// which bounds the waits as it bounds the send. The busy so never reaches a route's replay of the
+// whole request (replayHeldBusy), which the message's own commit before this send rules out.
 func (s *server) deliverMessageResuming(
 	ctx context.Context,
 	message model.Message,
@@ -911,20 +917,26 @@ func (s *server) deliverMessageResuming(
 	replyThread *messageReplyThread,
 	resumeAttempt int,
 ) (model.MessageDelivery, error) {
-	pending, err := resolveThenLock(ctx,
-		func(ctx context.Context) (ResolvedMention, error) {
-			route, err := s.messageDeliveryRoute(ctx, message, resumeAttempt)
-			if err != nil {
-				return ResolvedMention{}, err
-			}
-			return s.resolveMentionTarget(ctx, route, delivery, 0), nil
-		},
-		func(ctx context.Context, resolved ResolvedMention) (pendingMessageDelivery, error) {
-			return s.recordPendingMessageDelivery(ctx, message, actor, resolved, replyThread, resumeAttempt)
-		},
-		errorf(apicode.MessageTargetChanged,
-			"the message's target changed while this delivery was being recorded"),
-	)
+	pool, err := s.readyPool()
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	pending, err := store.RetryHeld(ctx, pool, func() (pendingMessageDelivery, error) {
+		return resolveThenLock(ctx,
+			func(ctx context.Context) (ResolvedMention, error) {
+				route, err := s.messageDeliveryRoute(ctx, message, resumeAttempt)
+				if err != nil {
+					return ResolvedMention{}, err
+				}
+				return s.resolveMentionTarget(ctx, route, delivery, 0), nil
+			},
+			func(ctx context.Context, resolved ResolvedMention) (pendingMessageDelivery, error) {
+				return s.recordPendingMessageDelivery(ctx, message, actor, resolved, replyThread, resumeAttempt)
+			},
+			errorf(apicode.MessageTargetChanged,
+				"the message's target changed while this delivery was being recorded"),
+		)
+	})
 	if err != nil {
 		return model.MessageDelivery{}, err
 	}

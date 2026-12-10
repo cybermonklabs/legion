@@ -74,10 +74,11 @@ take, no DATABASE_URL, a database it could not reach, a write that failed).
 // route POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert runs too. It reads its map
 // from the file --prevented-by names (parsePreventedBy), runs the conversion in one transaction of
 // its own against DATABASE_URL as api.PremortemConverter, the server's own credential, and prints
-// the report the route answers. It migrates nothing: the schema it writes into is the
-// deployment's own. The document.retired event the retirement appends reaches every server's
-// stream from its commit, as any committed event does (api's event relay), so the command
-// publishes nothing itself.
+// the report the route answers. It opens the database as the server does, with the transaction
+// watch and its observer (store.OpenServer), so the transaction log follows that transaction. It
+// migrates nothing: the schema it writes into is the deployment's own. The document.retired event
+// the retirement appends reaches every server's stream from its commit, as any committed event
+// does (api's event relay), so the command publishes nothing itself.
 func premortemConvert(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("premortem-convert", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -119,7 +120,7 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		fmt.Fprintln(errOut, "premortem-convert: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.OpenServer(ctx, databaseURL, 0)
 	if err != nil {
 		fmt.Fprintf(errOut, "premortem-convert: open the database: %v\n", err)
 		return 2

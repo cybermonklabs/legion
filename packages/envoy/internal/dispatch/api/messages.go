@@ -439,6 +439,14 @@ func planMessageNode(
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
 // chose for a post it may make again (postSystemMessage).
+//
+// Beside an earlier build, an owner call of the message's transaction that finds the issue's row
+// held rolls the transaction back and answers a busy (store.HoldRowsBusy): the write waits for
+// that row holding nothing and runs again (store.RetryHeld), on ctx, from its hold, under the id
+// and the time it captured before its first owner wait, so a reply committed while it waited
+// stays unread as it would have inside the transaction. The retry is this function's own, and not
+// a replay of the request (replayHeldBusy), since a system post (postSystemMessage) and a
+// rewrite's side question (askRewriteSideQuestion) are no request's.
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -459,9 +467,72 @@ func (s *server) createStoredMessage(
 	if err := pool.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
 		return model.Message{}, nil, err
 	}
-	tx, err := s.beginHolding(ctx, ownerOf(issueKey, nil).hold())
+	stored, err := store.RetryHeld(ctx, pool, func() (storedMessage, error) {
+		return s.storeMessage(ctx, messageID, createdAt, chosenID, issueKey, input, delivery, connectedOnly, actor)
+	})
 	if err != nil {
 		return model.Message{}, nil, err
+	}
+	message, advice, event, delivery, thread := stored.message, stored.advice, stored.event, stored.delivery, stored.thread
+	s.publish(ctx, event)
+	// Publishing stores the event's body tree. Store the full body only if the event cut it.
+	if event.Payload.(model.MessageEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
+	}
+	if message.Target != nil {
+		// The send keeps the request's values (its transaction tracking) and drops its
+		// cancellation: a connection cut after the commit - a closed tab, a front door's pod
+		// roll - must not take the send with it, and nor must a deploy: http.Server.Shutdown
+		// waits for this handler, so the send finishes inside the drain, and the listener
+		// client's receipt timeout bounds it there.
+		sending := context.WithoutCancel(ctx)
+		// Bound to attempt 1, never the unbound send, so this request cannot open a second
+		// attempt beside one the delivery sweep or a person's Retry already took. Another sender
+		// owning attempt 1 - a repeat of a keyed send that found this message committed
+		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
+		// message is stored, so it is answered with the attempts as that sender has left them.
+		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
+		switch {
+		case errors.Is(err, errAttemptNotPending):
+			if err := s.hydrateWrittenMessage(sending, s.deps.Store.Pool, &message); err != nil {
+				return model.Message{}, nil, err
+			}
+		case err != nil:
+			return model.Message{}, nil, err
+		default:
+			message.Deliveries = []model.MessageDelivery{attempt}
+		}
+	}
+	return message, advice, nil
+}
+
+// storedMessage is what one attempt of createStoredMessage's transaction committed: the message,
+// the advice its write was given, its event, and the delivery mode and thread its send takes,
+// which a reply that names no target inherits from its thread's root.
+type storedMessage struct {
+	message  model.Message
+	advice   *writeAdvice
+	event    model.Event
+	delivery string
+	thread   messageReplyThread
+}
+
+// storeMessage is one attempt of createStoredMessage's transaction, which stores the message
+// under messageID at createdAt and commits; input and delivery are this attempt's own copies.
+func (s *server) storeMessage(
+	ctx context.Context,
+	messageID string,
+	createdAt time.Time,
+	chosenID string,
+	issueKey *string,
+	input createMessageInput,
+	delivery string,
+	connectedOnly bool,
+	actor model.Actor,
+) (storedMessage, error) {
+	tx, err := s.beginHolding(ctx, ownerOf(issueKey, nil).hold())
+	if err != nil {
+		return storedMessage{}, err
 	}
 	defer tx.Rollback(ctx)
 	// The issue's owner lock is taken first (lockIssue), the order recordPendingMessageDelivery
@@ -470,19 +541,19 @@ func (s *server) createStoredMessage(
 	if issueKey != nil {
 		status, err = s.lockIssue(ctx, tx, *issueKey)
 		if err != nil {
-			return model.Message{}, nil, err
+			return storedMessage{}, err
 		}
 	}
 	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
-		return model.Message{}, nil, err
+		return storedMessage{}, err
 	}
 	// A reply adds text under the message it answers, and a deleted post takes none: the
 	// thread reply is refused as the delivery callback's reply is (message_delivery.go's
 	// answerMessageDelivery), on the parent row this read already holds. Only the message in_reply_to
 	// named is judged, and a reply written before the delete keeps its text and its place.
 	if parent.Deleted {
-		return model.Message{}, nil, deletedPostError(refs.ItemMessage)
+		return storedMessage{}, deletedPostError(refs.ItemMessage)
 	}
 	// A block the reply names is read here, with the index its parent owes planned beside it: the
 	// parent's lock and that index are queued with this message's own writes, in that order
@@ -491,7 +562,7 @@ func (s *server) createStoredMessage(
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
 		if parentRepair, block, err = s.planReplyBlock(ctx, tx, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
-			return model.Message{}, nil, err
+			return storedMessage{}, err
 		}
 		parent.ReplyBody = messageReplyPreview(block.excerpt)
 	}
@@ -507,7 +578,7 @@ func (s *server) createStoredMessage(
 			var rootTarget *string
 			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {
-				return model.Message{}, nil, err
+				return storedMessage{}, err
 			}
 			input.Target = rootTarget
 			thread = messageReplyThread{
@@ -517,13 +588,13 @@ func (s *server) createStoredMessage(
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
-				return model.Message{}, nil, err
+				return storedMessage{}, err
 			}
 		}
 	}
 	author, err := json.Marshal(actor)
 	if err != nil {
-		return model.Message{}, nil, err
+		return storedMessage{}, err
 	}
 	// The message's index, its references and the advice are read here, before its first write, so
 	// none holds a transaction id (INFRA-636). Its id, which both are planned for, and its
@@ -543,7 +614,7 @@ func (s *server) createStoredMessage(
 	if issueKey != nil {
 		root, err = messageThreadRoot(ctx, tx, messageID, input.InReplyTo)
 		if err != nil {
-			return model.Message{}, nil, err
+			return storedMessage{}, err
 		}
 		logins = events.ThreadLoginsOf(root)
 		advice = s.writeAdvice(
@@ -552,14 +623,14 @@ func (s *server) createStoredMessage(
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
 	if err != nil {
-		return model.Message{}, nil, err
+		return storedMessage{}, err
 	}
 	message.RepliesToBlock = block.nodeID()
 	message.ReplyBlock = block.replyBlock(issueKey, "", "")
 	var directLogins []string
 	if issueKey == nil {
 		if directLogins, err = directThreadLogins(ctx, tx, message); err != nil {
-			return model.Message{}, nil, err
+			return storedMessage{}, err
 		}
 	}
 	cites := issueKey != nil
@@ -569,7 +640,7 @@ func (s *server) createStoredMessage(
 		// This direct message has a fresh id and no mentions, so there is no index to read.
 		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
 		if err != nil {
-			return model.Message{}, nil, err
+			return storedMessage{}, err
 		}
 		indexWrite = func(b *store.WriteBatch) error {
 			plan.For(messageID, createdAt).Queue(b)
@@ -581,7 +652,7 @@ func (s *server) createStoredMessage(
 			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey}, createdAt, cites,
 		)
 		if err != nil {
-			return model.Message{}, nil, err
+			return storedMessage{}, err
 		}
 	}
 	// The message's node, in its issue's project or between its thread's parties, read here in
@@ -589,7 +660,7 @@ func (s *server) createStoredMessage(
 	// event below (graphstore.QueueCaused).
 	messageNode, err := planMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
 	if err != nil {
-		return model.Message{}, nil, err
+		return storedMessage{}, err
 	}
 	const (
 		noDismissal = iota
@@ -608,7 +679,7 @@ func (s *server) createStoredMessage(
 		} else if slices.Contains(directLogins, login) {
 			dismissal = dismissAgent
 			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
-				return model.Message{}, nil, err
+				return storedMessage{}, err
 			}
 		}
 	}
@@ -699,41 +770,12 @@ func (s *server) createStoredMessage(
 		}
 		return nil
 	}); err != nil {
-		return model.Message{}, nil, err
+		return storedMessage{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return model.Message{}, nil, err
+		return storedMessage{}, err
 	}
-	s.publish(ctx, event)
-	// Publishing stores the event's body tree. Store the full body only if the event cut it.
-	if event.Payload.(model.MessageEventPayload).BodyTruncated {
-		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
-	}
-	if message.Target != nil {
-		// The send keeps the request's values (its transaction tracking) and drops its
-		// cancellation: a connection cut after the commit - a closed tab, a front door's pod
-		// roll - must not take the send with it, and nor must a deploy: http.Server.Shutdown
-		// waits for this handler, so the send finishes inside the drain, and the listener
-		// client's receipt timeout bounds it there.
-		sending := context.WithoutCancel(ctx)
-		// Bound to attempt 1, never the unbound send, so this request cannot open a second
-		// attempt beside one the delivery sweep or a person's Retry already took. Another sender
-		// owning attempt 1 - a repeat of a keyed send that found this message committed
-		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
-		// message is stored, so it is answered with the attempts as that sender has left them.
-		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
-		switch {
-		case errors.Is(err, errAttemptNotPending):
-			if err := s.hydrateWrittenMessage(sending, s.deps.Store.Pool, &message); err != nil {
-				return model.Message{}, nil, err
-			}
-		case err != nil:
-			return model.Message{}, nil, err
-		default:
-			message.Deliveries = []model.MessageDelivery{attempt}
-		}
-	}
-	return message, advice, nil
+	return storedMessage{message: message, advice: advice, event: event, delivery: delivery, thread: thread}, nil
 }
 
 func messageEvent(message model.Message, eventType string, actor model.Actor, payload any) model.Event {

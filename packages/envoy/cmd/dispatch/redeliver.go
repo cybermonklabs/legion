@@ -55,10 +55,10 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // redeliverWebhooks is the operator command over the same sweep: it lists the App webhook's
 // failed deliveries since --since and, unless --dry-run, redelivers them under the running
 // sweep's rules and records. It leaves the running sweep's cursor alone. It opens the database
-// DATABASE_URL names, as the server does, for the GitHub rate limits every process shares, and
-// migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
-// NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
-// user needs NATS_NKEY_SEED_FILE.
+// DATABASE_URL names, as the server does, for the GitHub rate limits every process shares, with the
+// transaction watch and its observer (store.OpenServer), and migrates nothing. It connects to
+// envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names and never runs
+// envoy.natsSeed, so a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -91,7 +91,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 			return 2
 		}
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.OpenServer(ctx, databaseURL, 0)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: open database: %v\n", err)
 		return 1

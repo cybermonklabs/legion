@@ -511,6 +511,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 // testcleanup.Add on t for newRegisteredTestServer, whose cleanups run last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if heldCensusServer != nil {
+		// A row of the held-route census builds its fixture's every server on a database of its
+		// own beside an earlier build and on its statement tracer (heldCensusRun).
+		heldCensusServer(t, &options)
+	}
 	if options.documentClock != nil && options.settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}

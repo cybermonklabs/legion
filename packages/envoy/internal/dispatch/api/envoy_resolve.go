@@ -484,7 +484,35 @@ func receiptError(failure *string) string {
 // its own. It runs only where settle itself wrote the row; an owed receipt the answered branch
 // appends states nothing, the reply that answered the attempt having written its own facts. A
 // settle that states nothing passes nil.
+//
+// Beside an earlier build, an owner call that finds the receipt owner's row held rolls the
+// transaction back and answers a busy (store.HoldRowsBusy), and the settle waits for that row
+// holding nothing and runs again, its reads and its hold made anew (store.RetryHeld): the send it
+// settles was made once, before it, and is not made again, so the busy never reaches a route's
+// replay of the whole request (replayHeldBusy), which would send it twice. ctx bounds the waits as
+// it bounds the settle; a settle on a context that outlives its client waits as long as the row is
+// held, as it waited inside its transaction before.
 func settleDeliveryAttempt[T any](
+	ctx context.Context,
+	s *server,
+	receipt model.Event,
+	settle func(context.Context, pgx.Tx) (T, error),
+	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
+	answeredReceipt func(T) model.Event,
+	stated func(b *store.WriteBatch, attempt T) error,
+) (T, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return store.RetryHeld(ctx, pool, func() (T, error) {
+		return settleDeliveryAttemptOnce(ctx, s, receipt, settle, answered, answeredReceipt, stated)
+	})
+}
+
+// settleDeliveryAttemptOnce is one attempt of settleDeliveryAttempt, in a transaction of its own.
+func settleDeliveryAttemptOnce[T any](
 	ctx context.Context,
 	s *server,
 	receipt model.Event,

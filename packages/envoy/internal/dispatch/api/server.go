@@ -1133,7 +1133,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// Innermost, so a round the replay runs again beside an earlier build's busy owner row
+	// (replayHeldBusy) is the handler alone: every layer outside it, the keyed layer's claim and
+	// answer among them, runs once for the request.
+	handler := s.replayHeldBusy(route, route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file

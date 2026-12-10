@@ -513,8 +513,8 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	}
 }
 
-// Open is the store of the seed and the operator commands: no watch follows it and it opens no
-// observer.
+// Open is the store of the seed and of the operator commands that write nothing: no watch
+// follows it and it opens no observer.
 func TestOpenFollowsNoTransactionAndOpensNoObserver(t *testing.T) {
 	t.Parallel()
 	opened, err := Open(context.Background(), watchedDatabase(t))

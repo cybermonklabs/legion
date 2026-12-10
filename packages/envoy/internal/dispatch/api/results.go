@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -552,6 +553,15 @@ type recordedCheckResult struct {
 // linkedCommitRepo is what the row keeps as commit_repo (recordCheckResult): the linked
 // repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
 // commit's answer and no rewording of the check moves it.
+//
+// Beside an earlier build, an owner call that finds an issue's row held rolls the locked half back
+// and answers a busy (store.HoldRowsBusy): the whole cycle waits for that row holding nothing and
+// runs again from the first reading, with a fresh budget of redos (store.RetryHeld), on ctx. The
+// retry is this function's own, so a busy does not run the request again (replayHeldBusy) and
+// its repository checks at GitHub (checkIssueRepository, refuseUnknownCommit) are not made twice.
+// Each run of the cycle keeps its own record of what its locks found: a cycle that started
+// with the reading in hand hands that reading to its first locked half again, never one built
+// from a busy attempt's locks, which found nothing.
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
 	linkedCommitRepo *string, actor model.Actor,
@@ -560,31 +570,37 @@ func (s *server) recordResultWithFreshWords(
 		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
 		check.BlockID, resolutionAttempts)
 	refusal.retryAfter = checkContendedRetryAfter
-
-	// What the last attempt's locks found in document_blocks, which the redo reads the attributes
-	// against. The locked half hands it back rather than writing into the resolution it was
-	// given: a resolution is one reading, whole, and a redo makes a new one of it.
-	var locked indexedCheck
-	resolved := false
-	return resolveThenLock(ctx,
-		func(ctx context.Context) (checkResolution, error) {
-			if !resolved {
-				resolved = true
-				return check.checkResolution, nil
-			}
-			attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
-			if err != nil {
-				return checkResolution{}, err
-			}
-			return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
-		},
-		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
-			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
-			locked = found
-			return written, err
-		},
-		refusal)
+	pool, err := s.readyPool()
+	if err != nil {
+		return recordedCheckResult{}, err
+	}
+	return store.RetryHeld(ctx, pool, func() (recordedCheckResult, error) {
+		// What the last attempt's locks found in document_blocks, which the redo reads the
+		// attributes against. The locked half hands it back rather than writing into the
+		// resolution it was given: a resolution is one reading, whole, and a redo makes a new one
+		// of it.
+		var locked indexedCheck
+		resolved := false
+		return resolveThenLock(ctx,
+			func(ctx context.Context) (checkResolution, error) {
+				if !resolved {
+					resolved = true
+					return check.checkResolution, nil
+				}
+				attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
+				if err != nil {
+					return checkResolution{}, err
+				}
+				return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
+			},
+			func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+				written, found, err := s.recordResultUnderOwnerLocks(
+					ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
+				locked = found
+				return written, err
+			},
+			refusal)
+	})
 }
 
 // recordResultUnderOwnerLocks is the locked half of that cycle - resolveThenLock's `write` - and

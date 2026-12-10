@@ -267,14 +267,27 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // documents, which its withdrawal, sweep or restoration writes, are prepared before it
 // (issueDocuments), and the locks of a closed issue's sweep - the owner's, then each document's
 // writer slot and room - are held before it begins (repairHold).
+//
+// Beside an earlier build, the repair's owner call that finds the issue's row held rolls the
+// repair back and answers a busy (store.HoldRowsBusy), which repairIssueAsksPrepared returns as it
+// returns a stale preparation, its writer slots and rooms released as it returns, and
+// WithPrepared then gives back the preparation's reads and admission. Only then, holding nothing,
+// does the repair wait for the row, and it prepares and repairs again from nothing
+// (store.RetryHeld), bounded by the pass's deadline.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
-	var repaired IssueAskRepair
-	err := s.deps.Docs.WithPrepared(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
-		var err error
-		repaired, err = s.repairIssueAsksPrepared(ctx, issueKey)
-		return err
+	pool, err := s.readyPool()
+	if err != nil {
+		return IssueAskRepair{}, err
+	}
+	return store.RetryHeld(ctx, pool, func() (IssueAskRepair, error) {
+		var repaired IssueAskRepair
+		err := s.deps.Docs.WithPrepared(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
+			var err error
+			repaired, err = s.repairIssueAsksPrepared(ctx, issueKey)
+			return err
+		})
+		return repaired, err
 	})
-	return repaired, err
 }
 
 func (s *server) repairIssueAsksPrepared(ctx context.Context, issueKey string) (IssueAskRepair, error) {

@@ -90,6 +90,7 @@ go_test(
         "mention_order_model_test.go",
         "order_test.go",
         "owed_keys_test.go",
+        "owner_lane_legacy_test.go",
         "owner_lane_test.go",
         "plan_self_hold_test.go",
         "publisher_claimant_credits_test.go",

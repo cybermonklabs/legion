@@ -31,6 +31,7 @@ go_test(
         "close_test.go",
         "idle_retry_test.go",
         "quiet_test.go",
+        "records_legacy_test.go",
         "records_test.go",
         "repair_test.go",
         "rules_fixture_test.go",

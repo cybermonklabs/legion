@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // parentStatusFixLease names the lease that one process runs R25's fix under, so that two
@@ -131,7 +132,11 @@ func (pass *parentStatusFixPass) run(ctx context.Context) {
 // process can have run the fix before this one took the lease. When the record is still absent,
 // it plans the fix (planParentStatusFix), runs each step in a transaction of its own, and then
 // writes the record with the number of issues it unlinked and moved, in a statement of its own.
+// The pass tracks its transactions (store.WithTransactionTracking), as every entry point does, so
+// that beside an earlier build an owner call of its plan or of a step answers a busy row
+// (store.HoldRowsBusy) for that attempt to wait for outside its transaction.
 func (s *server) fixParentStatuses(ctx context.Context) error {
+	ctx = store.WithTransactionTracking(ctx)
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
@@ -268,6 +273,11 @@ func parentStatusFixSteps(issues []ruleIssue) []parentStatusFixStep {
 // second read found, as planStatusChange does, and a plan that moves at every attempt is refused
 // with nothing applied. The transaction rolls back before the first step, and each step takes
 // its own locks in its own transaction.
+//
+// Beside an earlier build, an owner call of an attempt that finds an issue's row held rolls the
+// attempt back and answers a busy (store.HoldRowsBusy): the attempt waits for that row holding
+// nothing and runs again on the same plan (store.RetryHeld), on ctx, and the wait uses up none of
+// the parentLockAttempts that a plan which moved uses.
 func (s *server) planParentStatusFix(ctx context.Context) ([]parentStatusFixStep, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -279,14 +289,24 @@ func (s *server) planParentStatusFix(ctx context.Context) ([]parentStatusFixStep
 	}
 	steps := parentStatusFixSteps(issues)
 	for range parentLockAttempts {
-		planned, locked, err := s.planParentStatusFixUnderLocks(ctx, steps)
-		if err != nil || locked {
-			return planned, err
+		attempt, err := store.RetryHeld(ctx, pool, func() (plannedParentStatusFix, error) {
+			planned, locked, err := s.planParentStatusFixUnderLocks(ctx, steps)
+			return plannedParentStatusFix{steps: planned, locked: locked}, err
+		})
+		if err != nil || attempt.locked {
+			return attempt.steps, err
 		}
-		steps = planned
+		steps = attempt.steps
 	}
 	return nil, fmt.Errorf("the issues that the parent status fix writes changed at each of %d attempts while it waited to lock them, so nothing was applied",
 		parentLockAttempts)
+}
+
+// plannedParentStatusFix is what one attempt of planParentStatusFix answered: the plan read under
+// its locks, and whether it held every lock that plan needs (planParentStatusFixUnderLocks).
+type plannedParentStatusFix struct {
+	steps  []parentStatusFixStep
+	locked bool
 }
 
 // planParentStatusFixUnderLocks is one attempt of planParentStatusFix, which locks the owners that

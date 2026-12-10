@@ -8004,7 +8004,10 @@ The process also writes its observer's lifecycle at INFO: `dispatch: transaction
 An unbroken chain of these lines is the evidence that the process was observed over that time.
 Each covered and stopped line also counts `incomplete`: candidates whose latest read failed or found the transaction changing, from the first such read until a read settles them or they end.
 The failure or unsettled coverage line is written once per episode; later acknowledgements keep the episode nonpassing even when its first line precedes the selected span.
-Only the serving process writes any of these lines: the store of the seed and of the operator commands (`store.Open`) carries no observer, and the migration runner's transactions are left out.
+The serving process writes these lines, and so does each operator command that writes through the store: `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `backfill-files`, `keyword-versions-restore`, `rebuild-refs`, `project-owner`, `restore-answered-asks` and `convert-decisions` without `--dry-run`, `premortem-convert`, `redeliver-webhooks` and `lens-kind-add` open it as the server does (`store.OpenServer`), with one more connection for the observer, and write the stopped line when they close it, after their last transaction.
+An operator command that writes nothing opens no observer: `stored-order` and the decisions step's `--dry-run` open `store.Open`'s store, which carries none, as `dispatch-seed`'s store does, and `census`, `versions`, `delivery-audit` and `merge-window-tail` read on connections of their own.
+Each of them reads in read-only transactions, or, in the dry run, rolls back each transaction it opens.
+The migration runner's transactions are left out.
 
 `envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--source <name>] [--process <source>]... [--format text|json] [file ...]` judges the span from these lines without a database or any setting.
 It reads a `gcloud logging read --format=json` array, newline-delimited Cloud Logging sink entries, or a local Dispatch stderr log, from each file or from stdin; a local log's lines name `--source`, or the file's name.

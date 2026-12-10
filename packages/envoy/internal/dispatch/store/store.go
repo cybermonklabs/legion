@@ -119,21 +119,25 @@ const DSNSetting = "DATABASE_URL"
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
 //
-// It is the store of the seed and of the operator commands, which no transaction watch follows:
-// the serving process opens its own with OpenServer.
+// It is the store of the seed and of the operator commands that write nothing (cmd/dispatch's
+// stored-order and the decisions step's --dry-run), which no transaction watch follows: the serving
+// process, and each operator command that writes through its store, opens its own with OpenServer.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	return openStore(ctx, databaseURL, productionPoolSizes, nil)
 }
 
-// OpenServer is Open for the serving process (cmd/dispatch's openServerStore): its connections,
-// every separate pool's and every copy of its configuration's among them, carry the transaction
-// watch (transactionWatch), whose observer reads on a pool of its own (observerPoolSize) and
-// writes its records and its lifecycle records to the default logger. A budget of zero opens each
-// pool at production's size. A test process that may open budget connections to Postgres in all
-// gives that budget instead, and each pool PoolSizes names is sized to fit it (ScaledPoolSizes), so
-// the Dispatch processes a test suite starts fit a test server too small for production's sizes;
-// cmd/dispatch gives one only under DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set,
-// which no deployment sets. A budget below MinBudget is refused.
+// OpenServer is Open for the serving process (cmd/dispatch's openServerStore) and for each
+// operator command that writes through its store (cmd/dispatch's openMigratedWithoutBlockSchema,
+// which every migrating subcommand opens its database through, premortem-convert,
+// redeliver-webhooks and lens-kind-add): its connections, every separate pool's and every copy of
+// its configuration's among them, carry the transaction watch (transactionWatch), whose observer
+// reads on a pool of its own (observerPoolSize) and writes its records and its lifecycle records
+// to the default logger. A budget of zero opens each pool at production's size, as every operator
+// command does. A test process that may open budget connections to Postgres in all gives that
+// budget instead, and each pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the
+// Dispatch processes a test suite starts fit a test server too small for production's sizes;
+// cmd/dispatch's server gives one only under DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET
+// set, which no deployment sets. A budget below MinBudget is refused.
 func OpenServer(ctx context.Context, databaseURL string, budget int) (*Store, error) {
 	sizes := productionPoolSizes
 	if budget != 0 {

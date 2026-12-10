@@ -48,14 +48,19 @@ type connectionSource struct {
 //
 // The transaction watch is a pgx tracer on a connection's configuration: it sees every
 // statement, batch and copy sent on the connection, a transaction's begin and its end among them,
-// so it sees every transaction opened on it, an implicit one included. A source the server runs
-// either installs it or copies the configuration that holds it; every other source is a
-// subcommand's or the migration runner's, which the transaction log leaves out.
+// so it sees every transaction opened on it, an implicit one included. A source the server runs,
+// and the store of each subcommand that writes (store.OpenServer), either installs it or copies the
+// configuration that holds it; every other source is a subcommand's that writes nothing or the
+// migration runner's, which the transaction log leaves out.
 var transactionSources = map[string]connectionSource{
 	"internal/dispatch/store.openStore": {
 		watched: "watch.install(config.ConnConfig)",
 		what: "the shared pool, whose configuration every other pool of the server copies: the serving process's " +
-			"(store.OpenServer) carries the watch, and store.Open's, the seed's and the operator commands', carries none",
+			"and each writing operator command's (store.OpenServer: the migrating subcommands through " +
+			"openMigratedWithoutBlockSchema, premortem-convert, redeliver-webhooks, lens-kind-add) carry the watch, " +
+			"and store.Open's, the seed's and that of the operator commands that write nothing (stored-order, which " +
+			"reads in read-only transactions, and the decisions step's --dry-run, which rolls back each transaction " +
+			"it opens), carries none",
 		bound: callerTransactionBound,
 	},
 	"internal/dispatch/store.(*Pool).openSeparateLocked": {

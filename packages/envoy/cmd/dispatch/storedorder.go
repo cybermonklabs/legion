@@ -32,8 +32,9 @@ func (a *artifactFlags) Set(value string) error {
 // version order, give every stored class and every version's markdown (docs.CheckStoredOrder). It
 // checks the documents --artifact names, or every document, and with --since only the updates and
 // versions created at or after that time, folding the older ones unchecked. It reads in read-only
-// transactions, migrates nothing and writes nothing, and prints one line per document and one per
-// mismatch: counts, classes, versions, md5s and lengths, never document text. A version created
+// transactions, migrates nothing and writes nothing, so it opens store.Open's store, which no
+// transaction watch follows and which starts no observer, and prints one line per document and one
+// per mismatch: counts, classes, versions, md5s and lengths, never document text. A version created
 // inside the window recording an update a compaction has folded into the base is counted
 // (versions_compacted) and compared with nothing. A document whose check compared no update and
 // no version, one whose window versions all record such updates included, is unchecked, never
