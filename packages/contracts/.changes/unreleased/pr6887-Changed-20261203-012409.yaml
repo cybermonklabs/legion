@@ -21,9 +21,10 @@ body: |-
     (`AskRewriteAnswer`) are `TextRewriteWithTrees`, whose `original` is `TextWordingWithTrees`:
     the original question has `body_tree`, and its options have `label_tree` and
     `description_tree`. The tree-free `Ask` keeps the raw `TextRewrite`. Each approval gate's
-    approval is `ArtifactApprovalWithTrees`, with `reason_tree` beside the review reason. These
-    trees are present only under `Dispatch-Trees: 1`. Event payloads keep their shapes: the trees
-    of `ask.rewriting` and `ask.rewrite_failed` go in the event's `trees` map under
+    approval is `ArtifactApprovalWithTrees`, with `reason_tree` beside the review reason, and the
+    rows of `GET /api/v1/me/reviews` (`MyReviewRow`) carry `reason_tree` beside the review reason
+    too. These trees are present only under `Dispatch-Trees: 1`. Event payloads keep their shapes:
+    the trees of `ask.rewriting` and `ask.rewrite_failed` go in the event's `trees` map under
     `payload.rewrite.original`.
 
     The `/api/v2` document no longer declares `ArtifactApproval`: its one user, `ApprovalGateLine`,

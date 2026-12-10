@@ -764,6 +764,7 @@ describe("every committed recording answers the display tree of every stored tex
       "MyAnswerRow.question",
       "MyReplyReply.first_line",
       "MyReplyRow.subject",
+      "MyReviewRow.reason",
       "OpenAsk.question",
       "PersonNode.title",
       "PostHistoryEntry.body",

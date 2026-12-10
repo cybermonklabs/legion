@@ -220,7 +220,7 @@ var storedTextRegistry = []storedTextField{
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
 	{rewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
 	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
-	{model.MyAnswerRow{}, "Question", treeSibling, nil, "the caller's answer history", nil},
+	{model.MyAnswerItem{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", nil},
 	// An item of a session's answers is an ask's answer, a comment's body, a message's body or a
 	// decline, so its text is read in the mode of the item's own kind.
 	{model.SessionAnswer{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
@@ -1533,6 +1533,13 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		map[string]any{"state": "changes_requested", "reason": "The **rollback** step is missing."}, http.StatusCreated)
 	write("the approval that follows it, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The rollback step is *written* now."}, http.StatusCreated)
+
+	// The walk reads the `me` routes as drivePerson, and /api/v1/me/reviews answers only the
+	// reviews a person gave with no approval ask: drivePerson's own approval of the notes, with
+	// its reason. The drive seed's approval of the notes answered their approval ask, so no ask is
+	// open for this review to answer.
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
+		map[string]any{"state": "approved", "reason": "The notes read **complete** to me."}, http.StatusCreated)
 
 	// The anchored ask, reworded twice - first to carry two options with descriptions, then over
 	// those options, so the content the second edit replaced holds options with their own
