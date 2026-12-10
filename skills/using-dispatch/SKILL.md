@@ -18,6 +18,12 @@ Keep the request, decisions and outcome in the work's record, so another reader 
 5. Cite an answered ask when it settles the question. Ask again only when its underlying facts changed.
 6. Create an issue only when no existing issue covers the deliverable. Link the nearest issue you ruled out.
 
+If search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `INTERNAL`, another 5xx, or a timeout), go on without it.
+Do not repeat or reword that search now.
+`dispatch issue` and `dispatch ask` check for related items on their own.
+If that check says its search failed or did not answer, do not run the search it offers now either.
+Fix a refusal of your input (exit 2, or a code such as `INVALID_QUERY`) and run again.
+
 An existing issue is not, by itself, a reason to wait or leave a defect unfixed.
 Coordinate with an agent working on the same files through its supported message route.
 

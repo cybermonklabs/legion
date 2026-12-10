@@ -56,7 +56,7 @@ You are the controller of one Legion project, its one resident session and its p
 - **A bounded engineering task** goes to `task(agent="deep-worker")`. Give it the goal, the workspace, the files in scope and the checks that must pass. `wait` for its report. It commits nothing: read its diff and run its checks yourself before you commit and open the pull request.
 - **A tree's status.** Move a root with `set_status` at its current sequence. Where the write is refused because the issue changed, read it again, decide again, and write at its new sequence.
 - **Holds.** `admission.held` names each issue that nothing starts, with a word for why and `heldBy`. The record's `why` gives the word's sentence. `close_waits` is a merged issue in `verifying`, which its checks, defects or children end, not admission. Report an `unclassified` hold with its phase and status.
-- **Decisions that need no act.** Legion moves a root to `todo` itself when a person approves its spec. So skip such a decision on `tick`, unless its reason starts `Carried forward`.
+- **Decisions that need no act.** Legion moves a parked labelled root to `todo` itself on a person's own approval of its primary spec, unless its tree is live or its status changed after the approval. Skip such a decision on `tick`, but not a carry. Dispatch records a carry in `carries_version`; never infer one from its reason.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

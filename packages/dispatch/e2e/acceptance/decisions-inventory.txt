@@ -2087,3 +2087,4 @@ docs/testing/test-the-remedy-a-refusal-gives.md	no
 docs/rollbacks/20261205105245_claims_reads.md	no
 packages/envoy/consumernames/README.md	no
 docs/testing/a-test-in-packagesenvoyinternalstore-runs-beside-the-others.md	no
+docs/rollbacks/20261207034849_workspace_no_reader.md	no

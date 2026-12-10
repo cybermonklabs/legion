@@ -684,7 +684,7 @@ if [ -n "$needs_dispatch" ]; then
   dispatch_identity_start
 fi
 if [ -n "$needs_omp" ] || [ -n "$needs_claude" ]; then
-  (cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
+  (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
     fail "bun install failed; see $evidence/logs/bun-install.log"
 fi
 if [ -n "$needs_omp" ]; then

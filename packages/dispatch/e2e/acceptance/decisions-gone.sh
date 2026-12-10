@@ -533,6 +533,9 @@ step_admission() {
       [[ "$text" != *"getQueryState([${quoted_word}, KEY])"* &&
         "$text" != *"setQueryDefaults([${quoted_word}, KEY],"* ]] ||
         printf 'test material: the query key of the Decisions view' ;;
+    packages/dispatch/web/src/features/dashboard/waiting-timing.test.tsx)
+      [[ "$bare" != "await refresh(client, [${quoted_word}, KEY]);" ]] ||
+        printf 'test material: the query key of the Decisions view' ;;
     packages/dispatch/web/src/features/issue-page/waiting-walk.test.tsx)
       if [[ "$text" == *"presetPath(KEY, ${quoted_word})"* ]]; then
         printf 'test material: the Decisions filter of the issue page'"'"'s address'

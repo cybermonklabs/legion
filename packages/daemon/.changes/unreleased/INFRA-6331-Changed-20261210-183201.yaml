@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The project's controller gets its copy of a `workspace-no-reader` notice as a wake, as it gets `workspace-kept` and `workspace-taken`.
+  The daemon publishes that copy to the controller's role topic with the class `wake`, and never sends it to the alert route.
+time: 2026-12-10T18:32:01Z
+custom:
+    Issue: pr7574
