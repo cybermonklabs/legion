@@ -24,6 +24,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
@@ -696,6 +697,11 @@ const binary = (): string => {
   return omp;
 };
 
+/** This file as a timing driver names its rows, from the repository's root. A timed case hands
+ * `observeAction` its own title, the full name the driver selects it by, and its `runSession`,
+ * whose record it asserts on once the action's time is recorded. */
+const THIS_FILE = "packages/pi-envoy/extensions/session-answers-omp.test.ts";
+
 test.skipIf(skipped)(
   "(a) a person's answer that appears after turn 1 is in turn 2, word for word",
   async () => {
@@ -1281,15 +1287,23 @@ test.skipIf(skipped)(
       `  at: ${new Date(Date.now() - 3 * MINUTE).toISOString()}`,
       "  message: Card delivered before the restart",
     ].join("\n");
-    const session = await runSession(binary(), [
-      { deliver: card },
-      { prompt: "First question." },
-      { restart: true },
-      // The same card, its event id and text, written again by the resumed process before its
-      // first request.
-      { deliver: card, quiet: true },
-      { prompt: "Second question." },
-    ]);
+    const ompBinary = binary();
+    const session = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "(s) an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
+      },
+      () =>
+        runSession(ompBinary, [
+          { deliver: card },
+          { prompt: "First question." },
+          { restart: true },
+          // The same card, its event id and text, written again by the resumed process before its
+          // first request.
+          { deliver: card, quiet: true },
+          { prompt: "Second question." },
+        ])
+    );
 
     const [a, b, c, ...rest] = session.turns;
     if (a === undefined || b === undefined || c === undefined) throw new Error("want three turns");
@@ -1484,20 +1498,28 @@ test.skipIf(skipped)(
   "(m) a remote compaction cut right after a delivered message ends at it with no list, and keeps no message past it",
   async () => {
     const item = answer("ask_m", "Compact after the delivery.", 1);
-    const session = await runSession(
-      binary(),
-      [
-        { route: { kind: "list", items: [item] } },
-        { prompt: "First question." },
-        { prompt: "Second question." },
-        { deliver: "ENVOY-DELIVERY: CI finished." },
-        { compact: true },
-        { prompt: "Fourth question." },
-      ],
+    const ompBinary = binary();
+    const session = await observeAction(
       {
-        methodOrder: "[remote, soft]",
-        model: ["compat: {supportsServerCompaction: true, bedrockMessagesApi: true}"],
-      }
+        file: THIS_FILE,
+        name: "(m) a remote compaction cut right after a delivered message ends at it with no list, and keeps no message past it",
+      },
+      () =>
+        runSession(
+          ompBinary,
+          [
+            { route: { kind: "list", items: [item] } },
+            { prompt: "First question." },
+            { prompt: "Second question." },
+            { deliver: "ENVOY-DELIVERY: CI finished." },
+            { compact: true },
+            { prompt: "Fourth question." },
+          ],
+          {
+            methodOrder: "[remote, soft]",
+            model: ["compat: {supportsServerCompaction: true, bedrockMessagesApi: true}"],
+          }
+        )
     );
 
     const compactions = session.seen.filter(isRemoteCompaction);
@@ -1528,20 +1550,28 @@ test.skipIf(skipped)(
   "(n) a remote compaction that keeps no tail carries no list, and the turn after it carries the list",
   async () => {
     const item = answer("ask_n", "Compact it all.", 1);
-    const session = await runSession(
-      binary(),
-      [
-        { route: { kind: "list", items: [item] } },
-        { prompt: "First question." },
-        { deliver: "QUIET-ONE: a notice.", quiet: true },
-        { deliver: "QUIET-TWO: another notice.", quiet: true },
-        { compact: true },
-        { prompt: "Second question." },
-      ],
+    const ompBinary = binary();
+    const session = await observeAction(
       {
-        methodOrder: "[remote, soft]",
-        model: ["compat: {supportsServerCompaction: true, bedrockMessagesApi: true}"],
-      }
+        file: THIS_FILE,
+        name: "(n) a remote compaction that keeps no tail carries no list, and the turn after it carries the list",
+      },
+      () =>
+        runSession(
+          ompBinary,
+          [
+            { route: { kind: "list", items: [item] } },
+            { prompt: "First question." },
+            { deliver: "QUIET-ONE: a notice.", quiet: true },
+            { deliver: "QUIET-TWO: another notice.", quiet: true },
+            { compact: true },
+            { prompt: "Second question." },
+          ],
+          {
+            methodOrder: "[remote, soft]",
+            model: ["compat: {supportsServerCompaction: true, bedrockMessagesApi: true}"],
+          }
+        )
     );
 
     const compactions = session.seen.filter(isRemoteCompaction);
@@ -1571,10 +1601,18 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "(l) two copies and an empty list: one answers request, and the request waits on that read alone",
   async () => {
-    const session = await runSession(
-      binary(),
-      [{ route: { kind: "list", items: [] } }, { prompt: "First question." }],
-      { twoCopies: true, warm: true }
+    const ompBinary = binary();
+    const session = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "(l) two copies and an empty list: one answers request, and the request waits on that read alone",
+      },
+      () =>
+        runSession(
+          ompBinary,
+          [{ route: { kind: "list", items: [] } }, { prompt: "First question." }],
+          { twoCopies: true, warm: true }
+        )
     );
 
     const [first, ...rest] = session.turns;

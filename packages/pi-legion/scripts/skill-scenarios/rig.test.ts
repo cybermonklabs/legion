@@ -19,6 +19,7 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
@@ -8202,12 +8203,19 @@ describe("a kept notice", () => {
       );
     return [`no out.txt: ${reason}`, ...logs].join("\n");
   };
+  /** What a run shows of a notice (`seen`). */
+  interface Shown {
+    readonly out: string | undefined;
+    readonly published: readonly { readonly topic: string; readonly message: string }[];
+    readonly card: number;
+    readonly answer: number;
+  }
   /** What a run shows of a notice MESSAGE: its out.txt's last line, the notices its launch
    * published, the index of the first Envoy card naming MESSAGE, and of the first answer. A run
    * with no out.txt failed before its launch (launch_rpc makes the file), and the row deletes its
    * work directory, so its `out` is the rig's reason (rig-error.txt) and the last lines of the log
    * that reason names: the one record of why it failed that outlives the row. */
-  const seen = (run: string, message: string) => {
+  const seen = (run: string, message: string): Shown => {
     const entries = entriesOf(run);
     const card = entries.findIndex(
       (entry) =>
@@ -8227,6 +8235,90 @@ describe("a kept notice", () => {
       : [];
     return { out, published, card, answer };
   };
+
+  /** This file as a timing driver names its rows, from the repository's root. The row hands
+   * `observeAction` its full name, this describe's name before its own as the driver selects it,
+   * and asserts on what the action returned once the action's time is recorded. */
+  const THIS_FILE = "packages/pi-legion/scripts/skill-scenarios/rig.test.ts";
+
+  /** One read the row takes of a run's files: what it gave, or the error it threw, which the row
+   * throws where it asserts on the read, after what it asserts before it. */
+  type RunRead<T> = { readonly value: T } | { readonly error: unknown };
+  /** Takes `read` to its outcome, its value or the error it threw, and throws nothing itself. */
+  const takeRead = <T>(read: () => T): RunRead<T> => {
+    try {
+      return { value: read() };
+    } catch (error) {
+      return { error };
+    }
+  };
+  /** What `read` gave; the error it threw is thrown here, where the row reads it. */
+  const readValue = <T>(read: RunRead<T>): T => {
+    if ("error" in read) throw read.error;
+    return read.value;
+  };
+
+  /** One `rig.sh` step the row ran: its exit status and its output. */
+  interface RigStep {
+    readonly code: number | null;
+    readonly out: string;
+  }
+
+  /** What the row prepares before its run: the rig's environment and script, its bounded profile,
+   * and the two labels of this execution. */
+  interface KeptNoticeRig {
+    readonly env: Record<string, string | undefined>;
+    readonly rigSh: string;
+    readonly profile: (label: string, ...options: string[]) => RigStep;
+    readonly positiveLabel: string;
+    readonly controlLabel: string;
+  }
+
+  /**
+   * What the row's run showed, each part read where the row reads it. A profile that failed stops
+   * the work that needs it: `profiles` holds each label's profile up to the first that failed, and
+   * the batch is there once both were made.
+   */
+  interface KeptNoticeRun {
+    /** Each label's `rig.sh profile`, in order, up to the first that failed. */
+    readonly profiles: readonly (RigStep & { readonly label: string })[];
+    /** The batch of the positive's cell and the control's, once both labels were made. */
+    readonly batch: KeptNoticeBatch | undefined;
+  }
+
+  /** What the batch showed, read where the row reads it. */
+  interface KeptNoticeBatch {
+    /** The notice the child owner's launch published. */
+    readonly notice: { readonly topic: string; readonly message: string };
+    /** The reviewer's topic of the same issue, which the control's publish names. */
+    readonly other: string;
+    /** The listener's answer to that publish. */
+    readonly publish: { readonly status: number; readonly body: string };
+    /** When the listener answered it, in epoch milliseconds. */
+    readonly publishedAt: number;
+    /** The batch's exit status. */
+    readonly exitCode: number;
+    /** The batch's output if it failed, "" if it passed, or the error its read threw. */
+    readonly output: RunRead<string>;
+    /** What the positive run shows of the notice, read once the batch had ended, or the error the
+     * read threw. */
+    readonly kept: RunRead<Shown>;
+    /** The control label's runs, each with what it shows, read once the batch had ended, or the
+     * error a read threw. */
+    readonly controlRuns: RunRead<
+      readonly { readonly name: string; readonly read: RunRead<ControlRun> }[]
+    >;
+  }
+
+  /** What one control run shows, read once the batch had ended. */
+  interface ControlRun {
+    /** What it shows of the notice (`seen`). */
+    readonly shown: Shown;
+    /** The time its transcript gives its role claim, if it has one. */
+    readonly claimedAt: string | undefined;
+    /** Its held.txt, or "no held.txt" if it has none. */
+    readonly held: string;
+  }
 
   // Catches: a notice the launch keeps on the owner's role topic that never reaches the RPC
   // session, or reaches it as a card that starts no turn, which a child owner's run would score
@@ -8250,9 +8342,18 @@ describe("a kept notice", () => {
       mkdirSync(rigWork);
       const spawned: { batch?: ReturnType<typeof Bun.spawn> } = {};
       try {
-        await keptNotice(rigWork, omp, (batch) => {
-          spawned.batch = batch;
-        });
+        const rig = prepareKeptNotice(rigWork, omp);
+        const run = await observeAction(
+          {
+            file: THIS_FILE,
+            name: "a kept notice a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, and one kept for another role does not",
+          },
+          () =>
+            observeKeptNotice(rigWork, rig, (batch) => {
+              spawned.batch = batch;
+            })
+        );
+        expectKeptNotice(run, rig.controlLabel);
       } finally {
         // A batch left running by a failed expect would hold the services' lock and ports.
         spawned.batch?.kill();
@@ -8285,13 +8386,9 @@ describe("a kept notice", () => {
     }
   }
 
-  /** The row's body, in RIGWORK: one batch of the positive's cell and then the control's, which it
-   * hands to STARTED as soon as it starts. */
-  async function keptNotice(
-    rigWork: string,
-    omp: string,
-    started: (batch: ReturnType<typeof Bun.spawn>) => void
-  ) {
+  /** What the row needs before its run, in RIGWORK: the recorded plans answer and its source, the
+   * rig's environment, its bounded profile, and the labels of this execution. */
+  function prepareKeptNotice(rigWork: string, omp: string): KeptNoticeRig {
     const plans = path.join(rigWork, "plans-in");
     mkdirSync(plans);
     // The recorded plans answer, planted: two finished issues of another project. Its source
@@ -8345,7 +8442,7 @@ describe("a kept notice", () => {
     const rigSh = path.join(scenarios, "rig.sh");
     // Each profile is bounded too: a sync spawn holds the event loop, so the row's own timeout
     // could not stop it.
-    const profile = (label: string, ...options: string[]) => {
+    const profile = (label: string, ...options: string[]): RigStep => {
       const ran = Bun.spawnSync(["bash", rigSh, "profile", label, root, ...options], {
         env,
         cwd: root,
@@ -8355,15 +8452,34 @@ describe("a kept notice", () => {
     };
     // Labels of this execution alone, used to find each run in the map.
     const suffix = randomBytes(4).toString("hex");
-    const positiveLabel = `notice-${suffix}`;
-    const controlLabel = `notice-control-${suffix}`;
+    return {
+      env,
+      rigSh,
+      profile,
+      positiveLabel: `notice-${suffix}`,
+      controlLabel: `notice-control-${suffix}`,
+    };
+  }
+
+  /**
+   * The row's action, in RIGWORK with RIG: both labels' profiles, then one batch of the
+   * positive's cell and then the control's, which it hands to STARTED as soon as it starts, the
+   * control's publish once the positive's run has ended, the batch's exit and what both cells'
+   * runs show. It asserts nothing. A profile that fails stops it there, since the batch needs
+   * both labels; a positive run that wrote no row or published no notice, or a services file that
+   * names no listener, ends it with the error the row has always thrown there.
+   */
+  async function observeKeptNotice(
+    rigWork: string,
+    rig: KeptNoticeRig,
+    started: (batch: ReturnType<typeof Bun.spawn>) => void
+  ): Promise<KeptNoticeRun> {
+    const { env, rigSh, profile, positiveLabel, controlLabel } = rig;
+    const profiles: (RigStep & { readonly label: string })[] = [];
     for (const [label, ...options] of [[positiveLabel], [controlLabel, "--no-launch-notices"]]) {
       const profiled = profile(label, ...options);
-      expect({
-        label,
-        code: profiled.code,
-        out: profiled.code === 0 ? "" : profiled.out,
-      }).toEqual({ label, code: 0, out: "" });
+      profiles.push({ label, ...profiled });
+      if (profiled.code !== 0) return { profiles, batch: undefined };
     }
 
     // One batch, its services up once: the positive's cell, then the control's. Its output goes to
@@ -8437,8 +8553,48 @@ describe("a kept notice", () => {
     const publishedAt = Date.now();
 
     const code = await batch.exited;
-    expect({ code, out: code === 0 ? "" : batchOut() }).toEqual({ code: 0, out: "" });
-    const kept = seen(headRun, notice.message);
+    const output = takeRead(() => (code === 0 ? "" : batchOut()));
+    const kept = takeRead(() => seen(headRun, notice.message));
+    const controlRuns = takeRead(() =>
+      readdirSync(path.join(rigWork, "maps", "runs"))
+        .filter((name) => name.startsWith(`owner-walk-child-B-claude-${controlLabel}-`))
+        .sort()
+        .map((name) => {
+          const run = path.join(rigWork, "maps", "runs", name);
+          return {
+            name,
+            read: takeRead((): ControlRun => {
+              const claim = entriesOf(run).find(
+                (entry) => entry.type === "custom" && entry.customType === "envoy-role-claim"
+              );
+              const held = path.join(run, "held.txt");
+              return {
+                shown: seen(run, notice.message),
+                claimedAt: claim?.timestamp,
+                held: existsSync(held) ? readFileSync(held, "utf8") : "no held.txt",
+              };
+            }),
+          };
+        })
+    );
+    return {
+      profiles,
+      batch: { notice, other, publish, publishedAt, exitCode: code, output, kept, controlRuns },
+    };
+  }
+
+  /** What the row asserts of RUN, in the order it was read; CONTROLLABEL is the control cell's
+   * label. */
+  function expectKeptNotice(run: KeptNoticeRun, controlLabel: string): void {
+    for (const { label, code, out } of run.profiles) {
+      expect({ label, code, out: code === 0 ? "" : out }).toEqual({ label, code: 0, out: "" });
+    }
+    // A profile that failed stopped the run and fails the row above: past here both were made.
+    const { batch } = run;
+    if (batch === undefined) throw new Error("the run stopped at a profile that was made");
+    const { notice, other, publish, publishedAt, exitCode, output, controlRuns } = batch;
+    expect({ code: exitCode, out: readValue(output) }).toEqual({ code: 0, out: "" });
+    const kept = readValue(batch.kept);
     expect({
       out: kept.out,
       published: kept.published.length,
@@ -8448,23 +8604,18 @@ describe("a kept notice", () => {
     }).toEqual({ out: "exit=0", published: 1, topic: true, card: true, answer: true });
 
     expect(publish).toEqual({ status: 202, body: expect.stringContaining(other) });
-    const runs = readdirSync(path.join(rigWork, "maps", "runs"))
-      .filter((name) => name.startsWith(`owner-walk-child-B-claude-${controlLabel}-`))
-      .sort();
+    const shownRuns = readValue(controlRuns);
+    const runs = shownRuns.map(({ name }) => name);
     expect(runs).toEqual([`owner-walk-child-B-claude-${controlLabel}-1`]);
-    for (const name of runs) {
-      const run = path.join(rigWork, "maps", "runs", name);
+    for (const { name, read } of shownRuns) {
       // The claim hands the session what the listener kept for its role: one before the publish
       // could not take the copy, and one that never came could take nothing.
-      const claim = entriesOf(run).find(
-        (entry) => entry.type === "custom" && entry.customType === "envoy-role-claim"
-      );
-      const held = path.join(run, "held.txt");
+      const { shown, claimedAt, held } = readValue(read);
       expect({
         name,
-        ...seen(run, notice.message),
-        claimedAfterPublish: Date.parse(claim?.timestamp ?? "") > publishedAt,
-        held: existsSync(held) ? readFileSync(held, "utf8") : "no held.txt",
+        ...shown,
+        claimedAfterPublish: Date.parse(claimedAt ?? "") > publishedAt,
+        held,
       }).toEqual({
         name,
         out: "exit=bound",

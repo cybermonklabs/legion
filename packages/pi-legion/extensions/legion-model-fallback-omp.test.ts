@@ -10,6 +10,7 @@ import {
   call,
   type LegionPane,
   messageStream,
+  type OmpNatsRun,
   ompNatsGuard,
   type Refusal,
   type Request,
@@ -20,6 +21,7 @@ import {
   toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { until } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
@@ -338,25 +340,33 @@ async function transcriptsUnder(sessions: string): Promise<unknown[]> {
  * its every read that the claim owes its phase (`OWED_WORK`). `whileUp` runs in the first life once
  * those runs have settled, before it ends.
  */
-async function fallbackPane(options: {
-  readonly prompt: readonly string[];
-  /** Answers the turn the gateway was sent: `model` is the request's own model id, `nth` counts
-   * the turns of the whole pane from 1, and `running` is what the case can read of the pane while
-   * it runs. */
-  readonly answer: (model: string, nth: number, request: Request, running: RunningPane) => Response;
-  /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2, an
-   * issue of the FALL-1 tree, whose pane carries the project token the daemon puts on every pane
-   * (`LEGION_PROJECT`), which its activity report names (`sessionActivityRequest`). */
-  readonly role?: "architect" | "implementer";
-  /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
-  readonly chains?: readonly string[];
-  /** The providers of the pane's profile; `PROVIDERS` by default. */
-  readonly providers?: readonly StandinProvider[];
-  /** Words on omp's command line in the pane's first life (`LegionPaneOptions.args`). */
-  readonly args?: readonly string[];
-  readonly whileUp?: (life: IdleLife) => Promise<void>;
-}): Promise<FallbackPane> {
-  const { binary, nats } = setup();
+async function fallbackPane(
+  run: OmpNatsRun,
+  options: {
+    readonly prompt: readonly string[];
+    /** Answers the turn the gateway was sent: `model` is the request's own model id, `nth` counts
+     * the turns of the whole pane from 1, and `running` is what the case can read of the pane while
+     * it runs. */
+    readonly answer: (
+      model: string,
+      nth: number,
+      request: Request,
+      running: RunningPane
+    ) => Response;
+    /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2, an
+     * issue of the FALL-1 tree, whose pane carries the project token the daemon puts on every pane
+     * (`LEGION_PROJECT`), which its activity report names (`sessionActivityRequest`). */
+    readonly role?: "architect" | "implementer";
+    /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
+    readonly chains?: readonly string[];
+    /** The providers of the pane's profile; `PROVIDERS` by default. */
+    readonly providers?: readonly StandinProvider[];
+    /** Words on omp's command line in the pane's first life (`LegionPaneOptions.args`). */
+    readonly args?: readonly string[];
+    readonly whileUp?: (life: IdleLife) => Promise<void>;
+  }
+): Promise<FallbackPane> {
+  const { binary, nats } = run;
   const served: Served[] = [];
   const outcomes: Record<string, unknown>[] = [];
   const promptResults: PromptResult[] = [];
@@ -490,50 +500,161 @@ async function fallbackPane(options: {
   };
 }
 
+/** This file as a timing driver names its rows, from the repository's root. Each case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-model-fallback-omp.test.ts";
+
+/**
+ * One read of a settled pane's transcript (`FallbackPane`'s `failures`, `modelTimeline` and
+ * `records`): what it gave, or the error it threw. A transcript the host left a defect in throws
+ * (`LegionPane.transcript`), and a case names that defect where it reads the transcript, after
+ * what it asserts before that read, so the error is part of what the pane left rather than an end
+ * of the action.
+ */
+type TranscriptRead<T> = { readonly value: T } | { readonly error: unknown };
+
+/** Reads `read` to its outcome, its value or the error it threw, and throws nothing itself. */
+function transcriptRead<T>(read: Promise<T>): Promise<TranscriptRead<T>> {
+  return read.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+}
+
+/** What `read` gave; the error it threw is thrown here, where the case reads it. */
+function readValue<T>(read: TranscriptRead<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+/** What a case that reads its pane's turns took of the settled pane, each part read once the
+ * pane settled, in the order the case reads it: what the case asserts on, and all it asserts on. */
+interface SettledTurns {
+  /** The model of every turn the gateway served, in order (`FallbackPane.models`). */
+  readonly models: readonly string[];
+  /** The Messages requests that were turns of the conversation, in order (`LegionPane.turns`). */
+  readonly turns: readonly Request[];
+  /** The routes the plugin recorded a failure of with Oh My Pi (`FallbackPane.failures`). */
+  readonly failures: TranscriptRead<readonly string[]>;
+  /** The session's requested model at each `model_change` (`FallbackPane.modelTimeline`). */
+  readonly modelTimeline: TranscriptRead<readonly string[]>;
+  /** The records an earlier build of this plugin would have written (`FallbackPane.records`). */
+  readonly records: TranscriptRead<readonly unknown[]>;
+}
+
+/** What a case that reads the messages of the turns the gateway served took of the settled pane,
+ * each part read once the pane settled, in the order the case reads it: what the case asserts on,
+ * and all it asserts on. */
+interface SettledServed {
+  /** The model of every turn the gateway served, in order (`FallbackPane.models`). */
+  readonly models: readonly string[];
+  /** Every turn the gateway served, in order (`FallbackPane.served`). */
+  readonly served: readonly Served[];
+  /** The routes the plugin recorded a failure of with Oh My Pi (`FallbackPane.failures`). */
+  readonly failures: TranscriptRead<readonly string[]>;
+  /** The records an earlier build of this plugin would have written (`FallbackPane.records`). */
+  readonly records: TranscriptRead<readonly unknown[]>;
+}
+
+/** What the case whose refused turn ends waiting on a background job took of its pane. */
+interface SettledJob extends SettledServed {
+  /** How many turns the gateway had served once the plugin had recorded the refusal, read in the
+   * pane's first life (`whileUp`): the place in `served` of the turn the job's result started. */
+  readonly first: number;
+}
+
+/**
+ * The whole action of the case below: runs its pane, whose gateway refuses the first
+ * `REFUSED_SENDS` turns before any output and answers the next, until its assignment's run has
+ * settled, then reads the models served, the turns, the session's model timeline, the failures the
+ * plugin recorded and the earlier build's records. It asserts nothing.
+ */
+async function observePreOutputRefusal(run: OmpNatsRun): Promise<SettledTurns> {
+  const pane = await fallbackPane(run, {
+    prompt: ["Start FALL-1."],
+    answer: (_model, nth) =>
+      nth <= REFUSED_SENDS
+        ? refuses(`refusal_${nth}`)
+        : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+  });
+  return {
+    models: pane.models(),
+    turns: pane.turns(),
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+  };
+}
+
 test.skipIf(skip)(
   "a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      prompt: ["Start FALL-1."],
-      answer: (_model, nth) =>
-        nth <= REFUSED_SENDS
-          ? refuses(`refusal_${nth}`)
-          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
-    });
+    const run = setup();
+    const { models, turns, modelTimeline, failures, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing",
+      },
+      () => observePreOutputRefusal(run)
+    );
 
-    expect(pane.models()).toEqual([...refusedSends("strong-model"), "weak-model"]);
+    expect(models).toEqual([...refusedSends("strong-model"), "weak-model"]);
     // One assignment, and every request of it the same turn: the host sent the refused turn to
     // the stronger model again and then served it on the weaker one itself, which it may do
     // because nothing of it had been committed.
-    expect(userText(pane.turns()[REFUSED_SENDS] as Request)).toContain("Start FALL-1.");
+    expect(userText(turns[REFUSED_SENDS] as Request)).toContain("Start FALL-1.");
     // The router's route is no change of the session's model, and the plugin recorded nothing
     // and wrote nothing of its own.
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.failures()).toEqual([]);
-    expect(await pane.records()).toEqual([]);
+    expect(readValue(modelTimeline)).toEqual([STRONG]);
+    expect(readValue(failures)).toEqual([]);
+    expect(readValue(records)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its pane under the two-step chain, whose gateway
+ * refuses the stronger model before any output and the middle one after text, until both
+ * assignments' runs have settled, then reads the models served, the turns, the failures the plugin
+ * recorded, the session's model timeline and the earlier build's records. It asserts nothing.
+ */
+async function observeFallbackRouteRefusal(run: OmpNatsRun): Promise<SettledTurns> {
+  const pane = await fallbackPane(run, {
+    chains: TWO_STEPS,
+    prompt: ["Start FALL-1.", "Carry on."],
+    answer: (model, nth) => {
+      // Refused before any output, each time: the host sends the turn to the stronger model
+      // again, then its router serves it on the next route of the chain.
+      if (model === "strong-model") return refuses(`refusal_${nth}`);
+      // Refused after text, which the host leaves where it is: the plugin records it.
+      if (model === "middle-model") return refuses(`refusal_${nth}`, { text: "Looking at it." });
+      return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    },
+  });
+  return {
+    models: pane.models(),
+    turns: pane.turns(),
+    failures: await transcriptRead(pane.failures()),
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      chains: TWO_STEPS,
-      prompt: ["Start FALL-1.", "Carry on."],
-      answer: (model, nth) => {
-        // Refused before any output, each time: the host sends the turn to the stronger model
-        // again, then its router serves it on the next route of the chain.
-        if (model === "strong-model") return refuses(`refusal_${nth}`);
-        // Refused after text, which the host leaves where it is: the plugin records it.
-        if (model === "middle-model") return refuses(`refusal_${nth}`, { text: "Looking at it." });
-        return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    const run = setup();
+    const { models, turns, failures, modelTimeline, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling",
       },
-    });
+      () => observeFallbackRouteRefusal(run)
+    );
 
-    const models = pane.models();
     // The first assignment: the stronger model's sends, then the host's replay on the middle one.
     expect(models.slice(0, REFUSED_SENDS + 1)).toEqual([
       ...refusedSends("strong-model"),
@@ -545,94 +666,169 @@ test.skipIf(skip)(
     // on the weaker one, the one route of the chain that is not cooling, and sends nothing else.
     const second = models.slice(REFUSED_SENDS + 1);
     expect(second).toEqual(["weak-model"]);
-    expect(userText(pane.turns().at(-1) as Request)).toContain("Carry on.");
-    expect(await pane.failures()).toEqual([MIDDLE]);
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.records()).toEqual([]);
+    expect(userText(turns.at(-1) as Request)).toContain("Carry on.");
+    expect(readValue(failures)).toEqual([MIDDLE]);
+    expect(readValue(modelTimeline)).toEqual([STRONG]);
+    expect(readValue(records)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its pane, whose gateway refuses the first turn after
+ * text and answers the rest, until both assignments' runs have settled, then reads the models
+ * served, the turns, the failures the plugin recorded, the session's model timeline and the
+ * earlier build's records. It asserts nothing.
+ */
+async function observeStreamedRefusal(run: OmpNatsRun): Promise<SettledTurns> {
+  const pane = await fallbackPane(run, {
+    prompt: ["Start FALL-1.", "Carry on."],
+    answer: (_model, nth) =>
+      nth === 1
+        ? refuses("refusal_1", { text: "Looking at it." })
+        : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+  });
+  return {
+    models: pane.models(),
+    turns: pane.turns(),
+    failures: await transcriptRead(pane.failures()),
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      prompt: ["Start FALL-1.", "Carry on."],
-      answer: (_model, nth) =>
-        nth === 1
-          ? refuses("refusal_1", { text: "Looking at it." })
-          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
-    });
+    const run = setup();
+    const { models, turns, failures, modelTimeline, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model",
+      },
+      () => observeStreamedRefusal(run)
+    );
 
-    expect(pane.models()).toEqual(["strong-model", "weak-model"]);
+    expect(models).toEqual(["strong-model", "weak-model"]);
     // The refused turn was sent again by nobody — committed text makes it unsafe to replay, so
     // the host ends the run there — and the next request is the next assignment's, on the route
     // the router chose with the stronger model cooling.
-    expect(userText(pane.turns()[1] as Request)).toContain("Carry on.");
-    expect(await pane.failures()).toEqual([STRONG]);
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.records()).toEqual([]);
+    expect(userText(turns[1] as Request)).toContain("Carry on.");
+    expect(readValue(failures)).toEqual([STRONG]);
+    expect(readValue(modelTimeline)).toEqual([STRONG]);
+    expect(readValue(records)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its pane, whose second assignment starts a background
+ * job and whose next turn is refused after text, and in the pane's first life prompts that
+ * assignment, waits for the plugin to record the refusal, reads how many turns the gateway has
+ * served, ends the job and waits for the run its result starts to end; then reads the models
+ * served, the turns served, the failures the plugin recorded and the earlier build's records. It
+ * asserts nothing.
+ */
+async function observeRefusalBeforeJobResult(run: OmpNatsRun): Promise<SettledJob> {
+  /** The file whose existence ends the background job, which the case makes once the plugin has
+   * recorded the refusal, so the job's result cannot start its run before that. */
+  const release = ".release-job";
+  let first = 0;
+  const pane = await fallbackPane(run, {
+    prompt: ["Start FALL-1."],
+    answer: (_model, nth) => {
+      // The first assignment's one turn, which only brings the pane up.
+      if (nth === 1) return replies([{ type: "text", text: "Ready." }], `msg_${nth}`);
+      // The second assignment starts a background job, which the host runs on after the run
+      // has ended, and wakes the session with its result.
+      if (nth === 2) {
+        return replies(
+          [
+            call("bash", {
+              command: `until [ -e ${release} ]; do sleep 0.2; done; echo released`,
+              async: true,
+            }),
+          ],
+          `msg_${nth}`
+        );
+      }
+      // The turn after the job has started is refused after text, which the host leaves where
+      // it is: the turn ends waiting on the job's result, with `willContinue` and
+      // `awaitingAsyncWork` both set.
+      if (nth === 3) return refuses("refusal_1", { text: "Looking at it." });
+      return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    },
+    whileUp: async (life) => {
+      // The job's run ends with an `agent_end` the host marks as not terminal, so this prompt is
+      // sent here.
+      await life.prompt("Start the job.");
+      // A plugin that reads that end as a retry records nothing, and this wait then fails at the
+      // row's deadline, naming it.
+      await life.failuresRecorded(1);
+      first = life.served.length;
+      const runs = life.runs();
+      await writeFile(path.join(life.workspace, release), "");
+      await life.runAfter(runs);
+    },
+  });
+  return {
+    first,
+    models: pane.models(),
+    served: [...pane.served],
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal after streamed text that ends a turn waiting on a background job is recorded before the job's result starts its run, which goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    /** The file whose existence ends the background job, which the case makes once the plugin has
-     * recorded the refusal, so the job's result cannot start its run before that. */
-    const release = ".release-job";
-    let first = 0;
-    const pane = await fallbackPane({
-      prompt: ["Start FALL-1."],
-      answer: (_model, nth) => {
-        // The first assignment's one turn, which only brings the pane up.
-        if (nth === 1) return replies([{ type: "text", text: "Ready." }], `msg_${nth}`);
-        // The second assignment starts a background job, which the host runs on after the run
-        // has ended, and wakes the session with its result.
-        if (nth === 2) {
-          return replies(
-            [
-              call("bash", {
-                command: `until [ -e ${release} ]; do sleep 0.2; done; echo released`,
-                async: true,
-              }),
-            ],
-            `msg_${nth}`
-          );
-        }
-        // The turn after the job has started is refused after text, which the host leaves where
-        // it is: the turn ends waiting on the job's result, with `willContinue` and
-        // `awaitingAsyncWork` both set.
-        if (nth === 3) return refuses("refusal_1", { text: "Looking at it." });
-        return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    const run = setup();
+    const { first, models, served, failures, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal after streamed text that ends a turn waiting on a background job is recorded before the job's result starts its run, which goes to the chain's next model",
       },
-      whileUp: async (life) => {
-        // The job's run ends with an `agent_end` the host marks as not terminal, so this prompt is
-        // sent here.
-        await life.prompt("Start the job.");
-        // A plugin that reads that end as a retry records nothing, and this wait then fails at the
-        // row's deadline, naming it.
-        await life.failuresRecorded(1);
-        first = life.served.length;
-        const runs = life.runs();
-        await writeFile(path.join(life.workspace, release), "");
-        await life.runAfter(runs);
-      },
-    });
+      () => observeRefusalBeforeJobResult(run)
+    );
 
     // The job's result starts its run on the route the router chose with the stronger model
     // cooling: the refused turn settled when it ended waiting on the job, since the host sends
     // nothing again then.
-    expect(pane.models()).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
-    expect(pane.served[first]?.messages).toContain("released");
-    expect(await pane.failures()).toEqual([STRONG]);
-    expect(await pane.records()).toEqual([]);
+    expect(models).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
+    expect(served[first]?.messages).toContain("released");
+    expect(readValue(failures)).toEqual([STRONG]);
+    expect(readValue(records)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its pane on the routed model, whose gateway ends that
+ * model's turns with a content filter after text and answers the rest, until both assignments'
+ * runs have settled, then reads the models served, the turns served, the failures the plugin
+ * recorded and the earlier build's records. It asserts nothing.
+ */
+async function observeUpstreamRouteRefusal(run: OmpNatsRun): Promise<SettledServed> {
+  const pane = await fallbackPane(run, {
+    providers: ROUTED_PROVIDERS,
+    args: ["--model", ROUTED],
+    chains: ROUTED_STEP,
+    prompt: ["Start FALL-1.", "Carry on."],
+    answer: (model, nth) =>
+      model === "strong-model"
+        ? filteredChat(`chatcmpl_${nth}`, "Looking at it.")
+        : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+  });
+  return {
+    models: pane.models(),
+    served: [...pane.served],
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 // Sol's blocking finding on cybermonklabs/legion#6963 at caa2282a
 // (dispatch://LINUX-2309/comment/3905b34d-00b5-4fe0-80fe-7972e8144ff5): the plugin must record the
@@ -642,23 +838,21 @@ test.skipIf(skip)(
   "a refusal after streamed text on an @upstream route is recorded against that whole route, and the next assignment goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      providers: ROUTED_PROVIDERS,
-      args: ["--model", ROUTED],
-      chains: ROUTED_STEP,
-      prompt: ["Start FALL-1.", "Carry on."],
-      answer: (model, nth) =>
-        model === "strong-model"
-          ? filteredChat(`chatcmpl_${nth}`, "Looking at it.")
-          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
-    });
+    const run = setup();
+    const { models, served, failures, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal after streamed text on an @upstream route is recorded against that whole route, and the next assignment goes to the chain's next model",
+      },
+      () => observeUpstreamRouteRefusal(run)
+    );
 
     // The first assignment on the routed model, refused after text; the second on the chain's
     // next model, since the routed route cools from the plugin's record.
-    expect(pane.models()).toEqual(["strong-model", "weak-model"]);
-    expect(pane.served[1]?.messages).toContain("Carry on.");
-    expect(await pane.failures()).toEqual([ROUTED]);
-    expect(await pane.records()).toEqual([]);
+    expect(models).toEqual(["strong-model", "weak-model"]);
+    expect(served[1]?.messages).toContain("Carry on.");
+    expect(readValue(failures)).toEqual([ROUTED]);
+    expect(readValue(records)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -751,6 +945,92 @@ function reminderRecords(entries: readonly unknown[]): Record<string, unknown>[]
   });
 }
 
+/** What the case of the return at a turn took of its settled pane, each part read once the pane
+ * settled, in the order the case reads it: what the case asserts on, and all it asserts on. Its
+ * `requests` and `turns` are the stand-in's, copied then, which the case reads the order of the
+ * pane's requests and its wake reports from (`wakeReportsAfter`). */
+interface SettledReturn extends Pick<LegionPane, "requests" | "turns"> {
+  /** The model of every turn the gateway served, in order (`FallbackPane.models`). */
+  readonly models: readonly string[];
+  /** The barrier's outcome (`startBarrier`), or none where the weaker model served no turn. */
+  readonly outcome: Outcome<Barrier> | undefined;
+  /** The end of each cooldown of the stronger model the router recorded, in order
+   * (`FallbackPane.cooldownEnds`). */
+  readonly cooldownEnds: TranscriptRead<readonly number[]>;
+  /** The session's requested model at each `model_change` (`FallbackPane.modelTimeline`). */
+  readonly modelTimeline: TranscriptRead<readonly string[]>;
+  /** The routes the plugin recorded a failure of with Oh My Pi (`FallbackPane.failures`). */
+  readonly failures: TranscriptRead<readonly string[]>;
+  /** The records an earlier build of this plugin would have written (`FallbackPane.records`). */
+  readonly records: TranscriptRead<readonly unknown[]>;
+  /** The transcript's phase reminder records (`PHASE_STALL_ENTRY`), in order. */
+  readonly phaseEntries: TranscriptRead<readonly unknown[]>;
+  /** Every `prompt_result` frame omp printed, in order (`FallbackPane.promptResults`). */
+  readonly promptResults: readonly PromptResult[];
+  /** The body of every turn-outcome report the pane sent, in order (`FallbackPane.outcomes`). */
+  readonly outcomes: readonly Record<string, unknown>[];
+}
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose gateway overloads the
+ * session's own model once and has the weaker model's first turn call one tool that waits on the
+ * barrier (`startBarrier`), until its assignment's run has settled, then reads the models served,
+ * the barrier's outcome, the router's cooldowns of the stronger model, the turns, the session's
+ * model timeline, the failures the plugin recorded, the earlier build's records, every request the
+ * stand-in served, the phase reminder's records, the prompt's results and the turn-outcome
+ * reports. It asserts nothing: the barrier's failure is part of its outcome, which the case reads.
+ */
+async function observeReturnToOwnModel(run: OmpNatsRun): Promise<SettledReturn> {
+  let overloads = 0;
+  /** The barrier's outcome (`startBarrier`), started at the weaker model's first turn. */
+  let release: Promise<Outcome<Barrier>> | undefined;
+  const pane = await fallbackPane(run, {
+    role: "implementer",
+    prompt: ["Start FALL-2."],
+    answer: (model, nth, _request, running) => {
+      // The session's own model: overloaded once, which moves the task to the weaker model,
+      // and answering every turn after that.
+      if (model === "strong-model") {
+        if (overloads === 0) {
+          overloads += 1;
+          return overloaded(OVERLOAD_COOLDOWN_MS);
+        }
+        return replies([{ type: "text", text: OWN_WORDS }], `msg_${nth}`);
+      }
+      // The weaker model's every turn after its first answers with text, so a build that never
+      // returns ends the task's run on the weaker model one turn after the barrier.
+      if (release !== undefined) {
+        return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
+      }
+      release = startBarrier(running);
+      // Its first turn calls one tool, which runs until the barrier comes down.
+      return replies(
+        [
+          { type: "text", text: FALLBACK_WORDS },
+          call("bash", {
+            command: `until [ -e ${COOLDOWN_OVER} ]; do sleep 0.2; done; echo fallback-step-1`,
+          }),
+        ],
+        `msg_${nth}`
+      );
+    },
+  });
+  const turns = pane.turns();
+  return {
+    models: pane.models(),
+    outcome: await release,
+    cooldownEnds: await transcriptRead(pane.cooldownEnds(STRONG)),
+    turns: () => turns,
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+    requests: [...pane.requests],
+    phaseEntries: await transcriptRead(pane.transcriptEntries(PHASE_STALL_ENTRY)),
+    promptResults: [...pane.promptResults],
+    outcomes: [...pane.outcomes],
+  };
+}
+
 // The return at a turn: Oh My Pi's router chooses the route of a run once, so a session that fell
 // back to the chain's next model stayed on it for the rest of that run, which is the rest of a
 // Legion task. The pinned build ends a fallback run at its next turn's request once its router
@@ -766,43 +1046,16 @@ test.skipIf(skip)(
   "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on, settling no phase reminder there",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let overloads = 0;
-    /** The barrier's outcome (`startBarrier`), started at the weaker model's first turn. */
-    let release: Promise<Outcome<Barrier>> | undefined;
-    const pane = await fallbackPane({
-      role: "implementer",
-      prompt: ["Start FALL-2."],
-      answer: (model, nth, _request, running) => {
-        // The session's own model: overloaded once, which moves the task to the weaker model,
-        // and answering every turn after that.
-        if (model === "strong-model") {
-          if (overloads === 0) {
-            overloads += 1;
-            return overloaded(OVERLOAD_COOLDOWN_MS);
-          }
-          return replies([{ type: "text", text: OWN_WORDS }], `msg_${nth}`);
-        }
-        // The weaker model's every turn after its first answers with text, so a build that never
-        // returns ends the task's run on the weaker model one turn after the barrier.
-        if (release !== undefined) {
-          return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
-        }
-        release = startBarrier(running);
-        // Its first turn calls one tool, which runs until the barrier comes down.
-        return replies(
-          [
-            { type: "text", text: FALLBACK_WORDS },
-            call("bash", {
-              command: `until [ -e ${COOLDOWN_OVER} ]; do sleep 0.2; done; echo fallback-step-1`,
-            }),
-          ],
-          `msg_${nth}`
-        );
+    const run = setup();
+    const settled = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on, settling no phase reminder there",
       },
-    });
+      () => observeReturnToOwnModel(run)
+    );
 
-    const models = pane.models();
-    const outcome = await release;
+    const { models, outcome } = settled;
     if (outcome?.ok === false) throw outcome.error;
     const barrier = outcome?.value;
     // The barrier came down while the weaker model's one turn held its call: the overloaded
@@ -815,11 +1068,11 @@ test.skipIf(skip)(
     expect(models).toEqual(["strong-model", "weak-model", "strong-model", "strong-model"]);
     // The router cooled the stronger model once, for the overload's wait, and that is the
     // cooldown the barrier waited out.
-    const cooldowns: (number | undefined)[] = await pane.cooldownEnds(STRONG);
+    const cooldowns: readonly (number | undefined)[] = readValue(settled.cooldownEnds);
     expect(cooldowns).toEqual([barrier?.cooledUntil]);
     // The same task: the request that went back carries the one prompt once and the result of the
     // weaker model's tool call once.
-    const turns = pane.turns();
+    const turns = settled.turns();
     const back = turns[2] as Request;
     expect(userText(back).split("Start FALL-2.").length - 1).toBe(1);
     const results = toolResultsIn(back);
@@ -828,15 +1081,15 @@ test.skipIf(skip)(
     ]);
     expect(results.map((result) => result.text.split("fallback-step-").length - 1)).toEqual([1]);
     // The return is no change of the session's model, and the plugin recorded nothing of it.
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.failures()).toEqual([]);
-    expect(await pane.records()).toEqual([]);
+    expect(readValue(settled.modelTimeline)).toEqual([STRONG]);
+    expect(readValue(settled.failures)).toEqual([]);
+    expect(readValue(settled.records)).toEqual([]);
     // No phase reminder settled at the handoff. The plugin settles an implementer's reminder at
     // each turn end it settles (`endTurn` in `extensions/legion.ts`), and that settle asks the
     // daemon what the claim owes, which the stand-in answers is its phase: the one read came after
     // the session's own model answered, before the turn of the reminder it earned.
     expect(
-      pane.requests.flatMap((request) =>
+      settled.requests.flatMap((request) =>
         request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
       )
     ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
@@ -851,15 +1104,15 @@ test.skipIf(skip)(
     // The reminder's record changed only at that answer's end: it took the session's own model's
     // words, then counted the reminder, and never held the weaker model's words, which a settle of
     // the fallback run's end writes into it.
-    expect(reminderRecords(await pane.transcriptEntries(PHASE_STALL_ENTRY))).toEqual([
+    expect(reminderRecords(readValue(settled.phaseEntries))).toEqual([
       { count: 0, lastMessage: OWN_WORDS },
       { count: 1, lastMessage: OWN_WORDS },
     ]);
     // And its wake: no activity report from the overloaded request to the return names one, and
     // the reports after the reminder's turn name the one wake that turn's settle armed, the next
     // reminder's (`reminderMs`).
-    expect(wakeReportsAfter(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
-    const wakes = wakeReportsAfter(pane, 4).filter((wake) => wake !== null);
+    expect(wakeReportsAfter(settled, 1, 3).filter((wake) => wake !== null)).toEqual([]);
+    const wakes = wakeReportsAfter(settled, 4).filter((wake) => wake !== null);
     expect(wakes).toHaveLength(1);
     expect(wakes[0]).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
     expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
@@ -869,9 +1122,9 @@ test.skipIf(skip)(
     // model's answer, which the reminder continues, and the end of the reminder's turn
     // (`src/turn-outcome.ts`). Red where the handoff's end reads as settled: the run on the
     // session's own model is then no prompt's, and its report says `unprompted`.
-    expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
+    expect(settled.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
     expect(
-      pane.outcomes.map((report) => ({
+      settled.outcomes.map((report) => ({
         sequence: report.sequence,
         outcome: report.outcome,
         unprompted: report.unprompted,

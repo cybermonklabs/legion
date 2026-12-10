@@ -5,6 +5,10 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./action-observation": {
+      "types": "./src/action-observation.ts",
+      "bun": "./src/action-observation.ts"
+    },
     "./bun-child-environment": {
       "types": "./src/bun-child-environment.ts",
       "bun": "./src/bun-child-environment.ts"

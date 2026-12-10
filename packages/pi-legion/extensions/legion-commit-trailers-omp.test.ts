@@ -11,14 +11,17 @@ import {
   isRequestOf,
   isSelfCheck,
   messageStream,
+  type OmpNatsRun,
   ompNatsGuard,
   ompRoot,
   type Request,
   serveStandin,
   spawnRpc,
+  type ToolResult,
   toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -152,8 +155,8 @@ interface RolePane {
  * call, and each later one with text. It holds each Messages request of the subagent for the
  * case. It answers a side request at once with one word.
  */
-async function startRolePane(role: Role): Promise<RolePane> {
-  const { binary, nats } = setup();
+async function startRolePane(run: OmpNatsRun, role: Role): Promise<RolePane> {
+  const { binary, nats } = run;
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -402,44 +405,113 @@ const MERGING = {
   consumers: [],
 } satisfies LegionState;
 
+/** This file as a timing driver names its rows, from the repository's root. Each case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-commit-trailers-omp.test.ts";
+
+/** What one case's pane left, each part read where the case reads it: what the case asserts on,
+ * and all it asserts on. */
+interface SubagentCommit {
+  /** The result of the subagent's bash call, as the subagent's next request carried it. */
+  readonly result: ToolResult;
+  /**
+   * The description of the subagent's commit (`committedDescription`), read as soon as that result
+   * came back and before anything drove the pane on, or the error the read threw: a bash call that
+   * failed leaves no commit to read, and the case names that failure by the call's result first.
+   */
+  readonly description: { readonly text: string } | { readonly error: unknown };
+  /** The body of the pane's claim registration. */
+  readonly registration: Record<string, unknown>;
+  /** Every tool result of the requests of the role's process other than the subagent's, read once
+   * the role's turn that carries the subagent's report came. */
+  readonly rootResults: readonly ToolResult[];
+}
+
+/**
+ * The whole action of one case: starts the pane of `role`, answers the subagent's first request
+ * with the bash call that commits, reads the call's result and the description of the commit,
+ * waits for the pane's claim registration, lets the subagent end, waits for the role's turn that
+ * carries its report, and reads the tool results of the role's own requests. It asserts nothing.
+ */
+async function observeSubagentCommit(run: OmpNatsRun, role: Role): Promise<SubagentCommit> {
+  const pane = await startRolePane(run, role);
+  const repo = path.join(pane.root, "subagent-repo");
+
+  // The first turn of the role calls `task`. The first request of the subagent gets one bash
+  // call. The call makes a new jj repository out of the workspace and commits one file in it.
+  // Then it prints the description of the commit and the three variables of `PRINTED`.
+  const first = await pane.next("the subagent's first model request");
+  const command = [
+    `jj git init '${repo}'`,
+    `cd '${repo}'`,
+    "printf 'probe\\n' > probe.txt",
+    `jj commit -m '${COMMIT_MESSAGE}'`,
+    "jj --no-pager --color=never log -r @- --no-graph -T description",
+    ...PRINTED.map((name) => `printf '${name}=%s\\n' "$${name}"`),
+  ].join(" && ");
+  first.reply([call("bash", { command })]);
+
+  // The next request of the subagent carries the result of that call, and the description of the
+  // commit is read before anything drives the pane on.
+  const after = await pane.next("the subagent's request after its bash call");
+  const result = toolResultsIn(after.request).at(-1);
+  if (result === undefined) throw new Error("the subagent's request carried no tool result");
+  const description = await committedDescription(pane, repo).then(
+    (text) => ({ text }),
+    (error: unknown) => ({ error })
+  );
+  const registration = await pane.until(
+    "the pane's claim registration",
+    () => pane.requests.find((request) => request.path === "/legion/v1/claims/register")?.body
+  );
+
+  // The subagent ends, and its report reaches the role.
+  after.reply([{ type: "text", text: SUBAGENT_REPORT }]);
+  await pane.until("the role's turn that carries the subagent's report", () =>
+    pane.requests.find(
+      (request) =>
+        isRoleTurn(request) &&
+        JSON.stringify(request.body.messages ?? null).includes(SUBAGENT_REPORT)
+    )
+  );
+  const rootResults = pane.requests
+    .filter((request) => request.path === "/anthropic/v1/messages")
+    .filter((request) => !isSubagentRequest(request))
+    .flatMap(toolResultsIn);
+  return { result, description, registration, rootResults };
+}
+
 for (const role of ROLES) {
   test.skipIf(skip)(
     `${role === "implementer" ? "an" : "a"} ${role}'s task subagent commits with the ${role}'s session and Legion-Role: ${role}`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
-      const pane = await startRolePane(role);
-      const repo = path.join(pane.root, "subagent-repo");
+      const run = setup();
+      const {
+        result,
+        description: described,
+        registration,
+        rootResults,
+      } = await observeAction(
+        {
+          file: THIS_FILE,
+          name: `${role === "implementer" ? "an" : "a"} ${role}'s task subagent commits with the ${role}'s session and Legion-Role: ${role}`,
+        },
+        () => observeSubagentCommit(run, role)
+      );
 
-      // The first turn of the role calls `task`. The first request of the subagent gets one bash
-      // call. The call makes a new jj repository out of the workspace and commits one file in it.
-      // Then it prints the description of the commit and the three variables of `PRINTED`.
-      const first = await pane.next("the subagent's first model request");
-      const command = [
-        `jj git init '${repo}'`,
-        `cd '${repo}'`,
-        "printf 'probe\\n' > probe.txt",
-        `jj commit -m '${COMMIT_MESSAGE}'`,
-        "jj --no-pager --color=never log -r @- --no-graph -T description",
-        ...PRINTED.map((name) => `printf '${name}=%s\\n' "$${name}"`),
-      ].join(" && ");
-      first.reply([call("bash", { command })]);
-
-      // (1) The next request of the subagent carries the result of that call: no error, and the
-      // description of the commit.
-      const after = await pane.next("the subagent's request after its bash call");
-      const result = toolResultsIn(after.request).at(-1);
-      if (result === undefined) throw new Error("the subagent's request carried no tool result");
+      // (1) The subagent's request after its bash call carries the call's result: no error, and the
+      // description of the commit. A read of the description that failed fails here, where the
+      // case read it.
       expect(result.is_error).toBe(false);
-      const description = await committedDescription(pane, repo);
+      if ("error" in described) throw described.error;
+      const description = described.text;
       expect(result.text).toContain(description.trimEnd());
 
       // (2) The commit carries the session that the pane registered and the role of the pane. The
       // session id is the one in the name of the transcript that the registration gave, which is
       // the id that the overlay writes, and it is the registration's `sessionId` too.
-      const registration = await pane.until(
-        "the pane's claim registration",
-        () => pane.requests.find((request) => request.path === "/legion/v1/claims/register")?.body
-      );
       const transcript = registration.ompSessionFile;
       const sessionId =
         typeof transcript === "string" ? sessionIdFromTranscript(transcript) : undefined;
@@ -463,18 +535,6 @@ for (const role of ROLES) {
 
       // (4) The subagent ends, and its report reaches the role. No request of the role's process
       // other than the subagent's holds the result of the bash call.
-      after.reply([{ type: "text", text: SUBAGENT_REPORT }]);
-      await pane.until("the role's turn that carries the subagent's report", () =>
-        pane.requests.find(
-          (request) =>
-            isRoleTurn(request) &&
-            JSON.stringify(request.body.messages ?? null).includes(SUBAGENT_REPORT)
-        )
-      );
-      const rootResults = pane.requests
-        .filter((request) => request.path === "/anthropic/v1/messages")
-        .filter((request) => !isSubagentRequest(request))
-        .flatMap(toolResultsIn);
       expect(
         rootResults.filter(
           (rootResult) =>

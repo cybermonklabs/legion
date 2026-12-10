@@ -13,6 +13,7 @@ import {
   isSelfCheck,
   messageStream,
   newestMessage,
+  type OmpNatsRun,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -21,6 +22,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -31,6 +33,7 @@ import {
   TIMER_APIS,
   TIMER_RECORD_FILE,
   TIMER_RECORD_ROOTS,
+  type TimerOnTheWay,
   type TimerStep,
   timersBetween,
 } from "@legion/test-fixtures/timer-record";
@@ -387,8 +390,8 @@ interface RolePane {
  * skill's routing-hint compression — which is answered at once with one word, since none of them
  * is a turn and a held one would stall the host inside the work the case is timing.
  */
-async function startRolePane(): Promise<RolePane> {
-  const { binary, nats } = setup();
+async function startRolePane(run: OmpNatsRun): Promise<RolePane> {
+  const { binary, nats } = run;
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -612,41 +615,163 @@ async function startRolePane(): Promise<RolePane> {
   };
 }
 
+/** This file as a timing driver names its rows, from the repository's root. The case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-background-subagent-omp.test.ts";
+
+/** A Messages request the stand-in held, as the case reads it: the request and when the stand-in
+ * took it. */
+type Arrival = Pick<Held, "request" | "arrived">;
+
+/** What the case's pane showed, each part read where the case reads it: what the case asserts on,
+ * and all it asserts on. */
+interface BackgroundWorker {
+  /** The subagent's own first Messages request, held until after the message's turn. */
+  readonly subagent: Arrival;
+  /** The model request of the role's turn that the `task` call's tool result started. */
+  readonly started: Request;
+  /** When the host printed its first `agent_end`, which ended that turn. */
+  readonly ended: Moment;
+  /** How many steps the pane's timer record held before the frame was sent. */
+  readonly beforePublish: number;
+  /** The stamp of the relay frame the session answered. */
+  readonly published: Moment;
+  /** The role's turn that carried the message. */
+  readonly read: Arrival;
+  /** Where the record read through the second mark holds the mark of the frame being sent, or -1
+   * where it holds none. */
+  readonly sentAt: number;
+  /** Every Messages request the stand-in held once that record was read, before the case answered
+   * the message's turn. */
+  readonly held: readonly Arrival[];
+  /**
+   * The timers the plugins' own code armed after the frame was sent and ran before the turn that
+   * read it was seen (`timersBetween`), read from that same record, or the error the read threw:
+   * it refuses a timer whose arming named no file, and the case names that refusal where it sums
+   * the timers, after what it asserts before them.
+   */
+  readonly waits: { readonly value: readonly TimerOnTheWay[] } | { readonly error: unknown };
+  /** When the stand-in let the subagent's request go. */
+  readonly released: Moment;
+  /** The role's turn that the finished job woke. */
+  readonly woken: Arrival;
+}
+
+/**
+ * The whole action of the case: starts the role pane, answers the assignment's turn with the
+ * `task` call that dispatches the worker, takes the subagent's first request and holds it, answers
+ * the role's turn the call's result started and waits for that turn to end, reads how many steps
+ * the pane's timer record holds, publishes the message between two marks of the record, takes the
+ * role's turn that carried it, reads the record through the second mark with the window's timers
+ * and the requests held so far, answers that turn, lets the subagent's request go, and takes and
+ * answers the role's turn the finished job woke. It asserts nothing.
+ */
+async function observeBackgroundWorker(run: OmpNatsRun): Promise<BackgroundWorker> {
+  const pane = await startRolePane(run);
+
+  // The assignment's turn dispatches the worker. `solutionSpace` rides the child's first prompt
+  // into the thinking classifier; the batch shape's `context` is required shared background.
+  const dispatch = await pane.next("the role's first turn", isRoleTurn);
+  dispatch.reply([
+    call("task", {
+      context: `The scratch check of ${ISSUE}.`,
+      tasks: [
+        {
+          name: "DeepWorker",
+          agent: "deep-worker",
+          task: "Run the scratch check in the workspace and report what it printed.",
+          solutionSpace: "one check: the command is given",
+        },
+      ],
+    }),
+  ]);
+
+  // The subagent's own first Messages request, held from here until after the message's turn:
+  // nothing in this case is gated on a sleep, and while it is held the subagent cannot end.
+  const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
+
+  // The `task` call came back at once: its tool result started a second turn, which ends — the
+  // host's first `agent_end` — while the subagent's request is still held.
+  const started = await pane.next("the role's turn after the task call", isRoleTurn);
+  started.reply([{ type: "text", text: "The worker is running; I will be woken by its result." }]);
+  const ended = await pane.until("the role's turn to end", () => pane.firstAgentEnd());
+
+  // The pane's timer record holds steps before the frame was sent.
+  const beforePublish = (await pane.timerRecord()).length;
+  // The window runs between two marks the case writes into the record itself, and is read from
+  // the one read that shows the record still written after the second: no earlier read, which
+  // could be an old copy, supplies it.
+  const sentMark = `the frame is sent (${randomUUID()})`;
+  pane.markRecord(sentMark);
+  const published = await pane.publish(
+    forwardedRoleEnvelope(MESSAGE_SUMMARY, `bgsub-${randomUUID()}`)
+  );
+  const read = await pane.next("the role's turn carrying the message", (request) =>
+    isRoleTurn(request) ? conversation(request).includes(MESSAGE_SUMMARY) : false
+  );
+  const turnMark = `the turn that read it is seen (${randomUUID()})`;
+  pane.markRecord(turnMark);
+  const record = await pane.recordThrough(turnMark);
+  const sentAt = markIndex(record, sentMark);
+  const held = [...pane.held];
+  let waits: BackgroundWorker["waits"];
+  try {
+    waits = { value: timersBetween(record, sentAt, markIndex(record, turnMark)) };
+  } catch (error) {
+    waits = { error };
+  }
+  read.reply([{ type: "text", text: "Noted; the retry bound is three." }]);
+
+  const released = subagent.reply([{ type: "text", text: SUBAGENT_REPORT }]);
+
+  // The finished job wakes the role into a turn nothing prompted, carrying the worker's report.
+  const woken = await pane.next("the role's turn woken by the finished job", (request) =>
+    isRoleTurn(request) ? conversation(request).includes(SUBAGENT_REPORT) : false
+  );
+  woken.reply([{ type: "text", text: "The worker is done." }]);
+  return {
+    subagent,
+    started: started.request,
+    ended,
+    beforePublish,
+    published,
+    read,
+    sentAt,
+    held,
+    waits,
+    released,
+    woken,
+  };
+}
+
 test.skipIf(skip)(
   "a role's deep-worker runs in the background: the task call returns before it ends, a message sent meanwhile is read, and the job's result wakes the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await startRolePane();
+    const run = setup();
+    const {
+      subagent,
+      started,
+      ended,
+      beforePublish,
+      published,
+      read,
+      sentAt,
+      held,
+      waits: waited,
+      released,
+      woken,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a role's deep-worker runs in the background: the task call returns before it ends, a message sent meanwhile is read, and the job's result wakes the role",
+      },
+      () => observeBackgroundWorker(run)
+    );
 
-    // The assignment's turn dispatches the worker. `solutionSpace` rides the child's first prompt
-    // into the thinking classifier; the batch shape's `context` is required shared background.
-    const dispatch = await pane.next("the role's first turn", isRoleTurn);
-    dispatch.reply([
-      call("task", {
-        context: `The scratch check of ${ISSUE}.`,
-        tasks: [
-          {
-            name: "DeepWorker",
-            agent: "deep-worker",
-            task: "Run the scratch check in the workspace and report what it printed.",
-            solutionSpace: "one check: the command is given",
-          },
-        ],
-      }),
-    ]);
-
-    // The subagent's own first Messages request, held from here until after the message's turn:
-    // nothing in this case is gated on a sleep, and while it is held the subagent cannot end.
-    const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
-
-    // The `task` call came back at once: its tool result started a second turn, which ends — the
-    // host's first `agent_end` — while the subagent's request is still held.
-    const started = await pane.next("the role's turn after the task call", isRoleTurn);
-    expect(conversation(started.request)).toContain("Spawned");
-    started.reply([
-      { type: "text", text: "The worker is running; I will be woken by its result." },
-    ]);
-    const ended = await pane.until("the role's turn to end", () => pane.firstAgentEnd());
+    // The `task` call came back at once: the role's turn its tool result started carries it.
+    expect(conversation(started)).toContain("Spawned");
 
     // Ordering, by the session's own facts rather than by a clock the case set: the subagent had
     // started before the role's turn ended, and the role's turn ended before the stand-in let the
@@ -654,31 +779,14 @@ test.skipIf(skip)(
     // which are a millisecond apart at best and tie whenever the host does this work fast.
     expect(subagent.arrived.order).toBeLessThan(ended.order);
 
-    // The pane's timer record holds steps before the frame was sent.
-    const beforePublish = (await pane.timerRecord()).length;
     // The preload's writer stamps the record every `TIMER_RECORD_ALIVE_MS`, and the pane arms its
     // Envoy heartbeat as its session starts (`context.setInterval` in
-    // packages/pi-envoy/extensions/envoy.ts), so by now the record holds steps. One that holds none
+    // packages/pi-envoy/extensions/envoy.ts), so by then the record held steps. One that holds none
     // is a record the pane's preload never wrote, which could show no plugin's timer either.
     expect(
       beforePublish,
       "the pane's timer record holds none of its timers before the frame was sent"
     ).toBeGreaterThan(0);
-    // The window runs between two marks the case writes into the record itself, and is read from
-    // the one read that shows the record still written after the second: no earlier read, which
-    // could be an old copy, supplies it.
-    const sentMark = `the frame is sent (${randomUUID()})`;
-    pane.markRecord(sentMark);
-    const published = await pane.publish(
-      forwardedRoleEnvelope(MESSAGE_SUMMARY, `bgsub-${randomUUID()}`)
-    );
-    const read = await pane.next("the role's turn carrying the message", (request) =>
-      isRoleTurn(request) ? conversation(request).includes(MESSAGE_SUMMARY) : false
-    );
-    const turnMark = `the turn that read it is seen (${randomUUID()})`;
-    pane.markRecord(turnMark);
-    const record = await pane.recordThrough(turnMark);
-    const sentAt = markIndex(record, sentMark);
     expect(sentAt, "the pane's timer record holds no mark of the frame being sent").toBeGreaterThan(
       -1
     );
@@ -686,7 +794,7 @@ test.skipIf(skip)(
     // between the frame's arrival and the turn that read it.
     expect(published.order).toBeLessThan(read.arrived.order);
     expect(
-      pane.held.filter(
+      held.filter(
         ({ request, arrived }) =>
           isRoleTurn(request) &&
           arrived.order > published.order &&
@@ -700,26 +808,21 @@ test.skipIf(skip)(
     // with that timer's delay, however the pane's load stretched the time either side of it: one
     // it armed through the host (`activeSessionContext.setTimeout`, whose frames are the host's
     // compiled bundle) included, and the read refuses a timer whose arming named no file at all.
-    const waits = timersBetween(record, sentAt, markIndex(record, turnMark));
+    if ("error" in waited) throw waited.error;
+    const waits = waited.value;
     expect(
       waits.reduce((sum, wait) => sum + wait.delayMs, 0),
       `the plugins' own timers between the frame and the turn that read it: ${JSON.stringify(waits)}`
     ).toBeLessThan(MESSAGE_BOUND_MS);
-    read.reply([{ type: "text", text: "Noted; the retry bound is three." }]);
 
-    const released = subagent.reply([{ type: "text", text: SUBAGENT_REPORT }]);
     expect(ended.order).toBeLessThan(released.order);
     // The message's own turn ran while the subagent's request was still held: the role read it
     // while the worker was running, not once the worker had ended.
     expect(read.arrived.order).toBeLessThan(released.order);
 
-    // The finished job wakes the role into a turn nothing prompted, carrying the worker's report.
-    const woken = await pane.next("the role's turn woken by the finished job", (request) =>
-      isRoleTurn(request) ? conversation(request).includes(SUBAGENT_REPORT) : false
-    );
+    // The finished job woke the role into a turn nothing prompted, carrying the worker's report.
     expect(newestMessage(woken.request.body)).toMatch(/[Bb]ackground job/);
     expect(woken.arrived.order).toBeGreaterThan(released.order);
-    woken.reply([{ type: "text", text: "The worker is done." }]);
 
     console.error(
       `the subagent started ${ended.at - subagent.arrived.at} ms before the role's turn ended; ` +

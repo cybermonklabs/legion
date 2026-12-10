@@ -19,6 +19,7 @@ import {
   type LegionPane,
   type LegionPaneOptions,
   type LegionPaneProgress,
+  type OmpNatsRun,
   ompNatsGuard,
   type PaneStep,
   type RelayConnection,
@@ -27,8 +28,10 @@ import {
   roleLaneEnvelope,
   runLegionPane,
   sendRelayFrame,
+  type ToolResult,
   type TranscriptRecord,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -772,13 +775,116 @@ async function stallPane(
   };
 }
 
+/** This file as a timing driver names its rows, from the repository's root. Each case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts";
+
+/**
+ * One read of what a settled pane left on disk (its transcript, its timer record, its origin's
+ * branch): what it gave, or the error it threw. A transcript the host left a defect in throws
+ * (`LegionPane.transcript`), and a case names that error where it reads it, after what it asserts
+ * before that read, so the error is part of what the pane left rather than an end of the action,
+ * as `legion-model-fallback-omp.test.ts` reads its transcripts.
+ */
+type PaneRead<T> = { readonly value: T } | { readonly error: unknown };
+
+/** Reads `read` to its outcome, its value or the error it threw, and throws nothing itself. */
+function paneRead<T>(read: Promise<T>): Promise<PaneRead<T>> {
+  return read.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+}
+
+/** What `read` gave; the error it threw is thrown here, where the case reads it. */
+function readValue<T>(read: PaneRead<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+/**
+ * What a stall pane's stand-in held once the pane's last life had ended, copied then: every
+ * request it served, the turns and self-checks among them, and `StallPane`'s accessors of the
+ * same names. A life ends with omp's exit, so nothing is added after it; a case asserts on the
+ * copy its action took, never on the pane.
+ */
+interface SettledStall extends LegionPaneProgress {
+  /** `LegionPane.toolResults`. */
+  readonly toolResults: readonly ToolResult[];
+  /** `StallPane.completions`. */
+  readonly completions: readonly unknown[];
+  /** `StallPane.publishes`. */
+  readonly publishes: readonly Record<string, unknown>[];
+  /** `StallPane.owedAnswers`. */
+  readonly owedAnswers: readonly LegionOwed[];
+  /** `StallPane.recordReads`. */
+  readonly recordReads: number;
+  /** `StallPane.pushedTip`. */
+  readonly pushedTip: string;
+}
+
+/** Copies what `pane`'s stand-in holds now (`SettledStall`). */
+function settledStall(pane: StallPane): SettledStall {
+  const requests = [...pane.requests];
+  const turns = pane.turns();
+  const selfChecks = pane.selfChecks();
+  return {
+    requests,
+    turns: () => turns,
+    selfChecks: () => selfChecks,
+    toolResults: pane.toolResults(),
+    completions: pane.completions(),
+    publishes: pane.publishes(),
+    owedAnswers: pane.owedAnswers(),
+    recordReads: pane.recordReads(),
+    pushedTip: pane.pushedTip,
+  };
+}
+
+/** What a case took of its settled pane: what its stand-in held, and its transcript's phase-stall
+ * entries, read once its last life had ended. */
+interface SettledEntries {
+  readonly settled: SettledStall;
+  readonly phaseEntries: PaneRead<readonly unknown[]>;
+}
+
+/** The same, with those entries as the host stamped them (`StallPane.phaseRecords`), read right
+ * after. */
+interface SettledRecords extends SettledEntries {
+  readonly phaseRecords: PaneRead<readonly TranscriptRecord[]>;
+}
+
+/** The reads of a settled pane's transcript that `expectRemindedOfNothing` asserts on. */
+interface ReminderReads {
+  /** The transcript's reminder entries (`legion-phase-reminder`). */
+  readonly reminders: PaneRead<readonly unknown[]>;
+  /** The transcript's phase-stall entries. */
+  readonly phaseEntries: PaneRead<readonly unknown[]>;
+}
+
+/** Reads `pane`'s transcript for `expectRemindedOfNothing`, in the order it asserts on it. */
+async function readReminders(pane: StallPane): Promise<ReminderReads> {
+  return {
+    reminders: await paneRead(pane.transcriptEntries("legion-phase-reminder")),
+    phaseEntries: await paneRead(pane.phaseEntries()),
+  };
+}
+
+/** What a both-sides row took of its settled pane: what its stand-in held, and the transcript
+ * reads `expectRemindedOfNothing` asserts on, read once its last life had ended. */
+interface SettledNothing {
+  readonly settled: SettledStall;
+  readonly reads: ReminderReads;
+}
+
 /**
  * How many `legion` calls the pane's conversation holds that read the issue's record:
  * `handoff_complete` and `read_record` read it once each (`executePhaseOp`,
  * packages/pi-shared/src/legion-phase-ops.ts), and nothing else a pane runs reads it. A pane that
  * read it more often than this read it for something else.
  */
-function recordReadingCalls(pane: StallPane): number {
+function recordReadingCalls(pane: Pick<LegionPaneProgress, "turns">): number {
   // Every turn carries the whole conversation so far, the lives before a resume included, so a
   // call is counted once by its id.
   const calls = new Set<string>();
@@ -805,40 +911,59 @@ function recordReadingCalls(pane: StallPane): number {
  * (dispatch://INFRA-2746/spec#b-r3 and #b-r5): no reminder reached it, as a turn's text, as a
  * timer's message or as a count its transcript records; its architect was told nothing; and the
  * pane read the issue's record only for its own `legion` calls, never for the reminder
- * (`RECORD_ANSWER_MS`).
+ * (`RECORD_ANSWER_MS`). It reads what the row's action took: what the stand-in held
+ * (`settledStall`) and the transcript's reads (`readReminders`).
  */
-async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
-  for (const turn of pane.turns()) {
+function expectRemindedOfNothing(settled: SettledStall, reads: ReminderReads): void {
+  for (const turn of settled.turns()) {
     expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
       "repeats at the end of every turn"
     );
   }
-  expect(await pane.transcriptEntries("legion-phase-reminder")).toEqual([]);
-  expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([]);
-  expect(pane.publishes()).toEqual([]);
-  expect(pane.recordReads()).toBe(recordReadingCalls(pane));
+  expect(readValue(reads.reminders)).toEqual([]);
+  expect(stallCounts(readValue(reads.phaseEntries)).filter((count) => count !== 0)).toEqual([]);
+  expect(settled.publishes).toEqual([]);
+  expect(settled.recordReads).toBe(recordReadingCalls(settled));
+}
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose first turn ends on a
+ * `legion` call written as text, whose second makes the real call and whose third replies to its
+ * result, until its run settles, and reads what the stand-in held and the transcript's phase-stall
+ * entries. It asserts nothing.
+ */
+async function observeTextCallReminder(run: OmpNatsRun): Promise<SettledEntries> {
+  const pane = await stallPane(run, [
+    [
+      {
+        type: "text",
+        text: 'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Stall proof done.</parameter>\n</invoke>',
+      },
+    ],
+    [
+      {
+        type: "tool_use",
+        name: "legion",
+        input: { op: "handoff_complete", summary: "Stall proof done." },
+      },
+    ],
+    [{ type: "text", text: "Reported." }],
+  ]);
+  return { settled: settledStall(pane), phaseEntries: await paneRead(pane.phaseEntries()) };
 }
 
 test.skipIf(skip)(
   "a turn that ends on a legion tool call written as text is reminded that it did not run, and the next turn's real legion tool call posts the completion",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(setup(), [
-      [
-        {
-          type: "text",
-          text: 'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Stall proof done.</parameter>\n</invoke>',
-        },
-      ],
-      [
-        {
-          type: "tool_use",
-          name: "legion",
-          input: { op: "handoff_complete", summary: "Stall proof done." },
-        },
-      ],
-      [{ type: "text", text: "Reported." }],
-    ]);
+    const run = setup();
+    const { settled, phaseEntries } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a turn that ends on a legion tool call written as text is reminded that it did not run, and the next turn's real legion tool call posts the completion",
+      },
+      () => observeTextCallReminder(run)
+    );
 
     // The worker registered through the daemon's routes; the reminder asked the daemon what the
     // claim owes before it was sent, and the handoff_complete read the issue's record, read the
@@ -848,7 +973,7 @@ test.skipIf(skip)(
     // file, no `legion` command, and no handoff file. Each of the two runs the host settled also
     // reported the turn it ended to the daemon (`src/turn-outcome.ts`); the turn that ended on the
     // tool call ends no run of its own, so it earns no report.
-    expect(daemonRoutes(pane)).toEqual([
+    expect(daemonRoutes(settled)).toEqual([
       "/legion/v1/claims/register",
       "/legion/v1/claims/ready",
       "/legion/v1/claims/owed",
@@ -858,23 +983,23 @@ test.skipIf(skip)(
       "/legion/v1/handoff/complete",
       "/legion/v1/claims/turn-outcome",
     ]);
-    expect(pane.pushedTip).toMatch(/^[0-9a-f]{40}$/);
+    expect(settled.pushedTip).toMatch(/^[0-9a-f]{40}$/);
     expect(
-      pane.requests
+      settled.requests
         .filter((request) => request.path.startsWith("/api/v1/issues/STALL-2/handoffs/"))
         .map((request) => request.path)
     ).toEqual(["/api/v1/issues/STALL-2/handoffs/implement/latest"]);
-    expect(pane.completions()).toEqual([
+    expect(settled.completions).toEqual([
       {
         grantId: "stall-grant-1",
         summary: "Stall proof done.",
         verdict: "",
-        commit: pane.pushedTip,
+        commit: settled.pushedTip,
         handoffId: STALL_RECORD.id,
         handoffVersion: STALL_RECORD.version,
       },
     ]);
-    const turns = pane.turns();
+    const turns = settled.turns();
     // Three turns in one run: the text-only one, the reminder's continuation, and the reply to
     // the tool result. None after: the run had had its one continuation, so the last settle armed
     // the ordinary timer, minutes away.
@@ -897,45 +1022,63 @@ test.skipIf(skip)(
     // The transcript holds every change, which a worker relaunched with --resume restores: one
     // reminder was counted, and the completion's tool call put the count back to zero. The record
     // holds the rhythm alone: what is owed is the daemon's to answer.
-    const entries = await pane.phaseEntries();
+    const entries = readValue(phaseEntries);
     expect(stallCounts(entries)).toEqual([0, 1, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
   },
   COLD_PANE_GUARD_MS
 );
 
+/**
+ * The whole action of the case below: runs its implementer pane, whose first three turns end with
+ * work still owed and whose fourth completes, until the completion and the reply to its tool
+ * result, and reads what the stand-in held and the transcript's phase-stall entries. It asserts
+ * nothing.
+ */
+async function observeKeepsSettling(run: OmpNatsRun): Promise<SettledEntries> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Pushed the change." }],
+      [{ type: "text", text: "Still pushing." }],
+      [{ type: "text", text: "Nearly there." }],
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: { op: "handoff_complete", summary: "Stall proof done." },
+        },
+      ],
+      [{ type: "text", text: "Reported." }],
+    ],
+    {
+      env: { LEGION_STALL_REMINDER_MS: "500", LEGION_STALL_ARCHITECT_AFTER: "2" },
+      // The two reminders after the first come on the pane's own timer, each after its run has
+      // settled, so the run ends on the turn the completion leads to: the completion made the
+      // daemon answer that nothing is owed, which leaves no reminder to follow that turn.
+      settledWhen: {
+        what: "the completion and the reply to its tool result, the fifth turn",
+        done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 5,
+      },
+    }
+  );
+  return { settled: settledStall(pane), phaseEntries: await paneRead(pane.phaseEntries()) };
+}
+
 test.skipIf(skip)(
   "a worker the daemon says owes work and that keeps settling is reminded at the end of every turn, past the architect threshold, and of nothing once the daemon answers that the claim owes nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        [{ type: "text", text: "Pushed the change." }],
-        [{ type: "text", text: "Still pushing." }],
-        [{ type: "text", text: "Nearly there." }],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "handoff_complete", summary: "Stall proof done." },
-          },
-        ],
-        [{ type: "text", text: "Reported." }],
-      ],
+    const run = setup();
+    const { settled, phaseEntries } = await observeAction(
       {
-        env: { LEGION_STALL_REMINDER_MS: "500", LEGION_STALL_ARCHITECT_AFTER: "2" },
-        // The two reminders after the first come on the pane's own timer, each after its run has
-        // settled, so the run ends on the turn the completion leads to: the completion made the
-        // daemon answer that nothing is owed, which leaves no reminder to follow that turn.
-        settledWhen: {
-          what: "the completion and the reply to its tool result, the fifth turn",
-          done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 5,
-        },
-      }
+        file: THIS_FILE,
+        name: "a worker the daemon says owes work and that keeps settling is reminded at the end of every turn, past the architect threshold, and of nothing once the daemon answers that the claim owes nothing",
+      },
+      () => observeKeepsSettling(run)
     );
 
-    const turns = pane.turns();
+    const turns = settled.turns();
     // One turn per reminder: the prompt's own, three the reminders started — the first the
     // `session_stop` continuation, the two after it the host's own timer, each of which lets the
     // run settle first — and the reply to the tool result.
@@ -949,75 +1092,122 @@ test.skipIf(skip)(
     // which the continuation alone does not show: the count climbs 1, 2, 3, and the completion
     // puts it back to 0. The reply to the tool result settled a fresh run, whose continuation
     // asked the daemon again and was answered that nothing is owed: no sixth turn.
-    const entries = await pane.phaseEntries();
+    const entries = readValue(phaseEntries);
     expect(stallCounts(entries)).toEqual([0, 1, 2, 3, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
     // The run that settled reported its turn's end too (`src/turn-outcome.ts`), which is no
     // question of what is owed: past those reports, the daemon's last word was the owed answer.
     expect(
-      daemonRoutes(pane)
+      daemonRoutes(settled)
         .filter((route) => route !== "/legion/v1/claims/turn-outcome")
         .at(-1)
     ).toBe("/legion/v1/claims/owed");
     // The threshold was crossed at the second reminder; the notice the architect took there
     // stopped nothing, and the third reminder earned no second notice.
-    expect(pane.publishes()).toHaveLength(1);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.publishes).toHaveLength(1);
+    expect(settled.completions).toHaveLength(1);
     // And no reminder follows the fifth turn: the report its settle sent names no live wake
     // (`phaseWake`), so that settle armed no timer, which is what the case settled on rather than
     // on a quiet window.
-    expect(wakesAfter(pane, 5)).toEqual([]);
+    expect(wakesAfter(settled, 5)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the case of the WAITING wait took of its settled pane: what its stand-in held, every
+ * request it served in order, the pane's timer record, and the transcript's phase-stall entries
+ * with and without the host's stamps. */
+interface WaitingWait extends SettledRecords {
+  /** Every request the stand-in served, each with its query, in the order it served them
+   * (`answer`), copied once the pane's life had ended. */
+  readonly seen: readonly (Request & { readonly query: URLSearchParams })[];
+  /** The pane's record of the timers its plugins armed, read once the pane's life had ended, or
+   * the error that read threw. */
+  readonly timerRecordSteps: PaneRead<readonly TimerStep[]>;
+}
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose first turn ends on a
+ * WAITING line that buys `waitMs` and which keeps its timer record at `timerRecord`, until the
+ * completion and the reply to its tool result, and reads what the stand-in held and served in
+ * order, the timer record, and the transcript's phase-stall entries with and without the host's
+ * stamps. It asserts nothing.
+ */
+async function observeWaitingWait(
+  run: OmpNatsRun,
+  waitMs: number,
+  timerRecord: string
+): Promise<WaitingWait> {
+  // Every request the stand-in served, in the order it served them: the proposition is that
+  // nothing reached the session until the wait was over, which the pane's own record of the
+  // reminder it armed and the order of what it did then show.
+  const seen: {
+    readonly path: string;
+    readonly body: Record<string, unknown>;
+    readonly query: URLSearchParams;
+  }[] = [];
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Pushed the change.\nWAITING: CI on the pull request." }],
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: { op: "handoff_complete", summary: "CI passed." },
+        },
+      ],
+      [{ type: "text", text: "Reported." }],
+    ],
+    {
+      env: { LEGION_STALL_WAITING_MS: String(waitMs) },
+      timerRecord,
+      // The reminder comes on the pane's own timer once the wait is over, after its run has
+      // settled, so the run ends on the turn the completion leads to, after which the daemon
+      // answers that nothing is owed.
+      settledWhen: {
+        what: "the completion and the reply to its tool result, the third turn",
+        done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 3,
+      },
+      answer: (url, body) => {
+        seen.push({ path: url.pathname, body, query: url.searchParams });
+        return undefined;
+      },
+    }
+  );
+  return {
+    settled: settledStall(pane),
+    seen: [...seen],
+    timerRecordSteps: await paneRead(
+      readFile(timerRecord, "utf8").then((text) =>
+        text
+          .trim()
+          .split("\n")
+          .map((line): TimerStep => JSON.parse(line))
+      )
+    ),
+    phaseEntries: await paneRead(pane.phaseEntries()),
+    phaseRecords: await paneRead(pane.phaseRecords()),
+  };
+}
 
 test.skipIf(skip)(
   "a WAITING reply buys its quiet wait, and the reminder comes again when the wait is over",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    // Every request the stand-in served, in the order it served them: the proposition is that
-    // nothing reached the session until the wait was over, which the pane's own record of the
-    // reminder it armed and the order of what it did then show.
-    const seen: {
-      readonly path: string;
-      readonly body: Record<string, unknown>;
-      readonly query: URLSearchParams;
-    }[] = [];
     // The quiet wait a WAITING line buys.
     const waitMs = 1_500;
     const timerRecord = path.join(timerRecordDirectory(), "timer-record.jsonl");
-    const pane = await stallPane(
-      run,
-      [
-        [{ type: "text", text: "Pushed the change.\nWAITING: CI on the pull request." }],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "handoff_complete", summary: "CI passed." },
-          },
-        ],
-        [{ type: "text", text: "Reported." }],
-      ],
+    const { settled, seen, timerRecordSteps, phaseEntries, phaseRecords } = await observeAction(
       {
-        env: { LEGION_STALL_WAITING_MS: String(waitMs) },
-        timerRecord,
-        // The reminder comes on the pane's own timer once the wait is over, after its run has
-        // settled, so the run ends on the turn the completion leads to, after which the daemon
-        // answers that nothing is owed.
-        settledWhen: {
-          what: "the completion and the reply to its tool result, the third turn",
-          done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 3,
-        },
-        answer: (url, body) => {
-          seen.push({ path: url.pathname, body, query: url.searchParams });
-          return undefined;
-        },
-      }
+        file: THIS_FILE,
+        name: "a WAITING reply buys its quiet wait, and the reminder comes again when the wait is over",
+      },
+      () => observeWaitingWait(run, waitMs, timerRecord)
     );
 
-    const turns = pane.turns();
+    const turns = settled.turns();
     expect(turns).toHaveLength(3);
     const modelRequests = seen.flatMap((request, index) =>
       request.path === "/anthropic/v1/messages" ? [index] : []
@@ -1028,10 +1218,7 @@ test.skipIf(skip)(
     // (`armReminder`, pi-shared's phase-reminder.ts) for the wait, which the pane's own record of
     // its timers holds with the delay it chose, and reported the wake at once (`session_stop` in
     // extensions/legion.ts), which therefore lies no further ahead of the report than the wait.
-    const timerSteps = (await readFile(timerRecord, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line): TimerStep => JSON.parse(line));
+    const timerSteps = readValue(timerRecordSteps);
     const reminderDelays = timerSteps.flatMap((step) =>
       "timer" in step && step.from === ARM_TIMER_LINE ? [step.delayMs] : []
     );
@@ -1095,19 +1282,19 @@ test.skipIf(skip)(
       "nothing more will be sent until a new event arrives"
     );
     expect(userText(turns[1] as Request)).not.toContain("written as text");
-    const entries = await pane.phaseEntries();
+    const entries = readValue(phaseEntries);
     expect(stallCounts(entries)).toEqual([0, 1, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.completions).toHaveLength(1);
     // And no reminder follows the third turn: the report its settle sent names no live wake.
-    expect(wakesAfter(pane, 3)).toEqual([]);
+    expect(wakesAfter(settled, 3)).toEqual([]);
     // The wait itself, on the pane's own records, never the test's clock: the WAITING settle
     // writes its entry (state `waiting`) before it arms the reminder, and the reminder writes the
     // entry that counts it (count 1) only once its timer has fired and its question of what the
     // claim owes answered, so the host's stamps on the two are at least the wait apart. A timer
     // fires no sooner than its delay and both stamps are the pane's own clock, so load only moves
     // them further apart; a host `setTimeout` that fired early is what brings them closer.
-    const records = await pane.phaseRecords();
+    const records = readValue(phaseRecords);
     const waiting = records.findIndex((record) => entryField(record.data, "state") === "waiting");
     const reminded = records.findIndex(
       (record, index) => index > waiting && entryField(record.data, "count") === 1
@@ -1121,60 +1308,77 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+/**
+ * The whole action of the case below: runs its implementer pane at `reminderMs` between reminders,
+ * whose listener refuses the first architect notice and takes the second, until the notice the
+ * listener took, the completion, the reply to its tool result and the report that the reminder
+ * its settle armed was cleared, and reads what the stand-in held. It asserts nothing.
+ */
+async function observeArchitectNotice(run: OmpNatsRun, reminderMs: number): Promise<SettledStall> {
+  let publishes = 0;
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Pushed the change." }],
+      [{ type: "text", text: "Still pushing." }],
+      [{ type: "text", text: "The architect has not answered my question yet." }],
+      [{ type: "tool_use", name: "legion", input: { op: "read_record", issue: "STALL-2" } }],
+      [{ type: "text", text: "The record still says implementing." }],
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: { op: "handoff_complete", summary: "Stall proof done." },
+        },
+      ],
+      [{ type: "text", text: "Reported." }],
+    ],
+    {
+      env: { LEGION_STALL_REMINDER_MS: String(reminderMs), LEGION_STALL_ARCHITECT_AFTER: "2" },
+      // The reminders after the first come on the pane's own timer, each after its run has
+      // settled, so the run ends on the turn the completion leads to, once the listener has
+      // taken the notice. That turn's settle arms one more reminder, whose timer asks the daemon
+      // when it is due: the completion made the daemon answer that nothing is owed, so the
+      // timer sends nothing, clears the wake and reports that it did, and the case settles on
+      // that report.
+      settledWhen: {
+        what: "the notice the listener took, the completion, the reply to its tool result, and the report that the reminder its settle armed was cleared",
+        done: (progress) =>
+          calls(progress, "/v1/messages/publish") >= 2 &&
+          calls(progress, COMPLETE_ROUTE) >= 1 &&
+          progress.turns().length >= 7 &&
+          wakeClearedAfter(progress, 7),
+      },
+      // No live session holds the architect's role the first time, as the listener answers
+      // while that architect is between sessions; the second is taken.
+      answer: (url) => {
+        if (url.pathname !== "/v1/messages/publish") return undefined;
+        publishes += 1;
+        return publishes === 1
+          ? Response.json({ reason: "unclaimed" }, { status: 404 })
+          : undefined;
+      },
+    }
+  );
+  return settledStall(pane);
+}
+
 test.skipIf(skip)(
   "a run of unanswered reminders tells the issue's architect over Envoy, retried under its own key until the listener takes it, and never again",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    let publishes = 0;
     /** The pace of the reminders after a run's first. */
     const reminderMs = 500;
-    const pane = await stallPane(
-      run,
-      [
-        [{ type: "text", text: "Pushed the change." }],
-        [{ type: "text", text: "Still pushing." }],
-        [{ type: "text", text: "The architect has not answered my question yet." }],
-        [{ type: "tool_use", name: "legion", input: { op: "read_record", issue: "STALL-2" } }],
-        [{ type: "text", text: "The record still says implementing." }],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "handoff_complete", summary: "Stall proof done." },
-          },
-        ],
-        [{ type: "text", text: "Reported." }],
-      ],
+    const settled = await observeAction(
       {
-        env: { LEGION_STALL_REMINDER_MS: String(reminderMs), LEGION_STALL_ARCHITECT_AFTER: "2" },
-        // The reminders after the first come on the pane's own timer, each after its run has
-        // settled, so the run ends on the turn the completion leads to, once the listener has
-        // taken the notice. That turn's settle arms one more reminder, whose timer asks the daemon
-        // when it is due: the completion made the daemon answer that nothing is owed, so the
-        // timer sends nothing, clears the wake and reports that it did, and the case settles on
-        // that report.
-        settledWhen: {
-          what: "the notice the listener took, the completion, the reply to its tool result, and the report that the reminder its settle armed was cleared",
-          done: (progress) =>
-            calls(progress, "/v1/messages/publish") >= 2 &&
-            calls(progress, COMPLETE_ROUTE) >= 1 &&
-            progress.turns().length >= 7 &&
-            wakeClearedAfter(progress, 7),
-        },
-        // No live session holds the architect's role the first time, as the listener answers
-        // while that architect is between sessions; the second is taken.
-        answer: (url) => {
-          if (url.pathname !== "/v1/messages/publish") return undefined;
-          publishes += 1;
-          return publishes === 1
-            ? Response.json({ reason: "unclaimed" }, { status: 404 })
-            : undefined;
-        },
-      }
+        file: THIS_FILE,
+        name: "a run of unanswered reminders tells the issue's architect over Envoy, retried under its own key until the listener takes it, and never again",
+      },
+      () => observeArchitectNotice(run, reminderMs)
     );
 
-    const notices = pane.publishes();
+    const notices = settled.publishes;
     expect(notices).toHaveLength(2);
     // The refused notice is sent again under the key it was minted with, so a listener that took
     // one whose answer was lost does not deliver it twice.
@@ -1198,64 +1402,85 @@ test.skipIf(skip)(
     });
     // The worker then called a tool, which put the count back to zero: the reminder after it is
     // a run's first again, so it told the architect nothing.
-    expect(pane.turns()).toHaveLength(7);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(7);
+    expect(settled.completions).toHaveLength(1);
     // The seventh turn's settle arms the next reminder's timer, at the reminders' pace: the fifth
     // turn's settle continued this run (`continued` in pi-shared's phase-reminder.ts), and the
     // sixth turn's tool call put the count back to zero but not that, so the run's next reminder
     // is the timer's, which asks the daemon what is owed only when it is due. Its settle's activity
     // report names that wake: the reminders' pace, less what the pane did between arming it and
     // reporting, and not the longer wait a WAITING line buys.
-    const wakes = wakesAfter(pane, 7);
+    const wakes = wakesAfter(settled, 7);
     expect(wakes.length).toBeGreaterThan(0);
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(reminderMs);
     // And that reminder is never sent: the timer's question was answered that nothing is owed,
     // since the completion has landed, so it cleared the wake and reported no wake at all
     // (`armReminder` in phase-reminder.ts), which leaves no timer to remind the worker; the
     // seventh turn is the last.
-    expect(pane.owedAnswers().at(-1)).toEqual(OWES_NOTHING);
-    expect(wakeReportsAfter(pane, 7).at(-1)).toBeNull();
+    expect(settled.owedAnswers.at(-1)).toEqual(OWES_NOTHING);
+    expect(wakeReportsAfter(settled, 7).at(-1)).toBeNull();
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose third turn makes a real
+ * tool call between reminders and whose sixth ends on a WAITING line, until the pane reports the
+ * wake that line armed, and reads what the stand-in held and the transcript's phase-stall entries
+ * with and without the host's stamps. It asserts nothing.
+ */
+async function observeToolCallResets(run: OmpNatsRun): Promise<SettledRecords> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Pushed." }],
+      [{ type: "text", text: "Still pushing." }],
+      // The timer's reminder is answered with a real tool call: the worker is working.
+      [{ type: "tool_use", name: "bash", input: { command: "echo ran" } }],
+      [{ type: "text", text: "Ran the check." }],
+      [{ type: "text", text: "Nothing new." }],
+      [{ type: "text", text: "WAITING: CI on the pull request." }],
+    ],
+    {
+      env: {
+        LEGION_STALL_REMINDER_MS: "500",
+        LEGION_STALL_ARCHITECT_AFTER: "3",
+        LEGION_STALL_WAITING_MS: "600000",
+      },
+      // The reminders come on the pane's own timer, each after its run has settled, so the run
+      // ends on the sixth turn, whose WAITING line arms the next reminder ten minutes ahead, and
+      // the case settles once the pane has reported that wake.
+      settledWhen: {
+        what: "the sixth turn, and the activity report of the wake its WAITING line armed",
+        done: (progress) => wakesAfter(progress, 6).length > 0,
+      },
+    }
+  );
+  return {
+    settled: settledStall(pane),
+    phaseEntries: await paneRead(pane.phaseEntries()),
+    phaseRecords: await paneRead(pane.phaseRecords()),
+  };
+}
 
 test.skipIf(skip)(
   "a real tool call between reminders puts the count back to zero, so the architect of a working worker is not told",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    const pane = await stallPane(
-      run,
-      [
-        [{ type: "text", text: "Pushed." }],
-        [{ type: "text", text: "Still pushing." }],
-        // The timer's reminder is answered with a real tool call: the worker is working.
-        [{ type: "tool_use", name: "bash", input: { command: "echo ran" } }],
-        [{ type: "text", text: "Ran the check." }],
-        [{ type: "text", text: "Nothing new." }],
-        [{ type: "text", text: "WAITING: CI on the pull request." }],
-      ],
+    const { settled, phaseEntries, phaseRecords } = await observeAction(
       {
-        env: {
-          LEGION_STALL_REMINDER_MS: "500",
-          LEGION_STALL_ARCHITECT_AFTER: "3",
-          LEGION_STALL_WAITING_MS: "600000",
-        },
-        // The reminders come on the pane's own timer, each after its run has settled, so the run
-        // ends on the sixth turn, whose WAITING line arms the next reminder ten minutes ahead, and
-        // the case settles once the pane has reported that wake.
-        settledWhen: {
-          what: "the sixth turn, and the activity report of the wake its WAITING line armed",
-          done: (progress) => wakesAfter(progress, 6).length > 0,
-        },
-      }
+        file: THIS_FILE,
+        name: "a real tool call between reminders puts the count back to zero, so the architect of a working worker is not told",
+      },
+      () => observeToolCallResets(run)
     );
 
-    expect(pane.turns()).toHaveLength(6);
+    expect(settled.turns()).toHaveLength(6);
     // Two reminders, the tool call putting the count back to zero, then two more: never three
     // unanswered in a row, so the threshold is never reached.
-    expect(stallCounts(await pane.phaseEntries())).toEqual([0, 1, 2, 0, 1, 2]);
-    expect(pane.publishes()).toEqual([]);
+    expect(stallCounts(readValue(phaseEntries))).toEqual([0, 1, 2, 0, 1, 2]);
+    expect(settled.publishes).toEqual([]);
     // And the sixth turn's WAITING line holds off a seventh: the only wake the pane armed after
     // that turn, as its own activity reports name it, is the ten minutes the line bought, not the
     // half second between reminders. A report names only a live timer (`phaseWake`), and the
@@ -1263,108 +1488,177 @@ test.skipIf(skip)(
     // arming and reporting - two reads of its clock a loaded pod can put any time apart, so the
     // row reads no slack between them: a wake past five minutes is the ten-minute wait, and the
     // reminder's half second, the defect this reads, is far below it.
-    const wakes = wakesAfter(pane, 6);
+    const wakes = wakesAfter(settled, 6);
     expect(wakes.length).toBeGreaterThan(0);
     for (const wake of wakes) {
       expect(wake).toBeGreaterThan(300_000);
       expect(wake).toBeLessThanOrEqual(600_000);
     }
-    expect(entryField((await pane.phaseRecords()).at(-1)?.data, "state")).toBe("waiting");
+    expect(entryField(readValue(phaseRecords).at(-1)?.data, "state")).toBe("waiting");
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its implementer pane against a daemon that answers the
+ * claim owes nothing, until the owed check after the prompt's turn, and reads what the stand-in
+ * held and the transcript's phase-stall entries. It asserts nothing.
+ */
+async function observeOwesNothing(run: OmpNatsRun): Promise<SettledEntries> {
+  const pane = await stallPane(
+    run,
+    // A second reply is scripted so a turn that should not happen shows up as a turn rather
+    // than as the gateway's "no reply scripted" refusal.
+    [
+      [{ type: "text", text: "I completed this from the shell." }],
+      [{ type: "text", text: "Understood." }],
+    ],
+    {
+      // The owed check runs in `session_stop`, whose follow-up the host starts under the same
+      // run (the first case's three turns in one run), so the host ending the run after its one
+      // turn is its own word that the check started no continuation.
+      settledWhen: {
+        what: "the owed check that answered nothing is owed, after the prompt's turn",
+        done: (progress) => calls(progress, OWED_ROUTE) >= 1 && progress.turns().length >= 1,
+      },
+      answer: (url) =>
+        url.pathname === "/legion/v1/claims/owed" ? Response.json(OWES_NOTHING) : undefined,
+    }
+  );
+  return { settled: settledStall(pane), phaseEntries: await paneRead(pane.phaseEntries()) };
+}
 
 test.skipIf(skip)(
   "a worker the daemon says owes nothing is reminded of nothing: its run settles where it is",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    const pane = await stallPane(
-      run,
-      // A second reply is scripted so a turn that should not happen shows up as a turn rather
-      // than as the gateway's "no reply scripted" refusal.
-      [
-        [{ type: "text", text: "I completed this from the shell." }],
-        [{ type: "text", text: "Understood." }],
-      ],
+    const { settled, phaseEntries } = await observeAction(
       {
-        // The owed check runs in `session_stop`, whose follow-up the host starts under the same
-        // run (the first case's three turns in one run), so the host ending the run after its one
-        // turn is its own word that the check started no continuation.
-        settledWhen: {
-          what: "the owed check that answered nothing is owed, after the prompt's turn",
-          done: (progress) => calls(progress, OWED_ROUTE) >= 1 && progress.turns().length >= 1,
-        },
-        answer: (url) =>
-          url.pathname === "/legion/v1/claims/owed" ? Response.json(OWES_NOTHING) : undefined,
-      }
+        file: THIS_FILE,
+        name: "a worker the daemon says owes nothing is reminded of nothing: its run settles where it is",
+      },
+      () => observeOwesNothing(run)
     );
 
     // One turn, the prompt's own, and no second: the daemon answered that the claim owes
     // nothing, so `session_stop` ran no continuation at all.
-    expect(pane.turns()).toHaveLength(1);
-    expect(daemonRoutes(pane)).toContain("/legion/v1/claims/owed");
-    expect(pane.publishes()).toEqual([]);
-    expect(pane.completions()).toEqual([]);
+    expect(settled.turns()).toHaveLength(1);
+    expect(daemonRoutes(settled)).toContain("/legion/v1/claims/owed");
+    expect(settled.publishes).toEqual([]);
+    expect(settled.completions).toEqual([]);
     // Nothing was put in front of the worker, so nothing was counted.
-    expect(stallCounts(await pane.phaseEntries())).toEqual([0]);
+    expect(stallCounts(readValue(phaseEntries))).toEqual([0]);
     // And no timer carries one: the report the turn's settle sent names no live wake.
-    expect(wakesAfter(pane, 1)).toEqual([]);
+    expect(wakesAfter(settled, 1)).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the case whose daemon stops the reminders took of its settled pane: what its stand-in
+ * held, how often the pane asked what the claim owes, and its transcript's phase-stall entries. */
+interface OwedAsked extends SettledEntries {
+  /** How many times the pane asked the stand-in what the claim owes. */
+  readonly asked: number;
+}
+
+/**
+ * The whole action of the case below: runs its implementer pane against a daemon that answers the
+ * first owed question that the claim owes and every later one that it owes nothing, until the
+ * timer's owed check after the continuation reminder's turn and the report that it cleared the
+ * wake, and reads what the stand-in held, how often the pane asked and the transcript's
+ * phase-stall entries. It asserts nothing.
+ */
+async function observeOwedStops(run: OmpNatsRun): Promise<OwedAsked> {
+  let asked = 0;
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Pushed the change." }],
+      [{ type: "text", text: "Still pushing." }],
+      [{ type: "text", text: "A turn that should never start." }],
+    ],
+    {
+      env: { LEGION_STALL_REMINDER_MS: "500" },
+      // The timer fires once the second run has settled, and its owed check is the stand-in's
+      // second owed answer. A timer whose check decides not to remind clears its wake and
+      // reports that it did (`armReminder` in pi-shared's phase-reminder.ts), so that report is
+      // the pane's own word that the reminder was dropped and that no timer is left to send one.
+      settledWhen: {
+        what: "the timer's owed check after the continuation reminder's turn, and the report that it cleared the wake",
+        done: (progress) =>
+          asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
+      },
+      answer: (url) => {
+        if (url.pathname !== "/legion/v1/claims/owed") return undefined;
+        asked += 1;
+        // The first question is the continuation reminder's own; by the timer's the daemon's
+        // record has moved on.
+        return Response.json(asked === 1 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
+      },
+    }
+  );
+  return {
+    settled: settledStall(pane),
+    asked,
+    phaseEntries: await paneRead(pane.phaseEntries()),
+  };
+}
 
 test.skipIf(skip)(
   "a daemon that answers between reminders that the claim owes nothing stops them: the reminder its timer carried is never sent",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    let asked = 0;
-    const pane = await stallPane(
-      run,
-      [
-        [{ type: "text", text: "Pushed the change." }],
-        [{ type: "text", text: "Still pushing." }],
-        [{ type: "text", text: "A turn that should never start." }],
-      ],
+    const { settled, asked, phaseEntries } = await observeAction(
       {
-        env: { LEGION_STALL_REMINDER_MS: "500" },
-        // The timer fires once the second run has settled, and its owed check is the stand-in's
-        // second owed answer. A timer whose check decides not to remind clears its wake and
-        // reports that it did (`armReminder` in pi-shared's phase-reminder.ts), so that report is
-        // the pane's own word that the reminder was dropped and that no timer is left to send one.
-        settledWhen: {
-          what: "the timer's owed check after the continuation reminder's turn, and the report that it cleared the wake",
-          done: (progress) =>
-            asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
-        },
-        answer: (url) => {
-          if (url.pathname !== "/legion/v1/claims/owed") return undefined;
-          asked += 1;
-          // The first question is the continuation reminder's own; by the timer's the daemon's
-          // record has moved on.
-          return Response.json(asked === 1 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
-        },
-      }
+        file: THIS_FILE,
+        name: "a daemon that answers between reminders that the claim owes nothing stops them: the reminder its timer carried is never sent",
+      },
+      () => observeOwedStops(run)
     );
 
     // Two turns: the prompt's and the continuation reminder's. The timer the second settle armed
     // was answered that nothing is owed, sent the reminder it carried to nobody, and reported that
     // no reminder is due: the second turn's settle reported the reminders' half second, and the
     // last report names no wake.
-    expect(pane.turns()).toHaveLength(2);
+    expect(settled.turns()).toHaveLength(2);
     expect(asked).toBe(2);
-    expect(pane.publishes()).toEqual([]);
-    const entries = await pane.phaseEntries();
+    expect(settled.publishes).toEqual([]);
+    const entries = readValue(phaseEntries);
     expect(stallCounts(entries)).toEqual([0, 1]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 1 });
-    const wakes = wakesAfter(pane, 2);
+    const wakes = wakesAfter(settled, 2);
     expect(wakes.length).toBeGreaterThan(0);
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(500);
-    expect(wakeReportsAfter(pane, 2).at(-1)).toBeNull();
+    expect(wakeReportsAfter(settled, 2).at(-1)).toBeNull();
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its implementer pane against a daemon its proxy cannot
+ * reach, whose turn ends on a WAITING line, until its settle leaves no wake, and reads what the
+ * stand-in held and the transcript's phase-stall entries. It asserts nothing.
+ */
+async function observeDaemonUnreachable(run: OmpNatsRun): Promise<SettledEntries> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "WAITING: the daemon to come back." }],
+      [{ type: "text", text: "A turn that should never start." }],
+    ],
+    {
+      env: { LEGION_STALL_WAITING_MS: "500" },
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      answer: (url) =>
+        url.pathname === "/legion/v1/claims/owed"
+          ? new Response("upstream connect error", { status: 503 })
+          : undefined,
+    }
+  );
+  return { settled: settledStall(pane), phaseEntries: await paneRead(pane.phaseEntries()) };
+}
 
 // Where the daemon's answer does not arrive the worker is reminded of nothing (`UNREAD_CHECK` in
 // packages/pi-shared/src/phase-reminder.ts): a stalled worker is sent its task again by the
@@ -1378,32 +1672,24 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    const pane = await stallPane(
-      run,
-      [
-        [{ type: "text", text: "WAITING: the daemon to come back." }],
-        [{ type: "text", text: "A turn that should never start." }],
-      ],
+    const { settled, phaseEntries } = await observeAction(
       {
-        env: { LEGION_STALL_WAITING_MS: "500" },
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        answer: (url) =>
-          url.pathname === "/legion/v1/claims/owed"
-            ? new Response("upstream connect error", { status: 503 })
-            : undefined,
-      }
+        file: THIS_FILE,
+        name: "with the daemon unreachable the worker is reminded of nothing, and its session reports no reminder wake",
+      },
+      () => observeDaemonUnreachable(run)
     );
 
     // One turn, the prompt's own: the timer the WAITING reply armed asked the daemon, read no
     // answer, and sent nothing.
-    expect(pane.turns()).toHaveLength(1);
-    expect(daemonRoutes(pane)).toContain("/legion/v1/claims/owed");
-    expect(pane.publishes()).toEqual([]);
-    expect(stallCounts(await pane.phaseEntries())).toEqual([0]);
+    expect(settled.turns()).toHaveLength(1);
+    expect(daemonRoutes(settled)).toContain("/legion/v1/claims/owed");
+    expect(settled.publishes).toEqual([]);
+    expect(stallCounts(readValue(phaseEntries))).toEqual([0]);
 
     // The settle reported the wake the WAITING reply armed, and the timer, once its read failed,
     // reported that no reminder is due.
-    const reports = pane.requests
+    const reports = settled.requests
       .filter((request) => request.path === ACTIVITY_ROUTE)
       .map((request) => request.body);
     expect(reports).toContainEqual(
@@ -1549,6 +1835,40 @@ async function pushAsAnotherRole(origin: string): Promise<string> {
  * runs the bundle a build makes, and a checkout holds none. */
 const DISPATCH_CLI = path.resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts");
 
+/**
+ * The whole action of the case below: runs its implementer pane while STALL-2 stands in testing,
+ * its completion refused HANDOFF_NOT_CURRENT_PHASE, then relays a message on its role topic,
+ * until the last run settles with no wake, and reads what the stand-in held and the transcript
+ * reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeRefusedCompletion(run: OmpNatsRun): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [
+        {
+          type: "text",
+          text: "The daemon refused the completion HANDOFF_NOT_CURRENT_PHASE.\nWAITING: the daemon to send my next task.",
+        },
+      ],
+      [{ type: "text", text: "WAITING: the daemon to send my next task." }],
+      NEVER,
+    ],
+    {
+      record: { phase: "testing" },
+      complete: refuseNotCurrentPhase,
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        "Implement STALL-2.",
+        (scene) => scene.roleMessage("The tester has taken STALL-2 and runs its tests now."),
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
+
 // INFRA-4567's implementer, whose second completion was refused: STALL-2 stands in testing, which
 // the implementer does not work, so the daemon refuses its completion HANDOFF_NOT_CURRENT_PHASE
 // and answers that it owes nothing. The turn after the refusal ends with a WAITING line, and so
@@ -1558,35 +1878,19 @@ test.skipIf(skip)(
   "a role whose completion was refused HANDOFF_NOT_CURRENT_PHASE is reminded of nothing, and its WAITING lines after it change nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [
-          {
-            type: "text",
-            text: "The daemon refused the completion HANDOFF_NOT_CURRENT_PHASE.\nWAITING: the daemon to send my next task.",
-          },
-        ],
-        [{ type: "text", text: "WAITING: the daemon to send my next task." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        record: { phase: "testing" },
-        complete: refuseNotCurrentPhase,
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          "Implement STALL-2.",
-          (scene) => scene.roleMessage("The tester has taken STALL-2 and runs its tests now."),
-        ],
-      }
+        file: THIS_FILE,
+        name: "a role whose completion was refused HANDOFF_NOT_CURRENT_PHASE is reminded of nothing, and its WAITING lines after it change nothing",
+      },
+      () => observeRefusedCompletion(run)
     );
 
     // Three turns: the completion's, the reply to its refusal, and the Envoy message's.
-    expect(pane.turns()).toHaveLength(3);
-    expect(pane.completions()).toHaveLength(1);
-    expect(pane.toolResults()).toContainEqual(
+    expect(settled.turns()).toHaveLength(3);
+    expect(settled.completions).toHaveLength(1);
+    expect(settled.toolResults).toContainEqual(
       expect.objectContaining({
         is_error: true,
         text: expect.stringContaining("HANDOFF_NOT_CURRENT_PHASE"),
@@ -1594,11 +1898,67 @@ test.skipIf(skip)(
     );
     // Each WAITING line's wait ended with the daemon asked what the claim owes, and both times it
     // answered nothing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the role whose head another role pushed took of its pane: the commit the other role
+ * pushed, what origin's `legion/STALL-2` names once the pane's life had ended, and what the pane
+ * left. */
+interface HeadPushed extends SettledNothing {
+  /** The commit the other role pushed to `legion/STALL-2`. */
+  readonly pushed: string;
+  /** What `git rev-parse` answered for origin's `refs/heads/legion/STALL-2`, or the error it
+   * threw. */
+  readonly originHead: PaneRead<string>;
+}
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose completion is taken, then
+ * pushes a commit to `legion/STALL-2` as another role and relays a message on its role topic,
+ * until the last run settles with no wake, and reads what the stand-in held, the commit origin's
+ * branch names and the transcript reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeHeadPushedByAnother(run: OmpNatsRun): Promise<HeadPushed> {
+  let origin = "";
+  let pushed = "";
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      [call("bash", { command: "jj git fetch" })],
+      [{ type: "text", text: "The tester's commit is on legion/STALL-2; it is the tester's." }],
+      NEVER,
+    ],
+    {
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        "Implement STALL-2.",
+        async (scene) => {
+          origin = scene.origin;
+          pushed = await pushAsAnotherRole(scene.origin);
+          await scene.roleMessage("I pushed a test of the change to legion/STALL-2.");
+        },
+      ],
+    }
+  );
+  const settled = settledStall(pane);
+  const originHead = await paneRead(
+    gitBinary(path.dirname(origin)).then((git) =>
+      runTool(git, origin, undefined, [
+        "--git-dir",
+        origin,
+        "rev-parse",
+        "refs/heads/legion/STALL-2",
+      ])
+    )
+  );
+  return { settled, pushed, originHead, reads: await readReminders(pane) };
+}
 
 // INFRA-3082's tester and reviewer: a role's completion was taken, STALL-2 moved on to testing,
 // and then the tester pushed to `legion/STALL-2` from its own checkout and told the implementer
@@ -1607,52 +1967,74 @@ test.skipIf(skip)(
   "a role whose completion is recorded while another role pushes the head is reminded of nothing and its architect is told nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let origin = "";
-    let pushed = "";
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        [call("bash", { command: "jj git fetch" })],
-        [{ type: "text", text: "The tester's commit is on legion/STALL-2; it is the tester's." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, pushed, originHead, reads } = await observeAction(
       {
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          "Implement STALL-2.",
-          async (scene) => {
-            origin = scene.origin;
-            pushed = await pushAsAnotherRole(scene.origin);
-            await scene.roleMessage("I pushed a test of the change to legion/STALL-2.");
-          },
-        ],
-      }
+        file: THIS_FILE,
+        name: "a role whose completion is recorded while another role pushes the head is reminded of nothing and its architect is told nothing",
+      },
+      () => observeHeadPushedByAnother(run)
     );
 
     // Four turns: the completion's, the reply to it, and the two of the Envoy message's run.
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toHaveLength(1);
     // The head moved after the completion was taken: the branch at origin is the other role's
     // commit, and not the one the completion named.
-    expect(pushed).not.toBe(pane.pushedTip);
-    expect(
-      await runTool(await gitBinary(path.dirname(origin)), origin, undefined, [
-        "--git-dir",
-        origin,
-        "rev-parse",
-        "refs/heads/legion/STALL-2",
-      ])
-    ).toBe(pushed);
+    expect(pushed).not.toBe(settled.pushedTip);
+    expect(readValue(originHead)).toBe(pushed);
     // Both runs ended with the daemon asked what the claim owes, and both times it answered
     // nothing: the completion had moved STALL-2 on to testing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its tester pane while `record` stands in testing, the
+ * daemon moving it back to implementing between the turn's two tool calls, then relays a card on
+ * its role topic, until the last run settles with no wake, and reads what the stand-in held and
+ * the transcript reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeMovedOutInTurn(
+  run: OmpNatsRun,
+  record: StallRecord
+): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      [call("bash", { command: "echo ran the suite" })],
+      // The move lands while the turn runs, between its two tool calls.
+      () => {
+        record.phase = "implementing";
+        return [call("bash", { command: "echo read the results" })];
+      },
+      [{ type: "text", text: "The suite passed; the test report comes next." }],
+      [
+        {
+          type: "text",
+          text: "STALL-2 is back in implementing: its testing waits for the change.",
+        },
+      ],
+      NEVER,
+    ],
+    {
+      role: "tester",
+      record,
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        "Test STALL-2.",
+        (scene) =>
+          scene.roleMessage(
+            "STALL-2 went back to implementing: the architect asked for a change first."
+          ),
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 // INFRA-4337's tester: the daemon moves STALL-2 back to implementing while the tester's turn runs
 // (the move a hold, an architect or a review makes), so the owed answer the tester's turn end reads
@@ -1663,49 +2045,73 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const record: StallRecord = { phase: "testing" };
-    const pane = await stallPane(
-      setup(),
-      [
-        [call("bash", { command: "echo ran the suite" })],
-        // The move lands while the turn runs, between its two tool calls.
-        () => {
-          record.phase = "implementing";
-          return [call("bash", { command: "echo read the results" })];
-        },
-        [{ type: "text", text: "The suite passed; the test report comes next." }],
-        [
-          {
-            type: "text",
-            text: "STALL-2 is back in implementing: its testing waits for the change.",
-          },
-        ],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        role: "tester",
-        record,
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          "Test STALL-2.",
-          (scene) =>
-            scene.roleMessage(
-              "STALL-2 went back to implementing: the architect asked for a change first."
-            ),
-        ],
-      }
+        file: THIS_FILE,
+        name: "a tester the daemon moves out of its phase while in a turn is reminded of nothing at its next turn end, with no handoff_complete call",
+      },
+      () => observeMovedOutInTurn(run, record)
     );
 
     // Four turns: the three of the task's run, and the card's.
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toEqual([]);
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toEqual([]);
     // The task's run ended after the move, and so did the card's: the daemon was asked at each end,
     // and both times it answered nothing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the reviewer that moved its issue back took of its pane: the phase the stand-in's record
+ * stood in once the pane's life had ended, and what the pane left. */
+interface MovedBack extends SettledNothing {
+  /** The phase the stand-in's record of STALL-2 stood in once the pane's life had ended. */
+  readonly phase: LegionPhase;
+}
+
+/**
+ * The whole action of the case below: runs its reviewer pane while `record` stands in reviewing,
+ * whose own `request_backward_move` sends STALL-2 back to implementing, until its run settles with
+ * no wake, and reads what the stand-in held, the phase `record` then stands in and the transcript
+ * reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeBackwardMove(run: OmpNatsRun, record: StallRecord): Promise<MovedBack> {
+  const pane = await stallPane(
+    run,
+    [
+      [call("bash", { command: "cat main.py" })],
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: {
+            op: "request_backward_move",
+            to: "implementing",
+            reason: "main.py prints the wrong word.",
+          },
+        },
+      ],
+      [
+        {
+          type: "text",
+          text: "Sent STALL-2 back to implementing: main.py prints the wrong word.",
+        },
+      ],
+      NEVER,
+    ],
+    {
+      role: "reviewer",
+      record,
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: "Review STALL-2.",
+    }
+  );
+  return { settled: settledStall(pane), phase: record.phase, reads: await readReminders(pane) };
+}
 
 // OSSV-732's reviewer: the reviewer reads the change, finds it wrong and sends STALL-2 back to
 // implementing with its own `request_backward_move`, which the daemon takes. It made no
@@ -1715,52 +2121,64 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const record: StallRecord = { phase: "reviewing" };
-    const pane = await stallPane(
-      setup(),
-      [
-        [call("bash", { command: "cat main.py" })],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: {
-              op: "request_backward_move",
-              to: "implementing",
-              reason: "main.py prints the wrong word.",
-            },
-          },
-        ],
-        [
-          {
-            type: "text",
-            text: "Sent STALL-2 back to implementing: main.py prints the wrong word.",
-          },
-        ],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, phase, reads } = await observeAction(
       {
-        role: "reviewer",
-        record,
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: "Review STALL-2.",
-      }
+        file: THIS_FILE,
+        name: "a reviewer whose own request_backward_move moved the issue back is reminded of nothing",
+      },
+      () => observeBackwardMove(run, record)
     );
 
-    expect(pane.turns()).toHaveLength(3);
-    expect(pane.completions()).toEqual([]);
+    expect(settled.turns()).toHaveLength(3);
+    expect(settled.completions).toEqual([]);
     expect(
-      pane.requests
+      settled.requests
         .filter((request) => request.path === "/legion/v1/phase/backward")
         .map((request) => request.body.to)
     ).toEqual(["implementing"]);
-    expect(record.phase).toBe("implementing");
+    expect(phase).toBe("implementing");
     // The run's end asked the daemon once, after the move, and it answered nothing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the relaunched role took of its pane: the phase the stand-in's record stood in once the
+ * first life had ended, before the second began, and what both lives left. */
+interface Relaunched extends SettledNothing {
+  /** The phase the stand-in's record of STALL-2 stood in once the first life had ended. */
+  readonly firstLifePhase: LegionPhase;
+}
+
+/**
+ * The whole action of the case below: runs its planner pane, whose first life completes planning,
+ * until that life settles with no wake, reads the phase `record` then stands in, runs the second
+ * life over the same transcript with the daemon's relaunch prompt until it settles with no wake,
+ * and reads what the stand-in held and the transcript reads of a role that owes nothing. It
+ * asserts nothing.
+ */
+async function observeRelaunched(run: OmpNatsRun, record: StallRecord): Promise<Relaunched> {
+  const pane = await stallPane(run, [COMPLETE, [{ type: "text", text: "Planned STALL-2." }]], {
+    role: "planner",
+    record,
+    env: QUICK_LIMITS,
+    settledWhen: SETTLED_WITH_NO_WAKE,
+    prompt: "Plan STALL-2.",
+  });
+  const firstLifePhase = record.phase;
+
+  await pane.resume(
+    [
+      [call("bash", { command: "jj log -r @- --no-graph -T description" })],
+      [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
+      NEVER,
+    ],
+    [relaunched("role planner reports generation 5 exited (code 1)")]
+  );
+  return { firstLifePhase, settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 // INFRA-1253's planner, and INFRA-4567's implementer on the other side of the same cause: a role
 // whose completion was taken and moved its issue on is relaunched, and its new process ends turns
@@ -1773,43 +2191,75 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(TWO_LIFE_GUARD_MS);
     const record: StallRecord = { phase: "planning" };
-    const pane = await stallPane(
-      setup(),
-      [COMPLETE, [{ type: "text", text: "Planned STALL-2." }]],
+    const run = setup();
+    const { firstLifePhase, settled, reads } = await observeAction(
       {
-        role: "planner",
-        record,
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: "Plan STALL-2.",
-      }
+        file: THIS_FILE,
+        name: "a finished role relaunched over its transcript is reminded of nothing",
+      },
+      () => observeRelaunched(run, record)
     );
-    expect(record.phase).toBe("implementing");
-
-    await pane.resume(
-      [
-        [call("bash", { command: "jj log -r @- --no-graph -T description" })],
-        [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
-        NEVER,
-      ],
-      [relaunched("role planner reports generation 5 exited (code 1)")]
-    );
+    expect(firstLifePhase).toBe("implementing");
 
     // Two processes, each of which registered its claim: the first life and the relaunch.
     expect(
-      pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
+      settled.requests.filter((request) => request.path === "/legion/v1/claims/register")
     ).toHaveLength(2);
     // Four turns: two in each life.
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toHaveLength(1);
     // Each life's run ended with the daemon asked what the claim owes, and the answer was nothing
     // in both: the first after its completion moved STALL-2 on, the second in a process that had
     // seen no completion at all.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   TWO_LIFE_GUARD_MS
 );
+
+/** What the replaced role took of its pane: the first life's requests, copied once that life had
+ * ended, before the replacement began, and what both lives left. */
+interface Replaced extends SettledNothing {
+  /** Every request the stand-in served in the first life, copied once that life had ended. */
+  readonly firstLifeRequests: readonly Request[];
+}
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose first life completes and
+ * then answers the daemon's update round, until that life settles with no wake, copies the
+ * requests the stand-in served, runs the replacement over the same transcript with the daemon's
+ * relaunch prompt until it settles with no wake, and reads what the stand-in held and the
+ * transcript reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeUpdateRoundReplaced(run: OmpNatsRun): Promise<Replaced> {
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: { op: "ready_for_update", round: UPDATE_ROUND },
+        },
+      ],
+      [{ type: "text", text: "Everything of mine is pushed, and the daemon has my answer." }],
+    ],
+    {
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: ["Implement STALL-2.", (scene) => scene.roleMessage(UPDATE_ASK)],
+    }
+  );
+  const firstLifeRequests = [...pane.requests];
+
+  await pane.resume(
+    [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
+    [relaunched(`the daemon replaced the pod in update round ${UPDATE_ROUND}`)]
+  );
+  return { firstLifeRequests, settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 // A role whose completion was taken answers the daemon's update round in testing, a phase it does
 // not work: it calls `ready_for_update` and ends its turn. The round replaces its process, and the
@@ -1819,51 +2269,63 @@ test.skipIf(skip)(
   "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
   async () => {
     useRowGuard(TWO_LIFE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "ready_for_update", round: UPDATE_ROUND },
-          },
-        ],
-        [{ type: "text", text: "Everything of mine is pushed, and the daemon has my answer." }],
-      ],
+    const run = setup();
+    const { firstLifeRequests, settled, reads } = await observeAction(
       {
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: ["Implement STALL-2.", (scene) => scene.roleMessage(UPDATE_ASK)],
-      }
+        file: THIS_FILE,
+        name: "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
+      },
+      () => observeUpdateRoundReplaced(run)
     );
     expect(
-      pane.requests
+      firstLifeRequests
         .filter((request) => request.path === "/legion/v1/claims/ready-for-update")
         .map((request) => request.body.round)
     ).toEqual([UPDATE_ROUND]);
 
-    await pane.resume(
-      [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
-      [relaunched(`the daemon replaced the pod in update round ${UPDATE_ROUND}`)]
-    );
-
     expect(
-      pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
+      settled.requests.filter((request) => request.path === "/legion/v1/claims/register")
     ).toHaveLength(2);
     // Five turns: the completion's run, the update ask's run, and the replacement's one turn.
-    expect(pane.turns()).toHaveLength(5);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(5);
+    expect(settled.completions).toHaveLength(1);
     // The answer to the round ended its turn in the wait the daemon ends, which asks nothing. The
     // completion's run and the replacement's turn each ended with the daemon asked, and both
     // times it answered nothing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   TWO_LIFE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose completion is taken, then
+ * relays a message on its role topic and gives it the daemon's wake task, until the last run
+ * settles with no wake, and reads what the stand-in held and the transcript reads of a role that
+ * owes nothing. It asserts nothing.
+ */
+async function observeRoleTopicWake(run: OmpNatsRun): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      [{ type: "text", text: "Noted: the tester has STALL-2." }],
+      [{ type: "text", text: "Nothing of STALL-2 is mine to do now." }],
+      NEVER,
+    ],
+    {
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        "Implement STALL-2.",
+        (scene) => scene.roleMessage("Thank you for the change: the tester has STALL-2 now."),
+        ROLE_MESSAGE_WAKE,
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 // INFRA-4567's implementer: its completion is taken and moves STALL-2 on to testing, and just
 // after it a message on its role topic wakes it, as a released role's pod is woken: the kept
@@ -1873,35 +2335,48 @@ test.skipIf(skip)(
   "a finished role woken by a role-topic message after its accepted completion, holding a task with no phase, is reminded of nothing and its architect is told nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        [{ type: "text", text: "Noted: the tester has STALL-2." }],
-        [{ type: "text", text: "Nothing of STALL-2 is mine to do now." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          "Implement STALL-2.",
-          (scene) => scene.roleMessage("Thank you for the change: the tester has STALL-2 now."),
-          ROLE_MESSAGE_WAKE,
-        ],
-      }
+        file: THIS_FILE,
+        name: "a finished role woken by a role-topic message after its accepted completion, holding a task with no phase, is reminded of nothing and its architect is told nothing",
+      },
+      () => observeRoleTopicWake(run)
     );
 
     // Four turns: the completion's run, the card's and the wake task's.
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toHaveLength(1);
     // Each of the three runs ended with the daemon asked, and each time it answered nothing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose completion is taken and
+ * which then writes version 2 of its handoff record with `dispatch handoff-write`, its body
+ * `body`, until its run settles with no wake, and reads what the stand-in held and the transcript
+ * reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeLateHandoffRecord(run: OmpNatsRun, body: string): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [
+        call("bash", {
+          command: `printf '%s' '${body}' | ${process.execPath} ${DISPATCH_CLI} handoff-write --issue STALL-2 --phase implement --body-file -`,
+        }),
+      ],
+      [{ type: "text", text: "Recorded version 2 of the implement handoff." }],
+      NEVER,
+    ],
+    { env: QUICK_LIMITS, settledWhen: SETTLED_WITH_NO_WAKE }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 // A role whose completion was taken writes a handoff record of its phase after it, with the
 // `dispatch handoff-write` command, in the same run: the record is newer than the completion, and
@@ -1916,36 +2391,67 @@ test.skipIf(skip)(
       issue: "STALL-2",
       note: "the evidence the completion left out",
     });
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [
-          call("bash", {
-            command: `printf '%s' '${body}' | ${process.execPath} ${DISPATCH_CLI} handoff-write --issue STALL-2 --phase implement --body-file -`,
-          }),
-        ],
-        [{ type: "text", text: "Recorded version 2 of the implement handoff." }],
-        NEVER,
-      ],
-      { env: QUICK_LIMITS, settledWhen: SETTLED_WITH_NO_WAKE }
+    const run = setup();
+    const { settled, reads } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a finished role that writes a handoff record after its accepted completion is reminded of nothing",
+      },
+      () => observeLateHandoffRecord(run, body)
     );
 
-    expect(pane.turns()).toHaveLength(3);
-    expect(pane.completions()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(3);
+    expect(settled.completions).toHaveLength(1);
     // The write reached the stand-in Dispatch after the completion, as version 2 of the phase.
-    const routes = pane.requests.map((request) => request.path);
+    const routes = settled.requests.map((request) => request.path);
     expect(routes.indexOf("/api/v1/issues/STALL-2/handoffs/implement")).toBeGreaterThan(
       routes.indexOf("/legion/v1/handoff/complete")
     );
-    expect(pane.toolResults().map((result) => result.text)).toContainEqual(
+    expect(settled.toolResults.map((result) => result.text)).toContainEqual(
       expect.stringContaining("Recorded the implement handoff of STALL-2, version 2")
     );
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its planner pane while STALL-2 stands in implementing,
+ * relaunched with no task and then asked for work on its role topic, until the last run settles
+ * with no wake, and reads what the stand-in held and the transcript reads of a role that owes
+ * nothing. It asserts nothing.
+ */
+async function observeFinishedPlannerWork(run: OmpNatsRun): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
+      [
+        call("bash", {
+          command: "printf '%s\\n' 'The parser change' 'The CI time' > plan-risks.md",
+        }),
+      ],
+      [call("bash", { command: "cat plan-risks.md" })],
+      [{ type: "text", text: "Wrote the plan's two open risks to plan-risks.md." }],
+      NEVER,
+    ],
+    {
+      role: "planner",
+      record: { phase: "implementing" },
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        relaunched("role planner reports generation 5 exited (code 1)"),
+        (scene) =>
+          scene.roleMessage(
+            "From the architect: write the plan's two open risks to plan-risks.md for the implementer."
+          ),
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 // INFRA-4011's planner: STALL-2 stands in implementing, long past its planning. The planner is
 // relaunched with no task, and then its architect asks it on its role topic for a piece of work:
@@ -1954,42 +2460,23 @@ test.skipIf(skip)(
   "a finished planner that ends a turn of work its architect asked for is reminded of nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
-        [
-          call("bash", {
-            command: "printf '%s\\n' 'The parser change' 'The CI time' > plan-risks.md",
-          }),
-        ],
-        [call("bash", { command: "cat plan-risks.md" })],
-        [{ type: "text", text: "Wrote the plan's two open risks to plan-risks.md." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        role: "planner",
-        record: { phase: "implementing" },
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          relaunched("role planner reports generation 5 exited (code 1)"),
-          (scene) =>
-            scene.roleMessage(
-              "From the architect: write the plan's two open risks to plan-risks.md for the implementer."
-            ),
-        ],
-      }
+        file: THIS_FILE,
+        name: "a finished planner that ends a turn of work its architect asked for is reminded of nothing",
+      },
+      () => observeFinishedPlannerWork(run)
     );
 
     // Four turns: the relaunch's, and the three of the architect's request.
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toEqual([]);
-    expect(pane.toolResults().map((result) => result.text)).toContainEqual(
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toEqual([]);
+    expect(settled.toolResults.map((result) => result.text)).toContainEqual(
       expect.stringContaining("The CI time")
     );
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
@@ -1998,6 +2485,13 @@ test.skipIf(skip)(
  * (`armResumeReminder`) due half a second after the boot, so the fresh-session rows below see it
  * come due and ask the daemon before anything else reaches the session. */
 const FRESH_LIMITS = { ...QUICK_LIMITS, LEGION_STALL_RESUME_MS: "500" };
+
+/** What `bootReminder` hands a fresh-session row: the stand-in's hook, and its two waits. */
+interface BootReminder {
+  readonly answer: (url: URL, body: Record<string, unknown>) => undefined;
+  readonly asked: () => Promise<void>;
+  readonly cleared: () => Promise<void>;
+}
 
 /**
  * The boot's resume reminder of a fresh session, which the fresh-session rows watch through the
@@ -2009,11 +2503,7 @@ const FRESH_LIMITS = { ...QUICK_LIMITS, LEGION_STALL_RESUME_MS: "500" };
  * (`wakeChanged`). A report the contract does not describe fails `cleared` at once, naming it.
  * Neither starts a turn, so a row's step goes on to start one.
  */
-function bootReminder(): {
-  readonly answer: (url: URL, body: Record<string, unknown>) => undefined;
-  readonly asked: () => Promise<void>;
-  readonly cleared: () => Promise<void>;
-} {
+function bootReminder(): BootReminder {
   const asked = Promise.withResolvers<void>();
   const cleared = Promise.withResolvers<void>();
   let question = false;
@@ -2048,6 +2538,35 @@ function bootReminder(): {
   };
 }
 
+/**
+ * The whole action of the case below: runs its fresh implementer pane while the stand-in's record
+ * of STALL-2 stands in testing, waits for the boot's resume reminder to clear its wake and then
+ * sends a role message, until the run that message starts settles with no wake, and reads what the
+ * stand-in held and the transcript reads of a role that owes nothing. It asserts nothing.
+ */
+async function observeFreshOtherPhase(
+  run: OmpNatsRun,
+  boot: BootReminder
+): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
+    {
+      record: { phase: "testing" },
+      env: FRESH_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      answer: boot.answer,
+      prompt: [
+        async (scene) => {
+          await boot.cleared();
+          await scene.roleMessage("The tester has STALL-2 and runs its tests now.");
+        },
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
+
 // L12, which INFRA-3118's architect asked for
 // (dispatch://INFRA-2746/comment/6332db57-454d-4ea4-9237-0b3ad7efb0c8): a fresh implementer
 // session, started with no transcript and no completion of its own, while the stand-in daemon's
@@ -2060,38 +2579,71 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const boot = bootReminder();
-    const pane = await stallPane(
-      setup(),
-      [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        record: { phase: "testing" },
-        env: FRESH_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        answer: boot.answer,
-        prompt: [
-          async (scene) => {
-            await boot.cleared();
-            await scene.roleMessage("The tester has STALL-2 and runs its tests now.");
-          },
-        ],
-      }
+        file: THIS_FILE,
+        name: "a fresh session whose record already stands in another role's phase is reminded of nothing at startup or at a later turn end, and its architect is told nothing",
+      },
+      () => observeFreshOtherPhase(run, boot)
     );
 
     // One turn, the role message's: the boot's reminder started none.
-    expect(pane.turns()).toHaveLength(1);
-    expect(pane.completions()).toEqual([]);
+    expect(settled.turns()).toHaveLength(1);
+    expect(settled.completions).toEqual([]);
     // The boot's reminder and the turn's end each asked the daemon what the claim owes, and both
     // times it answered nothing.
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
     // No reminder wake is left armed: the session's last activity report names none.
-    const reports = pane.requests
+    const reports = settled.requests
       .filter((request) => request.path === ACTIVITY_ROUTE)
       .map((request) => request.body);
     expect(reports.at(-1)).toMatchObject({ activity: { phase: { nextReminderAt: null } } });
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the control of a fresh session took of its settled pane: what its stand-in held, the phase
+ * its record of STALL-2 stood in then, and its transcript's phase-stall entries. */
+interface FreshControl extends SettledEntries {
+  /** The phase the stand-in's record of STALL-2 stood in once the pane's life had ended. */
+  readonly phase: LegionPhase;
+}
+
+/**
+ * The whole action of the case below: runs its fresh implementer pane while `record` stands in
+ * implementing, waits for the boot's resume reminder to ask the daemon, until the run it starts
+ * settles with no wake, and reads what the stand-in held, the phase `record` then stands in and the
+ * transcript's phase-stall entries. It asserts nothing.
+ */
+async function observeFreshOwnPhase(
+  run: OmpNatsRun,
+  boot: BootReminder,
+  record: StallRecord
+): Promise<FreshControl> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Reading STALL-2." }],
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      NEVER,
+    ],
+    {
+      record,
+      env: FRESH_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      answer: boot.answer,
+      prompt: [() => boot.asked()],
+    }
+  );
+  return {
+    settled: settledStall(pane),
+    phase: record.phase,
+    phaseEntries: await paneRead(pane.phaseEntries()),
+  };
+}
 
 // L12's control: the same fresh implementer session while the stand-in's record stands in
 // implementing, its own phase, so the daemon answers that the claim owes. The boot's reminder puts
@@ -2105,26 +2657,18 @@ test.skipIf(skip)(
     const boot = bootReminder();
     const owed = { owes: true, work: STALL_WORK };
     const record: StallRecord = { phase: "implementing" };
-    const pane = await stallPane(
-      setup(),
-      [
-        [{ type: "text", text: "Reading STALL-2." }],
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, phase, phaseEntries } = await observeAction(
       {
-        record,
-        env: FRESH_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        answer: boot.answer,
-        prompt: [() => boot.asked()],
-      }
+        file: THIS_FILE,
+        name: "the control of a fresh session: one whose record stands in its own phase is reminded at startup and at its turn end, and its architect is told",
+      },
+      () => observeFreshOwnPhase(run, boot, record)
     );
 
     // Three turns: the boot's reminder's, the turn-end reminder's, and the reply to the
     // completion's tool result.
-    const turns = pane.turns();
+    const turns = settled.turns();
     expect(turns).toHaveLength(3);
     expect(userText(turns[0] as Request)).toContain(
       `Your turn ended with ${STALL_WORK} still owed`
@@ -2132,15 +2676,57 @@ test.skipIf(skip)(
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     // Each turn carries the whole conversation, so the second turn's holds both reminders.
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
-    expect(pane.owedAnswers()).toEqual([owed, owed, OWES_NOTHING]);
-    expect(pane.completions()).toHaveLength(1);
-    expect(record.phase).toBe("testing");
-    expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([1, 2]);
+    expect(settled.owedAnswers).toEqual([owed, owed, OWES_NOTHING]);
+    expect(settled.completions).toHaveLength(1);
+    expect(phase).toBe("testing");
+    expect(stallCounts(readValue(phaseEntries)).filter((count) => count !== 0)).toEqual([1, 2]);
     // The architect was told at the second reminder, the threshold these limits set.
-    expect(pane.publishes()).toHaveLength(1);
+    expect(settled.publishes).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What a self-check case took of its settled pane: what its stand-in held, and what each
+ * open-ask read the pane made was for (`StallPane.askReads`), read then. */
+interface SettledAskReads {
+  readonly settled: SettledStall;
+  readonly askReads: readonly AskReadKind[];
+}
+
+/**
+ * The whole action of the case below: runs its pane as an ordinary session, whose run-end
+ * self-check answers PROCEEDING with no open ask, until the self-check and all three open-ask
+ * reads after the prompt's turn and the quiet span after them, and reads what the stand-in held
+ * and what each open-ask read was for. It asserts nothing.
+ */
+async function observeProceedingSelfCheck(run: OmpNatsRun): Promise<SettledAskReads> {
+  const pane = await stallPane(
+    run,
+    // A second reply is scripted so a turn that should not happen shows up as a turn rather
+    // than as the gateway's "no reply scripted" refusal.
+    [[{ type: "text", text: "Done." }], [{ type: "text", text: "Understood." }]],
+    // An ordinary session, not a Legion pane: a Legion-driven one is excluded from the nudge.
+    {
+      legion: false,
+      openAsks: 0,
+      selfCheck: "PROCEEDING",
+      settledWhen: {
+        what: "the run-end self-check and all three open-ask reads, after the prompt's turn",
+        done: (progress) =>
+          progress.selfChecks().length >= 1 &&
+          calls(progress, ASKS_ROUTE) >= 3 &&
+          progress.turns().length >= 1,
+        quiet: {
+          ms: 8_000,
+          why:
+            "a nudge's steer starts its turn after the run's terminal agent_end, and a " +
+            "PROCEEDING verdict leaves no record the stand-in sees that no steer is coming",
+        },
+      },
+    }
+  );
+  return { settled: settledStall(pane), askReads: pane.askReads() };
+}
 
 // The run-end ask nudge (extensions/envoy.ts) is a hidden side-turn self-check whose
 // WAITING verdict — and nothing else — buys one steered turn. Two host behaviours carry it, and
@@ -2156,51 +2742,68 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    const pane = await stallPane(
-      run,
-      // A second reply is scripted so a turn that should not happen shows up as a turn rather
-      // than as the gateway's "no reply scripted" refusal.
-      [[{ type: "text", text: "Done." }], [{ type: "text", text: "Understood." }]],
-      // An ordinary session, not a Legion pane: a Legion-driven one is excluded from the nudge.
+    const { settled, askReads } = await observeAction(
       {
-        legion: false,
-        openAsks: 0,
-        selfCheck: "PROCEEDING",
-        settledWhen: {
-          what: "the run-end self-check and all three open-ask reads, after the prompt's turn",
-          done: (progress) =>
-            progress.selfChecks().length >= 1 &&
-            calls(progress, ASKS_ROUTE) >= 3 &&
-            progress.turns().length >= 1,
-          quiet: {
-            ms: 8_000,
-            why:
-              "a nudge's steer starts its turn after the run's terminal agent_end, and a " +
-              "PROCEEDING verdict leaves no record the stand-in sees that no steer is coming",
-          },
-        },
-      }
+        file: THIS_FILE,
+        name: "a PROCEEDING self-check leaves an ask-free stop with no visible turn at all",
+      },
+      () => observeProceedingSelfCheck(run)
     );
 
     // One turn, and the span proves no second: the user's own. The agent said it is not waiting
     // on anyone, so the whole stop cost one hidden call the user never saw.
-    expect(pane.turns()).toHaveLength(1);
+    expect(settled.turns()).toHaveLength(1);
     // Both entries loaded but no LEGION_* in the environment: a person's own session gets no
     // `legion` tool, and the Legion entry never speaks to the daemon.
-    expect(toolNames(pane.turns()[0] as Request)).not.toContain("legion");
+    expect(toolNames(settled.turns()[0] as Request)).not.toContain("legion");
     expect(
-      pane.requests.map((request) => request.path).filter((p) => p.startsWith("/legion/"))
+      settled.requests.map((request) => request.path).filter((p) => p.startsWith("/legion/"))
     ).toEqual([]);
-    const selfChecks = pane.selfChecks();
+    const selfChecks = settled.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
     // Three open-ask reads: before_agent_start's arming read (no since, before the first turn),
     // the turn-end stale-ask check's read at session_stop (no since, after the turn), and the
     // run-end self-check's read (carrying since) right before the hidden side turn.
-    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check"]);
+    expect(askReads).toEqual(["arming", "turn-end", "self-check"]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its pane as an ordinary session, whose run-end
+ * self-check answers WAITING while Dispatch holds `heldQuestion` open, until the self-check, all
+ * four open-ask reads, the one nudge continuation and the quiet span after them, and reads what
+ * the stand-in held and what each open-ask read was for. It asserts nothing.
+ */
+async function observeWaitingSelfCheck(
+  run: OmpNatsRun,
+  heldQuestion: string
+): Promise<SettledAskReads> {
+  const pane = await stallPane(
+    run,
+    [[{ type: "text", text: "Done." }], [{ type: "text", text: "Understood." }]],
+    {
+      legion: false,
+      openAskQuestions: [heldQuestion],
+      selfCheck: "WAITING",
+      settledWhen: {
+        what: "the self-check, all four open-ask reads and the one nudge continuation",
+        done: (progress) =>
+          progress.selfChecks().length >= 1 &&
+          calls(progress, ASKS_ROUTE) >= 4 &&
+          progress.turns().length >= 2,
+        quiet: {
+          ms: 8_000,
+          why:
+            "the continuation's own stop would run a second self-check after its run's " +
+            "terminal agent_end, and a stop that runs none leaves no record the stand-in sees",
+        },
+      },
+    }
+  );
+  return { settled: settledStall(pane), askReads: pane.askReads() };
+}
 
 test.skipIf(skip)(
   "a WAITING self-check with a held ask runs exactly one nudge and lists the ask",
@@ -2208,30 +2811,15 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
     const heldQuestion = "Which deployment window should I use?";
-    const pane = await stallPane(
-      run,
-      [[{ type: "text", text: "Done." }], [{ type: "text", text: "Understood." }]],
+    const { settled, askReads } = await observeAction(
       {
-        legion: false,
-        openAskQuestions: [heldQuestion],
-        selfCheck: "WAITING",
-        settledWhen: {
-          what: "the self-check, all four open-ask reads and the one nudge continuation",
-          done: (progress) =>
-            progress.selfChecks().length >= 1 &&
-            calls(progress, ASKS_ROUTE) >= 4 &&
-            progress.turns().length >= 2,
-          quiet: {
-            ms: 8_000,
-            why:
-              "the continuation's own stop would run a second self-check after its run's " +
-              "terminal agent_end, and a stop that runs none leaves no record the stand-in sees",
-          },
-        },
-      }
+        file: THIS_FILE,
+        name: "a WAITING self-check with a held ask runs exactly one nudge and lists the ask",
+      },
+      () => observeWaitingSelfCheck(run, heldQuestion)
     );
 
-    const turns = pane.turns();
+    const turns = settled.turns();
     // Two, and the span proves no third: the user's turn, and the one nudge continuation.
     expect(turns).toHaveLength(2);
     expect(userText(turns[0] as Request)).not.toContain("no open ask in Dispatch");
@@ -2239,7 +2827,7 @@ test.skipIf(skip)(
       "You just said you are waiting on a human for something no open ask in Dispatch covers."
     );
     expect(userText(turns[1] as Request)).toContain("dispatch ask");
-    const selfChecks = pane.selfChecks();
+    const selfChecks = settled.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
     // Four open-ask reads: the arming read before the user's turn, the turn-end stale-ask check
@@ -2247,10 +2835,36 @@ test.skipIf(skip)(
     // continuation's own session_stop (a new run, so stop_hook_active is false). The continuation's
     // own stop found the period already fired, so it ran no second self-check and made no second
     // self-check read: one nudge per period, and no loop.
-    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check", "turn-end"]);
+    expect(askReads).toEqual(["arming", "turn-end", "self-check", "turn-end"]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case below: runs its implementer pane, whose first turn starts a
+ * background job, until the turn the job's result wakes, and reads what the stand-in held and the
+ * transcript's phase-stall entries. It asserts nothing.
+ */
+async function observeBackgroundJob(run: OmpNatsRun): Promise<SettledEntries> {
+  const pane = await stallPane(
+    run,
+    [
+      [call("bash", { command: "sleep 4; echo background-done", async: true })],
+      [{ type: "text", text: "I started the build; I will be woken when it is done." }],
+      [{ type: "text", text: "WAITING: nothing more." }],
+    ],
+    // The job's end wakes the third turn after the second run has settled: the run ends on
+    // that turn, whose WAITING line arms the next reminder the default fifteen minutes ahead.
+    {
+      settledWhen: {
+        what: "the turn the background job's result wakes",
+        done: (progress) =>
+          progress.turns().some((turn) => userText(turn).includes("background-done")),
+      },
+    }
+  );
+  return { settled: settledStall(pane), phaseEntries: await paneRead(pane.phaseEntries()) };
+}
 
 // Background work is on for every role, so a worker can end its turn with a job of its own
 // still running. The pinned Oh My Pi holds `session_stop` back until its agent-owned async jobs
@@ -2264,25 +2878,15 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    const pane = await stallPane(
-      run,
-      [
-        [call("bash", { command: "sleep 4; echo background-done", async: true })],
-        [{ type: "text", text: "I started the build; I will be woken when it is done." }],
-        [{ type: "text", text: "WAITING: nothing more." }],
-      ],
-      // The job's end wakes the third turn after the second run has settled: the run ends on
-      // that turn, whose WAITING line arms the next reminder the default fifteen minutes ahead.
+    const { settled, phaseEntries } = await observeAction(
       {
-        settledWhen: {
-          what: "the turn the background job's result wakes",
-          done: (progress) =>
-            progress.turns().some((turn) => userText(turn).includes("background-done")),
-        },
-      }
+        file: THIS_FILE,
+        name: "a turn that ends while the session waits on its own background job gets no reminder, and the job's result wakes it",
+      },
+      () => observeBackgroundJob(run)
     );
 
-    const turns = pane.turns();
+    const turns = settled.turns();
     // Three turns: the assignment's, the one its tool result continued, and the one the finished
     // job woke. Nothing prompted the third.
     expect(turns).toHaveLength(3);
@@ -2292,14 +2896,14 @@ test.skipIf(skip)(
     for (const turn of turns) {
       expect(userText(turn as Request)).not.toContain(`Your turn ended with ${STALL_WORK}`);
     }
-    const entries = await pane.phaseEntries();
+    const entries = readValue(phaseEntries);
     expect(stallCounts(entries).filter((count) => count !== 0)).toEqual([]);
     // The WAITING line of the woken turn is what quiets the rhythm underneath.
     expect(entries.at(-1)).toMatchObject({ state: "waiting", count: 0 });
-    expect(pane.completions()).toHaveLength(0);
+    expect(settled.completions).toHaveLength(0);
     // And that WAITING line holds off a fourth turn: the only wake the pane armed after the woken
     // turn, as its own activity reports name it, is the default fifteen-minute wait.
-    const wakes = wakesAfter(pane, 3);
+    const wakes = wakesAfter(settled, 3);
     expect(wakes.length).toBeGreaterThan(0);
     for (const wake of wakes) {
       expect(wake).toBeGreaterThan(300_000);

@@ -36,6 +36,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -1494,104 +1495,210 @@ test.skipIf(!natsJetStream)(
   60_000
 );
 
+/** This file as a timing driver names its rows, from the repository's root. Each case that starts
+ * a controller hands `observeAction` its own title, the full name the driver selects it by, and
+ * asserts on what the action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/controller-start-omp.test.ts";
+
+/** What the case's controller showed, read where the case reads it: what the case asserts on, and
+ * all it asserts on. */
+interface StartTurn {
+  /** How many Messages requests the stand-in had taken once the session settled on the start
+   * turn's reply. */
+  readonly turnCount: number;
+}
+
+/**
+ * The whole action of the case: starts the controller, takes the start turn's model request,
+ * waits for the start message and the busy row on screen while it is held, answers it, waits for
+ * the session to settle on the reply, and counts the requests. It asserts nothing.
+ */
+async function observeStartTurn(): Promise<StartTurn> {
+  const session = await startController();
+  const start = await session.nextTurn("the start turn's model request");
+  await session.shows(
+    "the start message and the busy row on screen while the start turn's request is held",
+    START_MESSAGE,
+    BUSY
+  );
+  start.reply("Start procedure done.");
+  await settledOn(session, "Start procedure done.");
+  return { turnCount: session.turns.length };
+}
+
 test.skipIf(skip)(
   "the start turn runs after startup and the TUI shows it",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
-    const start = await session.nextTurn("the start turn's model request");
-    await session.shows(
-      "the start message and the busy row on screen while the start turn's request is held",
-      START_MESSAGE,
-      BUSY
+    const { turnCount } = await observeAction(
+      { file: THIS_FILE, name: "the start turn runs after startup and the TUI shows it" },
+      observeStartTurn
     );
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
-    expect(session.turns.length).toBe(1);
+    expect(turnCount).toBe(1);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the operator's typing during the start turn left, each part read where the case reads it:
+ * what the case asserts on, and all it asserts on. */
+interface TypedDuringStart {
+  /** The text the case typed. */
+  readonly typed: string;
+  /** How many Messages requests the stand-in had taken once the typed text showed queued as a
+   * steer, before the start turn was answered. */
+  readonly turnsWhenQueued: number;
+  /** The model request of the typed message's turn. */
+  readonly next: Request;
+}
+
+/**
+ * The whole action of the case: starts the controller, takes the start turn's model request,
+ * waits for the busy row, types into the composer and sends it, waits for the text queued as a
+ * steer and counts the requests, answers the start turn, takes and answers the typed message's
+ * request, and waits for the session to settle on that reply. It asserts nothing.
+ */
+async function observeTypedDuringStart(): Promise<TypedDuringStart> {
+  const session = await startController();
+  const start = await session.nextTurn("the start turn's model request");
+  await session.shows("the busy row while the start turn's request is held", START_MESSAGE, BUSY);
+  const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+  session.terminal.write(typed);
+  // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+  await session.shows("the typed text in the composer", typed);
+  session.terminal.write("\r");
+  await session.shows("the typed text queued as a steer", "Steering", `1. ${typed}`);
+  const turnsWhenQueued = session.turns.length;
+
+  start.reply("Start procedure done.");
+  const next = await session.nextTurn("the typed message's model request");
+  next.reply("Typed message answered.");
+  await settledOn(session, "Typed message answered.");
+  return { typed, turnsWhenQueued, next: next.request };
+}
 
 test.skipIf(skip)(
   "the operator can type during the start turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
-    const start = await session.nextTurn("the start turn's model request");
-    await session.shows("the busy row while the start turn's request is held", START_MESSAGE, BUSY);
-    const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-    session.terminal.write(typed);
-    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
-    await session.shows("the typed text in the composer", typed);
-    session.terminal.write("\r");
-    await session.shows("the typed text queued as a steer", "Steering", `1. ${typed}`);
-    expect(session.turns.length).toBe(1);
+    const { typed, turnsWhenQueued, next } = await observeAction(
+      { file: THIS_FILE, name: "the operator can type during the start turn" },
+      observeTypedDuringStart
+    );
+    expect(turnsWhenQueued).toBe(1);
 
-    start.reply("Start procedure done.");
-    const next = await session.nextTurn("the typed message's model request");
-    const held = conversation(next.request);
+    const held = conversation(next);
     const startAt = held.indexOf(START_MESSAGE_JSON);
     expect(startAt).toBeGreaterThanOrEqual(0);
     expect(held.indexOf(typed)).toBeGreaterThan(startAt);
-    expect(newestMessage(next.request.body)).toContain(typed);
-    next.reply("Typed message answered.");
-    await settledOn(session, "Typed message answered.");
+    expect(newestMessage(next.body)).toContain(typed);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the interrupted start turn left, read where the case reads it: what the case asserts on,
+ * and all it asserts on. */
+interface InterruptedStart {
+  /** How many Messages requests the stand-in had taken at the end of the quiet window after the
+   * interrupt. */
+  readonly turnCount: number;
+}
+
+/**
+ * The whole action of the case: starts the controller, takes the start turn's model request,
+ * waits for the busy row, presses Esc, waits for the interrupted turn's assistant entry and for
+ * the busy row to leave the screen, holds a quiet window, and counts the requests. It asserts
+ * nothing.
+ */
+async function observeInterruptedStart(): Promise<InterruptedStart> {
+  const session = await startController();
+  await session.nextTurn("the start turn's model request");
+  await session.shows("the busy row while the start turn's request is held", START_MESSAGE, BUSY);
+  // A lone ESC byte is the Esc key. Oh My Pi aborts the held request's connection itself; the
+  // stand-in answers it at cleanup.
+  session.terminal.write("\x1b");
+  await session.until("the interrupted start turn's assistant entry", async () =>
+    (await session.messages()).find(
+      ({ message }) =>
+        message.role === "assistant" &&
+        message.stopReason === "aborted" &&
+        message.errorMessage === "Interrupted by user"
+    )
+  );
+  await session.until("the busy row to leave the screen", () =>
+    session.terminal.screen().includes(BUSY) ? undefined : true
+  );
+  // The proposition is that the interrupted session starts no further turn, and a host that
+  // does nothing emits no signal to await.
+  await span(
+    3_000,
+    "a turn the host does not start leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
+  );
+  return { turnCount: session.turns.length };
+}
 
 test.skipIf(skip)(
   "Esc interrupts the start turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
-    await session.nextTurn("the start turn's model request");
-    await session.shows("the busy row while the start turn's request is held", START_MESSAGE, BUSY);
-    // A lone ESC byte is the Esc key. Oh My Pi aborts the held request's connection itself; the
-    // stand-in answers it at cleanup.
-    session.terminal.write("\x1b");
-    await session.until("the interrupted start turn's assistant entry", async () =>
-      (await session.messages()).find(
-        ({ message }) =>
-          message.role === "assistant" &&
-          message.stopReason === "aborted" &&
-          message.errorMessage === "Interrupted by user"
-      )
+    const { turnCount } = await observeAction(
+      { file: THIS_FILE, name: "Esc interrupts the start turn" },
+      observeInterruptedStart
     );
-    await session.until("the busy row to leave the screen", () =>
-      session.terminal.screen().includes(BUSY) ? undefined : true
-    );
-    // The proposition is that the interrupted session starts no further turn, and a host that
-    // does nothing emits no signal to await.
-    await span(
-      3_000,
-      "a turn the host does not start leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
-    );
-    expect(session.turns.length).toBe(1);
+    expect(turnCount).toBe(1);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the start turn left, each part read where the case reads it: what the case asserts on,
+ * and all it asserts on. */
+interface StartOnce {
+  /** The start turn's model request. */
+  readonly start: Request;
+  /** Every Messages request once the session settled on the start turn's reply. */
+  readonly turns: readonly Request[];
+  /** The transcript's lines, read once it ended on a finished line. */
+  readonly lines: readonly string[];
+  /** The transcript's message entries, read right after those lines. */
+  readonly messages: readonly MessageEntry[];
+}
+
+/**
+ * The whole action of the case: starts the controller, takes and answers the start turn's model
+ * request, waits for the session to settle on the reply, and reads every request, the
+ * transcript's lines once it ends on a finished line, and its message entries. It asserts
+ * nothing.
+ */
+async function observeStartOnce(): Promise<StartOnce> {
+  const session = await startController();
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  await settledOn(session, "Start procedure done.");
+  const turns = session.turns.map(({ request }) => request);
+  // An absence read: the start command's word must be nowhere in the transcript. It waits for
+  // the transcript to end on a finished line first, since a line the host had not finished
+  // would be withheld and read as the absence this asserts.
+  await session.transcriptWhole();
+  const lines = await session.transcriptLines();
+  const messages = await session.messages();
+  return { start: start.request, turns, lines, messages };
+}
 
 test.skipIf(skip)(
   "the start message starts the first turn, once",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
-    const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
+    const { start, turns, lines, messages } = await observeAction(
+      { file: THIS_FILE, name: "the start message starts the first turn, once" },
+      observeStartOnce
+    );
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
 
-    for (const turn of session.turns) {
-      expect(JSON.stringify(turn.request.body)).not.toContain(START_COMMAND);
+    for (const request of turns) {
+      expect(JSON.stringify(request.body)).not.toContain(START_COMMAND);
     }
-    // An absence read: the start command's word must be nowhere in the transcript. It waits for
-    // the transcript to end on a finished line first, since a line the host had not finished
-    // would be withheld and read as the absence this asserts.
-    await session.transcriptWhole();
-    const lines = await session.transcriptLines();
+    // An absence read, of the transcript once it ended on a finished line (`observeStartOnce`).
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const userMessages = (await session.messages())
+    const userMessages = messages
       .filter(({ message }) => message.role === "user")
       .map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
@@ -1599,6 +1706,72 @@ test.skipIf(skip)(
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What reached the model once the role was claimed, each part read where the case reads it: what
+ * the case asserts on, and all it asserts on. */
+interface RoleClaimCard {
+  /** The card the case published as soon as the role was claimed. */
+  readonly card: Card;
+  /** The summary of the notice the case published once the controller topic was registered. */
+  readonly published: string;
+  /** Every Messages request once the session settled with both read. */
+  readonly requests: readonly Request[];
+  /** The transcript's message entries, read once it ended on a finished line after that. */
+  readonly messages: readonly MessageEntry[];
+}
+
+/**
+ * The whole action of the case: starts the controller with a card published as soon as the role
+ * is claimed and a notice as soon as the controller topic is registered, waits for the session to
+ * take both and the card's repeat, answers every request until the session settles with both
+ * read, and reads every request and the transcript's message entries. It asserts nothing.
+ */
+async function observeRoleClaimCard(inbound: ControllerInbound): Promise<RoleClaimCard> {
+  let sid: string | undefined;
+  let sent: SentCard | undefined;
+  let notice: string | undefined;
+  const session = await startController({
+    onRoleClaim: (claimed) => {
+      sid = claimed;
+      sent = inbound.card(claimed, "role-claim");
+    },
+    onNoticeInterest: (claimed) => {
+      notice = inbound.notice(claimed);
+    },
+    fault: inbound.fault,
+  });
+  const { card, taken } = await session.until("the controller role's claim", () => sent);
+  await taken;
+  const published = await session.until("the controller topic's registration", () => notice);
+  await inbound.repeat(sid ?? "", card);
+
+  // Every request is answered, in order, until the session settles with both having reached
+  // the model.
+  const reached = (): boolean =>
+    session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
+    session.turns.some(({ request }) => conversation(request).includes(published));
+  for (let answered = 0; ; ) {
+    const turn = await session.nextTurn(`model request ${answered + 1}`);
+    answered += 1;
+    const reply = `Reply ${answered}.`;
+    turn.reply(reply);
+    const next = await session.until(
+      "the next model request, or the session settled with the card and the notice read",
+      async () => {
+        if (session.turns.length > answered) return "request";
+        return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
+      }
+    );
+    if (next === "settled") break;
+  }
+
+  const requests = session.turns.map(({ request }) => request);
+  // An exact count read through a reader that withholds a line the host has not finished, so
+  // the transcript has to end on a finished line first or the count could be one short.
+  await session.transcriptWhole();
+  const messages = await session.messages();
+  return { card, published, requests, messages };
+}
 
 // Main's pi-envoy delivers every card as a steer, which starts a turn of its own when the session
 // is idle, so whatever reaches the session on the controller role's lane or the controller topic
@@ -1618,45 +1791,14 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const inbound = await controllerInbound(setup().nats);
-    let sid: string | undefined;
-    let sent: SentCard | undefined;
-    let notice: string | undefined;
-    const session = await startController({
-      onRoleClaim: (claimed) => {
-        sid = claimed;
-        sent = inbound.card(claimed, "role-claim");
+    const { card, published, requests, messages } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a card published as soon as the role is claimed comes after the start turn",
       },
-      onNoticeInterest: (claimed) => {
-        notice = inbound.notice(claimed);
-      },
-      fault: inbound.fault,
-    });
-    const { card, taken } = await session.until("the controller role's claim", () => sent);
-    await taken;
-    const published = await session.until("the controller topic's registration", () => notice);
-    await inbound.repeat(sid ?? "", card);
+      () => observeRoleClaimCard(inbound)
+    );
 
-    // Every request is answered, in order, until the session settles with both having reached
-    // the model.
-    const reached = (): boolean =>
-      session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
-      session.turns.some(({ request }) => conversation(request).includes(published));
-    for (let answered = 0; ; ) {
-      const turn = await session.nextTurn(`model request ${answered + 1}`);
-      answered += 1;
-      const reply = `Reply ${answered}.`;
-      turn.reply(reply);
-      const next = await session.until(
-        "the next model request, or the session settled with the card and the notice read",
-        async () => {
-          if (session.turns.length > answered) return "request";
-          return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
-        }
-      );
-      if (next === "settled") break;
-    }
-
-    const requests = session.turns.map(({ request }) => request);
     const firstStart = requests.findIndex((request) =>
       conversation(request).includes(START_MESSAGE_JSON)
     );
@@ -1675,10 +1817,7 @@ test.skipIf(skip)(
         }
       }
     }
-    // An exact count read through a reader that withholds a line the host has not finished, so
-    // the transcript has to end on a finished line first or the count could be one short.
-    await session.transcriptWhole();
-    const userMessages = (await session.messages())
+    const userMessages = messages
       .filter(({ message }) => message.role === "user")
       .map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
@@ -1687,6 +1826,37 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+/** What the refused claim left, read where the case reads it: what the case asserts on, and all
+ * it asserts on. */
+interface ClaimRefusal {
+  /** Every Messages request at the end of the quiet window after the refusal showed. */
+  readonly turns: readonly Request[];
+}
+
+/**
+ * The whole action of the case: starts the controller with its registration refused, waits for
+ * the refusal's warning on screen, holds a quiet window and reads every request. It asserts
+ * nothing.
+ */
+async function observeClaimRefusal(): Promise<ClaimRefusal> {
+  const session = await startController({
+    register: () => Response.json({ error: "invalid controller capability" }, { status: 403 }),
+  });
+  await session.shows(
+    "the claim refusal's warning on screen",
+    "the controller claim failed",
+    "invalid controller capability",
+    "/legion-claim-controller"
+  );
+  // The proposition is that the refused claim sends no start message, and a send that never
+  // happens emits no signal to await.
+  await span(
+    3_000,
+    "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
+  );
+  return { turns: session.turns.map(({ request }) => request) };
+}
+
 // The claim runs from the start command, after startup, in the terminal the operator reads: a
 // refusal there is shown as one warning naming the daemon's answer and the command that claims
 // again, and no start message is sent.
@@ -1694,25 +1864,46 @@ test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController({
-      register: () => Response.json({ error: "invalid controller capability" }, { status: 403 }),
-    });
-    await session.shows(
-      "the claim refusal's warning on screen",
-      "the controller claim failed",
-      "invalid controller capability",
-      "/legion-claim-controller"
+    const { turns } = await observeAction(
+      { file: THIS_FILE, name: "the operator sees a claim refusal" },
+      observeClaimRefusal
     );
-    // The proposition is that the refused claim sends no start message, and a send that never
-    // happens emits no signal to await.
-    await span(
-      3_000,
-      "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
-    );
-    expect(session.turns).toHaveLength(0);
+    expect(turns).toHaveLength(0);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the busy claim left, read where the case reads it: what the case asserts on, and all it
+ * asserts on. */
+interface BusyClaim {
+  /** Whether the stand-in had taken the controller role's claim once the failure showed. */
+  readonly landed: boolean;
+}
+
+/**
+ * The whole action of the case: starts the controller against a listener that answers every
+ * claim of the role 503, waits for a wait of the claim and then for its failure on screen, and
+ * reads whether the role's claim landed. It asserts nothing.
+ */
+async function observeBusyClaim(): Promise<BusyClaim> {
+  let landed = false;
+  const session = await startController({
+    roleSetBusy: () => true,
+    onRoleClaim: () => {
+      landed = true;
+    },
+  });
+  await session.shows(
+    "a wait of the busy claim on screen",
+    "was answered 503 at attempt 1; claiming it again in"
+  );
+  await session.shows(
+    "the busy claim's failure on screen",
+    "the controller claim failed",
+    "/legion-claim-controller"
+  );
+  return { landed };
+}
 
 // A claim the listener answers 503 wrote nothing, and a person's claim makes it again after a
 // growing wait, each wait on screen with its attempt, until a counted number of tries: then the
@@ -1725,46 +1916,91 @@ test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let landed = false;
-    const session = await startController({
-      roleSetBusy: () => true,
-      onRoleClaim: () => {
-        landed = true;
+    const { landed } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
       },
-    });
-    await session.shows(
-      "a wait of the busy claim on screen",
-      "was answered 503 at attempt 1; claiming it again in"
-    );
-    await session.shows(
-      "the busy claim's failure on screen",
-      "the controller claim failed",
-      "/legion-claim-controller"
+      observeBusyClaim
     );
     expect(landed).toBe(false);
   },
   COLD_PANE_GUARD_MS
 );
 
+/** What the control's claim left, read where the case reads it: what the case asserts on, and all
+ * it asserts on. */
+interface BusyClaimControl {
+  /** How many claims of the controller role the stand-in had been asked once it took one. */
+  readonly claims: number;
+}
+
+/**
+ * The whole action of the control: starts the controller against a listener that answers one
+ * claim's attempts 503 and then takes the claim, waits for a wait of the claim on screen and for
+ * the role's claim to land, and reads how many claims were asked. It asserts nothing.
+ */
+async function observeBusyClaimControl(): Promise<BusyClaimControl> {
+  let claims = 0;
+  const landed = Promise.withResolvers<void>();
+  const session = await startController({
+    roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
+    onRoleClaim: () => landed.resolve(),
+  });
+  await session.shows(
+    "a wait of the busy claim on screen",
+    "was answered 503 at attempt 1; claiming it again in"
+  );
+  await settled("the role claim the listener takes after its 503s", landed.promise);
+  return { claims };
+}
+
 test.skipIf(skip)(
   "control: a person's controller claim the listener answers 503 once and then takes claims the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let claims = 0;
-    const landed = Promise.withResolvers<void>();
-    const session = await startController({
-      roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
-      onRoleClaim: () => landed.resolve(),
-    });
-    await session.shows(
-      "a wait of the busy claim on screen",
-      "was answered 503 at attempt 1; claiming it again in"
+    const { claims } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "control: a person's controller claim the listener answers 503 once and then takes claims the role",
+      },
+      observeBusyClaimControl
     );
-    await settled("the role claim the listener takes after its 503s", landed.promise);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
   },
   COLD_PANE_GUARD_MS
 );
+
+/**
+ * The whole action of the case, and its verdict: starts the controller with its first
+ * registration answered from `fixture` and every later one refused, answers the start turn, types
+ * `/new`, and waits for the re-claim's registration and for its refusal on screen. Those waits
+ * are what the case asserts, so nothing is left to assert once it resolves.
+ */
+async function observeRefusedReclaim(fixture: unknown): Promise<void> {
+  let registrations = 0;
+  const session = await startController({
+    register: () => {
+      registrations += 1;
+      return registrations === 1
+        ? Response.json(fixture)
+        : Response.json({ error: "capability revoked" }, { status: 403 });
+    },
+  });
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  await settledOn(session, "Start procedure done.");
+
+  session.terminal.write("/new");
+  await session.shows("/new in the composer", "/new");
+  session.terminal.write("\r");
+  await session.until("the re-claim's registration", () => (registrations >= 2 ? true : undefined));
+  await session.shows(
+    "the re-claim's refusal on screen after /new",
+    "re-claiming the controller for this session failed",
+    "capability revoked"
+  );
+}
 
 // A `/new` replaces the controller session, and pi-legion's session_switch handler claims the new
 // session again. When the daemon refuses that re-claim, the operator is told in a warning naming
@@ -1786,33 +2022,101 @@ test.skipIf(skip)(
         "utf8"
       )
     );
-    let registrations = 0;
-    const session = await startController({
-      register: () => {
-        registrations += 1;
-        return registrations === 1
-          ? Response.json(fixture)
-          : Response.json({ error: "capability revoked" }, { status: 403 });
-      },
-    });
-    const start = await session.nextTurn("the start turn's model request");
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
-
-    session.terminal.write("/new");
-    await session.shows("/new in the composer", "/new");
-    session.terminal.write("\r");
-    await session.until("the re-claim's registration", () =>
-      registrations >= 2 ? true : undefined
-    );
-    await session.shows(
-      "the re-claim's refusal on screen after /new",
-      "re-claiming the controller for this session failed",
-      "capability revoked"
+    // The action's waits for the screen are the case's verdict: nothing is asserted after it.
+    await observeAction(
+      { file: THIS_FILE, name: "the operator sees a refused re-claim after /new" },
+      () => observeRefusedReclaim(fixture)
     );
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the hand-over left, each part read where the case reads it: what the case asserts on, and
+ * all it asserts on. */
+interface HandOver {
+  /** The new session's id, as its first listener request named it. */
+  readonly switched: string;
+  /** The body of the re-claim's registration. */
+  readonly reclaimed: Record<string, unknown>;
+  /** The start turn's model request. */
+  readonly start: Request;
+  /** The user messages of the replaced session's transcript, read once the new session's held
+   * one. */
+  readonly replacedUsers: readonly string[] | undefined;
+  /** The user messages of the new session's transcript, read at that same point. */
+  readonly newUsers: readonly string[] | undefined;
+  /** Every Messages request once both transcripts were read. */
+  readonly turns: readonly Request[];
+}
+
+/**
+ * The whole action of the case: starts the controller with its first registration held, types
+ * `/new` once that registration arrives, releases it once the new session's listener request
+ * comes, waits for the hand-over notice on screen, takes the start turn's model request and the
+ * re-claim's registration, answers the start turn and waits for its reply on screen, and reads
+ * both sessions' user messages and every request. It asserts nothing.
+ */
+async function observeHandOver(fixture: unknown): Promise<HandOver> {
+  const registrations: Record<string, unknown>[] = [];
+  const held = Promise.withResolvers<void>();
+  let firstSession: string | undefined;
+  let newSession: string | undefined;
+  const session = await startController({
+    register: async (body) => {
+      registrations.push(body);
+      if (registrations.length === 1) await held.promise;
+      return Response.json(fixture);
+    },
+    onListener: (sid) => {
+      if (firstSession !== undefined && sid !== "" && sid !== firstSession) newSession ??= sid;
+    },
+  });
+  const first = await session.until("the start claim's registration", () => registrations[0]);
+  firstSession = String(first.sessionId);
+
+  session.terminal.write("/new");
+  await session.shows("/new in the composer", "/new");
+  session.terminal.write("\r");
+  const switched = await session.until("the new session's listener request", () => newSession);
+  held.resolve();
+  await session.shows(
+    "the hand-over notice on screen after the /new's reset",
+    "New session started",
+    "the session changed while the controller claim ran"
+  );
+
+  const start = await session.nextTurn("the start turn's model request");
+  const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
+  start.reply("Start procedure done.");
+  await session.shows("the start turn's reply", "Start procedure done.");
+
+  // Both files belong to the one live process, so an unfinished last line is withheld
+  // (`completeLines`, dispatch://INFRA-2188) rather than parsed half-written.
+  const [replacedUsers, newUsers] = await session.until(
+    "the new session's transcript to hold the start message",
+    async () => {
+      const users = await Promise.all(
+        [first.ompSessionFile, reclaimed.ompSessionFile].map(async (file) =>
+          completeLines(await readFile(String(file), "utf8")).flatMap((line) => {
+            const entry = MessageEntrySchema.safeParse(JSON.parse(line));
+            return entry.success && entry.data.message.role === "user"
+              ? [JSON.stringify(entry.data)]
+              : [];
+          })
+        )
+      );
+      return (users[1]?.length ?? 0) > 0 ? users : undefined;
+    }
+  );
+  return {
+    switched,
+    reclaimed,
+    start: start.request,
+    replacedUsers,
+    newUsers,
+    turns: session.turns.map(({ request }) => request),
+  };
+}
 
 // A `/new` typed while the start command's claim is in flight stops that claim at its
 // registration, and the session change's re-claim registers the new session and sends the start
@@ -1835,69 +2139,125 @@ test.skipIf(skip)(
         "utf8"
       )
     );
-    const registrations: Record<string, unknown>[] = [];
-    const held = Promise.withResolvers<void>();
-    let firstSession: string | undefined;
-    let newSession: string | undefined;
-    const session = await startController({
-      register: async (body) => {
-        registrations.push(body);
-        if (registrations.length === 1) await held.promise;
-        return Response.json(fixture);
+    const { switched, reclaimed, start, replacedUsers, newUsers, turns } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "the operator sees the hand-over notice after a /new during the start claim",
       },
-      onListener: (sid) => {
-        if (firstSession !== undefined && sid !== "" && sid !== firstSession) newSession ??= sid;
-      },
-    });
-    const first = await session.until("the start claim's registration", () => registrations[0]);
-    firstSession = String(first.sessionId);
-
-    session.terminal.write("/new");
-    await session.shows("/new in the composer", "/new");
-    session.terminal.write("\r");
-    const switched = await session.until("the new session's listener request", () => newSession);
-    held.resolve();
-    await session.shows(
-      "the hand-over notice on screen after the /new's reset",
-      "New session started",
-      "the session changed while the controller claim ran"
+      () => observeHandOver(fixture)
     );
 
-    const start = await session.nextTurn("the start turn's model request");
-    const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
     expect(reclaimed.sessionId).toBe(switched);
-    const messages = Array.isArray(start.request.body.messages) ? start.request.body.messages : [];
+    const messages = Array.isArray(start.body.messages) ? start.body.messages : [];
     expect(messages).toHaveLength(1);
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    start.reply("Start procedure done.");
-    await session.shows("the start turn's reply", "Start procedure done.");
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
 
     // The start message is the new session's first user message, and the replaced session has none.
-    // Both files belong to the one live process, so an unfinished last line is withheld
-    // (`completeLines`, dispatch://INFRA-2188) rather than parsed half-written.
-    const [replacedUsers, newUsers] = await session.until(
-      "the new session's transcript to hold the start message",
-      async () => {
-        const users = await Promise.all(
-          [first.ompSessionFile, reclaimed.ompSessionFile].map(async (file) =>
-            completeLines(await readFile(String(file), "utf8")).flatMap((line) => {
-              const entry = MessageEntrySchema.safeParse(JSON.parse(line));
-              return entry.success && entry.data.message.role === "user"
-                ? [JSON.stringify(entry.data)]
-                : [];
-            })
-          )
-        );
-        return (users[1]?.length ?? 0) > 0 ? users : undefined;
-      }
-    );
     expect(newUsers?.[0]).toContain(START_MESSAGE_JSON);
     expect(newUsers?.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
     expect(replacedUsers).toEqual([]);
-    expect(session.turns).toHaveLength(1);
+    expect(turns).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the focused subagent view showed, read where the case reads it: what the case asserts on
+ * after its action, and all it asserts there. */
+interface ReclaimFromSubagent {
+  /** The status line's breadcrumb of the subagent's focused view. */
+  readonly focusedView: string;
+  /** The screen once the subagent's row showed in the Subagents panel, before the agent hub was
+   * opened. */
+  readonly screenBeforeHub: string;
+}
+
+/**
+ * The whole action of the case: starts the controller with its re-claim refused and `/new` bound
+ * to alt+n, answers the start turn with a `task` call and its request after that call, waits for
+ * the subagent's own first request and its row in the Subagents panel, reads the screen, opens
+ * the agent hub and focuses the subagent's view, presses alt+n, and waits for the re-claim's
+ * registration and for its refusal on screen. Those waits after the screen's read are the rest of
+ * the case's verdict.
+ */
+async function observeReclaimFromSubagent(fixture: unknown): Promise<ReclaimFromSubagent> {
+  let registrations = 0;
+  const session = await startController({
+    register: () => {
+      registrations += 1;
+      return registrations === 1
+        ? Response.json(fixture)
+        : Response.json({ error: "capability revoked" }, { status: 403 });
+    },
+    keybindings: "app.session.new: alt+n\n",
+  });
+  const start = await session.nextTurn("the start turn's model request");
+  start.replyBlocks([
+    {
+      type: "tool_use",
+      name: "task",
+      input: { agent: "task", task: "Reply with done.", solutionSpace: "Nothing to explore." },
+    },
+  ]);
+  // The start turn's request after the task tool's result carries the start message; the
+  // subagent's carries only its assignment, and stays unanswered.
+  for (;;) {
+    const turn = await session.nextTurn("the start turn's request after the task call");
+    if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
+      turn.reply("Start procedure done.");
+      break;
+    }
+  }
+  await session.shows("the start turn's reply", "Start procedure done.");
+  // Oh My Pi focuses only a subagent whose session is attached: Enter in the hub before that
+  // reaches a running entry with no session ("cannot be revived"). The subagent's own first
+  // model request comes from that session, so the case waits for it. It carries the assignment
+  // and not the start message, and stays held. Oh My Pi's task-label request also carries the
+  // assignment, but it is sent at spawn, before the session is attached (task/executor.ts,
+  // task/label.ts), and its system prompt is the label prompt, so it does not count.
+  await session.until("the subagent's own first model request", () =>
+    session.turns.some((turn) => {
+      const messages = JSON.stringify(turn.request.body.messages ?? []);
+      const system = JSON.stringify(turn.request.body.system ?? null);
+      return (
+        messages.includes("Reply with done.") &&
+        !messages.includes(START_MESSAGE_JSON) &&
+        !system.includes("Label the delegated work")
+      );
+    })
+      ? true
+      : undefined
+  );
+
+  // The breadcrumb carries the name Oh My Pi generated for this subagent, which the Subagents
+  // panel's row for it (`  └─ ⟳ StuckCobra Reply with done.`) holds as the last token before the
+  // assignment; the spinner frame before the name changes, so the row is not matched on it.
+  const subagent = await session.until("the subagent's row in the Subagents panel", () => {
+    for (const line of session.terminal.screen().split("\n")) {
+      const at = line.indexOf("Reply with done.");
+      if (at < 0 || !line.includes("└─")) continue;
+      const name = line.slice(0, at).trim().split(/\s+/).at(-1);
+      if (name !== undefined && /^[A-Za-z]/.test(name)) return name;
+    }
+    return undefined;
+  });
+  const focusedView = `👻 ${subagent}`;
+  const screenBeforeHub = session.terminal.screen();
+
+  session.terminal.write("\x1ba");
+  await session.shows("the agent hub with the running subagent", "Agent Hub", "1 running");
+  session.terminal.write("\r");
+  await session.shows("the subagent's view focused", focusedView, "Reply with done.");
+
+  session.terminal.write("\x1bn");
+  await session.until("the re-claim's registration", () => (registrations >= 2 ? true : undefined));
+  await session.shows(
+    "the re-claim's refusal on screen after /new from the focused view",
+    "New session started",
+    "re-claiming the controller for this session failed",
+    "capability revoked"
+  );
+  return { focusedView, screenBeforeHub };
+}
 
 // The same refused re-claim, with a `task` subagent's view focused when the `/new` starts. Oh My
 // Pi's `/new` then returns to the main session before it resets the transcript (command-
@@ -1926,87 +2286,97 @@ test.skipIf(skip)(
         "utf8"
       )
     );
-    let registrations = 0;
-    const session = await startController({
-      register: () => {
-        registrations += 1;
-        return registrations === 1
-          ? Response.json(fixture)
-          : Response.json({ error: "capability revoked" }, { status: 403 });
-      },
-      keybindings: "app.session.new: alt+n\n",
-    });
-    const start = await session.nextTurn("the start turn's model request");
-    start.replyBlocks([
+    const { focusedView, screenBeforeHub } = await observeAction(
       {
-        type: "tool_use",
-        name: "task",
-        input: { agent: "task", task: "Reply with done.", solutionSpace: "Nothing to explore." },
+        file: THIS_FILE,
+        name: "the operator sees a refused re-claim after /new from a focused subagent view",
       },
-    ]);
-    // The start turn's request after the task tool's result carries the start message; the
-    // subagent's carries only its assignment, and stays unanswered.
-    for (;;) {
-      const turn = await session.nextTurn("the start turn's request after the task call");
-      if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
-        turn.reply("Start procedure done.");
-        break;
-      }
-    }
-    await session.shows("the start turn's reply", "Start procedure done.");
-    // Oh My Pi focuses only a subagent whose session is attached: Enter in the hub before that
-    // reaches a running entry with no session ("cannot be revived"). The subagent's own first
-    // model request comes from that session, so the case waits for it. It carries the assignment
-    // and not the start message, and stays held. Oh My Pi's task-label request also carries the
-    // assignment, but it is sent at spawn, before the session is attached (task/executor.ts,
-    // task/label.ts), and its system prompt is the label prompt, so it does not count.
-    await session.until("the subagent's own first model request", () =>
-      session.turns.some((turn) => {
-        const messages = JSON.stringify(turn.request.body.messages ?? []);
-        const system = JSON.stringify(turn.request.body.system ?? null);
-        return (
-          messages.includes("Reply with done.") &&
-          !messages.includes(START_MESSAGE_JSON) &&
-          !system.includes("Label the delegated work")
-        );
-      })
-        ? true
-        : undefined
+      () => observeReclaimFromSubagent(fixture)
     );
-
-    // The breadcrumb carries the name Oh My Pi generated for this subagent, which the Subagents
-    // panel's row for it (`  └─ ⟳ StuckCobra Reply with done.`) holds as the last token before the
-    // assignment; the spinner frame before the name changes, so the row is not matched on it.
-    const subagent = await session.until("the subagent's row in the Subagents panel", () => {
-      for (const line of session.terminal.screen().split("\n")) {
-        const at = line.indexOf("Reply with done.");
-        if (at < 0 || !line.includes("└─")) continue;
-        const name = line.slice(0, at).trim().split(/\s+/).at(-1);
-        if (name !== undefined && /^[A-Za-z]/.test(name)) return name;
-      }
-      return undefined;
-    });
-    const focusedView = `👻 ${subagent}`;
-    expect(session.terminal.screen()).not.toContain(focusedView);
-
-    session.terminal.write("\x1ba");
-    await session.shows("the agent hub with the running subagent", "Agent Hub", "1 running");
-    session.terminal.write("\r");
-    await session.shows("the subagent's view focused", focusedView, "Reply with done.");
-
-    session.terminal.write("\x1bn");
-    await session.until("the re-claim's registration", () =>
-      registrations >= 2 ? true : undefined
-    );
-    await session.shows(
-      "the re-claim's refusal on screen after /new from the focused view",
-      "New session started",
-      "re-claiming the controller for this session failed",
-      "capability revoked"
-    );
+    expect(screenBeforeHub).not.toContain(focusedView);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What reached the model of a card and a notice that arrived during the start claim, each part
+ * read where the case reads it: what the case asserts on, and all it asserts on. */
+interface ArrivalsDuringClaim {
+  /** The card the case published once the start turn's request was held. */
+  readonly card: Card;
+  /** The summary of the notice the case published right after it. */
+  readonly notice: string;
+  /** Every Messages request once both and the card's repeat had reached the session, before the
+   * held registration was released. */
+  readonly turnsBeforeRelease: readonly Request[];
+  /** The start turn's model request. */
+  readonly start: Request;
+  /** Every Messages request once the session settled with both read. */
+  readonly turns: readonly Request[];
+  /** Whether a request carried the card and one the notice, read at that same point. */
+  readonly reached: boolean;
+}
+
+/**
+ * The whole action of the case: starts the controller with the registration after the controller
+ * topic's subscription held by `noticeRegistration`, takes the role's claim and the start turn's
+ * held request, publishes the card, the notice and the card's repeat, reads every request,
+ * releases the registration, answers the start turn and every later request until the session
+ * settles with both read, and reads every request and whether both reached the model. It asserts
+ * nothing.
+ */
+async function observeArrivalsDuringClaim(
+  inbound: ControllerInbound,
+  noticeRegistration: Hold
+): Promise<ArrivalsDuringClaim> {
+  let sid: string | undefined;
+  const session = await startController({
+    onRoleClaim: (claimed) => {
+      sid = claimed;
+    },
+    onNoticeInterest: () => noticeRegistration.wait(),
+    fault: inbound.fault,
+  });
+  await session.until("the registration after the controller topic's subscription", () =>
+    noticeRegistration.reached() ? true : undefined
+  );
+  const claimed = await session.until("the controller role's claim", () => sid);
+  const start = await session.nextTurn("the start turn's model request");
+  const { card, taken } = inbound.card(claimed, "claim");
+  await taken;
+  const notice = inbound.notice(claimed);
+  await inbound.repeat(claimed, card);
+  const turnsBeforeRelease = session.turns.map(({ request }) => request);
+  noticeRegistration.release();
+
+  let reply = "Start procedure done.";
+  start.reply(reply);
+
+  // Every later request is answered, in order, until the session settles on the last reply with
+  // both having reached the model.
+  const reached = (): boolean =>
+    session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
+    session.turns.some(({ request }) => conversation(request).includes(notice));
+  for (let answered = 1; ; answered += 1) {
+    const next = await session.until(
+      "the next model request, or the session settled with the card and the notice read",
+      async () => {
+        if (session.turns.length > answered) return "request";
+        return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
+      }
+    );
+    if (next === "settled") break;
+    reply = `Reply ${answered + 1}.`;
+    (await session.nextTurn(`model request ${answered + 1}`)).reply(reply);
+  }
+  return {
+    card,
+    notice,
+    turnsBeforeRelease,
+    start: start.request,
+    turns: session.turns.map(({ request }) => request),
+    reached: reached(),
+  };
+}
 
 // The start command's claim sends the start message, marking the start turn sent, then claims the
 // role and subscribes to the controller topic, so a card the listener forwards on the role's lane
@@ -2022,56 +2392,23 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const noticeRegistration = newHold();
-    // Opened before the session, so every wait below can read the notice's own refusal through
-    // `fault` from its first poll.
+    // Opened before the session, so every wait of the action can read the notice's own refusal
+    // through `fault` from its first poll.
     const inbound = await controllerInbound(setup().nats);
-    let sid: string | undefined;
-    const session = await startController({
-      onRoleClaim: (claimed) => {
-        sid = claimed;
+    const { card, notice, turnsBeforeRelease, start, turns, reached } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a card and a Legion notice that arrive while the start command's claim runs wait for the start turn, and each still gets a turn after it",
       },
-      onNoticeInterest: () => noticeRegistration.wait(),
-      fault: inbound.fault,
-    });
-    await session.until("the registration after the controller topic's subscription", () =>
-      noticeRegistration.reached() ? true : undefined
+      () => observeArrivalsDuringClaim(inbound, noticeRegistration)
     );
-    const claimed = await session.until("the controller role's claim", () => sid);
-    const start = await session.nextTurn("the start turn's model request");
-    const { card, taken } = inbound.card(claimed, "claim");
-    await taken;
-    const notice = inbound.notice(claimed);
-    await inbound.repeat(claimed, card);
-    expect(session.turns).toHaveLength(1);
-    noticeRegistration.release();
+    expect(turnsBeforeRelease).toHaveLength(1);
 
-    const startMessages = Array.isArray(start.request.body.messages)
-      ? start.request.body.messages
-      : [];
+    const startMessages = Array.isArray(start.body.messages) ? start.body.messages : [];
     expect(startMessages).toHaveLength(1);
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    let reply = "Start procedure done.";
-    start.reply(reply);
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
 
-    // Every later request is answered, in order, until the session settles on the last reply with
-    // both having reached the model.
-    const reached = (): boolean =>
-      session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
-      session.turns.some(({ request }) => conversation(request).includes(notice));
-    for (let answered = 1; ; answered += 1) {
-      const next = await session.until(
-        "the next model request, or the session settled with the card and the notice read",
-        async () => {
-          if (session.turns.length > answered) return "request";
-          return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
-        }
-      );
-      if (next === "settled") break;
-      reply = `Reply ${answered + 1}.`;
-      (await session.nextTurn(`model request ${answered + 1}`)).reply(reply);
-    }
-
-    for (const { request } of session.turns.slice(1)) {
+    for (const request of turns.slice(1)) {
       const held = conversation(request);
       const startAt = held.indexOf(START_MESSAGE_JSON);
       expect(startAt).toBeGreaterThanOrEqual(0);
@@ -2079,10 +2416,79 @@ test.skipIf(skip)(
         if (held.includes(text)) expect(held.indexOf(text)).toBeGreaterThan(startAt);
       }
     }
-    expect(reached()).toBe(true);
+    expect(reached).toBe(true);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the daemon-launched controller's start left, each part read where the case reads it: what
+ * the case asserts on, and all it asserts on. */
+interface DaemonStartCard {
+  /** The card the case sent while the controller's ready was held. */
+  readonly card: Card;
+  /** Every Messages request once the card and its repeat had reached the session, before its
+   * ready was released. */
+  readonly turnsBeforeReady: readonly Request[];
+  /** Whether the session was streaming at the second `get_state` after the ready. */
+  readonly streamingBeforeStart: boolean;
+  /** Every Messages request right after that `get_state`, before the start prompt went. */
+  readonly turnsBeforeStart: readonly Request[];
+  /** The first model request. */
+  readonly start: Request;
+  /** The startup wake's model request. */
+  readonly wake: Request;
+  /** Every Messages request once the session settled after the wake's turn. */
+  readonly turns: readonly Request[];
+}
+
+/**
+ * The whole action of the case: starts the daemon's controller with its ready held, takes the
+ * role's claim, sends a card and its repeat over `nats` and reads every request, releases the
+ * ready, reads `get_state` twice and every request, delivers the start prompt, takes and answers
+ * the first request and the wake's, waits for the session to settle, and reads every request. It
+ * asserts nothing.
+ */
+async function observeDaemonStartCard(nats: string): Promise<DaemonStartCard> {
+  const ready = newHold();
+  let sid: string | undefined;
+  const session = await startDaemonController({
+    ready,
+    onRoleClaim: (claimed) => {
+      sid = claimed;
+    },
+  });
+  await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+  const claimed = await session.until("the controller role's claim", () => sid);
+  const inbound = await controllerInbound(nats);
+  const { card, taken } = inbound.card(claimed, "daemon-startup");
+  await taken;
+  await inbound.repeat(claimed, card);
+  const turnsBeforeReady = session.turns.map(({ request }) => request);
+  ready.release();
+
+  await session.state();
+  const streamingBeforeStart = (await session.state()).isStreaming;
+  const turnsBeforeStart = session.turns.map(({ request }) => request);
+  session.deliver(START_MESSAGE);
+
+  const start = await session.nextTurn("the first model request");
+  start.reply("Start procedure done.");
+
+  const wake = await session.nextTurn("the startup wake's model request");
+  wake.reply("Read the startup card.");
+  await session.until("the session to settle", async () =>
+    (await session.state()).isSettled ? true : undefined
+  );
+  return {
+    card,
+    turnsBeforeReady,
+    streamingBeforeStart,
+    turnsBeforeStart,
+    start: start.request,
+    wake: wake.request,
+    turns: session.turns.map(({ request }) => request),
+  };
+}
 
 // The daemon's controller reports ready once it holds the role and the controller topic, and the
 // daemon writes its start prompt then, which RPC mode reads only once Oh My Pi's startup is over. A
@@ -2100,46 +2506,115 @@ test.skipIf(skip)(
   "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const ready = newHold();
-    let sid: string | undefined;
-    const session = await startDaemonController({
-      ready,
-      onRoleClaim: (claimed) => {
-        sid = claimed;
-      },
-    });
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const claimed = await session.until("the controller role's claim", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(claimed, "daemon-startup");
-    await taken;
-    await inbound.repeat(claimed, card);
-    expect(session.turns).toHaveLength(0);
-    ready.release();
+    const { nats } = setup();
+    const { card, turnsBeforeReady, streamingBeforeStart, turnsBeforeStart, start, wake, turns } =
+      await observeAction(
+        {
+          file: THIS_FILE,
+          name: "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
+        },
+        () => observeDaemonStartCard(nats)
+      );
+    expect(turnsBeforeReady).toHaveLength(0);
 
-    await session.state();
-    expect((await session.state()).isStreaming).toBe(false);
-    expect(session.turns).toHaveLength(0);
-    session.deliver(START_MESSAGE);
+    expect(streamingBeforeStart).toBe(false);
+    expect(turnsBeforeStart).toHaveLength(0);
 
-    const start = await session.nextTurn("the first model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    const first = conversation(start.request);
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
+    const first = conversation(start);
     expect(first).not.toMatch(WAKE_TEXT);
     expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
     expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
-    start.reply("Start procedure done.");
 
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-    wake.reply("Read the startup card.");
-    await session.until("the session to settle", async () =>
-      (await session.state()).isSettled ? true : undefined
-    );
-    expect(session.turns).toHaveLength(2);
+    expect(newestMessage(wake.body)).toContain(WAKE_ONE);
+    expect(turns).toHaveLength(2);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the aborted start turn left, each part read where the case reads it: what the case
+ * asserts on, and all it asserts on. */
+interface AbortedDaemonStart {
+  /** The card the case sent while the controller's ready was held. */
+  readonly card: Card;
+  /** Whether the session was streaming at the second `get_state` after the ready. */
+  readonly streamingBeforeStart: boolean;
+  /** Every Messages request right after that `get_state`, before the start prompt went. */
+  readonly turnsBeforeStart: readonly Request[];
+  /** The start turn's model request. */
+  readonly start: Request;
+  /**
+   * What came after the abort. A model request after the start turn's, read on any poll of the
+   * wait for the interrupted session to settle or once more after the `get_state` behind it, is
+   * the outcome the case tests: it ends the action where it was read, since a probe sent behind
+   * it would be taken as that request's turn. With none, the probe's prompt, its model request
+   * and every Messages request once the session settled after it.
+   */
+  readonly afterAbort:
+    | { readonly came: Request }
+    | { readonly prompt: string; readonly probe: Request; readonly turns: readonly Request[] };
+}
+
+/**
+ * The whole action of the case: starts the daemon's controller with its ready held, takes the
+ * role's claim, sends a card and its repeat over `nats`, releases the ready, reads `get_state`
+ * twice and every request, delivers the start prompt, takes the start turn's request and aborts
+ * it, waits for the session to settle and reads `get_state` again, reading on each poll and after
+ * that whether a model request came after the start turn's, and with none delivers a probe, takes
+ * and answers its request, waits for the session to settle, and reads every request. It asserts
+ * nothing.
+ */
+async function observeAbortedDaemonStart(nats: string): Promise<AbortedDaemonStart> {
+  const ready = newHold();
+  let sid: string | undefined;
+  const session = await startDaemonController({
+    ready,
+    onRoleClaim: (claimed) => {
+      sid = claimed;
+    },
+  });
+  await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+  const claimed = await session.until("the controller role's claim", () => sid);
+  const inbound = await controllerInbound(nats);
+  const { card, taken } = inbound.card(claimed, "interrupted-start");
+  await taken;
+  await inbound.repeat(claimed, card);
+  ready.release();
+
+  await session.state();
+  const streamingBeforeStart = (await session.state()).isStreaming;
+  const turnsBeforeStart = session.turns.map(({ request }) => request);
+  session.deliver(START_MESSAGE);
+  const start = await session.nextTurn("the start turn's model request");
+  await session.abort();
+  const before = { card, streamingBeforeStart, turnsBeforeStart, start: start.request };
+
+  const settle = await session.until("the interrupted session to settle", async () => {
+    const extra = session.turns[1];
+    if (extra !== undefined) return { extra: extra.request };
+    return (await session.state()).isSettled ? { extra: undefined } : undefined;
+  });
+  if (settle.extra !== undefined) return { ...before, afterAbort: { came: settle.extra } };
+  await session.state();
+  const afterSettle = session.turns[1];
+  if (afterSettle !== undefined) return { ...before, afterAbort: { came: afterSettle.request } };
+
+  const prompt = `PROBE-${randomUUID().slice(0, 8)}`;
+  session.deliver(prompt);
+  const probe = await session.nextTurn("the probe's model request");
+  probe.reply("Probe answered.");
+  await session.until("the session to settle", async () =>
+    (await session.state()).isSettled ? true : undefined
+  );
+  return {
+    ...before,
+    afterAbort: {
+      prompt,
+      probe: probe.request,
+      turns: session.turns.map(({ request }) => request),
+    },
+  };
+}
 
 // An interrupt of the start turn: RPC `abort`, as the terminal's Esc does (it ends the run with
 // the "Interrupted by user" reply), while the start turn's model request is
@@ -2154,61 +2629,90 @@ test.skipIf(skip)(
   "an RPC abort of the daemon-launched controller's start turn leaves its startup card folded, with no wake",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const ready = newHold();
-    let sid: string | undefined;
-    const session = await startDaemonController({
-      ready,
-      onRoleClaim: (claimed) => {
-        sid = claimed;
+    const { nats } = setup();
+    const { card, streamingBeforeStart, turnsBeforeStart, start, afterAbort } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "an RPC abort of the daemon-launched controller's start turn leaves its startup card folded, with no wake",
       },
-    });
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const claimed = await session.until("the controller role's claim", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(claimed, "interrupted-start");
-    await taken;
-    await inbound.repeat(claimed, card);
-    ready.release();
-
-    await session.state();
-    expect((await session.state()).isStreaming).toBe(false);
-    expect(session.turns).toHaveLength(0);
-    session.deliver(START_MESSAGE);
-    const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    expect(conversation(start.request)).toContain(card.summary);
-    await session.abort();
-
-    const noRequestAfterStart = (): undefined => {
-      const extra = session.turns[1];
-      if (extra !== undefined) {
-        throw new Error(
-          `a model request came before the probe, on ${newestMessage(extra.request.body)}`
-        );
-      }
-      return undefined;
-    };
-    await session.until("the interrupted session to settle", async () => {
-      noRequestAfterStart();
-      return (await session.state()).isSettled ? true : undefined;
-    });
-    await session.state();
-    noRequestAfterStart();
-
-    const prompt = `PROBE-${randomUUID().slice(0, 8)}`;
-    session.deliver(prompt);
-    const probe = await session.nextTurn("the probe's model request");
-    expect(newestMessage(probe.request.body)).toContain(prompt);
-    expect(conversation(probe.request)).toContain(card.summary);
-    expect(conversation(probe.request)).not.toMatch(WAKE_TEXT);
-    probe.reply("Probe answered.");
-    await session.until("the session to settle", async () =>
-      (await session.state()).isSettled ? true : undefined
+      () => observeAbortedDaemonStart(nats)
     );
-    expect(session.turns).toHaveLength(2);
+    expect(streamingBeforeStart).toBe(false);
+    expect(turnsBeforeStart).toHaveLength(0);
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
+    expect(conversation(start)).toContain(card.summary);
+
+    // No model request came after the start turn's before the probe: neither while the
+    // interrupted session settled nor at the `get_state` after it.
+    if ("came" in afterAbort) {
+      throw new Error(
+        `a model request came before the probe, on ${newestMessage(afterAbort.came.body)}`
+      );
+    }
+
+    const { prompt, probe, turns } = afterAbort;
+    expect(newestMessage(probe.body)).toContain(prompt);
+    expect(conversation(probe)).toContain(card.summary);
+    expect(conversation(probe)).not.toMatch(WAKE_TEXT);
+    expect(turns).toHaveLength(2);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the card that arrived during Oh My Pi's startup left, each part read where the case reads
+ * it: what the case asserts on, and all it asserts on. */
+interface StartupCard {
+  /** The card the case sent while the startup was held. */
+  readonly card: Card;
+  /** Every Messages request once the card and its repeat had reached the session, before the
+   * startup was released. */
+  readonly turnsBeforeRelease: readonly Request[];
+  /** The first model request. */
+  readonly start: Request;
+  /** The startup wake's model request. */
+  readonly wake: Request;
+  /** Every Messages request once the session settled on the wake's reply. */
+  readonly turns: readonly Request[];
+  /** The transcript's lines, read once it ended on a finished line after that. */
+  readonly lines: readonly string[];
+}
+
+/**
+ * The whole action of the case: starts the controller with its startup held, takes the session's
+ * listener registration, sends a card and its repeat over `nats` and reads every request,
+ * releases the startup, takes and answers the first request and the wake's, waits for the session
+ * to settle on that reply, and reads every request and the transcript's lines once it ends on a
+ * finished line. It asserts nothing.
+ */
+async function observeStartupCard(nats: string): Promise<StartupCard> {
+  const startupHold = newHold();
+  let sid: string | undefined;
+  const session = await startController({
+    startupHold,
+    onListener: (listened) => {
+      if (listened !== "") sid ??= listened;
+    },
+  });
+  await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
+  const opened = await session.until("the session's listener registration", () => sid);
+  const inbound = await controllerInbound(nats);
+  const { card, taken } = inbound.card(opened, "startup");
+  await taken;
+  await inbound.repeat(opened, card);
+  const turnsBeforeRelease = session.turns.map(({ request }) => request);
+  startupHold.release();
+
+  const start = await session.nextTurn("the first model request");
+  start.reply("Start procedure done.");
+
+  const wake = await session.nextTurn("the startup wake's model request");
+  wake.reply("Read the startup card.");
+  await settledOn(session, "Read the startup card.");
+  const turns = session.turns.map(({ request }) => request);
+  await session.transcriptWhole();
+  const lines = await session.transcriptLines();
+  return { card, turnsBeforeRelease, start: start.request, wake: wake.request, turns, lines };
+}
 
 // The operator's controller claims and sends its start message only from
 // `/legion-controller-start`, after Oh My Pi's startup, while the Envoy entry opens the session's
@@ -2224,38 +2728,25 @@ test.skipIf(skip)(
   "a card that reaches the operator's controller while Oh My Pi starts, before /legion-controller-start runs, waits for the start turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const startupHold = newHold();
-    let sid: string | undefined;
-    const session = await startController({
-      startupHold,
-      onListener: (listened) => {
-        if (listened !== "") sid ??= listened;
+    const { nats } = setup();
+    const { card, turnsBeforeRelease, start, wake, turns, lines } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a card that reaches the operator's controller while Oh My Pi starts, before /legion-controller-start runs, waits for the start turn",
       },
-    });
-    await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-    const opened = await session.until("the session's listener registration", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(opened, "startup");
-    await taken;
-    await inbound.repeat(opened, card);
-    expect(session.turns).toHaveLength(0);
-    startupHold.release();
+      () => observeStartupCard(nats)
+    );
+    expect(turnsBeforeRelease).toHaveLength(0);
 
-    const start = await session.nextTurn("the first model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    const first = conversation(start.request);
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
+    const first = conversation(start);
     expect(first).not.toMatch(WAKE_TEXT);
     expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
     expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
-    start.reply("Start procedure done.");
 
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-    wake.reply("Read the startup card.");
-    await settledOn(session, "Read the startup card.");
-    expect(session.turns).toHaveLength(2);
-    await session.transcriptWhole();
-    const delivered = (await session.transcriptLines()).filter(
+    expect(newestMessage(wake.body)).toContain(WAKE_ONE);
+    expect(turns).toHaveLength(2);
+    const delivered = lines.filter(
       (line) => line.includes('"custom_message"') && line.includes(card.summary)
     );
     expect(delivered).toHaveLength(1);
@@ -2263,6 +2754,68 @@ test.skipIf(skip)(
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What the startup card read after the start turn left, each part read where the case reads it:
+ * what the case asserts on, and all it asserts on. */
+interface StartupCardReadOnce {
+  /** The card the case sent while the startup was held. */
+  readonly early: Card;
+  /** The card the case sent while the start turn's request was held. */
+  readonly during: Card;
+  /** The start turn's model request. */
+  readonly start: Request;
+  /** The model request that read the card sent meanwhile. */
+  readonly next: Request;
+  /** Every Messages request at the end of the quiet window after the session settled. */
+  readonly turns: readonly Request[];
+}
+
+/**
+ * The whole action of the case: starts the controller with its startup held, sends a card and its
+ * repeat over `nats`, releases the startup, takes the start turn's request and sends a second
+ * card and its repeat, answers the start turn, takes and answers the request that reads both,
+ * waits for the session to settle on that reply, holds a quiet window and reads every request. It
+ * asserts nothing.
+ */
+async function observeStartupCardReadOnce(nats: string): Promise<StartupCardReadOnce> {
+  const startupHold = newHold();
+  let sid: string | undefined;
+  const session = await startController({
+    startupHold,
+    onListener: (listened) => {
+      if (listened !== "") sid ??= listened;
+    },
+  });
+  await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
+  const opened = await session.until("the session's listener registration", () => sid);
+  const inbound = await controllerInbound(nats);
+  const early = inbound.card(opened, "startup");
+  await early.taken;
+  await inbound.repeat(opened, early.card);
+  startupHold.release();
+
+  const start = await session.nextTurn("the start turn's model request");
+  const during = inbound.card(opened, "during-start");
+  await during.taken;
+  await inbound.repeat(opened, during.card);
+  start.reply("Start procedure done.");
+
+  const next = await session.nextTurn("the model request that reads the card sent meanwhile");
+  next.reply("Read both cards.");
+  await settledOn(session, "Read both cards.");
+  // As in "the operator sees a claim refusal": a wake that is not sent emits no signal to await.
+  await span(
+    3_000,
+    "a wake the session does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no further Messages request shows its absence"
+  );
+  return {
+    early: early.card,
+    during: during.card,
+    start: start.request,
+    next: next.request,
+    turns: session.turns.map(({ request }) => request),
+  };
+}
 
 // The start-turn mark owes every startup card one wake after the start turn, since the start
 // turn's reply ran the start procedure rather than reading the card. A turn after the start turn
@@ -2273,41 +2826,19 @@ test.skipIf(skip)(
   "a startup card that a turn after the start turn reads gets no second wake",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const startupHold = newHold();
-    let sid: string | undefined;
-    const session = await startController({
-      startupHold,
-      onListener: (listened) => {
-        if (listened !== "") sid ??= listened;
+    const { nats } = setup();
+    const { early, during, start, next, turns } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a startup card that a turn after the start turn reads gets no second wake",
       },
-    });
-    await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-    const opened = await session.until("the session's listener registration", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const early = inbound.card(opened, "startup");
-    await early.taken;
-    await inbound.repeat(opened, early.card);
-    startupHold.release();
-
-    const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    const during = inbound.card(opened, "during-start");
-    await during.taken;
-    await inbound.repeat(opened, during.card);
-    start.reply("Start procedure done.");
-
-    const next = await session.nextTurn("the model request that reads the card sent meanwhile");
-    const read = conversation(next.request);
-    expect(read).toContain(early.card.summary);
-    expect(read).toContain(during.card.summary);
-    next.reply("Read both cards.");
-    await settledOn(session, "Read both cards.");
-    // As in "the operator sees a claim refusal": a wake that is not sent emits no signal to await.
-    await span(
-      3_000,
-      "a wake the session does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no further Messages request shows its absence"
+      () => observeStartupCardReadOnce(nats)
     );
-    expect(session.turns.slice(2).map(({ request }) => newestMessage(request.body))).toEqual([]);
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
+    const read = conversation(next);
+    expect(read).toContain(early.summary);
+    expect(read).toContain(during.summary);
+    expect(turns.slice(2).map((request) => newestMessage(request.body))).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -2332,55 +2863,133 @@ test.skipIf(skip)(
 const MAIN_STARTUP_TURN_CAP_MS = 30_000;
 const STARTUP_CARD_CAP_MS = 30_000;
 const STARTUP_TURN_POLL_MS = 1_000;
+
+/** What the startup card held by an unsent start mark left, each part read where the case reads
+ * it: what the case asserts on, and all it asserts on. */
+interface UnsentStartMark {
+  /** The card the case sent while the startup was held. */
+  readonly card: Card;
+  /** pi-envoy's record of the startup phase, as the wait for a hold past main's cap, or a wake,
+   * ended on it. */
+  readonly held: readonly z.infer<typeof CardWakeStepSchema>[];
+  /** Every Messages request right after that wait, before the operator typed. */
+  readonly turnsAfterHold: readonly Request[];
+  /** The text the operator typed. */
+  readonly typed: string;
+  /** The model request of the operator's first turn. */
+  readonly first: Request;
+  /** The startup wake's model request. */
+  readonly wake: Request;
+  /** Every Messages request once the session settled on the wake's reply. */
+  readonly turns: readonly Request[];
+  /** pi-envoy's record of the startup phase, read right after that. */
+  readonly steps: readonly z.infer<typeof CardWakeStepSchema>[];
+}
+
+/**
+ * The whole action of one case: starts the controller with `args`, its startup held and its
+ * start claim's registration never answered, sends a card and its repeat over `nats`, releases
+ * the startup, waits for pi-envoy's record to show a check holding past main's cap or a wake and
+ * reads every request, types the operator's message and sends it, takes and answers its request
+ * and the wake's, waits for the session to settle on that reply, and reads every request and
+ * pi-envoy's record. It asserts nothing.
+ */
+async function observeUnsentStartMark(
+  nats: string,
+  args: readonly string[]
+): Promise<UnsentStartMark> {
+  const startupHold = newHold();
+  const registration = newHold();
+  let sid: string | undefined;
+  const session = await startController(
+    {
+      startupHold,
+      onListener: (listened) => {
+        if (listened !== "") sid ??= listened;
+      },
+      register: async () => {
+        await registration.wait();
+        return Response.json({ error: "case over" }, { status: 503 });
+      },
+    },
+    args
+  );
+  // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
+  // waits for the held register handler, which ends only on this release.
+  cleanup.push(async () => registration.release());
+  await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
+  const opened = await session.until("the session's listener registration", () => sid);
+  const inbound = await controllerInbound(nats);
+  const { card, taken } = inbound.card(opened, "held");
+  await taken;
+  await inbound.repeat(opened, card);
+  startupHold.release();
+
+  // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
+  // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
+  // one that held, or on a wake, whichever comes first.
+  const held = await session.until(
+    "a check that held 30 s or more after the first one that held, or a wake",
+    async () => {
+      const steps = await session.cardWakeSteps();
+      const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
+      const firstHold = holds[0];
+      const outlasted =
+        firstHold !== undefined &&
+        holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
+      return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
+    }
+  );
+  const turnsAfterHold = session.turns.map(({ request }) => request);
+
+  // The operator types: theirs is the session's first turn, and it has the card.
+  const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+  session.terminal.write(typed);
+  // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+  await session.shows("the typed text in the composer", typed);
+  session.terminal.write("\r");
+  const first = await session.nextTurn("the operator's first turn's model request");
+  first.reply("Typed message answered.");
+
+  // That turn's run cleared the mark, and its end sends the one wake.
+  const wake = await session.nextTurn("the startup wake's model request");
+  wake.reply("Read the startup card.");
+  await settledOn(session, "Read the startup card.");
+  const turns = session.turns.map(({ request }) => request);
+  const steps = await session.cardWakeSteps();
+  return {
+    card,
+    held,
+    turnsAfterHold,
+    typed,
+    first: first.request,
+    wake: wake.request,
+    turns,
+    steps,
+  };
+}
+
 for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
   test.skipIf(skip)(
     `a startup card held by an unsent start mark waits for the operator's first turn when ${variant}, and one wake follows that turn`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
-      const startupHold = newHold();
-      const registration = newHold();
-      let sid: string | undefined;
-      const session = await startController(
+      const { nats } = setup();
+      const { card, held, turnsAfterHold, typed, first, wake, turns, steps } = await observeAction(
         {
-          startupHold,
-          onListener: (listened) => {
-            if (listened !== "") sid ??= listened;
-          },
-          register: async () => {
-            await registration.wait();
-            return Response.json({ error: "case over" }, { status: 503 });
-          },
+          file: THIS_FILE,
+          name: `a startup card held by an unsent start mark waits for the operator's first turn when ${variant}, and one wake follows that turn`,
         },
-        variant === "the start command never runs" ? CONTROLLER_ARGS.slice(0, -1) : CONTROLLER_ARGS
-      );
-      // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
-      // waits for the held register handler, which ends only on this release.
-      cleanup.push(async () => registration.release());
-      await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-      const opened = await session.until("the session's listener registration", () => sid);
-      const inbound = await controllerInbound(setup().nats);
-      const { card, taken } = inbound.card(opened, "held");
-      await taken;
-      await inbound.repeat(opened, card);
-      startupHold.release();
-
-      // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
-      // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
-      // one that held, or on a wake, whichever comes first.
-      const held = await session.until(
-        "a check that held 30 s or more after the first one that held, or a wake",
-        async () => {
-          const steps = await session.cardWakeSteps();
-          const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
-          const firstHold = holds[0];
-          const outlasted =
-            firstHold !== undefined &&
-            holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
-          return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
-        }
+        () =>
+          observeUnsentStartMark(
+            nats,
+            variant === "the start command never runs"
+              ? CONTROLLER_ARGS.slice(0, -1)
+              : CONTROLLER_ARGS
+          )
       );
       expect(held.filter((step) => "woke" in step)).toEqual([]);
-      expect(session.turns).toHaveLength(0);
+      expect(turnsAfterHold).toHaveLength(0);
       for (const step of held) {
         if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
         if (!("unseenFor" in step)) continue;
@@ -2388,30 +2997,194 @@ for (const variant of ["the start claim never answers", "the start command never
         expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
       }
 
-      // The operator types: theirs is the session's first turn, and it has the card.
-      const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-      session.terminal.write(typed);
-      // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
-      await session.shows("the typed text in the composer", typed);
-      session.terminal.write("\r");
-      const first = await session.nextTurn("the operator's first turn's model request");
-      expect(newestMessage(first.request.body)).toContain(typed);
-      expect(conversation(first.request)).toContain(card.summary);
-      expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
-      first.reply("Typed message answered.");
+      // The operator's turn is the session's first, and it has the card.
+      expect(newestMessage(first.body)).toContain(typed);
+      expect(conversation(first)).toContain(card.summary);
+      expect(conversation(first)).not.toMatch(WAKE_TEXT);
 
-      // That turn's run cleared the mark, and its end sends the one wake.
-      const wake = await session.nextTurn("the startup wake's model request");
-      expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-      wake.reply("Read the startup card.");
-      await settledOn(session, "Read the startup card.");
-      expect(session.turns).toHaveLength(2);
-      expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([
-        { woke: 1 },
-      ]);
+      // That turn's run cleared the mark, and its end sent the one wake.
+      expect(newestMessage(wake.body)).toContain(WAKE_ONE);
+      expect(turns).toHaveLength(2);
+      expect(steps.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
     },
     COLD_PANE_GUARD_MS
   );
+}
+
+/** What reached the controller over its lanes, each part read where the case reads it: what the
+ * case asserts on, and all it asserts on. */
+interface NoticeLane {
+  /** The session's id, as the controller role's claim named it. */
+  readonly claimed: string;
+  /** The start turn's model request. */
+  readonly start: Request;
+  /** The transcript lines that hold the notice stored while the registration had lapsed, read
+   * once the session settled having read the mention, before the role ended. */
+  readonly noticeWritten: readonly string[];
+  /** The transcript lines that hold the mention, read right after. */
+  readonly mentionWritten: readonly string[];
+  /** The topics of the first registration after the role ended that carries neither topic. */
+  readonly after: readonly string[];
+  /** The summary of the notice stored after the role ended. */
+  readonly afterNoticeSummary: string;
+  /** The summary of the mention stored after the role ended. */
+  readonly afterMentionSummary: string;
+  /** The transcript lines that hold that notice, read once the card behind both was read. */
+  readonly afterNoticeWritten: readonly string[];
+  /** The transcript lines that hold that mention, read right after. */
+  readonly afterMentionWritten: readonly string[];
+  /** Every Messages request at that same point. */
+  readonly turns: readonly Request[];
+}
+
+/**
+ * The whole action of the case: starts the daemon's controller, whose topics are to carry `lane`
+ * and `mentions`, with a 2 s heartbeat, delivers the start prompt and answers every request until
+ * the session settles, lapses its registration while a notice is stored and relays that notice
+ * twice once it is back, relays a mention, reads the transcript lines of both, ends the role,
+ * relays a notice, a mention and a card after it until the card is read, and reads the transcript
+ * lines of that notice and that mention and every request. It asserts nothing.
+ */
+async function observeNoticeLane(
+  inbound: ControllerInbound,
+  lane: string,
+  mentions: string
+): Promise<NoticeLane> {
+  /** The topics of every registration the stand-in accepted, in order. */
+  const registered: string[][] = [];
+  /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
+  const unregistered: string[] = [];
+  /** How many registrations the listener refused while the session had no consumer. */
+  let refusals = 0;
+  let lapsed = false;
+  let otherHolder: string | undefined;
+  let sid: string | undefined;
+  const session = await startDaemonController(
+    {
+      onRoleClaim: (claimed) => {
+        sid = claimed;
+      },
+      onRegistration: (_claimed, topics) => {
+        if (!lapsed) {
+          registered.push([...topics]);
+          return undefined;
+        }
+        refusals += 1;
+        return Response.json(
+          { error: "consumer_error: this session has no consumer" },
+          { status: 503 }
+        );
+      },
+      onUnsubscribe: (topics) => unregistered.push(...topics),
+      roleHeldBy: () => otherHolder,
+    },
+    { slackChannels: [SLACK_CHANNEL], heartbeatMs: 2_000 }
+  );
+  const claimed = await session.until("the controller role's claim", () => sid);
+  await session.until("the registration that carries the lane and the channel", () =>
+    registered.some((topics) => topics.includes(lane) && topics.includes(mentions))
+      ? true
+      : undefined
+  );
+
+  // The daemon's start prompt and the turn it runs: the session's startup phase ends there, so
+  // what arrives after it is an idle session's to read.
+  session.deliver(START_MESSAGE);
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  let answered = 1;
+  /**
+   * Answers every model request in order until the session has settled with `done` true: a
+   * turn the session starts on its own (an inbound message, a wake, the notice a refused
+   * registration shows) is answered like any other.
+   */
+  const settled = async (what: string, done: () => boolean = () => true): Promise<void> => {
+    for (;;) {
+      const next = await session.until(`the next model request, or ${what}`, async () => {
+        if (session.turns.length > answered) return "request";
+        return done() && (await session.state()).isSettled ? "settled" : undefined;
+      });
+      if (next === "settled") return;
+      answered += 1;
+      (await session.nextTurn(`model request ${answered}`)).reply(`Reply ${answered}.`);
+    }
+  };
+  /** The same, until a request the session sent carries `text`: what it read. */
+  const read = (what: string, text: string): Promise<void> =>
+    settled(`the session settled having read ${what}`, () =>
+      session.turns.some(({ request }) => conversation(request).includes(text))
+    );
+  await settled("the session settled after the start turn");
+
+  // The listener can give this session no consumer: every registration from here is refused,
+  // and nothing is relayed to it. The notice is stored inside that window, as the stream holds
+  // what it stores while nothing reads the session's consumer.
+  lapsed = true;
+  await session.until("a registration refused while the session has no consumer", () =>
+    refusals > 0 ? true : undefined
+  );
+  const notice = inbound.storeNotice();
+  await session.until("a second refusal, with the notice stored behind it", () =>
+    refusals > 1 ? true : undefined
+  );
+  lapsed = false;
+  const lapsedUntil = registered.length;
+  await session.until("the registration the listener accepts again", () =>
+    registered.length > lapsedUntil ? true : undefined
+  );
+
+  // The relay restarts at its ack floor: the frame the stream held goes out, and the same
+  // frame again behind it, which the session has written by then.
+  await notice.deliver(claimed);
+  await notice.deliver(claimed, 2);
+  await read("the notice stored while its registration had lapsed", notice.summary);
+  const mention = inbound.storeMention(SLACK_CHANNEL);
+  await mention.deliver(claimed);
+  await read("the mention of its Slack channel", mention.summary);
+
+  /** Every transcript line that holds `text`: what a reader of the session sees of it. */
+  const written = async (text: string): Promise<string[]> =>
+    (await session.transcriptLines()).filter((line) => line.includes(text));
+  const noticeWritten = await written(notice.summary);
+  const mentionWritten = await written(mention.summary);
+
+  // The role ends: the listener names another live session as its holder, the heartbeat's
+  // re-assertion is refused, and the subjects the controller opened for the role are closed
+  // and taken out of the registry, so the registration after that carries neither.
+  otherHolder = "ses-controller-start-other";
+  await session.until("the lane and the mention topic taken out of the registry", () =>
+    unregistered.includes(lane) && unregistered.includes(mentions) ? true : undefined
+  );
+  const ended = registered.length;
+  const after = await session.until("a registration that carries neither topic", () =>
+    registered.slice(ended).find((topics) => !topics.includes(lane) && !topics.includes(mentions))
+  );
+
+  // What the stream stores on either subject still reaches the session's deliver subject, as a
+  // listener that went on relaying them would send it, and the session drops both itself: it
+  // follows neither topic now. The card behind them, on the agent subject it does still follow,
+  // is read, so each of the two reached the session's consumer before it.
+  const afterNotice = inbound.storeNotice();
+  await afterNotice.deliver(claimed);
+  const afterMention = inbound.storeMention(SLACK_CHANNEL);
+  await afterMention.deliver(claimed);
+  const { card, taken } = inbound.card(claimed, "after-role");
+  await taken;
+  await read("the card sent after the role ended", card.summary);
+  const afterNoticeWritten = await written(afterNotice.summary);
+  const afterMentionWritten = await written(afterMention.summary);
+  return {
+    claimed,
+    start: start.request,
+    noticeWritten,
+    mentionWritten,
+    after,
+    afterNoticeSummary: afterNotice.summary,
+    afterMentionSummary: afterMention.summary,
+    afterNoticeWritten,
+    afterMentionWritten,
+    turns: session.turns.map(({ request }) => request),
+  };
 }
 
 // The real pair's proof of the controller's own lanes (INFRA-771): a session receives what its
@@ -2444,143 +3217,250 @@ test.skipIf(skip)(
     const lane = legionControllerNoticeSubject(PROJECT);
     const mentions = slackMentionTopic(SLACK_CHANNEL);
     const inbound = await controllerInbound(setup().nats);
-    /** The topics of every registration the stand-in accepted, in order. */
-    const registered: string[][] = [];
-    /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
-    const unregistered: string[] = [];
-    /** How many registrations the listener refused while the session had no consumer. */
-    let refusals = 0;
-    let lapsed = false;
-    let otherHolder: string | undefined;
-    let sid: string | undefined;
-    const session = await startDaemonController(
+    const {
+      claimed,
+      start,
+      noticeWritten,
+      mentionWritten,
+      after,
+      afterNoticeSummary,
+      afterMentionSummary,
+      afterNoticeWritten,
+      afterMentionWritten,
+      turns,
+    } = await observeAction(
       {
-        onRoleClaim: (claimed) => {
-          sid = claimed;
-        },
-        onRegistration: (_claimed, topics) => {
-          if (!lapsed) {
-            registered.push([...topics]);
-            return undefined;
-          }
-          refusals += 1;
-          return Response.json(
-            { error: "consumer_error: this session has no consumer" },
-            { status: 503 }
-          );
-        },
-        onUnsubscribe: (topics) => unregistered.push(...topics),
-        roleHeldBy: () => otherHolder,
+        file: THIS_FILE,
+        name: "the controller's notice lane and its channel's mentions reach the session through its consumer, and stop once its role ends",
       },
-      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 2_000 }
+      () => observeNoticeLane(inbound, lane, mentions)
     );
-    const claimed = await session.until("the controller role's claim", () => sid);
-    await session.until("the registration that carries the lane and the channel", () =>
-      registered.some((topics) => topics.includes(lane) && topics.includes(mentions))
-        ? true
-        : undefined
-    );
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
 
-    // The daemon's start prompt and the turn it runs: the session's startup phase ends there, so
-    // what arrives after it is an idle session's to read.
-    session.deliver(START_MESSAGE);
-    const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    start.reply("Start procedure done.");
-    let answered = 1;
-    /**
-     * Answers every model request in order until the session has settled with `done` true: a
-     * turn the session starts on its own (an inbound message, a wake, the notice a refused
-     * registration shows) is answered like any other.
-     */
-    const settled = async (what: string, done: () => boolean = () => true): Promise<void> => {
-      for (;;) {
-        const next = await session.until(`the next model request, or ${what}`, async () => {
-          if (session.turns.length > answered) return "request";
-          return done() && (await session.state()).isSettled ? "settled" : undefined;
-        });
-        if (next === "settled") return;
-        answered += 1;
-        (await session.nextTurn(`model request ${answered}`)).reply(`Reply ${answered}.`);
-      }
-    };
-    /** The same, until a request the session sent carries `text`: what it read. */
-    const read = (what: string, text: string): Promise<void> =>
-      settled(`the session settled having read ${what}`, () =>
-        session.turns.some(({ request }) => conversation(request).includes(text))
-      );
-    await settled("the session settled after the start turn");
-
-    // The listener can give this session no consumer: every registration from here is refused,
-    // and nothing is relayed to it. The notice is stored inside that window, as the stream holds
-    // what it stores while nothing reads the session's consumer.
-    lapsed = true;
-    await session.until("a registration refused while the session has no consumer", () =>
-      refusals > 0 ? true : undefined
-    );
-    const notice = inbound.storeNotice();
-    await session.until("a second refusal, with the notice stored behind it", () =>
-      refusals > 1 ? true : undefined
-    );
-    lapsed = false;
-    const lapsedUntil = registered.length;
-    await session.until("the registration the listener accepts again", () =>
-      registered.length > lapsedUntil ? true : undefined
-    );
-
-    // The relay restarts at its ack floor: the frame the stream held goes out, and the same
-    // frame again behind it, which the session has written by then.
-    await notice.deliver(claimed);
-    await notice.deliver(claimed, 2);
-    await read("the notice stored while its registration had lapsed", notice.summary);
-    const mention = inbound.storeMention(SLACK_CHANNEL);
-    await mention.deliver(claimed);
-    await read("the mention of its Slack channel", mention.summary);
-
-    /** Every transcript line that holds `text`: what a reader of the session sees of it. */
-    const written = async (text: string): Promise<string[]> =>
-      (await session.transcriptLines()).filter((line) => line.includes(text));
     // Each was handed to the session once, as the delivery the host records (a card's entry).
-    const noticeWritten = await written(notice.summary);
     expect(noticeWritten).toHaveLength(1);
     expect(noticeWritten[0]).toContain('"custom_message"');
-    const mentionWritten = await written(mention.summary);
     expect(mentionWritten).toHaveLength(1);
     expect(mentionWritten[0]).toContain('"custom_message"');
 
-    // The role ends: the listener names another live session as its holder, the heartbeat's
-    // re-assertion is refused, and the subjects the controller opened for the role are closed
-    // and taken out of the registry, so the registration after that carries neither.
-    otherHolder = "ses-controller-start-other";
-    await session.until("the lane and the mention topic taken out of the registry", () =>
-      unregistered.includes(lane) && unregistered.includes(mentions) ? true : undefined
-    );
-    const ended = registered.length;
-    const after = await session.until("a registration that carries neither topic", () =>
-      registered.slice(ended).find((topics) => !topics.includes(lane) && !topics.includes(mentions))
-    );
     expect(after).toContain(`notifications.agent.${claimed}`);
 
-    // What the stream stores on either subject still reaches the session's deliver subject, as a
-    // listener that went on relaying them would send it, and the session drops both itself: it
-    // follows neither topic now. The card behind them, on the agent subject it does still follow,
-    // is read, so each of the two reached the session's consumer before it.
-    const afterNotice = inbound.storeNotice();
-    await afterNotice.deliver(claimed);
-    const afterMention = inbound.storeMention(SLACK_CHANNEL);
-    await afterMention.deliver(claimed);
-    const { card, taken } = inbound.card(claimed, "after-role");
-    await taken;
-    await read("the card sent after the role ended", card.summary);
-    expect(await written(afterNotice.summary)).toEqual([]);
-    expect(await written(afterMention.summary)).toEqual([]);
-    for (const { request } of session.turns) {
-      expect(conversation(request)).not.toContain(afterNotice.summary);
-      expect(conversation(request)).not.toContain(afterMention.summary);
+    expect(afterNoticeWritten).toEqual([]);
+    expect(afterMentionWritten).toEqual([]);
+    for (const request of turns) {
+      expect(conversation(request)).not.toContain(afterNoticeSummary);
+      expect(conversation(request)).not.toContain(afterMentionSummary);
     }
   },
   COLD_PANE_GUARD_MS
 );
+
+/** What reached the controller over its watched topics, each part read where the case reads it:
+ * what the case asserts on, and all it asserts on. */
+interface WatchedTopics {
+  /** How many registrations carrying the refused topic the stand-in had refused once it accepted
+   * one that takes the withheld topic. */
+  readonly refusedWhenTaken: number;
+  /** How many attempts of a registration carrying the withheld topic it had answered 503 by
+   * then. */
+  readonly withheldWhenTaken: number;
+  /** The start turn's model request. */
+  readonly start: Request;
+  /** How many Messages requests the session had made when the green scheduled run was stored. */
+  readonly turnsBeforeGreen: number;
+  /** The green run's relay, observed to its final answer. */
+  readonly greenSettlement: RelaySettlement;
+  /** Whether the session was settled right after that answer. */
+  readonly settledAfterGreen: boolean;
+  /** How many Messages requests it had made at that same point. */
+  readonly turnsAfterGreen: number;
+  /** The transcript lines that hold the green run, read right after. */
+  readonly greenWrittenWhenSettled: readonly string[];
+  /** The failed scheduled run's relay, observed to its final answer once the session settled
+   * having read the run. */
+  readonly runSettlement: RelaySettlement;
+  /** The run with unreadable JSON and then the run with an unknown conclusion, each with its
+   * relay observed to its final answer once the session settled having read it, and the
+   * transcript lines that hold it, read right after. */
+  readonly uncertain: readonly {
+    readonly settlement: RelaySettlement;
+    readonly written: readonly string[];
+  }[];
+  /** The transcript lines that hold the failed scheduled run, read once both uncertain runs were
+   * read. */
+  readonly runWritten: readonly string[];
+  /** The summary of the run on the event the entry does not name. */
+  readonly unnamedSummary: string;
+  /** The transcript lines that hold that run, read right after. */
+  readonly unnamedWritten: readonly string[];
+  /** The summary of the green run. */
+  readonly greenSummary: string;
+  /** The transcript lines that hold the green run, read right after. */
+  readonly greenWritten: readonly string[];
+  /** Every Messages request at that same point. */
+  readonly turns: readonly Request[];
+  /** Every topic a removal from the registry named, at that same point. */
+  readonly unregistered: readonly string[];
+  /** The topics of every registration the stand-in accepted, in order, at that same point. */
+  readonly accepted: readonly (readonly string[])[];
+}
+
+/**
+ * The whole action of the case: starts the daemon's controller with two watched workflows in its
+ * registration from `fixture`, one of whose topics the stand-in refuses and one it withholds
+ * once, waits for the registration that takes the withheld topic and reads both counts, delivers
+ * the start prompt and answers every request until the session settles, relays a green scheduled
+ * run to its final answer and reads the session's state, its request count and that run's
+ * transcript lines, relays a run on an event the entry does not name and a failed scheduled run
+ * behind it until the failed run is read and its relay answered, relays a scheduled run with
+ * unreadable JSON and one with an unknown conclusion, each until it is read and its relay
+ * answered, and reads its transcript lines, then reads the transcript lines of the failed, the
+ * unnamed and the green run, every request, every removal from the registry and every accepted
+ * registration. It asserts nothing.
+ */
+async function observeWatchedTopics(
+  inbound: ControllerInbound,
+  fixture: unknown,
+  subjects: {
+    readonly scheduled: string;
+    readonly unnamedEvent: string;
+    readonly refusedTopic: string;
+    readonly withheldTopic: string;
+  }
+): Promise<WatchedTopics> {
+  const { scheduled, unnamedEvent, refusedTopic, withheldTopic } = subjects;
+  /** The topics of every registration the stand-in accepted, in order. */
+  const accepted: string[][] = [];
+  /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
+  const unregistered: string[] = [];
+  let refused = 0;
+  let withheld = 0;
+  let sid: string | undefined;
+  const session = await startDaemonController({
+    register: () =>
+      Response.json({
+        ...(fixture as object),
+        watchedWorkflows: [
+          { owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule"] },
+          {
+            owner: "acme",
+            repo: "gadgets",
+            workflow: "deploy.yml",
+            events: ["push", "workflow_dispatch"],
+          },
+        ],
+      }),
+    onRoleClaim: (claimed) => {
+      sid = claimed;
+    },
+    onRegistration: (_claimed, topics) => {
+      if (topics.includes(refusedTopic)) {
+        refused += 1;
+        return Response.json(projectRefusal([refusedTopic]), { status: 403 });
+      }
+      // Every attempt of the first registration that carries the topic: the client sends a
+      // registration the listener answers 503 once more before it fails.
+      if (topics.includes(withheldTopic) && withheld < LISTENER_CALL_ATTEMPTS) {
+        withheld += 1;
+        return Response.json(
+          {
+            error: "the project's repositories could not be read",
+            reason: "repositories_unknown",
+          },
+          { status: 503 }
+        );
+      }
+      accepted.push([...topics]);
+      return undefined;
+    },
+    onUnsubscribe: (topics) => unregistered.push(...topics),
+  });
+  const claimed = await session.until("the controller role's claim", () => sid);
+  await session.until("the registration that takes the withheld topic after its wait", () =>
+    accepted.some((topics) => topics.includes(withheldTopic)) ? true : undefined
+  );
+  const refusedWhenTaken = refused;
+  const withheldWhenTaken = withheld;
+
+  // The daemon's start prompt and the turn it runs: the session's startup phase ends there, so
+  // what arrives after it is an idle session's to read.
+  session.deliver(START_MESSAGE);
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  let answered = 1;
+  /** Answers every model request in order until the session has settled with `done` true. */
+  const settled = async (what: string, done: () => boolean = () => true): Promise<void> => {
+    for (;;) {
+      const next = await session.until(`the next model request, or ${what}`, async () => {
+        if (session.turns.length > answered) return "request";
+        return done() && (await session.state()).isSettled ? "settled" : undefined;
+      });
+      if (next === "settled") return;
+      answered += 1;
+      (await session.nextTurn(`model request ${answered}`)).reply(`Reply ${answered}.`);
+    }
+  };
+  await settled("the session settled after the start turn");
+
+  /** Every transcript line that holds `text`: what a reader of the session sees of it. */
+  const written = async (text: string): Promise<string[]> =>
+    (await session.transcriptLines()).filter((line) => line.includes(text));
+
+  // This is a subscribed topic in a real controller with both plugins loaded. Its final `done`
+  // must arrive without a card or a new POST to the stand-in's /anthropic/v1/messages route.
+  const turnsBeforeGreen = session.turns.length;
+  const green = inbound.storeWorkflowRun(scheduled, { conclusion: "success" });
+  const greenSettlement = await green.deliverSettled(claimed);
+  const settledAfterGreen = (await session.state()).isSettled;
+  const turnsAfterGreen = session.turns.length;
+  const greenWrittenWhenSettled = await written(green.summary);
+
+  // The copy on the topic of an event the entry does not name goes first, and the scheduled
+  // run's copy behind it: once the second is read, the first had its turn at the session.
+  const unnamed = inbound.storeWorkflowRun(unnamedEvent);
+  await unnamed.deliver(claimed);
+  const run = inbound.storeWorkflowRun(scheduled);
+  const runSettling = run.deliverSettled(claimed);
+  await settled("the session settled having read the failed scheduled run", () =>
+    session.turns.some(({ request }) => conversation(request).includes(run.summary))
+  );
+  const runSettlement = await runSettling;
+
+  // Neither unreadable JSON nor a future conclusion is evidence of success.
+  const uncertain: { settlement: RelaySettlement; written: string[] }[] = [];
+  for (const options of [{ payload: "{not-json" }, { conclusion: "unknown_future_conclusion" }]) {
+    const uncertainRun = inbound.storeWorkflowRun(scheduled, options);
+    const settling = uncertainRun.deliverSettled(claimed);
+    await settled("the session settled having read the uncertain scheduled run", () =>
+      session.turns.some(({ request }) => conversation(request).includes(uncertainRun.summary))
+    );
+    uncertain.push({ settlement: await settling, written: await written(uncertainRun.summary) });
+  }
+
+  const runWritten = await written(run.summary);
+  const unnamedWritten = await written(unnamed.summary);
+  const greenWritten = await written(green.summary);
+  return {
+    refusedWhenTaken,
+    withheldWhenTaken,
+    start: start.request,
+    turnsBeforeGreen,
+    greenSettlement,
+    settledAfterGreen,
+    turnsAfterGreen,
+    greenWrittenWhenSettled,
+    runSettlement,
+    uncertain,
+    runWritten,
+    unnamedSummary: unnamed.summary,
+    unnamedWritten,
+    greenSummary: green.summary,
+    greenWritten,
+    turns: session.turns.map(({ request }) => request),
+    unregistered: [...unregistered],
+    accepted: [...accepted],
+  };
+}
 
 // The real pair's proof of the controller's watched workflows. The daemon names the project's
 // watched workflows in the controller's registration (`watchedWorkflows`), here two entries, the
@@ -2640,128 +3520,66 @@ test.skipIf(skip)(
       )
     );
     const inbound = await controllerInbound(setup().nats);
-    /** The topics of every registration the stand-in accepted, in order. */
-    const accepted: string[][] = [];
-    /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
-    const unregistered: string[] = [];
-    let refused = 0;
-    let withheld = 0;
-    let sid: string | undefined;
-    const session = await startDaemonController({
-      register: () =>
-        Response.json({
-          ...(fixture as object),
-          watchedWorkflows: [
-            { owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule"] },
-            {
-              owner: "acme",
-              repo: "gadgets",
-              workflow: "deploy.yml",
-              events: ["push", "workflow_dispatch"],
-            },
-          ],
-        }),
-      onRoleClaim: (claimed) => {
-        sid = claimed;
+    const {
+      refusedWhenTaken,
+      withheldWhenTaken,
+      start,
+      turnsBeforeGreen,
+      greenSettlement,
+      settledAfterGreen,
+      turnsAfterGreen,
+      greenWrittenWhenSettled,
+      runSettlement,
+      uncertain,
+      runWritten,
+      unnamedSummary,
+      unnamedWritten,
+      greenSummary,
+      greenWritten,
+      turns,
+      unregistered,
+      accepted,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "the controller's watched topics suppress green runs before cards or model turns, deliver failures and unreadable or unknown runs, exclude unnamed events, and keep the claim through refused or withheld topics",
       },
-      onRegistration: (_claimed, topics) => {
-        if (topics.includes(refusedTopic)) {
-          refused += 1;
-          return Response.json(projectRefusal([refusedTopic]), { status: 403 });
-        }
-        // Every attempt of the first registration that carries the topic: the client sends a
-        // registration the listener answers 503 once more before it fails.
-        if (topics.includes(withheldTopic) && withheld < LISTENER_CALL_ATTEMPTS) {
-          withheld += 1;
-          return Response.json(
-            {
-              error: "the project's repositories could not be read",
-              reason: "repositories_unknown",
-            },
-            { status: 503 }
-          );
-        }
-        accepted.push([...topics]);
-        return undefined;
-      },
-      onUnsubscribe: (topics) => unregistered.push(...topics),
-    });
-    const claimed = await session.until("the controller role's claim", () => sid);
-    await session.until("the registration that takes the withheld topic after its wait", () =>
-      accepted.some((topics) => topics.includes(withheldTopic)) ? true : undefined
+      () =>
+        observeWatchedTopics(inbound, fixture, {
+          scheduled,
+          unnamedEvent,
+          refusedTopic,
+          withheldTopic,
+        })
     );
-    expect(refused).toBeGreaterThan(0);
-    expect(withheld).toBe(LISTENER_CALL_ATTEMPTS);
+    expect(refusedWhenTaken).toBeGreaterThan(0);
+    expect(withheldWhenTaken).toBe(LISTENER_CALL_ATTEMPTS);
 
-    // The daemon's start prompt and the turn it runs: the session's startup phase ends there, so
-    // what arrives after it is an idle session's to read.
-    session.deliver(START_MESSAGE);
-    const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
-    start.reply("Start procedure done.");
-    let answered = 1;
-    /** Answers every model request in order until the session has settled with `done` true. */
-    const settled = async (what: string, done: () => boolean = () => true): Promise<void> => {
-      for (;;) {
-        const next = await session.until(`the next model request, or ${what}`, async () => {
-          if (session.turns.length > answered) return "request";
-          return done() && (await session.state()).isSettled ? "settled" : undefined;
-        });
-        if (next === "settled") return;
-        answered += 1;
-        (await session.nextTurn(`model request ${answered}`)).reply(`Reply ${answered}.`);
-      }
-    };
-    await settled("the session settled after the start turn");
+    expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
 
-    /** Every transcript line that holds `text`: what a reader of the session sees of it. */
-    const written = async (text: string): Promise<string[]> =>
-      (await session.transcriptLines()).filter((line) => line.includes(text));
+    // The green run's final `done` arrived with no card and no new model request.
+    expect(greenSettlement).toMatchObject({ first: "received", final: "done" });
+    expect(settledAfterGreen).toBe(true);
+    expect(turnsAfterGreen).toBe(turnsBeforeGreen);
+    expect(greenWrittenWhenSettled).toEqual([]);
 
-    // This is a subscribed topic in a real controller with both plugins loaded. Its final `done`
-    // must arrive without a card or a new POST to the stand-in's /anthropic/v1/messages route.
-    const turnsBeforeGreen = session.turns.length;
-    const green = inbound.storeWorkflowRun(scheduled, { conclusion: "success" });
-    expect(await green.deliverSettled(claimed)).toMatchObject({
-      first: "received",
-      final: "done",
-    });
-    expect((await session.state()).isSettled).toBe(true);
-    expect(session.turns).toHaveLength(turnsBeforeGreen);
-    expect(await written(green.summary)).toEqual([]);
-
-    // The copy on the topic of an event the entry does not name goes first, and the scheduled
-    // run's copy behind it: once the second is read, the first had its turn at the session.
-    const unnamed = inbound.storeWorkflowRun(unnamedEvent);
-    await unnamed.deliver(claimed);
-    const run = inbound.storeWorkflowRun(scheduled);
-    const runSettlement = run.deliverSettled(claimed);
-    await settled("the session settled having read the failed scheduled run", () =>
-      session.turns.some(({ request }) => conversation(request).includes(run.summary))
-    );
-    expect(await runSettlement).toMatchObject({ first: "received", final: "done" });
+    expect(runSettlement).toMatchObject({ first: "received", final: "done" });
 
     // Neither unreadable JSON nor a future conclusion is evidence of success.
-    for (const options of [{ payload: "{not-json" }, { conclusion: "unknown_future_conclusion" }]) {
-      const uncertain = inbound.storeWorkflowRun(scheduled, options);
-      const uncertainSettlement = uncertain.deliverSettled(claimed);
-      await settled("the session settled having read the uncertain scheduled run", () =>
-        session.turns.some(({ request }) => conversation(request).includes(uncertain.summary))
-      );
-      expect(await uncertainSettlement).toMatchObject({ first: "received", final: "done" });
-      const uncertainWritten = await written(uncertain.summary);
-      expect(uncertainWritten).toHaveLength(1);
-      expect(uncertainWritten[0]).toContain('"custom_message"');
+    expect(uncertain).toHaveLength(2);
+    for (const { settlement, written } of uncertain) {
+      expect(settlement).toMatchObject({ first: "received", final: "done" });
+      expect(written).toHaveLength(1);
+      expect(written[0]).toContain('"custom_message"');
     }
 
-    const runWritten = await written(run.summary);
     expect(runWritten).toHaveLength(1);
     expect(runWritten[0]).toContain('"custom_message"');
-    expect(await written(unnamed.summary)).toEqual([]);
-    expect(await written(green.summary)).toEqual([]);
-    for (const { request } of session.turns) {
-      expect(conversation(request)).not.toContain(unnamed.summary);
-      expect(conversation(request)).not.toContain(green.summary);
+    expect(unnamedWritten).toEqual([]);
+    expect(greenWritten).toEqual([]);
+    for (const request of turns) {
+      expect(conversation(request)).not.toContain(unnamedSummary);
+      expect(conversation(request)).not.toContain(greenSummary);
     }
 
     // The claim stands: nothing of the role was handed back, no accepted registration carries the
