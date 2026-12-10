@@ -28,6 +28,7 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -1084,7 +1085,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
     Setup-bazel's shared caches use the same absolute path in bare and container jobs.
 
-    Bazel disk saves outside the fill workflows are check_pr_disk_cache_saves'."""
+    Outside the fill workflows, a save of the Bazel disk cache, recognised by its key's family
+    (bazel-disk) or by a path the fills' own Bazel disk saves name, must admit only a pull request
+    from this repository, and a save whose key cannot be read is refused, since it may be one
+    (check_pr_disk_cache_saves)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1228,24 +1232,52 @@ def disk_save_why(key: str, paths: list, disk_paths: set) -> str | None:
 
 
 def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
-    """Outside the fill workflows (CACHE_WORKFLOWS), no step saves the Bazel disk cache.
+    """Outside the fill workflows (CACHE_WORKFLOWS), Bazel disk saves belong only to
+    same-repository pull requests.
 
-    Every save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a
-    job of a workflow outside them is refused whatever its condition when its key's family or a
-    path: of `disk_paths`, the fills' own Bazel disk directories, says it saves that cache
-    (disk_save_why). Each save is read as written, and each job's call of a local action under the
-    inputs it gives, following that action's own calls of other local actions (local_action_steps,
-    rule 19's walk). Three limits: a save whose key and path are both other expressions, such as
-    formal-models' fuzz-corpus save under `${{ steps.fuzz-cache.outputs.path }}`, is not
-    recognised; a job's own with: values are read as written, so a value from a workflow_call
-    input or a matrix is not resolved; and a local action whose directory holds no action file, or
-    whose file loads as nothing (empty, or comments alone), is not followed, where rule 19 names
-    it as an action that may save; one whose file fails to read or parse fails the check. A save
-    whose key save_key cannot resolve is refused, since it may be one."""
+    A save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a job
+    of a workflow outside them is a Bazel disk save when its key's family or a path: of
+    `disk_paths`, the fills' own Bazel disk directories, says so (disk_save_why). Its own if: is
+    evaluated with the shared Actions reader for every event and head repository, and the save is
+    refused unless it runs only for a pull request from this repository. Same-repository equality
+    (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of this
+    repository saves even if the base repository itself is a fork, while fork PRs, deleted forks
+    (null head repo), non-PR events and unmodelled contexts are refused. Each save is read as
+    written, an action's if: under its inputs' defaults, and each job's call of a local action
+    under the inputs it gives, following that action's own calls of other local actions
+    (local_action_steps, rule 19's walk). Three limits: a save whose key and path are both other
+    expressions, such as formal-models' fuzz-corpus save under
+    `${{ steps.fuzz-cache.outputs.path }}`, is not recognised; a job's own with: values are read
+    as written, so a value from a workflow_call input or a matrix is not resolved; and a local
+    action whose directory holds no action file, or whose file loads as nothing (empty, or
+    comments alone), is not followed, where rule 19 names it as an action that may save; one
+    whose file fails to read or parse fails the check. A save whose key save_key cannot resolve
+    is refused, since it may be one."""
     fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
 
-    def refusal(step: dict, steps: list, values: dict, by: str) -> str | None:
-        """This rule's refusal of a save among `steps`, read under `values`, or None."""
+    def admits_more(step: dict, inputs: dict) -> str | None:
+        """What a save's own if:, read under `inputs`, admits beyond a pull request from this
+        repository, or the reader's refusal of it; None where it admits nothing more."""
+        try:
+            for event, head_repo in product(
+                    ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
+                     "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
+                     "repository_dispatch", "workflow_call"),
+                    ("example/project", "other/project", "cybermonklabs/legion", None)):
+                context = {"inputs": inputs, "github": {
+                    "event_name": event, "repository": "example/project",
+                    "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
+                if runs(step, Evaluator(context), "Bazel disk cache save") and (
+                        event != "pull_request" or head_repo != "example/project"):
+                    return (f"admits event={event}, head_repo={head_repo!r} for "
+                            f"repository='example/project'")
+        except Refused as failure:
+            return str(failure)
+        return None
+
+    def refusal(step: dict, steps: list, values: dict, inputs: dict, by: str) -> str | None:
+        """This rule's refusal of a save among `steps`, its key and path read under `values` and
+        its if: under `inputs`, or None."""
         given = step.get("with") or {}
         key = save_key(step, steps)
         if key is None:
@@ -1258,20 +1290,23 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
         why = disk_save_why(key, paths, disk_paths)
         if why is None:
             return None
+        admitted = admits_more(step, inputs)
+        if admitted is None:
+            return None
         return (f"a save of the Bazel disk cache{by} under `{key}` outside the fill workflows "
-                f"({fills}), which alone save it, on every event; jobs and composite actions "
-                f"restore it only{why}")
+                f"({fills}) must admit only same-repository pull requests: {admitted}{why}")
 
     def is_save(step) -> bool:
         return str((step or {}).get("uses", "")).split("@")[0] in SAVE_ACTIONS
 
-    holders = [(path, action.get("runs") or {}) for path, action in local_actions().items()]
-    holders += [(path, job or {}) for path, workflow in directory_workflows().items()
+    holders = [(path, action.get("runs") or {}, input_values(action, {}))
+               for path, action in local_actions().items()]
+    holders += [(path, job or {}, {}) for path, workflow in directory_workflows().items()
                 if path not in CACHE_WORKFLOWS for job in (workflow.get("jobs") or {}).values()]
-    for path, holder in holders:
+    for path, holder, inputs in holders:
         steps = holder.get("steps") or []
         for step in filter(is_save, steps):
-            if (found := refusal(step, steps, {}, "")) is not None:
+            if (found := refusal(step, steps, {}, inputs, "")) is not None:
                 problems.append(error(path, found))
     # A call adds a problem only for a save the read as written above did not refuse, and once
     # however many of its paths reach that save.
@@ -1287,10 +1322,11 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
                 for chain, step in local_action_steps(call):
                     if step is None or not is_save(step):
                         continue
-                    runs = chain[-1][1].get("runs")
-                    steps = results_steps(runs if isinstance(runs, dict) else {})
-                    if chain[-1][0] in written and refusal(step, steps, {}, "") is not None:
-                        continue
+                    action_runs = chain[-1][1].get("runs")
+                    steps = results_steps(action_runs if isinstance(action_runs, dict) else {})
+                    if chain[-1][0] in written:
+                        if refusal(step, steps, {}, input_values(chain[-1][1], {}), "") is not None:
+                            continue
                     values = {}
                     for _, document, calling in chain:
                         given = calling.get("with") if isinstance(calling.get("with"), dict) else {}
@@ -1299,7 +1335,7 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
                             for name, value in given.items()}})
                     actions = " -> ".join(action for action, _, _ in chain)
                     by = f" by action {actions} in job {job_id}"
-                    found = refusal(step, steps, values, by)
+                    found = refusal(step, steps, values, values, by)
                     if found is not None and (chain[-1][0], repr(step)) not in reported:
                         reported.add((chain[-1][0], repr(step)))
                         problems.append(error(path, found))
