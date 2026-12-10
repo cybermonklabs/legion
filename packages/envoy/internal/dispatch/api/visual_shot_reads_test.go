@@ -30,7 +30,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -355,7 +357,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if named.Code != http.StatusOK {
 		t.Fatalf("read the names of %s's blocks: status=%d body=%s", corpus.issue, named.Code, named.Body.String())
 	}
-	targets := decodeBody[model.ReferenceTargets](t, named).Targets
+	targets := decodeBody[displaymodel.ReferenceTargets](t, named).Targets
 	if len(targets) != len(corpus.statements) {
 		t.Fatalf("the batch of %d statements answered %d members: %#v", len(corpus.statements), len(targets), targets)
 	}
@@ -621,7 +623,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
 	testcleanup.Add(t, socketServer.Close)
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
 		view, held := views[kind]
