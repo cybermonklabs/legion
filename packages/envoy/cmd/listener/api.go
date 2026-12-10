@@ -1055,6 +1055,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		_, _, sizeExpectsReply := validateMessageBody(body)
+		sizeProbe := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, sizeExpectsReply))
+		sizeProbe.Role = request.Role
+		if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+			return
+		}
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -1689,6 +1695,21 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
 		record.source, record.sourceSession = request.Source, request.SourceSession
+		_, _, sizeExpectsReply := validateMessageBody(request.MessageBody)
+		sizeKey := bus.PublishDedupePrefix + id.New()
+		switch {
+		case request.DedupeKey != "":
+			sizeKey = request.DedupeKey
+		case request.IdempotencyKey != "":
+			sizeKey = bus.PublishDedupePrefix + request.IdempotencyKey
+		}
+		sizeProbe := contracts.MessageEnvelope(listenerMessage(request.MessageBody, sizeExpectsReply), request.Topic, sizeKey)
+		if request.DispatchPost != nil {
+			sizeProbe.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
+		}
+		if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+			return
+		}
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
