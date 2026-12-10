@@ -1391,7 +1391,8 @@ function ownResolveOverAReply() {
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  const listComments = api.listComments as Mock<typeof api.listComments>;
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
     spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1404,13 +1405,13 @@ function ownResolveOverAReply() {
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   return {
     land: async () => {
-      const reads = listComments.mock.calls.length;
+      const reads = commentsRead.mock.calls.length;
       await act(async () => {
         resolution.resolve();
         await resolution.promise;
       });
       // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
-      await waitFor(() => expect(listComments.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
       await act(async () => {
@@ -1603,9 +1604,9 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 });
 
 // At a desktop width a comment's Reply answers the same docked composer and send name the phone
-// thread composer uses on a phone (`CommentTurn`'s `onReply` prop in `ConversationTab.tsx`), so
-// the same hazard applies: a refusal the composer holds for one comment must redirect, not be
-// silently overwritten, when the reader taps Reply on a different one.
+// thread composer uses on a phone, so the same hazard applies: a refusal the composer holds for
+// one comment must redirect, not be silently overwritten, when the reader taps Reply on a
+// different one.
 test("at a desktop width, another comment's Reply redirects onto the one whose refusal it holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1708,9 +1709,8 @@ test("a comment's Reply names its session author's mention as the picker does", 
   }
 });
 
-// A message's Reply answers the same docked composer at every width (`MessageTurn`'s `onReply`
-// prop in `ConversationTab.tsx`, unconditional - not gated on phone viewport the way a
-// comment's is), so the hazard, and the redirect that closes it, hold here too.
+// A message's Reply answers the same docked composer at every width, not gated on the phone
+// viewport the way a comment's is, so the hazard, and the redirect that closes it, hold here too.
 test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2750,6 +2750,9 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
     expect(
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
+    // The reply can draw before the sign-in read enables its dwell watch. A browser reports the
+    // element when observation starts; this test drives that report only after the watch exists.
+    await waitFor(() => expect(page.viewport.observed()).toContain(replyItem));
     await dwellOnFakeClock(page.viewport, replyItem);
     expect(page.mark.mock.calls).toEqual([
       ["root-comment", { read_through: reply.created_at }, keyedAttempt],
