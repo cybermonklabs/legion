@@ -215,6 +215,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_reports.test.sh .github/scripts/bun_test_reports.test.sh
       - name: Test the workflow file check's bun test reports rule
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_steps.test.sh .github/scripts/bun_test_steps.test.sh
+      - name: Test the stable proofs' evaluator
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-unit-results.test.sh .github/scripts/ci-unit-results.test.sh
 
       - name: Allow unprivileged user namespaces (the machine watch's test)
         run: |

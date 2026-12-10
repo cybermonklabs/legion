@@ -614,14 +614,21 @@ check "keeps it a failure" \
 # ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 # Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off
 # ci.yaml, and two legs of the file, named as GitHub names their check runs.
-# gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
-# caller calls: whether ci-ok needs the caller, the file, the job ids of the file whose `if:` is
-# anything but a test of its own units' presence in `bazel_units` (each a BAZEL_UNIT or
-# BAZEL_UNIT_<n> of the job's env:, joined by ||) beside, at most, the caller's fail-open term (a
-# `changes` whose result is not success, which only adds runs), whether the removed job is still
-# in it, and the check runs of the legs job's first two legs.
+# A stable proof job (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers) is
+# the one other job such a file may hold an `if:` on: it declares no unit, its steps are the
+# checkout and the evaluation of .github/actions/ci-unit-result alone, and its `if:` is
+# `!cancelled()` and a producing job of the file planning its proof, an output that job writes from
+# a ci-unit-result step in plan mode. It ends skipped where that plan is absent or was never read,
+# and with no unit it has nothing to run then; a job with a unit is held to the whole rule.
+# gate_facts <caller> <legs job> <removed job> [<workflows directory>]: one line of facts read off
+# ci.yaml and the file the caller calls: whether ci-ok needs the caller, the file, the job ids of
+# the file whose `if:` is anything but a test of its own units' presence in `bazel_units` (each a
+# BAZEL_UNIT or BAZEL_UNIT_<n> of the job's env:, joined by ||) beside, at most, the caller's
+# fail-open term (a `changes` whose result is not success, which only adds runs), stable proof jobs
+# apart, whether the removed job is still in it, and the check runs of the legs job's first two
+# legs.
 gate_facts() {
-  python3 - "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
+  python3 - "${4:-$script_dir/../workflows}" "$1" "$2" "$3" <<'PY'
 import pathlib, re, sys, yaml
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
 ci = yaml.safe_load((root / "ci.yaml").read_text())
@@ -637,7 +644,33 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1].split("[", 1)[0] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+PROOF_ACTION = "./.github/actions/ci-unit-result"
+CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}")
+PROOF_IF = re.compile(r"!cancelled\(\) && needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) == 'planned'")
+STEP_KEYS = {"name", "uses", "with"}
+def plans(producer, output):
+    job = called.get(producer) or {}
+    written = re.fullmatch(r"\$\{\{ steps\.([A-Za-z0-9_-]+)\.outputs\.state \}\}",
+                           str((job.get("outputs") or {}).get(output, "")))
+    return bool(written) and any(isinstance(step, dict) and step.get("id") == written[1]
+                                 and step.get("uses") == PROOF_ACTION
+                                 and (step.get("with") or {}).get("mode") == "plan" for step in job.get("steps") or [])
+def stable_proof(job):
+    steps = job.get("steps") or []
+    if (any(re.fullmatch(r"BAZEL_UNIT(_[2-9])?", str(key)) for key in (job.get("env") or {}))
+            or len(steps) != 2 or not all(isinstance(step, dict) for step in steps)):
+        return False
+    checkout, evaluation = steps
+    if (set(checkout) - STEP_KEYS or not CHECKOUT.fullmatch(str(checkout.get("uses", "")))
+            or set(evaluation) - STEP_KEYS or evaluation.get("uses") != PROOF_ACTION
+            or (evaluation.get("with") or {}).get("mode", "evaluate") != "evaluate"):
+        return False
+    read = PROOF_IF.fullmatch(str(job.get("if", "")).strip().removeprefix("${{").removesuffix("}}").strip())
+    needs = job.get("needs") or []
+    return bool(read) and read[1] in ([needs] if isinstance(needs, str) else needs) and plans(read[1], read[2])
 def own_if(job):
+    if stable_proof(job):
+        return False
     condition = str(job.get("if", "")).strip()
     condition = condition.removeprefix("${{").removesuffix("}}").strip()
     if not condition:
@@ -702,7 +735,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "no job of that file carries an if: but its own units' presence and the fail-open term, which only adds runs, so none ends skipped while it has a unit to run" \
+  check "no job of that file but a stable proof job carries an if: but its own units' presence and the fail-open term, which only adds runs, so none ends skipped while it has a unit to run" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'
@@ -727,6 +760,77 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   run_real_classes "$caller" success
   check "passes" "$(is "$status" 0)"
 done
+
+# proof_gate <case> <job>: gate_facts' line for a scratch ci.yaml whose ci-ok needs `gate`, which
+# calls a file of gate-legs, one unit's legs that plan a proof in a ci-unit-result step (output
+# proof) and write another output from a step of their own (output other), and of the job given,
+# its YAML indented as a job of that file.
+proof_gate() {
+  local root="$work/proof-gate-$1/.github/workflows"
+  mkdir -p "$root"
+  cat > "$root/ci.yaml" <<'YAML'
+jobs:
+  gate:
+    uses: ./.github/workflows/ci-job-gate.yaml
+  ci-ok:
+    needs: [gate]
+YAML
+  cat > "$root/ci-job-gate.yaml" <<'YAML'
+jobs:
+  gate-legs:
+    name: gate (share ${{ matrix.leg }})
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['gate']['legs'] != null
+    strategy:
+      matrix:
+        leg: [1, 2]
+    outputs:
+      proof: ${{ steps.proof-plan.outputs.state }}
+      other: ${{ steps.other.outputs.state }}
+    env:
+      BAZEL_UNIT: gate/legs[2]
+    steps:
+      - id: other
+        run: echo state=planned >> "$GITHUB_OUTPUT"
+      - id: proof-plan
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: a-proof
+          mode: plan
+YAML
+  printf '%s\n' "$2" >> "$root/ci-job-gate.yaml"
+  gate_facts gate gate-legs gate-removed "$root"
+}
+proof_job=$(cat <<'YAML'
+  unit-proof:
+    name: unit gate/a-proof
+    needs: gate-legs
+    if: ${{ !cancelled() && needs.gate-legs.outputs.proof == 'planned' }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: a-proof
+          result: ${{ needs.gate-legs.result }}
+YAML
+)
+other_step=$'\n      - run: echo more'
+unit_env=$'    env:\n      BAZEL_UNIT: gate/proof\n    steps:'
+
+echo "case: a stable proof job, skipped where its producer planned no proof, is the one other if: a legs file holds"
+check "a unit-less job of the checkout and the evaluation, run where its producer's plan step planned it, carries no other if:" \
+  "$(contains "$(proof_gate accepted "$proof_job")" '|if=none|')"
+check "  but not with a step of any other kind" \
+  "$(contains "$(proof_gate other-step "$proof_job$other_step")" '|if=unit-proof|')"
+check "  nor with an if: that reads no plan output" \
+  "$(contains "$(proof_gate no-plan "${proof_job/" && needs.gate-legs.outputs.proof == 'planned'"/}")" '|if=unit-proof|')"
+check "  nor with an if: that reads an output no plan step writes" \
+  "$(contains "$(proof_gate other-output "${proof_job/outputs.proof/outputs.other}")" '|if=unit-proof|')"
+check "  nor with a unit of its own, which the whole rule holds" \
+  "$(contains "$(proof_gate with-unit "${proof_job/"    steps:"/"$unit_env"}")" '|if=unit-proof|')"
 
 echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
 # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict

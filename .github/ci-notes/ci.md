@@ -1668,21 +1668,23 @@ A `ci_check` that needs those steps waits for the matching stable aggregate in t
 ## The stable proof names and what each one covers
 
 A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
-Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
+Three native jobs give the OpenAPI comparison, the complete component-input tests and the daemon's fixed-trace test a name that does not move.
 Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BAZEL_UNIT`.
 
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
+The fixed-trace subject consumes the declared unit `daemon-go/legs`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
-The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
-Neither posts a check run: the job's own check is the result, in the suite of its own run.
+The component and fixed-trace jobs run it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
+None of them posts a check run: the job's own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `daemon-go / unit daemon-go/admit-fixed-trace` | every planned leg of the unit `daemon-go/legs` passed, each leg's BEP names this run and attempt and gives its tests `LEGION_TEST_PG_DSN`, and `//packages/daemon/internal/admit:admit_test`, executed rather than reused, reported every case of `FIXED_TRACE_CASES` as passed | the unit `.github/workflows/ci-job-daemon-go.yaml#daemon-go/legs` |
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1692,7 +1694,7 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+Each stable job skips a cancelled workflow, but still evaluates evidence after a failed dependency.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1704,9 +1706,13 @@ It is one value for the job's whole matrix, so a leg that failed, was cancelled 
 A selector that failed cannot prove a unit either.
 A native receipt from another run or attempt is refused.
 So are unfinished commands and receipts whose commands do not together check both API versions.
+A fixed-trace leg whose BEP names another run or attempt is refused too.
+Bazel's client hands its server its whole environment, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` among it, and the BEP's `unstructuredCommandLine` event lists each variable as a `--client_env`.
+So re-running only `unit daemon-go/admit-fixed-trace` reads the earlier attempt's leg artifacts and refuses them: re-run `daemon-go-legs` with it, or the whole run.
 
-`absent`: the unit was not selected, or the selection omitted a required component target.
-The component job is skipped when its plan is absent.
+`absent`: the unit was not selected, or the selection omitted a required target of the named proof.
+The component and fixed-trace jobs are skipped when their plan is absent.
+The fixed-trace plan step runs only where `changes` succeeded: on a fail-open run daemon-go's legs run every unit whole with no plan to read, so that step and the fixed-trace job are skipped, and `ci-ok` fails on `changes` anyway.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
@@ -1719,12 +1725,19 @@ How the action downloads them, and why one planned leg downloads by name, is the
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
+The fixed-trace proof is the exception for its own target: a reused result of `admit_test` is the evidence of the invocation that ran it, so it refuses.
+Bazel 8.9.0 marks a result its persistent action cache served `cachedLocally`, and one a disk or remote cache served `executionInfo.cachedRemotely`, as the `action-cache-hit`, `disk-hit` and `remote-hit` streams of `tools/bazelci/testdata/bazel` show.
+`admit_test` is tagged `no-sandbox` and `requires-network`, to which `bazel/sh/defs.bzl#test_tags` adds `external`, so Bazel runs it in each invocation; the refusal holds should that change.
 
 The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
 Its command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
 The component proof also refuses `PRODUCTION_RENDER_OUT` because that setting skips the golden comparison.
+
+The fixed-trace proof's guarantee is its one case, `FIXED_TRACE_CASES`: a test filter that drops it leaves it absent from `test.xml`, which refuses, so that proof has no filter check.
+The case runs the daemon's admission pass on the test Postgres: `packages/daemon/internal/admit/helpers_test.go#migratedPool` fails the test where `LEGION_TEST_PG_DSN` is unset, `daemon-go-legs` sets the variable to its Postgres service, and `.bazelrc` passes it to the test under the ci configuration (`test:ci --test_env=LEGION_TEST_PG_DSN`).
+The proof reads that route in each leg's BEP as well: the canonical command line's last `--test_env` of the variable must give it a value, or name it alone while the client's environment holds a nonempty one.
 
 Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>/<unit>` and `evaluate --unit <caller>/<unit>` interface.
 The composite action exposes it through `unit: <caller>/<unit>`.
@@ -1740,6 +1753,7 @@ A new test of the component's packages is outside the proof until its name is ad
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
+The fixed-trace test renamed or removed fails its proof, and so `ci-ok`, in each run that selects `admit_test`, until its entry in `.github/scripts/ci_unit_results.py#FIXED_TRACE_CASES` is changed.
 
 ## The two-build job builds the previous release and runs both halves against
 
@@ -2936,8 +2950,9 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
+`unit daemon-go/admit-fixed-trace` waits for `daemon-go-legs` to read their evidence, and runs only where their plan selected its proof (#the-stable-proof-names-and-what-each-one-covers).
 `.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+the modelled unit-presence and existing fail-open conditions inside a split workflow, and a stable proof job's: no unit, the checkout and the evaluation of `.github/actions/ci-unit-result` alone, and an `if:` of `!cancelled()` and a producing job of the file planning its proof.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded

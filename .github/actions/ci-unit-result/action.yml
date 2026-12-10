@@ -1,8 +1,8 @@
 name: Evaluate one stable CI proof
-description: Read the existing selector plan and the planned legs' Bazel artifacts for a selected unit, or for the component-input proof over its unit. This action posts no checks.
+description: Read the existing selector plan and the planned legs' Bazel artifacts for a selected unit, or for a named proof (component-inputs, admit-fixed-trace) over its unit. This action posts no checks.
 inputs:
   proof:
-    description: The named proof component-inputs, which judges its required cases after its unit's evaluation. Set this or unit, not both.
+    description: The named proof component-inputs or admit-fixed-trace, which judges its required cases after its unit's evaluation. Set this or unit, not both.
     required: false
     default: ''
   unit:

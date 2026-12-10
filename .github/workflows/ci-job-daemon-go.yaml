@@ -9,6 +9,9 @@ name: CI job daemon-go
 # the caller's fail-open term too, a `changes` whose result is not success, which runs every unit
 # whole on all its legs: the legs matrices then list every leg their BAZEL_UNIT names
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+# The one job with no unit, unit-admit-fixed-trace, is the stable fixed-trace proof: its `if:`
+# reads daemon-go-legs' plan of that proof, and it is skipped where the plan is absent
+# (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -20,16 +23,17 @@ name: CI job daemon-go
 # and boots it against this job's Postgres. The shell-script harnesses and the Bun suites of
 # scripts/ are `.github/workflows/ci.yaml#test` job's, on Bazel units of its own.
 #
-# The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
-# race-impossible ones, the session client's left-setting test, the forced-order tests and
+# The test jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests,
+# the race-impossible ones, the session client's left-setting test, the forced-order tests and
 # Stage 1; daemon-go-race-legs internal/daemon's race tests; and daemon-go-race-rest, one runner,
 # the race tests of the other four packages and the stamped shape gate. Each leg runs its share
 # of its unit's reached targets, which bazel/bazel-select.sh splits across the legs in contiguous
 # runs with no target dropped, so every leg of a kind runs under one Bazel configuration, and a
 # test lands in some target with no edit (each package's last group). No two of the job's four
-# units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
-# which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
-# so no job here waits for the legs only to pass their result on.
+# units share a target, so nothing orders the test jobs. ci-ok reads them through the caller's
+# result, which GitHub makes out of every job of this file: a leg that failed or was cancelled
+# fails it, so no job here waits for the legs only to pass their result on. unit-admit-fixed-trace
+# waits for daemon-go-legs to read the legs' evidence, which a job that runs beside them cannot.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -116,6 +120,10 @@ jobs:
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
     timeout-minutes: 88
+    # Whether this run selected admit_test, for the job `unit-admit-fixed-trace` below. Every leg
+    # reads the same plan and writes the same state.
+    outputs:
+      admit_fixed_trace: ${{ steps.admit-fixed-trace-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -262,6 +270,18 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
+      # Read the selector's plan for whether this run selected admit_test. An unreadable or invalid
+      # plan returns refused and fails this leg. A run whose changes did not succeed has no plan to
+      # read and runs every unit whole, so the step, and the proof's job with it, is skipped.
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+      - id: admit-fixed-trace-plan
+        name: Read whether this run selected the fixed-trace test
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: admit-fixed-trace
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -269,6 +289,39 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the fixed-trace proof: one check, named for its subject, that passes only
+  # when every planned leg of the plain unit ran and passed and admit_test, executed in this run and
+  # attempt with LEGION_TEST_PG_DSN in its tests' environment, reported
+  # TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace as passed. It is skipped, and so
+  # proves nothing, when the change did not select admit_test. It posts no check, and its checkout
+  # and its downloads of this run's artifacts need only the read of the repository. It runs on
+  # arm64: python3, a sparse checkout and artifact downloads need no x86_64 machine
+  # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs).
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-admit-fixed-trace:
+    name: unit daemon-go/admit-fixed-trace
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.admit_fixed_trace == 'planned' }}
+    runs-on: ubuntu-24.04-arm
+    # Its work is a sparse checkout, the downloads of bazel-reached and of the plain unit's leg
+    # artifacts, three at most (0.8 MB together in run 48662964003), and one Python read of them:
+    # the work the component proof's job does over its own unit, under the same 5 minutes.
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: admit-fixed-trace
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
   # legs: three, each running a group of internal/daemon's tests (its test_groups.bzl, one

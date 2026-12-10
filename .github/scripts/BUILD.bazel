@@ -879,6 +879,18 @@ harness_test(
     ],
 )
 
+# Job test: the stable proofs' evaluator, ci_unit_results.py, over leg artifacts it writes itself
+# (the fixed-trace proof's results and one proven and one refused component-input run).
+harness_test(
+    name = "ci_unit_results_test",
+    src = "ci-unit-results.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: the machine watch. It starts the watch in a user, mount and PID namespace of its
 # own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse; the job
 # lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused namespace
@@ -1242,7 +1254,8 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build, envoy-infra-build and
+# daemon-go run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(

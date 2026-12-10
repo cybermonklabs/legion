@@ -2,11 +2,11 @@
 """Evaluate selected CI work from the selector's plan and Bazel's own evidence.
 
 No selector, pass cache or check-run API lives here. plan and evaluate judge one selector unit's
-planned legs, and the component-inputs proof judges its required cases after that unit's
-evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi
-runs the OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
-non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven. For each
-result's meaning, see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
+planned legs, and a named proof of PROOFS judges its required cases after that unit's evaluation;
+.github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi runs the
+OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits non-zero only
+for a refused plan, and evaluate and openapi exit 0 only for proven. For each result's meaning,
+see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
 """
 
 import argparse
@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import time
+from typing import Callable, NamedTuple
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
@@ -114,11 +115,21 @@ COMPONENT_CASES = {
 }
 # Where a refusal of a listed case says the list lives, so that a renamed test finds its entry.
 CASE_LIST = "COMPONENT_CASES in .github/scripts/ci_unit_results.py"
-# The named component proof's check name and the declared unit whose legs it judges. A generic
-# --unit caller/unit is named `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit.
+ADMIT = "//packages/daemon/internal/admit:admit_test"
+# The fixed-trace comparison of the simulator's admission rule with the daemon's own admission
+# pass. Its daemon half runs on the test Postgres: migratedPool
+# (packages/daemon/internal/admit/helpers_test.go) fails the test where FIXED_TRACE_ENV is unset.
+FIXED_TRACE_CASES = {ADMIT: ("TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace",)}
+FIXED_TRACE_LIST = "FIXED_TRACE_CASES in .github/scripts/ci_unit_results.py"
+FIXED_TRACE_ENV = "LEGION_TEST_PG_DSN"
+# Each named proof's check name and the declared unit whose legs it judges. A generic --unit
+# caller/unit is named `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit.
 COMPONENT = "component-inputs"
 COMPONENT_NAME = "envoy-infra-build / unit envoy-infra-build/component-inputs"
 COMPONENT_UNIT = "envoy-infra-build/envoy-infra-build"
+FIXED_TRACE = "admit-fixed-trace"
+FIXED_TRACE_NAME = "daemon-go / unit daemon-go/admit-fixed-trace"
+FIXED_TRACE_UNIT = "daemon-go/legs"
 OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
 
 
@@ -216,6 +227,9 @@ def read_bep(path):
     return events
 
 
+# Bazel marks a result its persistent action cache served cachedLocally, and one a disk or remote
+# cache served executionInfo.cachedRemotely (tools/bazelci/testdata/bazel: action-cache-hit,
+# disk-hit and remote-hit).
 def execution(result):
     if result.get("cachedLocally") is True:
         return "reused-local"
@@ -230,15 +244,50 @@ def sets_env(value, variable):
     return value == variable or (value.startswith(variable + "=") and value != variable + "=")
 
 
-def reject_component_filter(events):
+def canonical_options(events, subject):
+    """Each option of the leg's one canonical Bazel command line, as (name, value): the command line
+    with the rc files' options and each --config expanded."""
     canonical = [e["structuredCommandLine"] for e in events
                  if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
     if len(canonical) != 1:
-        raise Refused("component evidence has no unique canonical Bazel command line")
-    options = [option for section in canonical[0].get("sections", [])
-               for option in section.get("optionList", {}).get("option", [])]
-    for option in options:
-        name, value = option.get("optionName"), option.get("optionValue", "")
+        raise Refused(f"{subject} evidence has no unique canonical Bazel command line")
+    return [(option.get("optionName"), option.get("optionValue", "")) for section in canonical[0].get("sections", [])
+            for option in section.get("optionList", {}).get("option", [])]
+
+
+def client_env(events):
+    """The environment the Bazel client ran in: the leg's unstructuredCommandLine event, the
+    command line the client handed its server, holds one --client_env=NAME=VALUE for each of its
+    variables. The structured command lines leave those out."""
+    given = [e["unstructuredCommandLine"] for e in events if "unstructuredCommandLine" in e]
+    if len(given) != 1:
+        raise Refused("fixed-trace evidence has no unique unstructured Bazel command line")
+    env = {}
+    for argument in given[0].get("args", []):
+        if argument.startswith("--client_env="):
+            name, _, value = argument.removeprefix("--client_env=").partition("=")
+            env[name] = value
+    return env
+
+
+def fixed_trace_command(events, run):
+    """Judge one leg's Bazel invocation for the fixed-trace proof. It ran in this run and attempt,
+    whose ids GitHub sets in every step's environment, so a leg artifact an earlier attempt left
+    proves nothing now. Its tests got FIXED_TRACE_ENV: the last --test_env of the variable gives it
+    a value, or names it alone and the client held a nonempty value, which Bazel then passes on."""
+    env = client_env(events)
+    ran = (env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", ""))
+    if not all(run) or ran != tuple(run):
+        raise Refused(f"the leg's Bazel invocation ran in run {ran[0] or 'unknown'} attempt {ran[1] or 'unknown'}, "
+                      f"not in this run {run[0] or 'unknown'} attempt {run[1] or 'unknown'}")
+    given = [value for name, value in canonical_options(events, "fixed-trace")
+             if name == "test_env" and value.partition("=")[0] == FIXED_TRACE_ENV]
+    if not given or not sets_env(given[-1], FIXED_TRACE_ENV) or (given[-1] == FIXED_TRACE_ENV and not env.get(FIXED_TRACE_ENV)):
+        raise Refused(f"the leg's Bazel invocation gave its tests no {FIXED_TRACE_ENV}, the test Postgres")
+
+
+def reject_component_filter(events):
+    for name, value in canonical_options(events, "component"):
         # Go's flag package reads a flag after one dash or two. rules_go's wrapper turns
         # TESTBRIDGE_TEST_ONLY into -test.run, which is how --test_filter reaches the test.
         if ((name == "test_filter" and value)
@@ -249,27 +298,27 @@ def reject_component_filter(events):
             raise Refused("PRODUCTION_RENDER_OUT disables golden comparison")
 
 
-def xml_cases(folder, result):
+def xml_cases(folder, result, subject):
     outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == "test.xml"]
     if len(outputs) != 1:
-        raise Refused("component result has no unique test.xml output")
+        raise Refused(f"{subject} result has no unique test.xml output")
     uri = urlparse(outputs[0]["uri"])
     if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused("component test.xml has no local testlogs path")
+        raise Refused(f"{subject} test.xml has no local testlogs path")
     relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
     if relative.is_absolute() or ".." in relative.parts:
-        raise Refused("component test.xml escapes its artifact")
+        raise Refused(f"{subject} test.xml escapes its artifact")
     root = ET.parse(Path(folder) / "testlogs" / relative).getroot()
     if root.tag != "testsuites":
-        raise Refused("component test.xml is not rules_go's testsuites report")
+        raise Refused(f"{subject} test.xml is not rules_go's testsuites report")
     cases = {}
     for case in root.iter("testcase"):
         name = case.get("name")
         if not name or name in cases:
-            raise Refused("component test.xml has an unnamed or repeated testcase")
+            raise Refused(f"{subject} test.xml has an unnamed or repeated testcase")
         cases[name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
     if not cases:
-        raise Refused("component test.xml contains no assertions")
+        raise Refused(f"{subject} test.xml contains no assertions")
     return cases
 
 
@@ -313,9 +362,35 @@ def evaluate_leg(folder, whole, planned):
     return rows, events, results
 
 
-def component_missing(plan):
-    """The component targets that the plan does not select."""
-    required = set(COMPONENT_CASES)
+class Proof(NamedTuple):
+    """A named proof: its check name; the declared unit whose planned legs it judges; the cases each
+    required target must report passed, and where that list lives; the word its refusals name its
+    evidence by; the reason's opening when the plan omits a required target; its check of each
+    leg's Bazel invocation, given the events and this run's (id, attempt); and whether a reused
+    result of a required target counts as its pass."""
+    name: str
+    unit: str
+    cases: dict
+    case_list: str
+    subject: str
+    omitted: str
+    invocation: Callable
+    reused: bool
+
+
+PROOFS = {
+    COMPONENT: Proof(COMPONENT_NAME, COMPONENT_UNIT, COMPONENT_CASES, CASE_LIST, "component",
+                     "not selected for complete component coverage: ",
+                     lambda events, run: reject_component_filter(events), True),
+    # A reused result of admit_test is the evidence of the invocation that ran it, not of this run.
+    FIXED_TRACE: Proof(FIXED_TRACE_NAME, FIXED_TRACE_UNIT, FIXED_TRACE_CASES, FIXED_TRACE_LIST, "fixed-trace",
+                       "not selected for the fixed-trace proof: ", fixed_trace_command, False),
+}
+
+
+def missing_targets(plan, required):
+    """The required targets that the plan does not select."""
+    required = set(required)
     covered = set()
     for leg, (whole, planned) in plan.items():
         if whole:
@@ -330,41 +405,45 @@ def component_missing(plan):
     return required - covered
 
 
-def component_assertions(legs):
+def proof_assertions(proof, legs, run):
     """Judge the listed cases of the judged legs, each its folder, BEP events and test results:
-    every leg ran with no test-name filter, and both targets reported every listed case as passed.
-    Return each target's listed cases."""
+    every leg's Bazel invocation passed the proof's own check, each result of a required target is
+    an execution of this invocation where the proof counts no reused one, and each required target
+    reported every listed case as passed. Return each target's listed cases."""
     assertions = {}
     for folder, events, results in legs:
         if events:
-            reject_component_filter(events)
-        for label in sorted(set(COMPONENT_CASES) & set(results)):
-            cases, passing = set(COMPONENT_CASES[label]), set()
+            proof.invocation(events, run)
+        for label in sorted(set(proof.cases) & set(results)):
+            cases, passing = set(proof.cases[label]), set()
             for _, payload in results[label]:
-                reported = xml_cases(folder, payload)
+                if not proof.reused and execution(payload) != "executed":
+                    raise Refused(f"{label}: its result is {execution(payload)}, the evidence of another invocation, "
+                                  f"and this proof needs its execution in this run")
+                reported = xml_cases(folder, payload, proof.subject)
                 if any(not passed and name in cases for name, passed in reported.items()):
-                    raise Refused(f"{label}: a required assertion of {CASE_LIST} was skipped or failed")
+                    raise Refused(f"{label}: a required assertion of {proof.case_list} was skipped or failed")
                 passing.update(name for name, passed in reported.items() if passed)
             if cases - passing:
-                raise Refused(f"{label}: missing passing assertions of {CASE_LIST}: " + ", ".join(sorted(cases - passing)))
+                raise Refused(f"{label}: missing passing assertions of {proof.case_list}: " + ", ".join(sorted(cases - passing)))
             assertions[label] = sorted(cases)
-    if set(COMPONENT_CASES) - set(assertions):
-        raise Refused("a required component target was planned but omitted from execution")
+    if set(proof.cases) - set(assertions):
+        raise Refused(f"a required {proof.subject} target was planned but omitted from execution")
     return assertions
 
 
-def verdict(name, unit, changes, reached, component, evidence, producer):
-    """Judge one selector unit: read its plan, which for the component proof must select both
-    component targets, else the result is absent. Given evidence, judge every planned leg's
-    artifact, after its producing job's result, and then the component proof's listed cases. With
-    no evidence this is plan mode: the plan alone is read."""
+def verdict(name, unit, changes, reached, proof, evidence, producer, run=("", "")):
+    """Judge one selector unit: read its plan, which for a named proof must select every required
+    target, else the result is absent. Given evidence, judge every planned leg's artifact, after its
+    producing job's result, and then the named proof's listed cases. With no evidence this is plan
+    mode: the plan alone is read."""
     result = new_result(name, unit)
     try:
         plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
-        if component and state == "planned":
-            missing = component_missing(plan)
+        if proof and state == "planned":
+            missing = missing_targets(plan, proof.cases)
             if missing:
-                state, reasons = "absent", ["not selected for complete component coverage: " + ", ".join(sorted(missing))]
+                state, reasons = "absent", [proof.omitted + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
         if state == "absent" or evidence is None:
             return result
@@ -383,8 +462,8 @@ def verdict(name, unit, changes, reached, component, evidence, producer):
             legs.append((folder, events, results))
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")
-        if component:
-            result["assertions"] = component_assertions(legs)
+        if proof:
+            result["assertions"] = proof_assertions(proof, legs, run)
         result["state"] = "proven"
     except FAULTS as error:
         refuse(result, error)
@@ -468,11 +547,12 @@ def main():
                                   help="judge the OpenAPI command's receipts of this run and attempt")
     openapi.add_argument("--receipts", type=Path, required=True)
     openapi.set_defaults(github_output=None)
-    plan = commands.add_parser("plan", help="read the unit's plan: planned, absent or refused")
-    evaluate = commands.add_parser("evaluate", help="judge every planned leg's artifact: proven, absent or refused")
+    plan = commands.add_parser("plan", parents=[run], help="read the unit's plan: planned, absent or refused")
+    evaluate = commands.add_parser("evaluate", parents=[run],
+                                   help="judge every planned leg's artifact: proven, absent or refused")
     for sub in (plan, evaluate):
         identity = sub.add_mutually_exclusive_group(required=True)
-        identity.add_argument("--proof", choices=[COMPONENT])
+        identity.add_argument("--proof", choices=sorted(PROOFS))
         identity.add_argument("--unit", help="an existing selector unit, caller/unit without [legs]")
         sub.add_argument("--changes", type=Path)
         sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
@@ -491,14 +571,16 @@ def main():
         result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
         outputs, passed = [], result["state"] == "proven"
     else:
-        if args.proof:
-            name, unit = COMPONENT_NAME, COMPONENT_UNIT
+        proof = PROOFS.get(args.proof)
+        if proof:
+            name, unit = proof.name, proof.unit
         else:
             unit = args.unit
             if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
-        result = verdict(name, unit, args.changes, args.reached, bool(args.proof), args.evidence, args.result)
+        result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result,
+                         (args.run_id, args.run_attempt))
         outputs = [f"state={result['state']}"]
         if args.mode == "plan":
             # The download steps of .github/actions/ci-unit-result/action.yml read these.

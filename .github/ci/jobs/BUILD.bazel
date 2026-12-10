@@ -530,6 +530,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_jj",
         ":action_install_omp",
         ":action_install_tmux",
