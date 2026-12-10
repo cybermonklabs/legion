@@ -218,7 +218,10 @@ go_test(
 step_test(
     name = "writerhold_buckets_2153_race_test",
     timeout = "eternal",
-    command = ["bash", "writerhold/run_2153_race.sh"],
+    command = [
+        "bash",
+        "writerhold/run_2153_race.sh",
+    ],
     data = [
         "run_2153_race.sh",
         "//packages/envoy:tree",
