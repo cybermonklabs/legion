@@ -9,4 +9,4 @@ body: |-
     every 30 s.
 time: 2026-12-10T08:16:20Z
 custom:
-    Issue: INFRA-8532
+    Issue: outbox-due-plan
