@@ -43,7 +43,7 @@ var runtimeControls = map[string]runtimeControl{
 	"retry-other-key":             {"red", "wrong-key", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "!spawn.CacheHit && spawn.Key == pair.Key", "!spawn.CacheHit"}}},
 	"retry-cache-hit":             {"red", "cache-hit", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "!spawn.CacheHit && spawn.Key == pair.Key", "spawn.Key == pair.Key"}}},
 	"stale-metadata":              {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
-	"missing-metadata":            {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}}},
+	"missing-metadata":            {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":             {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
 	"different-tree":              {"tree", "different", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if exact.Tree != \"\" && tree == exact.Tree {", "if exact.Tree != \"\" && tree != \"\" {"}}},
 	"earlier-success":             {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "p.Conclusion, p.Title = \"failure\", \"an earlier part of a tested group: the last merge group lands it\"", "p.Conclusion, p.Title = \"success\", \"an earlier part of a tested group: the last merge group lands it\""}}},
