@@ -39,10 +39,10 @@ const wakeFixtureMadeNew = "<made new by each report>"
 
 // wakeFixtureKeyForm is key, a wake report's key (its shared copy's stream message id and its
 // dedupe key), with its last segment written as wakeFixtureMadeNew. That segment is what each
-// report makes new: a new id for the route's role wake (freshWakeID), the message's event id for an
-// agent wake (agentWakeID), and the time of its interval for a followed-topic wake
-// (followedWakeID). The rest is the form the listener gives the key of each kind, and the
-// comparison holds it.
+// report makes new: a new id for the route's role wake (freshWakeID), the dedupe key of its
+// message for an agent wake (agentWakeID), which for the fixture's message holds no dot, and the
+// time of its interval for a followed-topic wake (followedWakeID). The rest is the form the
+// listener gives the key of each kind, and the comparison holds it.
 func wakeFixtureKeyForm(t *testing.T, key string) string {
 	t.Helper()
 	last := strings.LastIndexByte(key, '.')

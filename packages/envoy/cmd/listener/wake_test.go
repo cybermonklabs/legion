@@ -790,7 +790,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "wake-row-refused-"+target)
 		sentBackUntilStored(t, rig.cfg(), target, item, wakeKindAgent, target)
 		requireOneWakeOnEachSubject(t, "the durable's agent wake sent back once", storedWakeCopies(t, client, wakeKindAgent, target),
-			wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.EventID)}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.DedupeKey)}, wakeRowProjectSubject)
 	})
 
 	t.Run("followed_wake.go reportFollowedWakes: the durable sends its message back until its project copy is stored", func(t *testing.T) {

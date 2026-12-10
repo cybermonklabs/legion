@@ -75,7 +75,7 @@ var dualReportStoredLines = []string{"legion wake report published", "legion wak
 // It reads the wakes once each listener has written that it stored the wake of each message at a
 // delivery after the one it sent back for the retry wait (awaitJudged), and each durable's
 // acknowledgement floor has passed each message. The first message must have one wake on A's
-// subject and one on the shared subject, under the key the stored message's event id names, and
+// subject and one on the shared subject, each keyed on the stored message's dedupe key, and
 // the second one wake, on the shared subject alone; B's consumer and every other project's
 // subject hold none. A listener that keys each wake anew and stores no project copy stores one
 // wake on the shared subject for each judgement of the message, the send route's and each
@@ -272,10 +272,10 @@ type dualMessage struct {
 }
 
 // key is what the wake of m is stored under, its shared copy's message id and its dedupe key:
-// legion.wake.agent.<session>.<the stored message's event id>, the same whichever of the send
+// legion.wake.agent.<session>.<the stored message's dedupe key>, the same whichever of the send
 // route and the listeners' durables stores it.
 func (m dualMessage) key() string {
-	return "legion.wake.agent." + m.session + "." + m.item.EventID
+	return "legion.wake.agent." + m.session + "." + m.item.DedupeKey
 }
 
 // send sends a message to sessionID through l's POST /v1/messages/send, requires the answer for a
@@ -530,8 +530,8 @@ func (r dualReaders) requireOneWakeEach(t *testing.T, ctx context.Context, js na
 }
 
 // dualRequireKeyed fails the test unless wake, a wake of m read on subject, is stored under the
-// message id msgID with m's key as its dedupe key and subject as its topic: keyed on the event id
-// the stored message carries.
+// message id msgID with m's key as its dedupe key and subject as its topic: keyed on the dedupe
+// key the stored message carries.
 func dualRequireKeyed(t *testing.T, when string, m dualMessage, wake dualWake, subject, msgID string) {
 	t.Helper()
 	if wake.msgID != msgID || wake.item.DedupeKey != m.key() || wake.item.Topic != subject {

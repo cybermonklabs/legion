@@ -7,7 +7,8 @@ The two copies are one envelope but for its topic, which names the subject that 
 Each report has one key, which is the shared copy's stream message id and the envelope's `dedupe_key`.
 The project copy's stream message id is that key, a colon, and the project's subject.
 The envelope's `event_id`, and its `source_event_id`, which repeats it, are made from the key.
-The key's last segment is new for each report: for the role wake a new id, for the agent wake the event id of the message to the session, and for the followed-topic wake the start of its interval in Unix seconds.
+The key's last part is new for each report: for the role wake a new id, for the agent wake the dedupe key of the message to the session, and for the followed-topic wake the start of its interval in Unix seconds.
+The message's dedupe key at the end of an agent wake's key can hold dots of its own, as a send's `agent.<session>.<idempotency key>` does; the fixture's agent message carries the key `fixture-agent-message`, which holds none.
 
 No test of the Legion daemon reads this file yet.
 It is for the daemon's future tests of its decoder for a project's wake subject, which the daemon does not read yet.

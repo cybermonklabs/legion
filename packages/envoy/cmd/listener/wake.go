@@ -92,10 +92,11 @@ const listenerReadyInterval = 5 * time.Minute
 // its event id is made of that key (keyedEventID), so the stream, which keeps a message id for 72
 // hours, stores one copy of a report on each subject however often it is sent and whoever sends
 // it: a retry, a redelivery's report, or another listener's. An agent wake's key names its message
-// (agentWakeID), so the send route and every durable that decides that message store one report;
-// the sweep's names its role's interval (sweptRoleWakeID) and a followed-topic report its session,
-// topic and interval (followedWakeID). The route's role wake and listener_ready take a key of
-// their own for each report (freshWakeID).
+// by the message's dedupe key (agentWakeID), so the send route, at each of its exits, and every
+// durable that decides that message, or the copy Dispatch queues for a send the route answered
+// 404, store one report; the sweep's names its role's interval (sweptRoleWakeID) and a
+// followed-topic report its session, topic and interval (followedWakeID). The route's role wake
+// and listener_ready take a key of their own for each report (freshWakeID).
 const (
 	wakeReportAttempt  = 2 * time.Second
 	wakeReportRetry    = 250 * time.Millisecond
@@ -509,16 +510,16 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 // unreadAgentDelivery once no daemon took the message), made inside the delivery and under no
 // lifetime but its own bound: the delivery acknowledges its message only once this answers nil,
 // and a report the stream did not store both copies of sends the message back, so the next
-// delivery tries the pair again. It makes one attempt, under the key of the message it reports,
-// whose event id is eventID (agentWakeID), which is the key the send route's report of that message
-// takes (reportAgentWake): so the stream stores one report of the message on each subject,
+// delivery tries the pair again. It makes one attempt, under the key made of dedupeKey, the dedupe
+// key of the message it reports (agentWakeID), which is the key the send route's report of that
+// message takes (reportAgentWake): so the stream stores one report of the message on each subject,
 // whichever listeners decide it and at whichever delivery, and the daemon takes the first wake of a
 // released role and no second one (TakePodWake). A copy the stream already held under that key
 // counts as stored, as one it stores does (storeKeyedWake). A report wakeReportEnvelope cannot
 // build answers an error, as one the stream did not store does.
-func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID, eventID string, project wakeProject) error {
+func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID, dedupeKey string, project wakeProject) error {
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
-	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, eventID), project)
+	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, dedupeKey), project)
 }
 
 // publishWithinBudget makes one stored publish of item on subject under msgID, bounded by
@@ -546,11 +547,16 @@ func logStoredWake(logger *logging.Logger, report wakeReport, key string, projec
 }
 
 // agentWakeID is the message id and the dedupe key of the agent wake report of sessionID for the
-// message the stream holds on its agent subject under eventID:
-// legion.wake.agent.<session>.<event id>. The send route (reportAgentWake) and the durable of every
-// listener that decides the message (storeAgentWake) name its report the same way.
-func agentWakeID(sessionID, eventID string) string {
-	return "legion.wake.agent." + sessionID + "." + eventID
+// message whose dedupe key is dedupeKey: legion.wake.agent.<session>.<dedupe key>. The copy the send
+// route stores, each repeat of its send under the same idempotency key and the copy Dispatch queues
+// for a send the route answered 404 all carry that dedupe key (contracts.AgentSendEnvelope), so the
+// send route (reportAgentWake), at each of its exits, and the durable of every listener that
+// decides the message (storeAgentWake) name its report the same way. It is never the message's own
+// stream message id (bus.ForwardMsgID): the wake subjects and the agent subjects are one stream
+// (streamSubjects), which drops a second message under one id whatever its subject, so a wake under
+// the message's own id would be dropped as a duplicate of the message.
+func agentWakeID(sessionID, dedupeKey string) string {
+	return "legion.wake.agent." + sessionID + "." + dedupeKey
 }
 
 // freshWakeID is the message id and the dedupe key of a report no other report repeats:
@@ -697,18 +703,19 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent
-// subject of sessionID while the session had no record, and no daemon took it. eventID is the event
-// id of the message the stream holds for the send, or of the request's own envelope where it holds
-// none, and the report's key is made of it (agentWakeID): the durable of each listener that later
-// decides the stored message reports under the same key (storeAgentWake), and the stream keeps the
-// first of those reports alone. Its project is the session's registry entry's: read's, where the
-// route's hand-off read it, and otherwise one read the report makes off the route's answer
+// subject of sessionID while the session had no record, and no daemon took it. dedupeKey is the
+// request envelope's dedupe key, which the copy the stream holds for the send, an earlier send's
+// copy under the same idempotency key and the copy Dispatch queues for a send answered 404 all
+// carry, and the report's key is made of it (agentWakeID): the durable of each listener that later
+// decides that message reports under the same key (storeAgentWake), and the stream keeps the first
+// of those reports alone. Its project is the session's registry entry's: read's, where the route's
+// hand-off read it, and otherwise one read the report makes off the route's answer
 // (agentWakeProject), so the read delays no answer.
-func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID, eventID string, read legionEntryRead) {
+func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID, dedupeKey string, read legionEntryRead) {
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, eventID),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, dedupeKey),
 		func(ctx context.Context, clk clock.Clock) wakeProject {
 			return agentWakeProject(ctx, clk, d.handoff, sessionID, read)
 		},

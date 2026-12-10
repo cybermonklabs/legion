@@ -230,10 +230,11 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // names (read, the hand-off's read of it), or, where the hand-off made no read, the one a read
 // made here names, bounded by legionRegistryReadBound on cfg's clock, which can add that bound to
 // one delivery of a message no session and no daemon answers (agentWakeProject); a wake of no
-// known project is counted (wakesWithoutProjectMetric). The report is keyed on item's event id,
+// known project is counted (wakesWithoutProjectMetric). The report is keyed on item's dedupe key,
 // the stored message's (agentWakeID), as the send route's report of the same message is
-// (reportAgentWake), so the stream keeps one report of the message on each subject whichever
-// listeners decide it, and a copy it already held under that key counts as stored. A stored
+// (reportAgentWake), and so is the report of the copy Dispatch queues for a send that route
+// answered 404, so the stream keeps one report of the message on each subject whichever listeners
+// decide it, and a copy it already held under that key counts as stored. A stored
 // report is logged and counted delivery_status="wake_reported", and the message is acknowledged;
 // its attempt entry stays, so a redelivery an acknowledgement lost on the wire brings is an
 // attempt-dedupe skip and reports no second wake. A report the stream did not store both copies
@@ -263,7 +264,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.EventID, project)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

@@ -974,10 +974,12 @@ const senderStampReadTimeout = 1 * time.Second
 // target with no entry, or one the listener could not read, is reported on the shared subject
 // alone and counted (wakesWithoutProjectMetric). When wakeReportsInFlight reports are already
 // retrying, the listener drops the report and logs `legion wake report dropped`
-// (wakeReporter.report). The report is keyed on the message the stream holds for the send
-// (agentWakeID): the copy this send stored, or the one an earlier send under the same idempotency
-// key stored, which a repeat finds (requestRecord.held), and the request's own envelope where the
-// stream holds no copy of it (the 404, the 403, the connected-only 409 and a publish that failed).
+// (wakeReporter.report). The report is keyed on the request envelope's dedupe key (agentWakeID),
+// which contracts.AgentSendEnvelope builds before any answer, and which the copy this send stores,
+// the copy an earlier send under the same idempotency key stored and the copy Dispatch queues for
+// a send answered 404 all carry: so every answer that reports it, the 404, the 403, the
+// connected-only 409 and a publish that failed among them, names that one message, and a repeat
+// reads no stored copy for its key.
 // A message the route stores for a target with no entry is on the session's agent subject, so
 // each listener's durable reads it too. When the session still has no entry within the gone
 // horizon after the one wait, the listener the session's interest row names, or each listener when
@@ -1153,8 +1155,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// wakeOwed is a send whose target has no entry and whose message no daemon took: it owes
 		// the target's agent wake, which wake reports at each answer from the point the wake is
 		// owed, before the answer is written (the request's line names the sender of a charge that
-		// cost one), under the event id of the message the stream holds for the send, or of the
-		// request's own envelope where it holds none (reportAgentWake). The wake is what the
+		// cost one), under the request envelope's dedupe key, which the copy the stream holds for
+		// the send carries too, whichever send stored it (reportAgentWake). The wake is what the
 		// message costs its sender, but for a repeat of a stored copy and for a publish the bus
 		// refused because a narrowing began after the send's read of the stream's subjects
 		// (bus.Client.UndeployedRefusal), which sent nothing: each costs nothing
@@ -1164,9 +1166,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// wake takes its project from (legionHandoffTarget.read); where the hand-off made none, the
 		// wake reads the entry itself, off this route's answer (reportAgentWake).
 		var entryRead legionEntryRead
-		wake := func(eventID string) {
+		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, eventID, entryRead)
+				reportAgentWake(d, logger, targetSession, item.DedupeKey, entryRead)
 				charge.woke()
 			}
 		}
@@ -1215,11 +1217,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// bucket with its pod, and this answer is the only sight of the message meant for it
 			// that no daemon answers: the wake is owed so the pod comes back, whether its record
 			// lets the message be stored for it below or the 404 here leaves the sender's next
-			// attempt to reach it. The 404 stores nothing, so its wake names the request's own
-			// envelope.
+			// attempt to reach it. The 404 stores nothing, and its wake names the message by the
+			// request envelope's dedupe key, which the copy Dispatch then queues for the session
+			// carries too, so the durable's wake of that copy is this wake.
 			wakeOwed = true
 			if !recorded {
-				wake(item.EventID)
+				wake()
 				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
 				return
 			}
@@ -1237,7 +1240,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			verdict = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
 		}
 		if verdict.refusal != "" {
-			wake(item.EventID)
+			wake()
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, verdict.refusal)
 			return
 		}
@@ -1268,7 +1271,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			state = sessionStateNoReceiver
 		}
 		if request.ConnectedOnly && state == sessionStateStopped {
-			wake(item.EventID)
+			wake()
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
@@ -1277,21 +1280,19 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
-			// A publish that failed leaves item the request's own envelope, and the stream holds no
-			// copy this send could read, so the wake names that envelope.
-			wake(item.EventID)
+			// A publish that failed leaves no copy this send read, whether it stored nothing or
+			// its duplicate verdict named a copy that could not be read. The wake names the message
+			// by the request envelope's dedupe key all the same, which a copy an earlier send
+			// stored carries, so a repeat whose stored copy could not be read stores no second wake.
+			wake()
 			record.refuseBusUnavailable(w, err)
 			return
 		}
-		// The wake names the copy the stream holds: the one this send stored, or the earlier one a
-		// repeat under the same idempotency key found (requestRecord.held), whose event id the
-		// repeat's answer carries only where its sender may read that copy (requestSender.answer).
-		// So every listener's durable that decides the stored message reports the same wake.
-		stored := item.EventID
-		if record.held != "" {
-			stored = record.held
-		}
-		wake(stored)
+		// The wake names the message by the request envelope's dedupe key, which the copy the
+		// stream holds carries whichever send stored it: a repeat reads no stored copy for its key
+		// (requestRecord.held is the answer's alone), and every listener's durable that decides the
+		// stored message reports the same wake.
+		wake()
 		// Counted here, and only here: the send is accepted and the stream has stored it. A
 		// publish the bus refused stored nothing, and a duplicate the stream recognised stored
 		// nothing new, so neither is a message now waiting for a session that stopped answering,

@@ -254,10 +254,11 @@ func wakeProducers() []wakeProducer {
 				target := "ses_wake_row_sent_" + id.New()
 				rig.agentOf(t, target, project)
 				rig.recorded(t, target, nil)
-				sent := rig.sendFrom(t, "ses_wake_row_sender", target, nil)
+				fields, dedupeKey := underNewIdempotencyKey(target, nil)
+				sent := rig.sendFrom(t, "ses_wake_row_sender", target, fields)
 				sent.requireStatus(t, "the send to the stopped session", http.StatusOK)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, sent.EventID)}
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
 			},
 		},
 		{
@@ -272,7 +273,7 @@ func wakeProducers() []wakeProducer {
 				}) {
 					t.Fatalf("the durable logged no wake of %s for event %s; its wake lines: %+v", target, item.EventID, reports)
 				}
-				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.EventID)}
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.DedupeKey)}
 			},
 		},
 		{
@@ -579,13 +580,14 @@ func TestAWakeOfAProjectReachesNoOtherProjectsSubject(t *testing.T) {
 	target := "ses_wake_of_p_" + id.New()
 	rig.agentOf(t, target, private)
 	rig.recorded(t, target, nil)
-	sent := rig.sendFrom(t, "ses_wake_of_p_sender", target, nil)
+	fields, dedupeKey := underNewIdempotencyKey(target, nil)
+	sent := rig.sendFrom(t, "ses_wake_of_p_sender", target, fields)
 	sent.requireStatus(t, "the send to P's stopped session", http.StatusOK)
 	stored, _ := storedCopyOn(t, rig.harness.client, target)
 	handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), stored.Sequence)
 	awaitNoWakeInFlight(t, rig.deps.wakes)
 	requireOneWakeOnEachSubject(t, "P's agent wake", storedWakeCopies(t, rig.harness.client, wakeKindAgent, target),
-		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, sent.EventID)}, privateSubject)
+		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, privateSubject)
 	requireConsumerHoldsNothing(t, rig.harness.client, consumer)
 }
 

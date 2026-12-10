@@ -12,8 +12,9 @@ body: |-
   `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
   `no_entry` or `unread`), and each of its five series reads 0 from the listener's start. Each
   listener counts its own decisions, whether or not the publish succeeds. An agent wake is keyed
-  on the stored message's event id, so the send route and every listener that judges that message
-  store one wake on each subject. Stored-report log lines list those subjects in `subjects`.
+  on the message's dedupe key, so the send route, every listener that judges that message, a
+  repeat of the send and the copy Dispatch queues for a send answered `404` store one wake on each
+  subject. Stored-report log lines list those subjects in `subjects`.
 
   The publish route refuses every wake subject, each `notifications.legion.<project>.wake` as well
   as `notifications.legion.wake`, with `400` naming the subject, or an edge listener's earlier
@@ -22,12 +23,16 @@ body: |-
   Other callers, including a daemon under the shared bearer, keep the existing count rules.
   The count matches the interest rows of every machine in one walk.
 
-  The consumer sweep lists the stream's consumers only for a cause: a session record that lapsed
-  with no delete, or a pass that could not finish. Its first pass after a listener gains its
-  machine's durable binding reads the list that gain made, so a fleet whose sessions all live
-  costs no list after the start while no cause is armed. A failed consumer delete is retried by
-  the consumer's name at the next interval, with no list, on every listener. An edge listener runs
-  that retry and no sweep pass.
+  In the fixed naming mode (`ENVOY_CONSUMER_NAMES` unset or `fixed`), the consumer sweep lists the
+  stream's consumers only for a cause: a session record that lapsed with no delete, or a pass that
+  could not finish. Its first pass after a listener gains its machine's durable binding reads the
+  list that gain made, so a fleet whose sessions all live costs no list after the start while no
+  cause is armed. In the fresh naming mode every trusted pass lists, since that list also ends the
+  selection bucket's replay mode and deletes retired consumer names. A failed consumer delete is
+  retried by the consumer's name at the next interval, with no list, on every listener. So is, on
+  each listener that runs the sweep's passes, the consumer of a session whose record another
+  listener deleted, which that listener may have left standing because its NATS user may not
+  delete session consumers. An edge listener runs the retry and no sweep pass.
 time: 2026-12-10T00:06:04Z
 custom:
     Issue: INFRA-8474
