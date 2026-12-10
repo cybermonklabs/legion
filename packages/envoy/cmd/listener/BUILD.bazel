@@ -263,6 +263,7 @@ go_test(
         "reconnect_writes_test.go",
         "refilling_test.go",
         "registration_budget_test.go",
+        "registration_causes_test.go",
         "registration_fields_test.go",
         "registration_known_record_test.go",
         "registration_left_out_log_test.go",
