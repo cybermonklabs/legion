@@ -1431,7 +1431,7 @@ runs every other reached suite on the tree that lands. Do not start `ci.yaml` by
 to run held-back suites.
 On 2026-11-30 the sixteen suites held back then took 82,746 of the 172,422 pull-request runner-minutes, 31,803
 of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
-label (dispatch://INFRA-6366).
+label.
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` instead of
 `lane:envoy_go`, or an output that is not held back - turns on nothing and fails
 nothing. The label decides only what runs, never the verdict, and ci-ok's report names each job

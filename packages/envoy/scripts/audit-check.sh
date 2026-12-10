@@ -236,7 +236,7 @@ reader_parts_refusal() { # <declarations JSON>
 # --part), and a full build names none; the control manifest holds exactly that part's
 # c-reader-resources controls, and a full build's every part's. So neither a part's build and a
 # full run nor two parts can take each other's build, and no control drops out of a run unseen. A
-# full run given no control manifest is judged as before: scenario_mode finds the manifest missing.
+# full run given no control manifest is judged with scenario_mode finding the manifest missing.
 reader_build_refusal() { # <head manifest JSON> <control manifest> [part]
 	local part="${3:-}" built want
 	built="$(jq -r '.reader_part // ""' <<<"$1" 2>/dev/null)" || { echo 'its head manifest cannot be read'; return 1; }
