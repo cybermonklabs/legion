@@ -104,7 +104,13 @@ func (p TextVersionParts) Whole() string {
 // post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
 // reader leaves out or marks each version that carries it, as the present search stamps a
 // deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// an id that is no uuid, which names no post, answers null rather than failing the cast. The key
+// is compared with the id's guarded cast in a scalar sub-select of its own, which PostgreSQL runs
+// as an InitPlan of the read for each version and answers as a parameter: uuid_eq over a value
+// already computed, which is leakproof, so the post's primary key serves the read under row
+// security. pg_input_is_valid and the cast to uuid are not leakproof, and the key compared with
+// them applied to the version's id in the read's own condition is tested after the post table's
+// policy and keeps no index of the key, in a correlated sub-select as in a join.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
@@ -119,9 +125,9 @@ func (v TextVersions) SQL() string {
         ` + TextVersionSearch("v") + ` as search,
         case v.kind
           when 'comment' then (select c.deleted_at from public.comments c
-                                where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+                                where c.id = (select case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end))
           when 'message' then (select m.deleted_at from public.messages m
-                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+                                where m.id = (select case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end))
         end as deleted_at,
         v.search as match_search
    from public.search_text_versions v
