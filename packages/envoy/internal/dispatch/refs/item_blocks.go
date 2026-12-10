@@ -512,8 +512,9 @@ type ItemIndexing struct {
 	// carries forward into what it leaves.
 	index ItemIndex
 	// settleForms says the statement that records the item indexed settles what the forms queue
-	// holds for the item too (SettlingForms).
-	settleForms bool
+	// holds for the item too (SettlingForms), and settleGrammar what the whole grammar's queue
+	// holds for it (SettlingGrammar).
+	settleForms, settleGrammar bool
 }
 
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
@@ -791,6 +792,18 @@ func (i ItemIndexing) SettlingForms() ItemIndexing {
 	return i
 }
 
+// SettlingGrammar is the index settling what the whole grammar's queue holds for the item
+// (RefsGrammarOwed) in the statement that records it indexed (queueRecordIndexed), as the
+// reconciliation of the item's own references settles it there (queueSettleSourceOwed). A writer
+// asks for it, with SettlingForms, where it queues no such reconciliation because it would change
+// none of the references the write's read of the item found: an answer to an ask whose question
+// still cites what it cited (docs' planAskPartsCounted). The index's settle is then the write's,
+// and a row an older build left in that queue is settled as that reconciliation would settle it.
+func (i ItemIndexing) SettlingGrammar() ItemIndexing {
+	i.settleGrammar = true
+	return i
+}
+
 // Queue queues the index's writes on a write phase's batch: the item's state row taken first,
 // the blocks the body changed and removed, the block texts of a kind that records them, the
 // links its blocks hold, and last the statement that records the item indexed
@@ -809,10 +822,12 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // revisions, clears the block index's marker and leaves the window arm's standing. With
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges. The item's rows of refs_store_forms_owed and refs_decisions_forms_owed, which that
-// delete relays (migrations 20261206140100 and 20261126040100) at the end of its statement, and
-// its row of the Decisions page's bootstrap queue are deleted by a statement after it
-// (settleRelayedFormsStatement), never by the one that relays them.
+// block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
+// (SettlingGrammar), which relays nothing. The item's rows of refs_store_forms_owed and
+// refs_decisions_forms_owed, which the forms delete relays (migrations 20261206140100 and
+// 20261126040100) at the end of its statement, and its row of the Decisions page's bootstrap
+// queue are deleted by a statement after it (settleRelayedFormsStatement), never by the one that
+// relays them.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -861,9 +876,16 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		`
 		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
 	}
-	if i.settleForms {
+	if i.settleForms || i.settleGrammar {
 		args = append(args, string(i.kind))
-		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid) `, len(args)) + statement
+		var settles []string
+		if i.settleGrammar {
+			settles = append(settles, fmt.Sprintf(`grammar as (delete from refs_grammar_owed where kind = $%d and id = $1::uuid)`, len(args)))
+		}
+		if i.settleForms {
+			settles = append(settles, fmt.Sprintf(`settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid)`, len(args)))
+		}
+		statement = `with ` + strings.Join(settles, ", ") + ` ` + statement
 	}
 	b.Queue(what, statement, args...)
 	// kept for one release: decisions-ref-repair

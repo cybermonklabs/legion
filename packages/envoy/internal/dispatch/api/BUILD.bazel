@@ -867,6 +867,7 @@ go_test(
         "anchors_test.go",
         "answer_ended_by_delete_test.go",
         "answer_node_test.go",
+        "answer_question_references_test.go",
         "answered_ask_kept_test.go",
         "answered_delivery_store_test.go",
         "answers_test.go",

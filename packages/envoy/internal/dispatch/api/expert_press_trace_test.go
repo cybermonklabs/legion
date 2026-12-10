@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -66,16 +67,23 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// take the document's owner from the ask's row too, take the document owner's lock with its
 	// closed and retired read once, and send the read of the block's copies, the live processes
 	// and the room's members in one batch after it (docs' SettleCopiesOf, blockWriteReads); the
-	// write's fork read takes the issue's state from that lock's read (allowWriteInject).
+	// write's fork read takes the issue's state from that lock's read (allowWriteInject). That read
+	// takes the document's lock once, reads the head as the append gate reads it, and keeps both
+	// for the write's append (docs' headUnderDocumentLock, appendUpdatesTx); the write reads the
+	// document's open anchored asks and comments in one batch (openAnchoredMarks); and the
+	// change's load reads the document's stamp with its updates in one statement (readStoredLog).
+	// An answer whose question still cites what it cited queues no reconciliation of the
+	// question's references, and settles what the ask owes the reference queues in the statement
+	// that ends its parts' index (docs' planAskPartsCounted).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         37,
+		"cookie-post-answer":         35,
 		"cookie-post-comment":        34,
 		expertPressSendName:          36,
-		expertPressBlockAnswer:       53,
-		expertPressBlockAnswerChange: 58,
+		expertPressBlockAnswer:       49,
+		expertPressBlockAnswerChange: 53,
 		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
@@ -85,8 +93,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-answer":         11,
 		"cookie-post-comment":        10,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       19,
-		expertPressBlockAnswerChange: 23,
+		expertPressBlockAnswer:       16,
+		expertPressBlockAnswerChange: 19,
 		expertPressAskReply:          11,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
@@ -97,6 +105,51 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 	rig.runPreparedWrites(t, issueKey, nil)
+}
+
+// documentLockStatement is the statement that takes a document's advisory lock in a transaction
+// (docs' lockDocumentRoom), whose one argument is the document's id.
+const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
+
+// The answer to an ask block in a spec whose room is loaded writes the answer into the block
+// through the room, and takes the advisory lock of the block's document for that write once,
+// keyed by the document's id: the fork read takes it before it reads the head (docs'
+// headUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
+// held there (docs' appendUpdatesTx), where a second statement would grant only what the
+// transaction already holds.
+func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
+	t.Parallel()
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	createReferenceAPIProject(t, rig.signedIn(), "PRESS")
+	block := rig.seedBlockAsk(t)
+	awaitQuietDatabase(t, rig.database, false)
+	if !slices.Contains(rig.documents.ResidentRooms(), block.artifactID) {
+		t.Fatalf("the document service holds no room of %s, want the room its settlement loaded", block.artifactID)
+	}
+	_, trace := rig.traced(t, expertPressCase{
+		name: expertPressBlockAnswer, method: http.MethodPost, path: "/api/v1/asks/" + block.askID + "/answer", status: http.StatusOK,
+		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
+	})
+	locks := trace.sentAs(documentLockStatement)
+	for index, lock := range locks {
+		t.Logf("document lock %d: %s with $1=%v", index+1, documentLockStatement, lock.args)
+	}
+	if len(locks) != 1 || len(locks[0].args) != 1 || fmt.Sprint(locks[0].args[0]) != block.artifactID {
+		t.Fatalf("the answer took the document's lock %d times, want once, keyed by the block's document %s", len(locks), block.artifactID)
+	}
+}
+
+// sentAs is every statement sent whose text, its whitespace aside, is sql, with its arguments.
+func (c *statementCounter) sentAs(sql string) []sentStatement {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var sent []sentStatement
+	for _, statement := range c.sent {
+		if strings.Join(strings.Fields(statement.sql), " ") == sql {
+			sent = append(sent, statement)
+		}
+	}
+	return sent
 }
 
 const (
@@ -340,6 +393,13 @@ func (rig *expertPressRig) signedIn() http.Handler {
 
 func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.ResponseRecorder {
 	t.Helper()
+	response, _ := rig.traced(t, tc)
+	return response
+}
+
+// traced serves tc as request does, and answers the trace of the statements the request sent too.
+func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.ResponseRecorder, *expertPressRequestTrace) {
+	t.Helper()
 	request := newDispatchRequest(t, tc.method, tc.path, tc.body, "")
 	if tc.bearer {
 		request.Header.Set("Authorization", "Bearer agent-token")
@@ -399,7 +459,7 @@ func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.R
 			t.Errorf("round-trip count = %d, want %d", roundTrips, want)
 		}
 	}
-	return response
+	return response, trace
 }
 
 func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.ResponseRecorder {

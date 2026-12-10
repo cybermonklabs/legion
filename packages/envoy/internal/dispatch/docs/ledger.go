@@ -136,6 +136,15 @@ type Ledger struct {
 	// rooms holds, per document whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
 	rooms map[string]*pendingRoom
+	// lockedRooms holds, per document whose advisory lock this transaction took to read the
+	// document's head before it queued any write of the document's history
+	// (headUnderDocumentLock), the append gate's read it made under that lock: the transaction's
+	// first append of the document takes the lock as held, and a derived append the read as its
+	// gate's, rather than sending either statement again (appendUpdatesTx). The read is nil once
+	// that append has taken it or a write to the document's history has been queued
+	// (recordPendingRoom), whose state the appends meet from then on (rooms). Both are the read
+	// phase's: the write phase drops them (runQueue).
+	lockedRooms map[string]*appendGateRead
 	// numbers is, per document this transaction has numbered a version of, the number it gave the
 	// last one (NextVersion), and latest that version as it will stand once written, which
 	// latestVersion answers for it; now is the transaction's start, read once (Now). latest is read
@@ -377,6 +386,7 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 // errors.As. It seals the queue first.
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
+	l.lockedRooms = nil
 	queue := l.queue
 	l.queue = nil
 	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
@@ -1609,6 +1619,7 @@ func (l *Ledger) Discard() {
 	l.settledAsks = nil
 	l.seeds = nil
 	l.rooms = nil
+	l.lockedRooms = nil
 	l.events = nil
 	l.restored = nil
 	l.endRebuilds()

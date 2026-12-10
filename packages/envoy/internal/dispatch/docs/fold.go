@@ -141,37 +141,26 @@ const bufferedFolds = store.RoomsPoolSize
 // foldRead hands use the room's stored updates through version, the rows of them tx reads, which
 // number rows and total bytes, and ends tx, committing it as what names. Rows within foldBuffer
 // are read into memory and tx commits before use runs, so a fold of them holds no connection while
-// it works; past it use streams them inside tx (storedUpdates), which commits once use returns, so
-// a fold of a log however large holds one row at once beside its document. Either source replays
-// the rows as often as use asks (updateSource), from one snapshot.
+// it works (foldBuffered); past it use streams them inside tx (foldStreamed), which commits once
+// use returns, so a fold of a log however large holds one row at once beside its document. Either
+// source replays the rows as often as use asks (updateSource), from one snapshot. A load reads the
+// rows within foldBuffer in the statement that reads its stamp instead, and folds them the same
+// two ways (loadStored, readStoredLog).
 //
-// A buffered fold first takes one of the process's foldSlots, waiting within ctx, and gives it back
-// once use returns, so at most bufferedFolds hold their rows at once. The wait cannot close a
-// cycle: a waiter holds tx's connection, of the rooms pool or the compaction pool, but a holder of
-// a slot waits for nothing - it holds only its own transaction's connection while it reads the rows
-// and no connection at all while it folds them - so every holder gives its slot back.
+// A buffered fold first takes one of the process's foldSlots, waiting within ctx (takeFoldSlot),
+// and gives it back once use returns, so at most bufferedFolds hold their rows at once. The wait
+// cannot close a cycle: a waiter holds tx's connection, of the rooms pool or the compaction pool,
+// but a holder of a slot waits for nothing - it holds only its own transaction's connection while
+// it reads the rows and no connection at all while it folds them - so every holder gives its slot
+// back.
 func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, use func(updateSource) error) error {
-	commit := func() error {
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit %s: %w", what, err)
-		}
-		return nil
-	}
 	if bytes > p.foldBuffer() {
-		if p.beforeFold != nil {
-			p.beforeFold(room)
-		}
-		if err := use(storedUpdates(ctx, tx, room, version)); err != nil {
-			return err
-		}
-		return commit()
+		return p.foldStreamed(ctx, tx, room, version, what, use)
 	}
-	select {
-	case p.foldSlots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := p.takeFoldSlot(ctx); err != nil {
+		return err
 	}
-	defer func() { <-p.foldSlots }()
+	defer p.giveFoldSlot()
 	updates := make([][]byte, 0, rows)
 	if err := eachUpdateThrough(ctx, tx, room, version, func(update []byte) error {
 		updates = append(updates, update)
@@ -179,13 +168,54 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	}); err != nil {
 		return err
 	}
-	if err := commit(); err != nil {
+	return p.foldBuffered(ctx, tx, room, updates, what, use)
+}
+
+// takeFoldSlot takes one of the process's foldSlots for a fold of rows read into memory, waiting
+// within ctx; the fold gives it back once its use of the rows has returned (giveFoldSlot).
+func (p *PgVersioned) takeFoldSlot(ctx context.Context) error {
+	select {
+	case p.foldSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// giveFoldSlot gives back a slot takeFoldSlot took.
+func (p *PgVersioned) giveFoldSlot() {
+	<-p.foldSlots
+}
+
+// foldStreamed hands use the room's stored updates through version as tx streams them, one row
+// at a time (storedUpdates), and commits tx, as what names, once use returns.
+func (p *PgVersioned) foldStreamed(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, what string, use func(updateSource) error) error {
+	if p.beforeFold != nil {
+		p.beforeFold(room)
+	}
+	if err := use(storedUpdates(ctx, tx, room, version)); err != nil {
+		return err
+	}
+	return commitFoldRead(ctx, tx, what)
+}
+
+// foldBuffered commits tx, as what names, and then hands use updates, the rows tx read, from
+// memory (memoryUpdates), holding no connection.
+func (p *PgVersioned) foldBuffered(ctx context.Context, tx pgx.Tx, room string, updates [][]byte, what string, use func(updateSource) error) error {
+	if err := commitFoldRead(ctx, tx, what); err != nil {
 		return err
 	}
 	if p.beforeFold != nil {
 		p.beforeFold(room)
 	}
 	return use(memoryUpdates(ctx, updates))
+}
+
+func commitFoldRead(ctx context.Context, tx pgx.Tx, what string) error {
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit %s: %w", what, err)
+	}
+	return nil
 }
 
 // foldBuffer is the most stored update bytes foldRead reads into memory: foldBufferBytes, or the
@@ -197,24 +227,68 @@ func (p *PgVersioned) foldBuffer() int64 {
 	return foldBufferBytes
 }
 
+// storedLog is a load's read of a room's stored updates (readStoredLog): the stamp of the state at
+// their head, the count and the bytes of the rows at or below it, and, where those total at most
+// the buffer the read was given, the rows themselves, oldest first; none where they total more.
 type storedLog struct {
-	stamp DocumentStamp
-	rows  int
-	bytes int64
+	stamp   DocumentStamp
+	rows    int
+	bytes   int64
+	updates [][]byte
 }
 
-func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
-	var stored storedLog
-	if err := tx.QueryRow(ctx, `
-		select s.version, s.row_xmin, r.updates, r.bytes
+// readStoredLog is a load's one statement in tx: the stamp of room's state at its head
+// (documentStampSQL), the count and the bytes of the rows at or below it, and, where those total at
+// most buffer, the rows themselves, each with its place among them by version and every one
+// beside the stamp and the counts. Past buffer it reads none of them and answers one row with no
+// update, as it does for a room with none: a load then streams them in the same transaction
+// (foldStreamed). One statement reads one snapshot, so the stamp's row, the counts and the rows
+// agree. Each row lands at its place rather than in the order the statement returns them, which
+// the statement does not sort: a sort of the whole result in the database would hold every row,
+// past work_mem for a log of many small updates, where the place comes off the index's order.
+func readStoredLog(ctx context.Context, tx pgx.Tx, room string, buffer int64) (storedLog, error) {
+	rows, err := tx.Query(ctx, `
+		select s.version, s.row_xmin, r.updates, r.bytes, u.place, u.update
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes); err != nil {
+		left join lateral (
+			select row_number() over (order by d.version) as place, d.update
+			from doc_updates d where d.artifact_id = $1 and d.version <= s.version and r.bytes <= $2
+		) u on true
+	`, room, buffer)
+	if err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
+	}
+	defer rows.Close()
+	var stored storedLog
+	read := 0
+	for rows.Next() {
+		var place *int64
+		var update []byte
+		if err := rows.Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &place, &update); err != nil {
+			return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
+		}
+		if place == nil {
+			continue
+		}
+		if stored.updates == nil {
+			stored.updates = make([][]byte, stored.rows)
+		}
+		if *place < 1 || *place > int64(stored.rows) {
+			return storedLog{}, fmt.Errorf("read the document's stored updates: row %d of %d", *place, stored.rows)
+		}
+		stored.updates[*place-1] = update
+		read++
+	}
+	if err := rows.Err(); err != nil {
+		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
+	}
+	if stored.updates != nil && read != stored.rows {
+		return storedLog{}, fmt.Errorf("read the document's stored updates: %d rows of %d", read, stored.rows)
 	}
 	return stored, nil
 }

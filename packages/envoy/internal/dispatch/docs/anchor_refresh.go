@@ -42,35 +42,51 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
 }
 
+// anchorSource is what openAnchoredMarks reads through: a transaction or a pool, either of which
+// sends the read of every anchored table as one batch.
+type anchorSource interface {
+	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+}
+
 // openAnchoredMarks lists artifactID's open anchors - the open anchored asks, then the unresolved
 // anchored comments, each by creation time and id, so a refresh announces its rows, and an upload
 // re-anchors them, in the same order every time it runs over the same rows - as the transaction
 // sees them: the rows source holds, with the anchored rows the transaction has queued writes of
 // and registered (RegisterPendingAnchor) merged in as they will stand. A stored row so registered
 // is read as registered, in its place, or left out once closed; a registered row the table does
-// not list follows the stored rows of its table, in the order it was registered.
-func (s *Service) openAnchoredMarks(ctx context.Context, source store.Queryer, artifactID string) ([]anchoredMark, error) {
+// not list follows the stored rows of its table, in the order it was registered. The reads of the
+// tables (anchorTargets) go out in one batch, one round trip, and none depends on another; their
+// results are read in order, and the first that fails is the error answered.
+func (s *Service) openAnchoredMarks(ctx context.Context, source anchorSource, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
+	tables := make([][]anchoredMark, len(anchorTargets))
+	b := &pgx.Batch{}
+	for index, target := range anchorTargets {
+		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var mark anchoredMark
+				var encoded []byte
+				if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
+					return fmt.Errorf("scan %s anchor: %w", target.table, err)
+				}
+				if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
+					return fmt.Errorf("decode %s anchor: %w", target.table, err)
+				}
+				tables[index] = append(tables[index], mark)
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("list %s anchors: %w", target.table, err)
+			}
+			return nil
+		})
+	}
+	if err := source.SendBatch(ctx, b).Close(); err != nil {
+		return nil, err
+	}
 	var marks []anchoredMark
-	for _, target := range anchorTargets {
-		rows, err := source.Query(ctx, openAnchoredMarksQuery(target), artifactID)
-		if err != nil {
-			return nil, fmt.Errorf("list %s anchors: %w", target.table, err)
-		}
-		listed := make(map[string]struct{})
-		for rows.Next() {
-			var mark anchoredMark
-			var encoded []byte
-			var typeFromRow string
-			if err := rows.Scan(&mark.id, &encoded, &typeFromRow); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan %s anchor: %w", target.table, err)
-			}
-			if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("decode %s anchor: %w", target.table, err)
-			}
-			mark.markType = typeFromRow
+	for index, target := range anchorTargets {
+		listed := make(map[string]struct{}, len(tables[index]))
+		for _, mark := range tables[index] {
 			listed[mark.id] = struct{}{}
 			if row := pendingAnchor(pending, mark.id); row != nil {
 				if !row.Open {
@@ -80,11 +96,6 @@ func (s *Service) openAnchoredMarks(ctx context.Context, source store.Queryer, a
 			}
 			marks = append(marks, mark)
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("list %s anchors: %w", target.table, err)
-		}
-		rows.Close()
 		for _, row := range pending {
 			if _, stored := listed[row.ID]; stored || !row.Open || anchorTable(string(row.Kind)) != target.table {
 				continue

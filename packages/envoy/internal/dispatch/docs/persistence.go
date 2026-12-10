@@ -70,16 +70,17 @@ type PgVersioned struct {
 	// takes the room's lock to write the fold back. Nil outside tests; tests use it to hold a
 	// compaction inside its fold while another writer changes the document.
 	duringCompactionFold func(room string)
-	// beforeFold runs as a load or a compaction starts to fold a room's rows (foldRead): once its
-	// read transaction has committed when it read them into memory, inside that transaction when
-	// it streams them. Nil outside tests; tests use it to see which connection a fold holds.
+	// beforeFold runs as a load or a compaction starts to fold a room's rows (foldBuffered,
+	// foldStreamed): once its read transaction has committed when it read them into memory,
+	// inside that transaction when it streams them. Nil outside tests; tests use it to see which
+	// connection a fold holds.
 	beforeFold func(room string)
 	// foldBufferLimit is the most stored update bytes a fold reads into memory (foldBuffer), zero
 	// for foldBufferBytes. Zero outside tests; tests lower it to fold a small log while it streams.
 	foldBufferLimit int64
-	// foldSlots holds a token for each buffered fold under way (foldRead), so at most its capacity,
-	// bufferedFolds, hold their rows in memory at once across every load and compaction of the
-	// process. NewPgVersioned sizes it; tests replace it with a smaller one before any fold.
+	// foldSlots holds a token for each buffered fold under way (takeFoldSlot), so at most its
+	// capacity, bufferedFolds, hold their rows in memory at once across every load and compaction
+	// of the process. NewPgVersioned sizes it; tests replace it with a smaller one before any fold.
 	foldSlots chan struct{}
 	// maxPendingItems is the pending queue this store's decodes of a room's stored history take -
 	// its fold, that fold's read-back and the document the state decodes into (fold,
@@ -157,13 +158,16 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 }
 
 // loadStored is the read every document load (Load, LoadDocument) makes of the room's stored
-// updates: in one repeatable-read read-only transaction on the rooms pool, the stamp of the state
-// at their head and the count and bytes of the rows at or below it (readStoredLog), then those
-// rows, which it hands use with the head to fold (foldRead): once the transaction has committed
-// when they total at most foldBufferBytes, while it streams them inside it when they total more. A
-// room with no stored update commits and hands use nothing. It returns the stamp it read, and once
-// its transaction has ended it notes the room (noted) when it read more than one row: one row has
-// nothing to fold, and any later append notes the room itself.
+// updates: in one repeatable-read read-only transaction on the rooms pool, one statement that
+// reads the stamp of the state at their head, the count and bytes of the rows at or below it and,
+// where those total at most foldBufferBytes, the rows themselves (readStoredLog), which it hands
+// use with the head to fold once the transaction has committed (foldBuffered); rows that total
+// more it streams inside the transaction instead (foldStreamed). That statement can hold the rows
+// in memory, so it runs holding one of the process's foldSlots (takeFoldSlot; foldRead says why
+// the wait closes no cycle), which the load gives back at once where it read no row and otherwise
+// once use returns. A room with no stored update commits and hands use nothing. It returns the
+// stamp it read, and once its transaction has ended it notes the room (noted) when it read more
+// than one row: one row has nothing to fold, and any later append notes the room itself.
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
@@ -177,20 +181,38 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := readStoredLog(ctx, tx, room)
+	if err := p.takeFoldSlot(ctx); err != nil {
+		return DocumentStamp{}, err
+	}
+	slot := true
+	defer func() {
+		if slot {
+			p.giveFoldSlot()
+		}
+	}()
+	buffer := p.foldBuffer()
+	stored, err := readStoredLog(ctx, tx, room, buffer)
 	if err != nil {
 		return DocumentStamp{}, err
 	}
 	head := persistence.Version(stored.stamp.Version)
-	if head == 0 {
-		if err := tx.Commit(ctx); err != nil {
-			return DocumentStamp{}, fmt.Errorf("commit document load: %w", err)
+	fold := func(updates updateSource) error {
+		return use(head, updates)
+	}
+	switch {
+	case head == 0:
+		if err := commitFoldRead(ctx, tx, "document load"); err != nil {
+			return DocumentStamp{}, err
 		}
 		return stored.stamp, nil
+	case stored.bytes > buffer:
+		slot = false
+		p.giveFoldSlot()
+		err = p.foldStreamed(ctx, tx, room, head, "document load", fold)
+	default:
+		err = p.foldBuffered(ctx, tx, room, stored.updates, "document load", fold)
 	}
-	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", func(updates updateSource) error {
-		return use(head, updates)
-	}); err != nil {
+	if err != nil {
 		return DocumentStamp{}, err
 	}
 	if stored.rows > 1 {
@@ -356,9 +378,12 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // that must hold the lock before it reads the document takes both here (readFork,
 // captureLiveTextAndAuthors). They are two statements: under read committed a statement reads the
 // snapshot it started with, so a head read in the lock's own statement could miss a commit the
-// lock waited for. A transaction that has queued an append of the document holds the lock from
-// that append's own read and knows the head its queue leaves, so it reads nothing here
-// (transactionHead).
+// lock waited for. The head is read as the append gate reads it (readAppendGate), whose first
+// column it is, and a ledger that queues tx's writes keeps that read with the lock
+// (keepLockedRoom): the transaction's first append of the document sends neither the lock nor,
+// for a derived append, the gate's read again (appendUpdatesTx). A transaction that has queued an
+// append of the document holds the lock from that append's own read and knows the head its queue
+// leaves, so it reads nothing here (transactionHead).
 func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (int64, error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		return pending.head, nil
@@ -366,7 +391,42 @@ func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (int64, 
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return 0, err
 	}
-	return currentUpdateCursor(ctx, tx, room)
+	read, err := readAppendGate(ctx, tx, room, nil)
+	if err != nil {
+		return 0, err
+	}
+	keepLockedRoom(ctx, tx, room, read)
+	return read.latest, nil
+}
+
+// keepLockedRoom records on the ledger that queues tx's writes that tx holds room's advisory lock,
+// with read, the append gate's read made under it (Ledger.lockedRooms). It records nothing where
+// no ledger queues tx's writes, whose appends lock and read for themselves.
+func keepLockedRoom(ctx context.Context, tx pgx.Tx, room string, read appendGateRead) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return
+	}
+	if ledger.lockedRooms == nil {
+		ledger.lockedRooms = make(map[string]*appendGateRead, 1)
+	}
+	ledger.lockedRooms[room] = &read
+}
+
+// takeLockedRoom reports whether tx holds room's advisory lock from a read of the document's head
+// (keepLockedRoom), and takes the append gate's read kept beside it, nil once taken or once a
+// write to room's history has been queued. Only an append that finds no such write queued asks
+// (appendUpdatesTx, after pendingRoomOf).
+func takeLockedRoom(ctx context.Context, tx pgx.Tx, room string) (bool, *appendGateRead) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return false, nil
+	}
+	read, locked := ledger.lockedRooms[room]
+	if read != nil {
+		ledger.lockedRooms[room] = nil
+	}
+	return locked, read
 }
 
 // headAfterPrune finishes an interrupted prune of room (recoverPruneTx) and reads, under the
@@ -401,7 +461,8 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 // recovered the ceiling of an interrupted prune whose recovery the transaction queued. Every
 // caller reads the ledger's entry for room first (pendingRoomOf) and records only where there is
 // none, so a room is recorded once. Nil for a transaction whose writes are not queued, which has
-// nothing pending.
+// nothing pending. The append gate's read kept with room's lock (keepLockedRoom) read the history
+// before those writes, so it goes; the lock stays held.
 func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head int64, recovered *int64) *pendingRoom {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -412,6 +473,9 @@ func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head int64, 
 		ledger.rooms = make(map[string]*pendingRoom)
 	}
 	ledger.rooms[room] = pending
+	if _, locked := ledger.lockedRooms[room]; locked {
+		ledger.lockedRooms[room] = nil
+	}
 	return pending
 }
 
