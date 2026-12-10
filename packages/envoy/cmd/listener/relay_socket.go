@@ -967,7 +967,7 @@ func (socket *relaySocket) watch() {
 			expiry = nil
 		}
 		if code, reason := socket.verdict(); code != 0 {
-			socket.end(code, reason)
+			socket.end(code+1, reason)
 			return
 		}
 		if !socket.subscribed() {
