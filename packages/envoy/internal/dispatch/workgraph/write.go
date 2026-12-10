@@ -287,9 +287,9 @@ func sameOptionalID(a, b *string) bool {
 
 // lockWorks serializes originals in UUID order, including absent originals named
 // by validated registrations. Their coordinates are not written before consent.
+// It sorts a copy of ids, so a caller's list keeps its order and its repeats.
 func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []WorkRegistration) (map[string]WorkRecord, error) {
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	for _, id := range ids {
 		if err := CheckID(id); err != nil {
 			return nil, err
@@ -336,10 +336,10 @@ func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []Wor
 }
 
 // lockKeys also serializes an absent composition, view or operation: SELECT FOR
-// UPDATE alone cannot lock a row that has not been created yet.
+// UPDATE alone cannot lock a row that has not been created yet. It locks a sorted copy
+// of keys, so a caller's list keeps its order and its repeats.
 func lockKeys(ctx context.Context, tx pgx.Tx, namespace string, keys []string) error {
-	slices.Sort(keys)
-	for _, key := range slices.Compact(keys) {
+	for _, key := range slices.Compact(slices.Sorted(slices.Values(keys))) {
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, "canonical-work/"+namespace+"/"+key); err != nil {
 			return fmt.Errorf("lock canonical %s: %w", namespace, err)
 		}
