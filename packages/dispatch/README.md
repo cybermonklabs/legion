@@ -54,9 +54,12 @@ The history's refused-check words and each pull request's checks follow their fi
 A partial Threads record starts its whole thread read on the row's click.
 A check reads deferred result bodies only when its unfold draws result rows, not when a phone draws only the counted line.
 
-Title-only agent readers share one QueryCache snapshot per client and create no query observers or polling registrations.
+Title-only agent readers share one QueryCache listener per client and stable snapshots for the whole list and merged named rows.
+They create no query observers or polling registrations.
 Under a reference-read hold (`ReferenceReadsHeld`), such a reader reads the snapshot as it renders and adds no listener to it until the hold ends.
-Cached named rows override whole-list titles even when the whole read answered later; a named answer that omits a session leaves its whole-list title available to these title-only readers.
+On the new issue page, cached named rows override whole-list titles even when the whole read answered later.
+A named answer that omits a session leaves its whole-list title available to these title-only readers.
+Other surfaces take titles from the whole list alone, even after a new-page visit leaves named answers cached.
 Issue-page slots share a bounded cache of trees built from unchanged query answer references.
 Dashboard passes each named statement's server reading beside its excerpt, so revealing more waiting decisions does not parse that statement's markdown again.
 
