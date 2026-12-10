@@ -25,10 +25,12 @@ import type {
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { ParserState } from "@milkdown/kit/transformer";
 import { $markAttr, $markSchema } from "@milkdown/kit/utils";
+import type { Info, State } from "mdast-util-to-markdown";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
 
 // ============================================================================
 // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
@@ -571,11 +573,14 @@ export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,
   _parent?: unknown,
-  _state?: unknown,
-  _info?: unknown
+  state?: State,
+  info?: Info
 ): string {
-  return renderDispatchMarkNode(node);
+  // The ask's text takes the writer's own escapes (./proof-mark-writer.ts).
+  if (!state || !info) return renderDispatchMarkNode(node);
+  return writeSpanMark(renderDispatchMarkNode({ ...node, children: [] }), node, state, info);
 }
+dispatchMarkHandler.peek = spanMarkPeek;
 
 // ============================================================================
 // Mutation helpers — plain ProseMirror mark add/remove/find, independent of
