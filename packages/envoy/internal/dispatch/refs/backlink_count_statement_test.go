@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueCountBuffers is, for each plan, the most shared buffers the issue's count may read on
-// TestIssueBacklinkCountReadsInProportionToItsSources's seed: 3,000 block mentions and 2,500
-// document mentions the blocks hold. Measured on that seed under the custom plan and the generic
-// one: this statement, which reads the block-links arm's carrying rows and source nodes once each
-// (carriedInOnePass), read 4,740 and 15,042 buffers; the statement before it, which probed both
-// for each counted link, 12,468 in both of two Jobs of the builds namespace (Postgres 18.7) and
-// 28,789 and 31,283; the same with the mentions' visibility test run before the rows a block holds
-// are left out, 24,958 to 24,962 and 41,285; with the block-tuples arm of main's statement at
-// 16d6d3e2, 1,188,316 to 1,188,336 and 1,207,566 to 1,207,578; main's statement at 16d6d3e2,
-// about 1,200,820 and 1,220,000. Each bound stands between this statement's read and the nearest
-// of the others.
 var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
 
 // The issue's count reads buffers in proportion to the sources it counts, not to their square nor

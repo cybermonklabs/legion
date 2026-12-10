@@ -844,9 +844,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	return arms
 }
 
-// issueCommentBlockArm reads the issue's incoming links and their current blocks as sets.
-// The pair membership excludes other blocks of a citing comment. IS TRUE keeps the generic
-// plan from turning that membership into repeated scans of links.
+// IS TRUE keeps the generic plan from turning pair membership into repeated scans of links.
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
@@ -904,9 +902,8 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
 }
 
-// heldIssueMentionsArm takes the holding rows for an issue as target-keyed sets rather
-// than probing them for every refs row. An anti-join keeps only unheld mentions; all
-// non-mention rows pass without a holding lookup.
+// The offset fence keeps visibility checks after held mentions have been removed;
+// otherwise the planner can repeat those checks for rows the count discards.
 func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	addressed := target.addressed()
 	held := `select 'artifact'::text as from_kind, artifact_id::text as from_id, to_id
