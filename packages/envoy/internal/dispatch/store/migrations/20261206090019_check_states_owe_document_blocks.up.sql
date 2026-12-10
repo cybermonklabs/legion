@@ -11,8 +11,7 @@
 -- deletes a Verification document's blocks past the delete trigger.
 --
 -- Its own migration, so the transaction holds document_blocks' SHARE ROW EXCLUSIVE alone, for the
--- catalog write, which the census admits as catalog-only; the functions the three triggers run are
--- 20261206090012's. The census answers 0.
+-- catalog write; the functions the three triggers run are 20261206090012's.
 create trigger check_states_owe_check_block_insert after insert on document_blocks
   for each row when (new.type = 'check')
   execute function check_states_owe_check_block();

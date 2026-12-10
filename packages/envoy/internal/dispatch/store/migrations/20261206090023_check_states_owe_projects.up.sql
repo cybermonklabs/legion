@@ -8,7 +8,7 @@
 -- is placed.
 --
 -- Its own migration, so the transaction holds projects' SHARE ROW EXCLUSIVE alone, for the catalog
--- write, which the census admits as catalog-only. The census answers 0.
+-- write.
 create trigger check_states_owe_project after update of default_repo on projects
   for each row when (old.default_repo is distinct from new.default_repo)
   execute function check_states_owe_project();

@@ -1000,7 +1000,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 }
 
 // dueHeadsQuery reads at most $1 open heads whose record is due to have left the CI bucket, which
-// pull_request_heads_ci_expiry (migration 20261206090013) holds: a row whose deadline
+// pull_request_heads_ci_expiry (migration 20261210230405) holds: a row whose deadline
 // (ci_record_expires_at) has passed, or one stamped at its head with no deadline, as a pass stamped
 // a head before rows kept one. A row whose deadline has not passed is never read, so a record the
 // listener keeps writing is never looked at however often it writes it, and a head given up for

@@ -24,8 +24,8 @@
 -- (20261206090024_check_states_owe_pull_request_former_heads). Its parameters carry the p_ prefix
 -- so that no column shadows them.
 --
--- A new function: it locks no table and reads no row, so the census admits it as catalog-only, and
--- the release before this one never calls it. The census answers 0.
+-- A new function: it locks no table and reads no row, and the release before this one never
+-- calls it.
 create function check_states_rekey_former_heads(p_old_repo text, p_new_repo text, p_number integer)
 returns void language plpgsql as $$
 declare

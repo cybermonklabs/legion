@@ -15,6 +15,6 @@
 -- an inline check is validated at once, which reads every row of the table under the alter's
 -- ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
 -- refuses every row written or updated after it. No stored row breaks it, since every one holds
--- null. The census answers 0: the migration refuses no row.
+-- null.
 alter table handoffs add column check_states_serial bigint;
 alter table handoffs add constraint handoffs_check_states_serial_check check (check_states_serial >= 0) not valid;

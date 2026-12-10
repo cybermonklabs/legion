@@ -95,12 +95,12 @@
 -- New tables and functions: nothing existing is read or rewritten, and the release before this
 -- one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,
 -- "Database migrations"). The foreign keys to issues take SHARE ROW EXCLUSIVE on issues for the
--- catalog write. The census answers 0.
+-- catalog write.
 create table check_states_owed (
     id bigint generated always as identity primary key,
     issue_key text not null, -- no foreign key: a mark takes no lock on the issue's row
     due_at timestamptz not null default now(),
-    failures integer not null default 0 check (failures >= 0)
+    failures bigint not null default 0 check (failures >= 0)
 );
 create index check_states_owed_issue on check_states_owed (issue_key, id);
 create index check_states_owed_due on check_states_owed (due_at);
@@ -111,6 +111,9 @@ create table check_states (
     head_sha text not null check (head_sha ~ '^[0-9a-f]{40}$'),
     check_block_id text not null check (check_block_id <> ''),
     check_artifact_id uuid not null,
+    -- check_version stays integer: it snapshots a Verification document version, which
+    -- Dispatch stores as integer.
+    -- squawk-ignore prefer-bigint-over-int
     check_version integer not null,
     state text not null check (state in ('yes', 'no', 'unknown')),
     reason text not null default '',
@@ -126,6 +129,9 @@ create table check_state_sets (
     head_sha text not null check (head_sha ~ '^[0-9a-f]{40}$'),
     check_artifact_id uuid, -- null: the issue has no Verification document
     checks text[] not null default '{}',
+    -- pull_requests stays integer[]: it snapshots pull request numbers, which Dispatch stores
+    -- as integer.
+    -- squawk-ignore prefer-bigint-over-int
     pull_requests integer[] not null default '{}',
     event_seq bigint not null,
     primary key (issue_key, repo, head_sha)

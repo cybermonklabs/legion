@@ -302,9 +302,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 // its marks here too, so it waits for exactly the marks a settle deletes. A mark due later, such
 // as the one a settle leaves to read a record again once it leaves the bucket, is no mark of
 // either until it falls due.
-func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int, error) {
+func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
 	var marks []int64
-	var failures int
+	var failures int64
 	if err := pool.QueryRow(ctx, `
 		select coalesce(array_agg(id), '{}'), coalesce(max(failures), 0)
 		from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&marks, &failures); err != nil {
@@ -854,7 +854,7 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // loop's next pass reads when (nextDue). Only the settler writes check_states and
 // check_state_sets, under the issue's lease, so the rows it reads here are the newest published.
 // It answers the events, which the caller publishes once the transaction has committed.
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int, computed checkStatesComputed) ([]model.Event, error) {
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
@@ -985,7 +985,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 
 // retryAfter is how long the mark a failed read of the CI record leaves waits: retry, doubled for
 // each failure the marks it replaces counted, at most retryMax.
-func (c *checkStatesSettler) retryAfter(failures int) time.Duration {
+func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 	wait := c.schedule.retry
 	for range failures {
 		if wait >= c.schedule.retryMax {

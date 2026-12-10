@@ -10,7 +10,7 @@
 --
 -- It reads pull_request_heads and issue_external_links (ACCESS SHARE), which no write waits
 -- behind, and writes only check_states_owed (20261206090012), through check_states_owe; the
--- notification each mark sends is delivered at this migration's commit. The census answers 0.
+-- notification each mark sends is delivered at this migration's commit.
 select check_states_owe(owed.issue_key)
 from (
   select h.issue_key from pull_request_heads h
