@@ -17,10 +17,10 @@ import (
 //
 // Five readers have one each: the architects whose waiting notices are released
 // (workflowRuntime.readied), the reads of a task's pull request a handoff asks for (handedOff),
-// the issues GitHub's merge state is read for (mergeStates), the bases whose owed pull requests
-// are read in batches (baseWake), and the issues whose event log a tester's completion asks the
-// daemon to read for their check states (checkStateReads). A take answers its keys in the order
-// compare gives them.
+// the pull requests GitHub's merge state is read for, each by its repository and number
+// (mergeStates), the bases whose owed pull requests are read in batches (baseWake), and the
+// issues whose event log a tester's completion asks the daemon to read for their check states
+// (checkStateReads). A take answers its keys in the order compare gives them.
 type wakeSet[K comparable] struct {
 	mu      sync.Mutex
 	keys    map[K]bool

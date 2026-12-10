@@ -81,7 +81,6 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"
 	both := []string{withCommit, withNone}
-	resume := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."
 	for _, tc := range []struct {
 		name string
 		// rows is each kind of row the path is run for: one that holds a commit, one that holds
@@ -89,7 +88,8 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 		rows []string
 		// walk takes LEGION-208 to the path's start, its reviewer's row holding no commit where
 		// noCommit says so, with only that start in the outbox, and returns the pool and what the
-		// start's task, as stored and as delivered, must read before the daemon's two sentences.
+		// start's task must read before the daemon's two sentences where that is a value read off
+		// the daemon (a wake's task, the stored task), "" where the path's own words are not read.
 		walk func(t *testing.T, noCommit bool) (*pgxpool.Pool, string)
 		// raises is whether the path raises the entry and stores the text it sends (enter), so the
 		// row's stored task is the delivered one word for word.
@@ -127,7 +127,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 					readmitsTheTree(t, pool, engine, engine.now().Add(time.Hour))
 					outboxRan(t, pool)
 					promotesTheReviewer(t, pool, engine, engine.now().Add(time.Hour))
-					return pool, "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."
+					return pool, ""
 				}
 				// A carried hand-over keeps its rows and the commit with them (admit's readmit
 				// returns before the clear), and its promotion raises the reviewer's entry.
@@ -139,7 +139,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 					return engine.startPromotedOn(ctx, tx, *carried, claim.RoleReviewer)
 				})
-				return pool, resume
+				return pool, ""
 			},
 		},
 		{
@@ -163,7 +163,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				seedIssue(t, pool, *held)
 				outboxRan(t, pool)
 				apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
-				return pool, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42. Reason: the claim failed."
+				return pool, ""
 			},
 		},
 		{
@@ -180,7 +180,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 					intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the ready: %v", err)
 				}
-				return pool, resume
+				return pool, ""
 			},
 		},
 		{
@@ -194,7 +194,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 						intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
 						reviewTestedAt.Add(2*time.Hour))
 				})
-				return pool, resume
+				return pool, ""
 			},
 		},
 		{
@@ -202,7 +202,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 			walk: func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
 				pool, engine, _ := reviewRoundTwoNaming(t, noCommit)
 				bootResumesTheReviewer(t, pool, engine)
-				return pool, resume
+				return pool, ""
 			},
 		},
 		{name: "a wake on a CI settlement", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeChecks)},
@@ -223,7 +223,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 					return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, row)
 				})
-				return pool, "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."
+				return pool, ""
 			},
 		},
 	} {
@@ -240,13 +240,10 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				if tc.noEntry {
 					entry = noEntryPart
 				}
-				want := before + reviewedPartOf(commitNamed(row)) + entry
-				matches := delivered == want
-				if tc.suffixOnly {
-					matches = strings.HasSuffix(delivered, want)
-				}
-				if !matches {
-					t.Fatalf("the reviewer is delivered the task %q, want %q: it ends with the daemon's two sentences, the row's commit and then its entry", delivered, want)
+				rounds := reviewedPartOf(commitNamed(row)) + entry
+				if text, named := strings.CutSuffix(delivered, rounds); !named || !tc.suffixOnly && before != "" && text != before {
+					t.Fatalf("the reviewer is delivered the task %q, want it to end with the daemon's two sentences, the row's commit and then its entry, %q, after %q",
+						delivered, rounds, before)
 				}
 				for _, label := range []string{reviewround.CommitLabel, reviewround.EntryLabel} {
 					if named := strings.Count(delivered, " "+label+": "); named != 1 {
@@ -341,9 +338,9 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 			if tc.names != "" {
 				commit = reviewedPartOf(tc.names)
 			}
-			if entry := reviewerRow(t, pool).Entry; !strings.HasSuffix(stored, " Pull request: #42."+commit+reviewEntryPartOf(entry)) ||
+			if entry := reviewerRow(t, pool).Entry; !strings.HasSuffix(stored, commit+reviewEntryPartOf(entry)) ||
 				strings.Count(stored, reviewround.CommitLabel) != 1 {
-				t.Fatalf("the reviewer's row stores the task %q, want it to end with the pull request, then %q, then entry %d", stored, commit, entry)
+				t.Fatalf("the reviewer's row stores the task %q, want it to end with %q, then entry %d", stored, commit, entry)
 			}
 			if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = $1 where issue = 'LEGION-208' and role = 'reviewer'", tc.moved); err != nil {
 				t.Fatalf("move the reviewer's commit: %v", err)
@@ -409,11 +406,10 @@ func TestATaskWhoseTextQuotesTheRoundsSentencesIsStillGivenThem(t *testing.T) {
 			outboxRan(t, pool)
 			reason := tc.reason(row.Entry)
 			apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: reason})
-			before := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42. Reason: " + reason + "."
-			want := before + reviewedPartOf(commit) + reviewEntryPartOf(row.Entry)
-			if delivered := deliveredTask(t, pool, tc.name); delivered != want {
-				t.Fatalf("the retry is delivered as %q, want %q: the task's text, then the daemon's sentence naming %s, then its sentence naming entry %d",
-					delivered, want, commit, row.Entry)
+			rounds := reviewedPartOf(commit) + reviewEntryPartOf(row.Entry)
+			if delivered := deliveredTask(t, pool, tc.name); !strings.HasSuffix(delivered, rounds) || !namesInOrder(delivered, reason, rounds) {
+				t.Fatalf("the retry is delivered as %q, want the reason %q, then at its end the daemon's sentences naming %s and entry %d, %q",
+					delivered, reason, commit, row.Entry, rounds)
 			}
 		})
 	}

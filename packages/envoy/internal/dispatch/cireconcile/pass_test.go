@@ -1952,8 +1952,8 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 		h := newHarness(t, verdictAppID)
 		h.besideAListenerThatMarksRecords()
 		other, moved := head(41), head(42)
-		h.seedHead(gitHubRepository, other.number, other.sha, "open", longAgo)
-		h.seedHead(gitHubRepository, moved.number, moved.sha, "open", longAgo.Add(time.Hour))
+		h.seedHead(gitHubRepository, other.number, other.sha, "open", longAgo.Add(time.Hour))
+		h.seedHead(gitHubRepository, moved.number, moved.sha, "open", longAgo)
 		for _, pull := range []fakePull{other, moved} {
 			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, pull.number, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		}

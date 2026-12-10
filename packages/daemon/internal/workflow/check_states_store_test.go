@@ -92,20 +92,20 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	}
 
 	var got *record.Issue
-	var named string
+	var named []string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
 		if got, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208"); err != nil {
 			return err
 		}
-		named, err = engine.factIssue(t.Context(), tx, firstFact)
+		named, err = engine.factIssues(t.Context(), tx, firstFact)
 		return err
 	})
 	if got == nil || got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 after its state events = %+v, want it still in testing: the tester has not completed", got)
 	}
-	if named != "" {
-		t.Fatalf("the state event names issue %q for the reads of a step's totals, want none before the tester completes", named)
+	if len(named) != 0 {
+		t.Fatalf("the state event names issues %q for the reads of a step's totals, want none before the tester completes", named)
 	}
 
 	seedArchitectClaim(t, pool, "LEGION-208")
