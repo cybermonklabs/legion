@@ -49,7 +49,7 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 		t.Fatalf("staging: %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: group.Repo, Staging: staging.ID, Number: 2, Head: group.Members[0].Head, IssueKey: "HIDDEN-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
-	if ok, err := s.EndStaging(ctx, staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{left}, nil); err != nil || !ok {
+	if ok, err := s.EndStaging(ctx, staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{left}, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatalf("end: %t %v", ok, err)
 	}
 	broker := events.NewBroker()

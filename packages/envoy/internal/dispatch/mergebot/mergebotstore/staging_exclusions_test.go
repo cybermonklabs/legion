@@ -9,7 +9,7 @@ func TestExcludedHeadsReadOnlyCurrentCandidatesWithoutExpiringOldFailures(t *tes
 	t.Parallel()
 	s, p, st := pushStaging(t)
 	left := []mergebot.StagingLeft{{Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 101, Test: "//pkg:x_test"}}
-	if ok, err := s.EndStaging(t.Context(), st.Repo, st.ID, 1, 101, mergebot.StagingLeaves, left, nil); err != nil || !ok {
+	if ok, err := s.EndStaging(t.Context(), st.Repo, st.ID, 1, 101, mergebot.StagingLeaves, left, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=now()-interval '2 days' where repo=$1 and id=$2`, st.Repo, st.ID); err != nil {

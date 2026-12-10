@@ -74,11 +74,11 @@ func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, 
 	}
 	return counts, ok, err
 }
-func (s *stoppingStagingStore) EndStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int) (bool, error) {
+func (s *stoppingStagingStore) EndStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	if err := s.stop.check("after_verdict"); err != nil {
 		return false, err
 	}
-	ok, err := s.StagingStore.EndStaging(ctx, repo, id, n, run, verdict, left, halves)
+	ok, err := s.StagingStore.EndStaging(ctx, repo, id, n, run, verdict, left, halves, mode)
 	if err == nil && ok {
 		err = s.stop.check("after_end")
 	}
@@ -201,7 +201,7 @@ func TestMergeBotStagingHalfKeepsOnlyCurrentReadyHeads(t *testing.T) {
 			if ok, err := r.s.StartStaging(t.Context(), split); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
-			if ok, err := r.s.EndStaging(t.Context(), stagingRepo, split.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{1, 2}, {3, 4}}); err != nil || !ok {
+			if ok, err := r.s.EndStaging(t.Context(), stagingRepo, split.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{1, 2}, {3, 4}}, mergebot.ModeLand); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			r.group.Members = []mergebot.Member{r.group.Members[0]}
@@ -285,7 +285,7 @@ func seedStagingSplit(t *testing.T, r *stagingRig, halves [][]int) mergebot.Stag
 	if ok, err := r.s.StartStaging(t.Context(), s); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if ok, err := r.s.EndStaging(t.Context(), s.Repo, s.ID, 0, 0, mergebot.StagingSplits, nil, halves); !ok || err != nil {
+	if ok, err := r.s.EndStaging(t.Context(), s.Repo, s.ID, 0, 0, mergebot.StagingSplits, nil, halves, mergebot.ModeLand); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	return s

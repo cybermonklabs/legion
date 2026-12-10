@@ -116,7 +116,7 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 		n int
 		r int64
 	}{{0, 0}, {1, 102}} {
-		if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, x.n, x.r, mergebot.StagingPassed, nil, nil); ok || err != nil {
+		if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, x.n, x.r, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); ok || err != nil {
 			t.Fatalf("stale end = %v %v", ok, err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	left := []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 101, Test: "//pkg:x_test"}}
-	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLeaves, left, nil); ok || err == nil {
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLeaves, left, nil, mergebot.ModeLand); ok || err == nil {
 		t.Fatalf("planted left insert failure = %v %v", ok, err)
 	}
 	state, _, ok, err := s.InFlightStaging(t.Context(), g.Repo)
@@ -134,7 +134,7 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 	if _, err := p.Exec(t.Context(), `alter table merge_bot_staging_left drop constraint planted_failure`); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLeaves, left, nil); !ok || err != nil {
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLeaves, left, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatalf("end control = %v %v", ok, err)
 	}
 	excluded, err := s.ExcludedHeads(t.Context(), g.Repo, g.Members)
@@ -174,7 +174,7 @@ func TestRecordFirstFailureKeepsTheOriginalGitHubAttempt(t *testing.T) {
 func TestStagingRefsKeepUsesDatabaseTime(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)
-	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil); !ok || err != nil {
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	rows, err := s.StagingRefsToDelete(t.Context(), g.Repo, time.Hour)

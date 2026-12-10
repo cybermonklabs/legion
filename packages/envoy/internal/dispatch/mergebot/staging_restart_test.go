@@ -52,7 +52,7 @@ func TestStagingDedupLooksPastNonAuthoritativeEndings(t *testing.T) {
 	if ok, err := r.s.StartStaging(t.Context(), other); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, other.ID, 0, 0, mergebot.StagingNotReady, nil, nil); err != nil || !ok {
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, other.ID, 0, 0, mergebot.StagingNotReady, nil, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	r.step(t)

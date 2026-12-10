@@ -15,14 +15,14 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	if ok, err := s.StartStaging(t.Context(), parent); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if ok, err := s.EndStaging(t.Context(), g.Repo, parent.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}); err != nil || !ok {
+	if ok, err := s.EndStaging(t.Context(), g.Repo, parent.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeLand); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	child := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, HalfOf: parent.ID, BaseSHA: g.BaseSHA, Members: g.Members[:2]}
 	if ok, err := s.StartStaging(t.Context(), child); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if ok, err := s.EndStaging(t.Context(), g.Repo, child.ID, 0, 0, mergebot.StagingPassed, nil, nil); err != nil || !ok {
+	if ok, err := s.EndStaging(t.Context(), g.Repo, child.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if changed, err := s.ConsumeStagingHalf(t.Context(), g.Repo, parent.ID, []int{7, 8}); err != nil || changed {
