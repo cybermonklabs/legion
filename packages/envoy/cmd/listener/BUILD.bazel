@@ -436,6 +436,7 @@ go_test(
         "unclaimed_role_keep_test.go",
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
+        "unsubscribe_filter_loss_test.go",
         "wake_test.go",
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
