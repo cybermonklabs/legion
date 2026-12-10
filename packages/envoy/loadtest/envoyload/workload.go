@@ -773,7 +773,7 @@ func (w *loadWorkload) startPostgres(ctx context.Context) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	init := w.opts.Command(ctx, filepath.Join(filepath.Dir(bin), "initdb"), "-D", filepath.Join(dir, "data"), "-U", "postgres", "--auth=trust", "--no-sync")
+	init := w.opts.Command(ctx, filepath.Join(filepath.Dir(bin), "initdb"), "-D", filepath.Join(dir, "data"), "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=C.UTF-8", "--no-sync")
 	child, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "initdb", "postgres-init", init)
 	if err != nil {
 		return err
