@@ -170,7 +170,7 @@ func holdEverySlot(t *testing.T, srv *server) (release func()) {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
 	release = sync.OnceFunc(func() { slots.Release(meaningSearchLimit) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release
 }
 
