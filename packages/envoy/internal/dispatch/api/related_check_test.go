@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1189,14 +1190,14 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
-	var results []model.SearchResult
+	var results []displaymodel.SearchResult
 	for _, name := range []string{"twice", "closed"} {
 		var issueKey string
 		if err := fixture.database.Pool.QueryRow(context.Background(),
 			`select issue_key from asks where id = $1`, fixture.asks[name]).Scan(&issueKey); err != nil {
 			t.Fatalf("read the %s ask's issue: %v", name, err)
 		}
-		results = append(results, model.SearchResult{
+		results = append(results, displaymodel.SearchResult{
 			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
 		})
 	}
@@ -1653,9 +1654,9 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 			"the comment is the owner's only row that is not a document, and it carries what the document row does not"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			results := make([]model.SearchResult, len(test.arrived))
+			results := make([]displaymodel.SearchResult, len(test.arrived))
 			for index, kind := range test.arrived {
-				results[index] = model.SearchResult{
+				results[index] = displaymodel.SearchResult{
 					Kind: kind,
 					// One owner for every row, as an issue and everything it owns share one.
 					Owner: model.SearchOwner{Kind: "issue", Key: "SWEEP-1", Title: "Sweep", Status: "open", Project: "SWEEP"},
