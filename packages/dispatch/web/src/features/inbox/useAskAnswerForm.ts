@@ -503,15 +503,14 @@ export function useAskAnswerForm({
         // showing the one Dispatch would have handed back.
         setJustAnswered(updatedAsk);
         if (!changed) setLandedOn(press.ask.id);
-      } else if (!changed) {
-        // No card of this form draws the answered ask any more: its draft goes now.
-        clearAnswerDraft(press.ask.id, "");
       }
       // The text is the recorded answer now, not an unsent draft: a later card for this ask
       // starts empty, and nothing offers to copy what the server already took. The pick goes with
       // the card (`landedOn`), not at once: the card the Inbox keeps drawn while its read after the
-      // answer is out still reads Answer.
+      // answer is out still reads Answer. Where this form draws another ask by now, no card of it
+      // draws the answered one, and its draft goes, pick and all, once its words are gone.
       setAnswerTextOf(press.ask.id, "");
+      if (!drawnFor(press) && !changed) clearAnswerDraft(press.ask.id, "");
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
           const changedAnswer = updatedAsk.answer;

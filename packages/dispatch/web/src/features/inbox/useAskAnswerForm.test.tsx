@@ -1326,6 +1326,45 @@ test("clearing the box lets a held pick go, and Ask back over the empty box is r
   }
 });
 
+// An answer that lands once a host has drawn its form for another ask is no unsent draft: the
+// answered ask's draft goes, its words and its pick, so the tab keeps nothing of it.
+test("an answer that lands after its form moved to another ask lets the answered ask's draft go, words and pick", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const next = answeredAsk({
+    answer: null,
+    id: "ask-2",
+    question: "Which ledger moves first?",
+    state: "open",
+  });
+  const landed = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockImplementation(() => landed.promise);
+  const client = signedInClient();
+  const { rerender, view } = renderCard(
+    <AskCard ask={open} initialThread={thread(open, [])} />,
+    client
+  );
+  const kept = () => window.sessionStorage.getItem(`dispatch.draft:answer:${open.id}`);
+  try {
+    await pressAnswer(view.container, "Ship", "Ship it today.");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(kept()).not.toBeNull();
+    rerender(<AskCard ask={next} initialThread={thread(next, [])} />);
+    await act(async () => {
+      landed.resolve({
+        ...open,
+        answer: { ...firstAnswer, text: "Ship it today." },
+        state: "answered",
+      });
+    });
+    await waitFor(() => expect(kept()).toBeNull());
+    expect(answerDraft(open.id)).toBe("");
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
 // A kept answer seeds the draft's pick only with options the question as drawn still offers. Where
 // an edit dropped the kept answer's option and the draft is held for it, a card drawn again seeds
 // nothing: the action stays held, refused, rather than reading Answer over no radio and sending an
