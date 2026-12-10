@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { BlockElementVersions, BlockSchema } from "../../api/types";
+import type { BlockAttributeKind, BlockElementVersions, BlockSchema } from "../../api/types";
 import { compiledBlockSchema } from "./schema";
 import { schemaCreatable } from "./schema-creatable";
 
@@ -134,11 +134,12 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
     withoutAttributes(schema, "plan_task", ["size", "skills", "docs"]);
   const withoutTheStaged = (schema: BlockSchema): BlockSchema =>
     withoutCIRepo(withoutPlanRole(schema));
-  for (const [name, kind] of [
+  const taskMetadata: [string, BlockAttributeKind][] = [
     ["size", "minutes"],
     ["skills", "string[]"],
     ["docs", "string[]"],
-  ]) {
+  ];
+  for (const [name, kind] of taskMetadata) {
     expect(task.attributes[name]).toEqual({
       kind,
       since: version,

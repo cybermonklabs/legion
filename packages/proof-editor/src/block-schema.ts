@@ -298,6 +298,15 @@ function parseAttribute(
 type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 
 /**
+ * The manifest version from which an attribute added with no default holds null where a block
+ * names none (`writtenDefault`). The two attributes added before it with no default, plan_task's
+ * `steps` (5) and check's `ci_check` (4), are still written as unset keys, as the documents stored
+ * then and the fixtures frozen from them hold them; every build a deployment can roll back to
+ * reads both.
+ */
+const absentAsNullSince = 6;
+
+/**
  * The value a block that names none holds for `attribute`, in an editor of schema version
  * `version`, as the document service's writtenDefault reads it: the attribute's default, with
  * exceptions that hold none. A server attribute: the server writes it into a block or nobody does,
@@ -306,15 +315,16 @@ type TypedAttributeValue = string | boolean | number | readonly string[] | null 
  * live document (y-prosemirror writes every attribute the editor's node holds into the shared one;
  * a node the editor creates, as a paste does, carries it as undefined, which y-prosemirror writes
  * as a key with no value and the server reads as null, so as absent: pmdoc's nullReadsAbsent).
- * And an attribute this editor may not create yet, and a staged one (its `creatable_since` above
- * its `since`) with no default once the editor may create it, which hold null: y-prosemirror omits
- * null attributes from new Yjs elements, but writes undefined ones, and an older reader that does
- * not know the attribute rejects even an unset key.
+ * And an attribute this editor may not create yet, and one with no default that manifest version
+ * `absentAsNullSince` or a later one added, once the editor may create it, which hold null:
+ * y-prosemirror omits null attributes from new Yjs elements, but writes undefined ones, and an
+ * older reader that does not know the attribute rejects even an unset key. Each staged attribute
+ * (its `creatable_since` above its `since`) is such an attribute, and so is one that its version
+ * both reads and creates.
  */
 function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
   if (!creatable(version, attribute)) return null;
-  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1))
-    return null;
+  if (attribute.default === undefined && (attribute.since ?? 1) >= absentAsNullSince) return null;
   return attribute.server ? undefined : attribute.default;
 }
 

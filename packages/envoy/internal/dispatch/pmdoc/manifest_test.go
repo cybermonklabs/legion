@@ -453,8 +453,8 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is read from version 13, N, and created from version 17, a later
-// one: the raises to 14, 15 and 16 do not write plan_role, and a
+// Markdown, is the role's prompt), is read from version 13, N, and created from version 17, a
+// later one: the raises to 14, 15 and 16 do not write plan_role, and a
 // raise of the version to V by a change that is not an element's writer sets that element's
 // creatable_since to V+1 where it stands at V or below
 // (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
@@ -1131,8 +1131,11 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	t.Parallel()
-	if SchemaVersion() != 16 {
-		t.Fatalf("metadata release is version %d, want 16", SchemaVersion())
+	for _, name := range []string{"size", "skills", "docs"} {
+		element := Element{Kind: AttributeElement, Block: "plan_task", Name: name}
+		if versions, declared := element.Versions(); !declared || versions != (BlockElementVersions{Since: 16, CreatableSince: 16}) {
+			t.Fatalf("%s = %+v (%t), want read and created at 16", element, versions, declared)
+		}
 	}
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
 	for _, row := range minutesTestCorpus(t).Valid {

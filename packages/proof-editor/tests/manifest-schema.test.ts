@@ -253,7 +253,11 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 });
 
 test("task size, skills and docs are created at 16 and unknown to a version-15 editor", async () => {
-  expect(manifest.version).toBe(16);
+  const task = manifest.types.find((type) => type.name === "plan_task");
+  if (task === undefined) throw new Error("the manifest declares no plan_task");
+  for (const name of ["size", "skills", "docs"]) {
+    expect(task.attributes[name]).toMatchObject({ since: 16, creatable_since: 16 });
+  }
   const reader = await createHeadlessProof({ blockSchema: manifest });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
@@ -264,8 +268,17 @@ test("task size, skills and docs are created at 16 and unknown to a version-15 e
     expect(attrs.skills).toEqual(["developing-ci"]);
     expect(attrs.docs).toEqual(["README.md"]);
   }
+  // A block that names none of them holds null for each, which y-prosemirror writes no key for,
+  // so a build before 16, which reads plan_task but none of them, still reads the block.
   const plain = reader.parseMarkdown(":::plan_task{#task}\nBody.\n:::");
-  expect(blockOfType(plain, "plan_task").attrs.size).toBeUndefined();
+  const ydoc = new Y.Doc();
+  prosemirrorToYXmlFragment(plain, ydoc.getXmlFragment("prosemirror"));
+  const element = ydoc.getXmlFragment("prosemirror").get(0);
+  if (!(element instanceof Y.XmlElement)) throw new Error("the task wrote no Yjs element");
+  for (const name of ["size", "skills", "docs"]) {
+    expect(blockOfType(plain, "plan_task").attrs[name]).toBeNull();
+    expect(Object.keys(element.getAttributes())).not.toContain(name);
+  }
   for (const size of minutesAttributeValues.invalid) {
     expect(() =>
       reader.parseMarkdown(

@@ -1,5 +1,8 @@
 -- Block schema 16 reads and creates a task's optional duration, skills and
--- repository documents. Fleet admission protects older editors during the roll.
+-- repository documents. While processes at 15 and 16 run together, fleet admission
+-- makes every document editor read-only on every process; editing resumes once every
+-- process runs 16. After a rollback to 15, a page loaded at 16 stays read-only until
+-- reloaded, and a reload does not lift 15's refusal of newer content.
 -- This release writes neither plan_role nor check/ci_repo; each is created from 17.
 -- The server installs the schema from these nodes, not from blocks.json.
 --

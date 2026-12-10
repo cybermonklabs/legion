@@ -249,7 +249,7 @@
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +290,61 @@ function parseAttribute(
+@@ -123,29 +290,71 @@ function parseAttribute(
        }
        return values;
      }
@@ -261,6 +261,15 @@
 +type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 +
 +/**
++ * The manifest version from which an attribute added with no default holds null where a block
++ * names none (`writtenDefault`). The two attributes added before it with no default, plan_task's
++ * `steps` (5) and check's `ci_check` (4), are still written as unset keys, as the documents stored
++ * then and the fixtures frozen from them hold them; every build a deployment can roll back to
++ * reads both.
++ */
++const absentAsNullSince = 6;
++
++/**
 + * The value a block that names none holds for `attribute`, in an editor of schema version
 + * `version`, as the document service's writtenDefault reads it: the attribute's default, with
 + * exceptions that hold none. A server attribute: the server writes it into a block or nobody does,
@@ -269,15 +278,16 @@
 + * live document (y-prosemirror writes every attribute the editor's node holds into the shared one;
 + * a node the editor creates, as a paste does, carries it as undefined, which y-prosemirror writes
 + * as a key with no value and the server reads as null, so as absent: pmdoc's nullReadsAbsent).
-+ * And an attribute this editor may not create yet, and a staged one (its `creatable_since` above
-+ * its `since`) with no default once the editor may create it, which hold null: y-prosemirror omits
-+ * null attributes from new Yjs elements, but writes undefined ones, and an older reader that does
-+ * not know the attribute rejects even an unset key.
++ * And an attribute this editor may not create yet, and one with no default that manifest version
++ * `absentAsNullSince` or a later one added, once the editor may create it, which hold null:
++ * y-prosemirror omits null attributes from new Yjs elements, but writes undefined ones, and an
++ * older reader that does not know the attribute rejects even an unset key. Each staged attribute
++ * (its `creatable_since` above its `since`) is such an attribute, and so is one that its version
++ * both reads and creates.
 + */
 +function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
 +  if (!creatable(version, attribute)) return null;
-+  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1))
-+    return null;
++  if (attribute.default === undefined && (attribute.since ?? 1) >= absentAsNullSince) return null;
 +  return attribute.server ? undefined : attribute.default;
 +}
 +
@@ -319,7 +329,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +362,18 @@ function directiveAttrs(
+@@ -163,6 +372,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -338,7 +348,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +382,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +392,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -375,11 +385,10 @@
 +    const value = node.attrs[name];
 +    if (definition.server || value === undefined || value === null) continue;
 +    attributes[domAttributeName(name)] = attributeText(type.name, name, definition, value);
-   }
-   return attributes;
- }
- 
--export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
++  }
++  return attributes;
++}
++
 +/**
 + * The client-owned attributes a typed block's section carries, parsed as its markdown would be;
 + * the others keep their defaults. A section whose attribute the schema refuses, or holds a value an
@@ -407,11 +416,12 @@
 +      return false;
 +    }
 +    if (!creatableValue(version, definition, attributes[name])) return false;
-+  }
+   }
 +  if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
-+  return attributes;
-+}
-+
+   return attributes;
+ }
+ 
+-export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
 +/** What the spec of one typed block reads off the rest of the schema and the open document. */
 +export interface TypedBlockSpecContext {
 +  /** The typed blocks this one admits after its own content (`admittedAfterContent`). */
@@ -574,7 +584,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +561,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +571,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -594,7 +604,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +580,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +590,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {

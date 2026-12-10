@@ -32,9 +32,11 @@ import (
 
 const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
 
-// requireTreeSchemaVersions checks the three versions this tree owns: the
-// decision group's first reader, its writer, and the task metadata writer.
-// Unrelated staged plan_role and ci_repo elements are not this tree's versions.
+// requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
+// group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
+// created from 15, and plan_task's size, skills and docs, read and created from 16. Elements this
+// tree does not declare, such as plan_role or check's ci_repo, belong to other changes, and their
+// versions are not counted; a fourth distinct version among this tree's own declarations fails.
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
 	types := map[string]pmdoc.BlockTypeSchema{}
@@ -81,37 +83,6 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/16", name, attr.Since, attr.CreatableSince)
 		}
 	}
-	if schema.Version > 16 {
-		owned[schema.Version] = true
-	}
-	// Any additional future declaration belongs to a fourth bump. The only
-	// already-staged writer versions excluded are plan_role and check.ci_repo.
-	for _, element := range append(slices.Clone(schema.Nodes), schema.Marks...) {
-		if element.Since > 16 || element.CreatableSince > 16 {
-			add(element.Since, element.CreatableSince)
-		}
-	}
-	for _, typ := range schema.Types {
-		if typ.Since > 16 {
-			add(typ.Since, typ.CreatableSince)
-		}
-		if typ.Name != "plan_role" && typ.CreatableSince > 16 {
-			owned[typ.CreatableSince] = true
-		}
-		for _, attr := range typ.Attributes {
-			if attr.Since > 16 {
-				add(attr.Since, attr.CreatableSince)
-			}
-			if !(typ.Name == "check" && attr.Name == "ci_repo") && attr.CreatableSince > 16 {
-				owned[attr.CreatableSince] = true
-			}
-			for _, versions := range attr.ChoiceVersions {
-				if versions.Since > 16 || versions.CreatableSince > 16 {
-					add(versions.Since, versions.CreatableSince)
-				}
-			}
-		}
-	}
 	versions := make([]int, 0, len(owned))
 	for version := range owned {
 		versions = append(versions, version)
@@ -121,8 +92,11 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	if len(versions) > 3 {
 		t.Fatalf("fourth tree-owned schema version: %v; at most three are allowed", versions)
 	}
-	if !slices.Equal(versions, []int{12, 15, 16}) || schema.Version != 16 {
-		t.Errorf("tree-owned schema versions=%v and schema=%d, want [12 15 16] and 16", versions, schema.Version)
+	if !slices.Equal(versions, []int{12, 15, 16}) {
+		t.Errorf("tree-owned schema versions=%v, want [12 15 16]", versions)
+	}
+	if len(versions) > 0 && schema.Version < versions[len(versions)-1] {
+		t.Errorf("schema version %d reads no declaration of version %d", schema.Version, versions[len(versions)-1])
 	}
 }
 
@@ -405,29 +379,6 @@ func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	appendMarkdown(t, page, ":::plan_task{#"+id+" size=\"45m\" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-func storedSchemaUpdates(t *testing.T, database *store.Store, artifactID string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
-
-func storedSchemaUpdateWithin(t *testing.T, database *store.Store, artifactID string, before int, within time.Duration) bool {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		if storedSchemaUpdates(t, database, artifactID) > before {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("two live processes at %d/%d", version, creatable), func() ([]processes.Process, bool) {
@@ -443,11 +394,15 @@ func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable in
 	})
 }
 
-// TestTwoProcessesNeverAdmitAStaleSchemaWrite drives actual server processes,
-// Postgres notifications, document sockets and durable Yjs updates. The stale
-// process must refuse writes while its notify is held, after listener reconnect,
-// and after process restart. Only an installed fleet admits the newer page.
+// TestTwoProcessesNeverAdmitAStaleSchemaWrite drives actual server processes, Postgres
+// notifications, document sockets and durable Yjs updates. The process whose schema notify is held
+// serves the stale 15 and must refuse an obsolete editor's write while the notify is held and
+// after its listener reconnects. Once the notify is released and both processes install 16, a
+// restarted process boots at 16 from the store, and an obsolete editor stays read-only on it. Only
+// an installed fleet admits the newer page.
 func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	pair := newPair(t)
 	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
@@ -548,29 +503,39 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if scope != "readonly" {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
-		before := storedSchemaUpdates(t, pair.database, document)
+		before := storedHead(t, pair, document)
 		writeTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
-		if storedSchemaUpdateWithin(t, pair.database, document, before, 3*time.Second) {
+		testwait.Span(t, 3*time.Second, "a read-only room drops an update without answering it, so no state "+
+			"or later action on that socket shows the refusal, and the server processes run outside synctest; "+
+			"an update the room accepted would be stored within the span")
+		head := storedHead(t, pair, document)
+		if head != before {
 			t.Errorf("%s: accepted incompatible task metadata from obsolete editor", stage)
 		}
-		t.Logf("%s: editor=%s; incompatible writes stored=%d", stage, scope, storedSchemaUpdates(t, pair.database, document)-before)
+		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
 		peer.Close()
 	}
 	refused("notify held", true)
 	after := hold.cut()
 	hold.awaitListen(t, after)
 	refused("listener reconnect", true)
+	hold.release()
+	pair.b.waitForServedSchema(t, "version 16 after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
+	awaitSchemaFleet(t, pair.database, 16, 16)
+	// A restarted process installs the schema from the store as it boots (schemanodes'
+	// InstallFromStore), so it answers 16 at once, and the obsolete editor stays read-only on it.
 	pair.b.Terminate(t)
 	pair.b.WaitExit(t, "SIGTERM")
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)
+	if schema := pair.b.servedSchema(t); schema.Version != 16 {
+		t.Fatalf("restarted process serves schema %d, want 16", schema.Version)
+	}
+	awaitSchemaFleet(t, pair.database, 16, 16)
 	refused("process restart", false)
 	if text := pair.a.documentText(t, document); strings.Contains(text, ":::plan_task{#refused") {
 		t.Errorf("after the refused writes the document still holds a refused task:\n%s", text)
 	}
-	hold.release()
-	pair.b.waitForServedSchema(t, "version 16 after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
-	awaitSchemaFleet(t, pair.database, 16, 16)
 	for index, process := range []*dispatchProcess{pair.a, pair.b} {
 		peer, scope := process.openSchemaPage(t, document, current, built.Doc)
 		if scope != "read-write" {
@@ -578,12 +543,13 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			peer.Close()
 			continue
 		}
-		before := storedSchemaUpdates(t, pair.database, document)
+		before := storedHead(t, pair, document)
 		writeTaskMetadata(t, peer, "admitted"+strconv.Itoa(index))
-		if !storedSchemaUpdateWithin(t, pair.database, document, before, 10*time.Second) {
-			t.Errorf("installed process %s stored no metadata update", pair.name(process))
-		}
-		t.Logf("installed fleet: process=%s editor=%s; metadata writes stored=%d", pair.name(process), scope, storedSchemaUpdates(t, pair.database, document)-before)
+		head := testwait.Until(t, fmt.Sprintf("installed process %s to store the metadata update", pair.name(process)), func() (int64, bool) {
+			head := storedHead(t, pair, document)
+			return head, head > before
+		})
+		t.Logf("installed fleet: process=%s editor=%s; stored head %d before the write, %d after", pair.name(process), scope, before, head)
 		peer.Close()
 	}
 }
