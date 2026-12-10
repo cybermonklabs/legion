@@ -131,9 +131,8 @@ func (s observationPoint) selects(point observationPoint) bool {
 
 // observedBoundary is what a relay's consumer start read, as relay-after-restart-before-pull's
 // reached event reports it before the barrier waits. LastSeq is the stream's last sequence the
-// start read, the relay's boundary, which the consumer start does not report yet: it is 0 until
-// the start reports it. The other fields are the start's (bus.SessionConsumerStart), and Kept says
-// the start kept the listed consumer with no call.
+// start read (bus.SessionConsumerStart.LastSeq), the reading the relay's boundary takes. The other
+// fields are the start's, and Kept says the start kept the listed consumer with no call.
 type observedBoundary struct {
 	LastSeq  uint64 `json:"last_seq"`
 	StartSeq uint64 `json:"start_seq"`
@@ -144,9 +143,9 @@ type observedBoundary struct {
 }
 
 // observedBoundaryOf is what start, a relay's consumer start, read, kept when the start kept the
-// listed consumer with no call. The stream's last sequence is left 0 until the start reports it.
+// listed consumer with no call.
 func observedBoundaryOf(start bus.SessionConsumerStart, kept bool) observedBoundary {
-	return observedBoundary{StartSeq: start.StartSeq, AckFloor: start.AckFloor, Created: start.Created, Kept: kept, StreamID: start.StreamID}
+	return observedBoundary{LastSeq: start.LastSeq, StartSeq: start.StartSeq, AckFloor: start.AckFloor, Created: start.Created, Kept: kept, StreamID: start.StreamID}
 }
 
 // observedPullRequest is one pull request as a pull-request event, or a relay-before-pull reach,

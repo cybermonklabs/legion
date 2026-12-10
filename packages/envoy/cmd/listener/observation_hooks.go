@@ -32,8 +32,8 @@ func observationStopsWith(context.Context) {}
 // observeSessionConsumers installs no pull observer.
 func observeSessionConsumers(*bus.SessionConsumers) {}
 
-// observedRunContext is the run's context as it is.
-func observedRunContext(ctx context.Context, _ string) context.Context { return ctx }
+// observeRunStart records nothing.
+func observeRunStart(context.Context, string) {}
 
 // observeRelayBeforeRestart passes relay-before-restart at once, and reports that nothing held it.
 func observeRelayBeforeRestart(context.Context, string) bool { return false }

@@ -1311,7 +1311,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// The copy reached the role's holder, the stream's acknowledgement of the forward being
 		// the whole of that outcome (startRoleForward), so it is reported where every role
 		// forward's outcome is reported (finishRoleForward): counted in
-		// envoy_messages_delivered_total, recorded in the dedupe cache, and logged on the role
+		// envoy_listener_durable_outcomes_total, recorded in the dedupe cache, and logged on the role
 		// forward's own line, with the role, the copy's sender and the time the copy was kept
 		// beside it.
 		finishRoleForward(cfg, handed, forwarded,
@@ -1723,7 +1723,8 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 
 // keptRoleDroppedReport is what a copy dropped at the end of its keep window is owed once the
 // walk's last cursor write has landed: one count on envoy_role_kept_expired_total, labelled by
-// who kept it (keptCopyKeptBy) and whether it is stale (roleKeepStaleAfter), and one drop line
+// who kept it (keptCopyKeptBy) and whether it is stale (roleKeepStaleAfter), one expired
+// delivery outcome under kept_hour (deliveryOutcomes), and one drop line
 // naming the role, the event id, the sender's session, both labels, the copy's age, its dedupe key and its
 // stream sequence. holder is the role's live holder the walk is for, empty for a walk with no
 // holder, which the line names as its session_id. The line is a WARN, but for a copy whose end
@@ -1737,6 +1738,7 @@ func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 		// unboundedly many of them and each would be a series of its own, kept for the
 		// process's life. The role is on the log line below.
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
+		cfg.outcomes.expired(expiryKeptHour, 1)
 		untold.count(cfg)
 		attrs := append([]slog.Attr{
 			slog.String("role", role),
@@ -2060,6 +2062,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
 	report := keptCopyEndReport{
 		counter:     cfg.roleDeadLetters,
+		deadLetter:  true,
 		storedLine:  roleDeadLetterStoredLine,
 		refusedLine: roleDeadLetterRefusedLine,
 		attrs: []slog.Attr{
@@ -2144,9 +2147,11 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 
 // keptCopyEndReport is what one end of a copy says once it has ended (reportKeptCopyEnd): the
 // counter it is counted on, its lines for a publish stored and one refused for good, and the
-// attributes both lines carry.
+// attributes both lines carry. deadLetter is set for a dead letter's end, whose stored publish is
+// the copy's dead_letter delivery outcome.
 type keptCopyEndReport struct {
 	counter     *metrics.Counter
+	deadLetter  bool
 	storedLine  string
 	refusedLine string
 	attrs       []slog.Attr
@@ -2166,6 +2171,9 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 		return
 	}
 	report.counter.Inc([2]string{"result", "stored"})
+	if report.deadLetter {
+		cfg.outcomes.count(outcomeDeadLetter)
+	}
 	cfg.logger.Info(report.storedLine, report.attrs...)
 }
 

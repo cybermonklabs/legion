@@ -1476,7 +1476,7 @@ func main() {
 		edge = grant
 	}
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	messagesDelivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	messagesDelivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts: a role forward counts delivered once the stream stored it, and a session's receipts count in envoy_session_delivery_outcomes_total")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
@@ -1486,10 +1486,11 @@ func main() {
 	sessionsReaped := met.NewCounter("envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop")
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
-	// Each refused registration by its cause, written at 0 for every cause from the start, and the
-	// sessions a relay found without their consumer with each recreation of one, by reason.
-	registrationRefusals := newRegistrationRefusals(met)
-	consumerCounts := newSessionConsumerCounts(met)
+	// Each refused registration by its cause, written at 0 for every cause from the start, the
+	// sessions a relay found without their consumer with each recreation of one, by reason, and
+	// what each delivery to a session came to (delivery_outcomes.go).
+	deliverySeries := newListenerDeliverySeries(met)
+	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	// The start-time gauge names this listener's machine (ENVOY_MACHINE_ID) in its one label, so a
 	// reader holds the page it read to the machine it meant to read: legacy-subjects-gate.sh takes
@@ -1935,6 +1936,7 @@ func main() {
 		messagesNAKed:         messagesNAKed,
 		deliveryDuration:      deliveryDuration,
 		roleKeptExpired:       roleKeptExpired,
+		outcomes:              deliverySeries.outcomes,
 		roleDeadLetters:       roleDeadLetters,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
@@ -2015,7 +2017,8 @@ func main() {
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
-	delivery.consumerCounts = consumerCounts
+	delivery.consumerCounts = deliverySeries.consumers
+	delivery.outcomes = deliverySeries.outcomes
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
