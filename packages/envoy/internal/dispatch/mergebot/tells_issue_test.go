@@ -67,7 +67,7 @@ func TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest(t *testing.T) {
 	if len(bodies) != 1 {
 		t.Fatalf("comments = %q; want exactly one; logs %s", bodies, r.logs.String())
 	}
-	for _, text := range []string{"#2 at bbbbbbbbbbbb left merge bot staging " + r.first(t).ID.String() + " on acme/widgets.", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/100", "Failed test: //pkg:x_test", "The merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."} {
+	for _, text := range []string{"#2 at bbbbbbbbbbbb left merge bot staging " + r.first(t).ID.String() + " on acme/widgets.", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/100", "Failed test:\n```\n//pkg:x_test\n```", "The merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."} {
 		if !strings.Contains(bodies[0], text) {
 			t.Errorf("comment does not contain %q:\n%s", text, bodies[0])
 		}
