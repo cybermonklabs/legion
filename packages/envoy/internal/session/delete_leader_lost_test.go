@@ -115,7 +115,9 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 		return registry.Delete(ctx, sessionID)
 	})
 
-	if err := registry.Delete(testwait.Context(t), sessionID); err != nil {
+	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
+	defer cancel()
+	if err := registry.Delete(again, sessionID); err != nil {
 		t.Fatalf("the delete of %s again after the reconnect: %v", sessionID, err)
 	}
 	requireDeleted(t, registry, sessionID)
