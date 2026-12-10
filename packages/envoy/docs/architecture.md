@@ -779,7 +779,11 @@ No count changes how a program delivers, acknowledges, naks or gives up.
 The daemon and the OSS Verify Job serve no metrics, so for their durables, and for each durable outside the list, the census holder counts the messages the durable's floor passed.
 At each read of the consumer list it reads each durable's acknowledgement floor (`AckFloor.Stream`, a stream sequence).
 When a floor advances, `envoy_service_durable_floor_passed_messages_total{durable}` grows by the stored messages that match the durable's filter and whose sequences are above the old floor and at or below the new one.
-The holder takes each stored message's subject and sequence from the stream with a headers-only ordered reader, and matches it against each durable's filter with the NATS wildcard helper.
+The holder takes each stored message's subject and sequence from the stream with a headers-only reader in stream order (`bus.SessionConsumers.StoredSubjects`), and matches it against each durable's filter with the NATS wildcard helper.
+The reader is a consumer of its own on the stream, with a name and no durable name, no acknowledgement and one copy in memory, which the holder deletes once the read is done; a holder that dies mid-read leaves it to the server, which deletes it once nothing has read it for its `InactiveThreshold` of 30 seconds.
+It names no durable, so it is no service durable: a read of the consumer list that meets it, this listener's or another's, gives it no recipient, no floor and no position sample.
+Each read runs from the floor counting's own read frontier, the stream sequence through which the holder last read the stream, to the stream's last sequence, and spans at most 100,000 stream sequences (`floorReadBound`) within one minute (`floorReadWait`).
+A read that meets the sequence bound stops there, keeps that sequence as its read frontier, and the next read of the consumer list goes on from it, so the first read over a long retained stream classifies it over several reads, each sequence once; a read that passes the minute commits nothing, and the next read reads again.
 That count is not a count of acknowledgements:
 
 - It lags while an earlier message is held, since a floor does not pass a message that waits for its acknowledgement.
@@ -796,6 +800,7 @@ A message that the floor counting cannot count is counted in `envoy_service_dura
 - `recreated`: the durable was created again, with a new creation time (`Created`).
   The matching messages between the old durable's committed frontier and the first floor of the new one count here, by the old durable's filters.
   The checkpoint keeps each durable's `Created` beside its frontier, and keeps the old durable's identity while the durable is absent, so a delete and a create while no listener counts is never taken for a floor advance.
+  A read classifies the interval as far as its read frontier reaches: until a committed read frontier passes the replacement's first floor, the checkpoint keeps the old generation's `Created` and filters and the replacement's `Created`, filters and first floor, and the next read goes on classifying the interval, this holder's or a successor's, ending at that first floor, never at a later floor of the replacement.
 
 - `bound`: the holder keeps at most 1,000,000 pending matching sequences across all floor-counted durables, at most 8 MB (`envoy_service_durable_pending_sequences`; a test build sets `-X main.floorPendingBoundBuild=<n>`).
   Past that bound, the oldest pending sequence of the durable that holds the most counts here, in the same checkpoint commit.
@@ -805,7 +810,7 @@ A message that the floor counting cannot count is counted in `envoy_service_dura
 A durable with no earlier checkpoint entry takes its current floor as its starting point.
 A durable keeps its last known state, a durable the list answers as `missing` or `offline` among them, until a read of the consumer list leaves it out and `ConsumerGone` (`internal/bus`) answers that the server holds no such consumer.
 The list is paged by offset in name order, so a consumer made or deleted during a read can move another's name past a page boundary, and an absence from the list proves no deletion: only the server's own answer to the consumer's info, that it holds none, does.
-A listener that takes over the count counts each floor advance it did not see from the stream itself, or as `uncounted`.
+A listener that takes over the count restores each durable's pending runs and the read frontier from the committed checkpoint and reads on from there, so it counts each floor advance it did not see from the runs and the stream, or as `uncounted`; only a durable with no committed entry is read from its current floor, under the same bound.
 
 Both totals are committed cumulative totals of the stream, not increments of one process ("The census bucket", below).
 Each listener serves the totals of the newest committed checkpoint it holds, so a listener that does not count serves them too.
@@ -1066,7 +1071,7 @@ It keeps that state out of consumer metadata too, whose updates have no compare-
 | Key | What it holds | Layout | Version | Writer |
 | --- | --- | --- | --- | --- |
 | `census/frontier` | the census record ("Recipients of a stored message", above): the notification stream's identity, `baseline_sequence`, `baseline_written_at`, the frontier F, the awaited list of at most 256 sequences, the committed `uncounted` total U, and the commit's nonce | one value, smaller than one NATS message, written whole with no chunks | a version in its format | the census holder; the first record and a new count's record at revision 0 of the key |
-| `floor-v1` | the floor checkpoint ("Service durables", above): the notification stream's identity, the census read frontier, an owner token, the commit's nonce, each tracked durable's name, `Created`, filter, counted frontier and last floor, and the cumulative totals of each fixed label | a `kvchunk` manifest under the key, with its chunks under `=chunk.<generation>.<index>` when the checkpoint is larger than one value | `v1` in its key, and a version in its format | the census holder that owns the checkpoint |
+| `floor-v1` | the floor checkpoint ("Service durables", above): the notification stream's identity, an owner token and the commit's nonce, then the floor counting's state: the stream sequence through which the holder read the stream for it (the stream's last sequence at that read), each tracked durable's name, `Created`, filter, counted frontier, last floor and pending matching sequences (as delta-encoded runs), and the cumulative totals of each fixed label | a `kvchunk` manifest under the key, with its chunks under `=chunk.<generation>.<index>` when the checkpoint is larger than one value | `v1` in its key, and a version in its format and in its state's | the census holder that owns the checkpoint |
 
 A record of a format version the listener does not support stops its observer, and the listener never reads that record as zero.
 A record that does not parse, or that does not match its key, is no zero record either.

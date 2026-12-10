@@ -31,6 +31,10 @@ type censusStore struct {
 	// once it has opened the store, and which a shutdown drains before the connections that
 	// carry its commit and its acknowledgements (drain).
 	frontier *censusFrontier
+	// floor is the floor counting (floor_count.go), which the engine runs at each of its reads of
+	// the consumer list, after the census's own classification, and whose series openOnceGranted
+	// registers beside the census's.
+	floor *floorCounter
 	// stop ends the wait for the grant's evidence, the first open and the engine's run; stopOnce
 	// closes it once.
 	stop     chan struct{}
@@ -99,6 +103,15 @@ func startCensusStore(relays *sessionRelays, replicas int, listInterval time.Dur
 		requestWait:  storeRequestWaitOr(bus.RequestTimeout),
 		retryWait:    censusRetryWait,
 	})}
+	c.floor = newFloorCounter(floorConfig{
+		store: store, consumers: relays.delivery.consumers, client: client, logger: logger,
+		bound: listenerFloorPendingBound, readBound: floorReadBound, requestWait: storeRequestWaitOr(bus.RequestTimeout),
+	})
+	classify := c.frontier.atListRead
+	c.frontier.atListRead = func(ctx context.Context, list bus.ConsumerList) {
+		classify(ctx, list)
+		c.floor.tick(ctx, c.frontier.pin, list)
+	}
 	observeCensusStore(store)
 	client.AddDisconnectHook(store.Disconnected)
 	client.AddReconnectHook(censusStoreMoveHook(store, logger))
@@ -125,6 +138,7 @@ func (c *censusStore) openOnceGranted(delivery *sessionDelivery) {
 	}()
 	if awaitConsumerGrant(ctx, delivery) {
 		c.series = registerStreamCensusSeries(c.met, c.store)
+		c.floor.series = registerFloorSeries(c.met, c.store)
 		c.store.Open(ctx)
 		c.frontier.run(ctx, c.series)
 	}

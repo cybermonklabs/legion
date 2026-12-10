@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -525,5 +526,75 @@ func TestTheConsumerListNamesAnUnsupportedConsumerAsOffline(t *testing.T) {
 	t.Logf("the server's reason for %s: %s", name, list.Offline[name])
 	if gone, err := consumers.ConsumerGone(ctx, name); err != nil || gone {
 		t.Fatalf("ConsumerGone(%s) of the offline durable = %t, %v; want false, held", name, gone, err)
+	}
+}
+
+// StoredSubjects hands each message the stream stores in the interval it is asked for, once and in
+// stream order, with its subject, and nothing for a sequence the stream removed; it reads nothing
+// past the interval's end, ends at the stream's last message when asked past it, and reads nothing
+// at all for an empty interval. While it reads, a read of the consumer list meets its consumer,
+// which names no durable, so is no service durable, and which the server deletes once nothing
+// reads it for storedSubjectsIdle; the read deletes it itself once it returns.
+func TestStoredSubjectsHandsEachStoredMessageOfItsIntervalOnce(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	subjects := []string{"notifications.team.stored-a", "notifications.team.stored-b"}
+	var stored []uint64
+	for i := range 6 {
+		stored = append(stored, publishStored(t, owner, subjects[i%2], fmt.Sprintf("stored %d", i)))
+	}
+	if err := owner.JS().DeleteMsg(Stream, stored[2]); err != nil {
+		t.Fatalf("delete %d: %v", stored[2], err)
+	}
+	type handed struct {
+		sequence uint64
+		subject  string
+	}
+	met := false
+	read := func(from, through uint64) []handed {
+		t.Helper()
+		var got []handed
+		if err := consumers.StoredSubjects(ctx, from, through, func(sequence uint64, subject string) {
+			got = append(got, handed{sequence, subject})
+			if met {
+				return
+			}
+			met = true
+			list, err := consumers.ListConsumers(ctx)
+			if err != nil {
+				t.Fatalf("list the consumers during a read: %v", err)
+			}
+			i := slices.IndexFunc(list.Consumers, func(info *jetstream.ConsumerInfo) bool { return strings.HasPrefix(info.Name, storedSubjectsPrefix) })
+			if i < 0 {
+				t.Fatalf("UNKNOWN: a read of the consumer list during a read of the stored subjects reads %s, with no read consumer", consumerListReading(list, nil))
+			}
+			reader := list.Consumers[i]
+			if IsServiceDurable(reader) || reader.Config.Durable != "" || reader.Config.InactiveThreshold != storedSubjectsIdle {
+				t.Fatalf("the read consumer %s names the durable %q with an inactive threshold of %s, want none, no service durable, and %s", reader.Name, reader.Config.Durable, reader.Config.InactiveThreshold, storedSubjectsIdle)
+			}
+		}); err != nil {
+			t.Fatalf("StoredSubjects(%d, %d): %v", from, through, err)
+		}
+		return got
+	}
+	want := []handed{{stored[1], subjects[1]}, {stored[3], subjects[1]}, {stored[4], subjects[0]}}
+	if got := read(stored[1], stored[4]); !slices.Equal(got, want) {
+		t.Fatalf("StoredSubjects(%d, %d) handed %+v, want %+v", stored[1], stored[4], got, want)
+	}
+	if got := read(stored[4], stored[5]+10); !slices.Equal(got, []handed{{stored[4], subjects[0]}, {stored[5], subjects[1]}}) {
+		t.Fatalf("StoredSubjects past the last message handed %+v, want the last two", got)
+	}
+	if got := read(stored[3], stored[1]); len(got) != 0 {
+		t.Fatalf("StoredSubjects of an empty interval handed %+v, want nothing", got)
+	}
+	list, err := consumers.ListConsumers(ctx)
+	if err != nil {
+		t.Fatalf("list the consumers: %v", err)
+	}
+	for _, info := range list.Consumers {
+		if IsServiceDurable(info) || strings.HasPrefix(info.Name, storedSubjectsPrefix) {
+			t.Fatalf("a read of the stored subjects left the consumer %s (durable %q)", info.Name, info.Config.Durable)
+		}
 	}
 }

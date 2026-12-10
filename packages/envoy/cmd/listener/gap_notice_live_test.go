@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -73,6 +72,18 @@ func (b *pacedBeat) set(sessionID string, port int, body string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.beats[sessionID] = pacedRegistration{port: port, body: body}
+}
+
+// move sends every beat that goes to the listener on port from to the listener on port to, as a
+// session's plugin turns to another listener when the one it used ends.
+func (b *pacedBeat) move(from, to int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for sessionID, beat := range b.beats {
+		if beat.port == from {
+			b.beats[sessionID] = pacedRegistration{port: to, body: beat.body}
+		}
+	}
 }
 
 // drop ends the beats of sessionIDs.
@@ -167,8 +178,9 @@ type gapCase struct {
 	count         float64
 
 	standIn *listenertest.StandIn
-	// wrote is the highest stream sequence the session completed, the resume point it sends.
-	wrote uint64
+	// wrote is the highest stream sequence the session completed, the resume point it sends, and
+	// setup the lowest.
+	wrote, setup uint64
 	// kept is the text of each message owed to the session that the stream keeps, in stream
 	// order, and removed of each that the row removes from it.
 	kept, removed []string
@@ -243,25 +255,83 @@ func (c *gapCase) awaitFloor(t *testing.T, publisher *bus.Client, floor uint64) 
 	})
 }
 
-// G1 to G6 run at once on one listener of the observation build, each case with a session of its
-// own, so the record lapse and the relay's prune are waited once. Each session completes two
-// messages, so its consumer's floor is above 0, then its heartbeats stop and its record lapses
-// out of the short-lived bucket while the listener runs: the relay ends (session_gone) and the
-// consumer stays. The messages then owed to the sessions are stored among messages on another
-// subject, in an order that lets each removal reach only what its case removes, since the cases
-// share one stream:
+// gapSetUp registers each case's session at listener and has it complete gapCompleted messages,
+// kept by beat's heartbeats, so its consumer's floor is above 0. It returns the stream's identity
+// the answers name.
+func gapSetUp(t *testing.T, listener *listenertest.Listener, uri string, publisher *bus.Client, beat *pacedBeat, cases ...*gapCase) string {
+	t.Helper()
+	var streamID string
+	for _, c := range cases {
+		c.standIn = listenertest.StartStandIn(t, testnats.Connect(t, uri), c.id, listenertest.Done)
+		body := consumerRegistration(c.id, "epoch-1")
+		streamID = registerAnswer(t, listener.Port, body).Delivery.StreamID
+		beat.set(c.id, listener.Port, body)
+	}
+	for _, c := range cases {
+		for i := range gapCompleted {
+			text := fmt.Sprintf("completed %d of %s", i+1, c.id)
+			seq := storeFor(t, publisher, contracts.LegacyAgentSubject(c.id), text)
+			if c.setup == 0 {
+				c.setup = seq
+			}
+			c.wrote = seq
+			if frame := c.standIn.Next(t); !strings.Contains(string(frame.Msg.Data), text) {
+				t.Fatalf("UNKNOWN: %s was sent %s, want %q", c.id, frame.Msg.Data, text)
+			}
+		}
+	}
+	for _, c := range cases {
+		testwait.Until(t, c.id+"'s consumer to acknowledge what it completed", func() (uint64, bool) {
+			floor := sessionConsumerInfo(t, publisher, c.id).AckFloor.Stream
+			return floor, floor >= c.wrote
+		})
+	}
+	return streamID
+}
+
+// gapAway has each case's session go away: its heartbeats stop, its stand-in closes, and its
+// relay ends as its record lapses out of the bucket while the listener runs (session_gone), while
+// its consumer stays.
+func gapAway(t *testing.T, control *listenertest.Control, publisher *bus.Client, beat *pacedBeat, cases ...*gapCase) {
+	t.Helper()
+	away := control.Seq(t)
+	for _, c := range cases {
+		beat.drop(c.id)
+		c.standIn.Close()
+	}
+	for _, c := range cases {
+		control.Await(t, away, c.id+"'s relay to end as its record lapses", func(event listenertest.Event) bool {
+			return event.Kind == listenertest.EventRunExit && event.SessionID == c.id && event.Reason == relayCancelSessionGone.String()
+		})
+		sessionConsumerInfo(t, publisher, c.id)
+	}
+}
+
+// G1 to G6 run on one listener of the observation build and one NATS server, each case with a
+// session of its own, in two waves that share the stream. Each session completes two messages,
+// so its consumer's floor is above 0, then its heartbeats stop and its record lapses out of the
+// short-lived bucket while the listener runs: the relay ends (session_gone) and the consumer
+// stays. The messages then owed are stored among messages on another subject.
 //
-//	G1 a1, G2 b1, G6 f1, f2  | G3 c1, G5 e1 | G3 c2, G5 e2, G1 a2, G2 b2, G4 d1, d2, d3
-//	purged at P               | deleted       | kept, but G4's d2, deleted alone
+// The first wave is G1, G2, G4 and G6, laid out so:
+//
+//	G1 a1, G2 b1, G6 f1, f2 | G1 a2, G2 b2, G4 d1, d2, d3
+//	purged up to P          | kept, but G4's d2, deleted alone
 //
 // G4 deletes d2 and comes back first, while the stream still holds its resume point. A purge up
-// to P then stores every consumer's floor at P less 1, and G1, G2 and G6 come back, each before
-// the deletes that would leave its floor behind the stream. Last, DeleteMsg removes every
-// sequence from P through e1, fewer than 50 beyond the floor P less 1 that G3's and G5's
-// consumers report (so the server's own correction of a floor 50 behind does not apply), and G3
-// and G5 come back. Each case records its answer's delivery.gap, its first frame's Envoy-Gap and
-// the gap count's growth apart; then one presence cycle runs on the controlled clock, and no
-// removed message counts a stream_removed expiry.
+// to P then stores every consumer's floor at the stream's first sequence less 1, and G1, G2 and
+// G6 come back.
+//
+// The second wave, G3 and G5, registers only after that purge, so no purge reaches its sessions
+// or the messages they complete. Once their records lapse, c1 and e1 are stored, then c2 and e2.
+// DeleteMsg removes every sequence from the stream's first through e1, their completed messages
+// among them, fewer than 50 beyond the floor each consumer reports (so the server's own
+// correction of a floor 50 behind does not apply), which leaves each floor below the stream's
+// first sequence less 1; then G3 and G5 come back.
+//
+// Each case records its answer's delivery.gap, its first frame's Envoy-Gap and the gap count's
+// growth apart; then one presence cycle runs on the controlled clock, and no removed message
+// counts a stream_removed expiry.
 func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -276,67 +346,25 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	g4 := &gapCase{name: "G4, an unframed interior deletion", id: "ses_gap_g4", resume: true}
 	g5 := &gapCase{name: "G5, deletes and a resume point", id: "ses_gap_g5", resume: true, answer: true, frame: true, count: 1}
 	g6 := &gapCase{name: "G6, one notice for one resume point", id: "ses_gap_g6", resume: true, answer: true, count: 1}
-	cases := []*gapCase{g1, g2, g3, g4, g5, g6}
-
-	// Each session registers and completes its messages, kept by heartbeats.
 	beat := startPacedBeat(t, gapRecordAge/5)
-	var streamID string
-	for _, c := range cases {
-		c.standIn = listenertest.StartStandIn(t, testnats.Connect(t, uri), c.id, listenertest.Done)
-		body := consumerRegistration(c.id, "epoch-1")
-		streamID = registerAnswer(t, listener.Port, body).Delivery.StreamID
-		beat.set(c.id, listener.Port, body)
-	}
-	for _, c := range cases {
-		for i := range gapCompleted {
-			text := fmt.Sprintf("completed %d of %s", i+1, c.id)
-			c.wrote = storeFor(t, publisher, contracts.LegacyAgentSubject(c.id), text)
-			if frame := c.standIn.Next(t); !strings.Contains(string(frame.Msg.Data), text) {
-				t.Fatalf("UNKNOWN: %s was sent %s, want %q", c.id, frame.Msg.Data, text)
-			}
-		}
-	}
-	for _, c := range cases {
-		testwait.Until(t, c.id+"'s consumer to acknowledge what it completed", func() (uint64, bool) {
-			floor := sessionConsumerInfo(t, publisher, c.id).AckFloor.Stream
-			return floor, floor >= c.wrote
-		})
-	}
-
-	// The sessions go away: their heartbeats stop and each relay ends as its record lapses,
-	// while its consumer stays.
-	away := control.Seq(t)
-	for _, c := range cases {
-		beat.drop(c.id)
-		c.standIn.Close()
-	}
-	for _, c := range cases {
-		control.Await(t, away, c.id+"'s relay to end as its record lapses", func(event listenertest.Event) bool {
-			return event.Kind == listenertest.EventRunExit && event.SessionID == c.id && event.Reason == relayCancelSessionGone.String()
-		})
-		sessionConsumerInfo(t, publisher, c.id)
-	}
-
-	// The messages owed to them, among messages on another subject, laid out as the doc above.
 	bystander := contracts.LegacyAgentSubject(gapBystander)
+
+	// The first wave: G1, G2, G4 and G6 complete their messages and go away.
+	streamID := gapSetUp(t, listener, uri, publisher, beat, g1, g2, g4, g6)
+	gapAway(t, control, publisher, beat, g1, g2, g4, g6)
 	g1.owe(t, publisher, "a1", false)
 	storeFor(t, publisher, bystander, "bystander 1")
 	g2.owe(t, publisher, "b1", false)
 	g6.owe(t, publisher, "f1", false)
 	storeFor(t, publisher, bystander, "bystander 2")
 	g6.owe(t, publisher, "f2", false)
-	purgeTo := g3.owe(t, publisher, "c1", false)
+	purgeTo := g1.owe(t, publisher, "a2", true)
 	storeFor(t, publisher, bystander, "bystander 3")
-	deleteThrough := g5.owe(t, publisher, "e1", false)
-	g3.owe(t, publisher, "c2", true)
-	g5.owe(t, publisher, "e2", true)
-	g1.owe(t, publisher, "a2", true)
-	storeFor(t, publisher, bystander, "bystander 4")
 	g2.owe(t, publisher, "b2", true)
 	g4.owe(t, publisher, "d1", true)
 	interior := g4.owe(t, publisher, "d2", false)
 	g4.owe(t, publisher, "d3", true)
-	storeFor(t, publisher, bystander, "bystander 5")
+	storeFor(t, publisher, bystander, "bystander 4")
 
 	// G4: the stream keeps its oldest owed message and its resume point, and loses d2 alone.
 	if err := publisher.JS().DeleteMsg(bus.Stream, interior, natsgo.Context(testwait.Context(t))); err != nil {
@@ -362,7 +390,7 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	if first := streamFirstSeq(t, publisher); first != purgeTo {
 		t.Fatalf("UNKNOWN: after the purge up to %d the stream's first sequence is %d", purgeTo, first)
 	}
-	for _, c := range []*gapCase{g1, g2, g6, g3, g5} {
+	for _, c := range []*gapCase{g1, g2, g6} {
 		c.awaitFloor(t, publisher, purgeTo-1)
 	}
 	g1.comesBack(t, listener, uri, streamID)
@@ -372,13 +400,34 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	g6.answer, g6.count = false, 0
 	g6.comesBack(t, listener, uri, streamID)
 
-	// G3 and G5: every sequence from the stream's first through e1 is deleted, fewer than 50
-	// beyond the floor P less 1 their consumers report.
-	if deleteThrough-(purgeTo-1) >= 50 {
-		t.Fatalf("UNKNOWN: the deletes from %d through %d reach 50 or more beyond the floor %d", purgeTo, deleteThrough, purgeTo-1)
+	// The second wave, after the purge: G3 and G5 complete their messages and go away.
+	gapSetUp(t, listener, uri, publisher, beat, g3, g5)
+	if g3.setup < purgeTo || g5.setup < purgeTo {
+		t.Fatalf("UNKNOWN: G3's and G5's completed messages from %d and %d are not after the purge up to %d", g3.setup, g5.setup, purgeTo)
 	}
-	for seq := streamFirstSeq(t, publisher); seq <= deleteThrough; seq++ {
-		if err := publisher.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+	gapAway(t, control, publisher, beat, g3, g5)
+	g3.owe(t, publisher, "c1", false)
+	storeFor(t, publisher, bystander, "bystander 5")
+	deleteThrough := g5.owe(t, publisher, "e1", false)
+	g3.owe(t, publisher, "c2", true)
+	g5.owe(t, publisher, "e2", true)
+	storeFor(t, publisher, bystander, "bystander 6")
+
+	// G3 and G5: every sequence from the stream's first through e1 is deleted, their completed
+	// messages among them, fewer than 50 beyond each consumer's floor.
+	from := streamFirstSeq(t, publisher)
+	for _, c := range []*gapCase{g3, g5} {
+		floor := sessionConsumerInfo(t, publisher, c.id).AckFloor.Stream
+		if from > c.setup || floor < c.wrote || deleteThrough-floor >= 50 {
+			t.Fatalf("UNKNOWN: the deletes from %d through %d must take %s's completed messages from %d and stay fewer than 50 beyond its floor %d", from, deleteThrough, c.id, c.setup, floor)
+		}
+	}
+	for seq := from; seq <= deleteThrough; seq++ {
+		if seq == interior {
+			// G4's d2, which the first wave already deleted.
+			continue
+		}
+		if err := publisher.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
 			t.Fatalf("delete the message at %d: %v", seq, err)
 		}
 	}

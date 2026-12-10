@@ -67,6 +67,17 @@ const (
 	// brought the pin is counted yet. It waits on the census's own context. Reached with no
 	// hold, it records a passed event.
 	barrierCensusAfterStart = "census-after-start"
+	// barrierFloorBeforeCommit: the census holder's floor counting has built a proposal of the
+	// floor checkpoint and not yet sent its commit; the listener serves the totals it served. It
+	// waits on the census's own context. Reached with no hold, it records a passed event.
+	barrierFloorBeforeCommit = "floor-before-commit"
+	// barrierFloorAfterCommitBeforePublish: the commit of the floor checkpoint landed, and the
+	// listener still serves the totals it served before it. It waits on the census's own context.
+	// Reached with no hold, it records a passed event.
+	barrierFloorAfterCommitBeforePublish = "floor-after-commit-before-publish"
+	// barrierFloorAfterPublish: the listener serves the totals of the commit that landed. It waits
+	// on the census's own context. Reached with no hold, it records a passed event.
+	barrierFloorAfterPublish = "floor-after-publish"
 )
 
 // observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
@@ -85,6 +96,9 @@ var observationBarrierNames = []string{
 	barrierCensusBeforeCommit,
 	barrierCensusAfterCommit,
 	barrierCensusAfterStart,
+	barrierFloorBeforeCommit,
+	barrierFloorAfterCommitBeforePublish,
+	barrierFloorAfterPublish,
 }
 
 // processBarrier reports whether barrier is one of the listener's process barriers, which
@@ -126,7 +140,7 @@ const (
 	// observationPullRequest: a pull published one of its requests, or tried to.
 	observationPullRequest = "pull-request"
 	// observationPassed: a reach of a barrier that reports every reach (census-before-fetch,
-	// census-after-start) went on at once, since no hold caught it.
+	// census-after-start and the floor's three) went on at once, since no hold caught it.
 	observationPassed = "passed"
 	// observationCensusBatchSettled: the census is done with a batch it fetched, as the event's
 	// census report says (observedCensus.End). It is a report and never a hold.
@@ -219,6 +233,15 @@ type observedCensus struct {
 	End      string `json:"end,omitempty"`
 }
 
+// observedFloor is what the floor counting reports at one of its commit's boundaries: the nonce and
+// revision of the floor checkpoint the commit writes over at floor-before-commit (both empty where
+// the bucket holds none), and of the commit that landed at floor-after-commit-before-publish and
+// floor-after-publish.
+type observedFloor struct {
+	Nonce    string `json:"nonce,omitempty"`
+	Revision uint64 `json:"revision,omitempty"`
+}
+
 // observationEvent is one event of the control stream, in the one order Seq gives every event of
 // the process: a barrier's reach a hold caught and its end, a reach that passed where its barrier
 // reports each one, each relay loop pass, each stopAll, each gain's start, each pull request and
@@ -232,6 +255,7 @@ type observationEvent struct {
 	Boundary *observedBoundary    `json:"boundary,omitempty"`
 	Request  *observedPullRequest `json:"request,omitempty"`
 	Census   *observedCensus      `json:"census,omitempty"`
+	Floor    *observedFloor       `json:"floor,omitempty"`
 	// Owned is the relay loop's ownership at a loop-pass event.
 	Owned *bool `json:"owned,omitempty"`
 	// Reason is a stop-all event's cause (relayCancelReason).

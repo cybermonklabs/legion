@@ -28,15 +28,21 @@ var censusSeriesNames = []string{
 }
 
 // serviceDurableSeriesNames are the listener's service-durable series of the same catalogue: the
-// answers its machine durable's handler sends that settle a message (bus.DurableAcks).
+// answers its machine durable's handler sends that settle a message (bus.DurableAcks), and the
+// floor counting's committed totals, pending count and position (registerFloorSeries).
 var serviceDurableSeriesNames = []string{
 	"envoy_service_durable_acknowledgements_total",
+	"envoy_service_durable_floor_passed_messages_total",
+	"envoy_service_durable_uncounted_total",
+	"envoy_service_durable_pending_sequences",
+	"envoy_service_durable_ack_floor",
 }
 
 // listenerInventoryRegistry is a registry holding the listener's series that the inventories below
 // hold to their rules, each registered by the function the listener registers it through: the
-// census's (registerStreamCensusSeries), over a census store on a connection of the test's, and
-// the machine durable's acknowledgements (bus.NewDurableAcks).
+// census's (registerStreamCensusSeries) and the floor counting's (registerFloorSeries), over a
+// census store on a connection of the test's, and the machine durable's acknowledgements
+// (bus.NewDurableAcks).
 func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	t.Helper()
 	store, err := censusstate.New(testnats.Connect(t, testnats.URL(t)))
@@ -45,6 +51,7 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	}
 	met := metrics.New()
 	registerStreamCensusSeries(met, store)
+	registerFloorSeries(met, store)
 	bus.NewDurableAcks(met)
 	return met
 }
