@@ -61,13 +61,8 @@ const (
 	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
 	// negative control removes.
 	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
-	// webhookRedeliveryInfo is the redelivery bucket's stream info, the first call of the
-	// bucket's open, which Dispatch's grant refuses: the sweep envoy-dispatch runs sends it at each
-	// sweep. Its bus client's keeper sends it only above one copy (ENVOY_NATS_REPLICAS), which
-	// startDispatch does not set.
-	webhookRedeliveryInfo = "$JS.API.STREAM.INFO.KV_" + bus.WebhookRedeliveryBucket
-	// webhookRedeliveryPut is the put of a key of the redelivery bucket that
-	// requireWebhookRedeliveryRefused sends as Dispatch's own user.
+	// webhookRedeliveryPut is the put of a key of the redelivery bucket, intake's sweep's state,
+	// that requireWebhookRedeliveryRefused sends as Dispatch's own user.
 	webhookRedeliveryPut = "$KV." + bus.WebhookRedeliveryBucket + ".cursor"
 )
 
@@ -77,7 +72,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
-			t.Run("envoy-dispatch is refused nothing but the redelivery bucket", func(t *testing.T) {
+			t.Run("envoy-dispatch is refused nothing", func(t *testing.T) {
 				t.Parallel()
 				live := startLiveDispatch(t, dispatch, image.Ref, core.DispatchPermissions(dispatchMachineID))
 
@@ -124,12 +119,13 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+frames+`"`)
 
 				// Every allowed operation came first, so the expected refusals are the only
-				// violations the server logged: the redelivery bucket's stream info and put
+				// violations the server logged: the redelivery bucket's put
 				// (requireWebhookRedeliveryRefused), the frames publish above and the test client's
-				// canary.
+				// canary. Dispatch opens no redelivery bucket, so a refusal of that bucket's stream
+				// info, the first call of its open, is a violation none of these names.
 				require.NoError(t, live.conn.Publish("outside.example", nil))
 				requireViolation(t, live.conn, live.errs, `Publish to "outside.example"`)
-				expected := []string{webhookRedeliveryInfo, webhookRedeliveryPut, frames, "outside.example"}
+				expected := []string{webhookRedeliveryPut, frames, "outside.example"}
 				violationsOnceLogged(t, live.server, frames)
 				for _, violation := range violationsOnceLogged(t, live.server, "outside.example") {
 					require.Contains(t, expected, violation[2], "the server refused what a grant needs: %s", violation[0])
@@ -148,10 +144,8 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireConsumerMissing(t, live.js, bus.DispatchDeliveryDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
-				// The sweep envoy-dispatch runs is refused the redelivery bucket's stream info
-				// whatever the grant holds of the delivery durable (requireWebhookRedeliveryRefused).
 				want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
-				refused := [][]string{{"Publish", want}, {"Publish", webhookRedeliveryInfo}}
+				refused := [][]string{{"Publish", want}}
 				for _, violation := range violationsOnceLogged(t, live.server, want) {
 					require.Contains(t, refused, violation[1:], "the server refused something else: %s", violation[0])
 				}
@@ -562,14 +556,10 @@ func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string)
 }
 
 // requireWebhookRedeliveryRefused checks that Dispatch's grant holds nothing of the redelivery
-// bucket: the sweep envoy-dispatch runs logs its failure, the server logs its refusal of the
-// bucket's stream info (webhookRedeliveryInfo), the first call of the sweep's open, so the sweep
-// asks GitHub nothing (newDispatchGitHub answers no delivery listing), and Dispatch's own user is
-// refused a put of a key of the bucket (webhookRedeliveryPut).
+// bucket, intake's sweep's state, which Dispatch never opens: Dispatch's own user is refused a put
+// of a key of the bucket (webhookRedeliveryPut).
 func requireWebhookRedeliveryRefused(t *testing.T, live liveDispatch) {
 	t.Helper()
-	live.process.WaitForOutput(t, "webhook redelivery sweep failed")
-	violationsOnceLogged(t, live.server, webhookRedeliveryInfo)
 	require.NoError(t, live.dispatchConn.Publish(webhookRedeliveryPut, []byte("{}")))
 	requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+webhookRedeliveryPut+`"`)
 }
@@ -598,8 +588,8 @@ func dispatchURL(port int, path string) string {
 
 // newDispatchGitHub is the fake GitHub App API behind Dispatch: the App, its installation and
 // token, the installation's repository, an empty pull-request search and the rate reading's reads.
-// It answers no listing of the App webhook's deliveries, so a sweep that asked GitHub for one,
-// which the refused redelivery bucket keeps envoy-dispatch's from doing, fails the test.
+// It answers no listing of the App webhook's deliveries: Dispatch asks GitHub for none, and a
+// request for one fails the test.
 func newDispatchGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{

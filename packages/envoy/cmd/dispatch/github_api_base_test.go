@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -29,10 +28,10 @@ func unreadableGitHubBases(host string) map[string]string {
 	}
 }
 
-// A DISPATCH_GITHUB_API_BASE that is no absolute http(s) URL with a host is refused by the setting,
-// its value printed through redact.URL, at boot and in redeliver-webhooks, before either opens the
-// database: the GitHub App client builds every request on it and names the request's URL, password
-// and all, on a failed call.
+// A DISPATCH_GITHUB_API_BASE that is no absolute http(s) URL with a host is refused by the setting
+// at boot, its value printed through redact.URL, before the server opens the database: the GitHub
+// App client builds every request on it and names the request's URL, password and all, on a
+// failed call.
 func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
 	t.Parallel()
 	const shape = "(expected an absolute http(s) URL with a host)"
@@ -43,16 +42,6 @@ func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
 				t.Errorf("resolveBootConfig = %v, want the shape refusal of DISPATCH_GITHUB_API_BASE", err)
 			} else if strings.Contains(err.Error(), "madeUpGitHub") {
 				t.Errorf("the boot refusal %q holds part of the token", err)
-			}
-			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
-			if code != 2 || !strings.HasPrefix(out.String(), `redeliver-webhooks: DISPATCH_GITHUB_API_BASE="`) || !strings.Contains(out.String(), shape) {
-				t.Errorf("redeliverWebhooks = %d, %q; want 2 and the shape refusal of DISPATCH_GITHUB_API_BASE", code, out.String())
-			} else if strings.Contains(out.String(), "madeUpGitHub") {
-				t.Errorf("the redeliver refusal %q holds part of the token", out.String())
 			}
 		})
 	}

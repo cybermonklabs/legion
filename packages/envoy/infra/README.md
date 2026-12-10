@@ -2009,10 +2009,8 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-Setting the App also starts Dispatch's webhook redelivery sweep, whose state is the NATS bucket
-`envoy_webhook_redelivery`. `DispatchPermissions` grants the hub's Dispatch user no subject of that
-bucket, so the server refuses each sweep the bucket's stream info, and the sweep logs
-`webhook redelivery sweep failed` at WARN and asks GitHub nothing
+`DispatchPermissions` grants the hub's Dispatch user no subject of `envoy_webhook_redelivery`, the
+NATS bucket of intake's webhook redelivery sweep: Dispatch opens no redelivery bucket
 ([Permission sets](#permission-sets)). With either group unset, nothing renders and the app's pod
 template is unchanged.
 
@@ -3642,11 +3640,11 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 and `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription).
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries Dispatch's sweep asks for over 72 hours, is logged
+the redeliveries intake's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
 pages once per task, and again after a restart. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
-deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
+deliveries come from Dispatch's GitHub App (`legion-envoy`), whose failed deliveries intake's redelivery sweep retries,
 and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
 
@@ -4890,9 +4888,8 @@ ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, open
 listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
 `connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
 keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole
-interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
-`packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
-`packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
+interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`) and `natstail` (`tail` in
+`packages/envoy/cmd/natstail/main.go`). Apart from that, the server pings every client
 once an hour to measure the round trip (`client.go:5966`, `const.go:224`). An idle client
 exchanges a PING and a PONG every 20 s instead of every 2 minutes: about 600 B/s of payload for
 1,000 idle clients.
@@ -5549,11 +5546,8 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames and a put in `envoy_webhook_redelivery`.
 
-The set holds no subject of `envoy_webhook_redelivery`, which Dispatch's redelivery sweep keeps its
-state in. The server refuses that sweep the bucket's stream info, the first call of the bucket's
-open, so each sweep logs `webhook redelivery sweep failed` at WARN and asks GitHub nothing; where
-`ENVOY_NATS_REPLICAS` is above 1, it refuses `envoy-dispatch`'s NATS keeper the same read every 30
-seconds.
+The set holds no subject of `envoy_webhook_redelivery`, the state of intake's webhook redelivery
+sweep: Dispatch opens no redelivery bucket, and its NATS keeper keeps none.
 
 On `ENVOY_CI_REVISIONS` the set holds no consumer create, update or delete, no call on the stream
 itself and no stored-message or direct get of it: provisioning makes `dispatch-ci-revisions` as the

@@ -270,8 +270,8 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 }
 
 // A caller that builds a key from text it does not control asks RefusesWrite whether this build can
-// write the key at all, before it writes anything (the webhook redelivery sweep, of a key holding
-// GitHub's delivery GUID), so it must answer exactly the refusal a real Put answers before sending:
+// write the key at all, before it writes anything (a key holding an id GitHub gave), so it must
+// answer exactly the refusal a real Put answers before sending:
 // it refuses the same keys, with the same ErrRefused classes and the same text, and answers nil
 // wherever the Put reaches the bucket. The bound is pinned on both sides of the write's own, the
 // longest subject a key goes into (watchOverhead): a key one byte inside it and one at it are

@@ -2,7 +2,6 @@ package githubapp
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,107 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
-
-// Delivery is one attempt GitHub recorded for the App's webhook
-// (`GET /app/hook/deliveries`). A redelivery is a new attempt under the original GUID.
-type Delivery struct {
-	ID          int64     `json:"id"`
-	GUID        string    `json:"guid"`
-	DeliveredAt time.Time `json:"delivered_at"`
-	Redelivery  bool      `json:"redelivery"`
-	Status      string    `json:"status"`
-	StatusCode  int       `json:"status_code"`
-	Event       string    `json:"event"`
-	// Action is empty for events that carry none (GitHub serves null).
-	Action       string `json:"action"`
-	RepositoryID int64  `json:"repository_id"`
-}
-
-// Deliveries lists every attempt the App webhook made at or after since, newest first, whatever
-// its status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
-// delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
-// 400 to 599, which leaves out an attempt that got no HTTP answer. It follows the Link header's
-// cursor from page to page and stops at the first attempt older than since. GitHub keeps three
-// days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
-// *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
-// listing: the sweep uses it to check a shared rate limit before every request.
-func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
-	if c == nil {
-		return nil, ErrNoAppKey
-	}
-	var listed []Delivery
-	target := c.base + "/app/hook/deliveries?per_page=100"
-	for target != "" {
-		if before != nil {
-			if err := before(); err != nil {
-				return nil, err
-			}
-		}
-		jwt, err := c.appJWT()
-		if err != nil {
-			return nil, err
-		}
-		body, status, header, err := c.request(ctx, c.appScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
-		if err != nil {
-			return nil, err
-		}
-		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-			return nil, limited
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
-		}
-		next, err := nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
-		}
-		var page []Delivery
-		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
-		}
-		for _, delivery := range page {
-			if delivery.DeliveredAt.Before(since) {
-				return listed, nil
-			}
-			listed = append(listed, delivery)
-		}
-		target = next
-	}
-	return listed, nil
-}
-
-// ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub
-// keeps a delivery three days), so no later request can succeed.
-var ErrNoDelivery = errors.New("GitHub no longer has the delivery")
-
-// Redeliver asks GitHub to attempt a recorded delivery again
-// (`POST /app/hook/deliveries/{id}/attempts`). GitHub answers 202 and delivers asynchronously;
-// the outcome appears in the listing as a new attempt under the delivery's GUID. A rate-limited
-// answer is a *RateLimitError, and a 404 is ErrNoDelivery.
-func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	jwt, err := c.appJWT()
-	if err != nil {
-		return err
-	}
-	target := c.base + "/app/hook/deliveries/" + strconv.FormatInt(deliveryID, 10) + "/attempts"
-	body, status, header, err := c.request(ctx, c.appScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
-	if err != nil {
-		return err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return limited
-	}
-	if status == http.StatusNotFound {
-		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
-	}
-	if status != http.StatusAccepted {
-		return fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
-	}
-	return nil
-}
 
 // RateLimitError is GitHub refusing a request because the App is over a rate limit. Wait is how
 // long GitHub asks for before the next request. GitHub warns that requests made while limited
@@ -497,8 +395,8 @@ const shownBodyRunes = 512
 //     cut alone too, with the reason's size.
 //   - A transport error of send cuts its URL, with the URL's size, and its cause (ShownErr). A
 //     line the cause quotes is cut with the cause's text, with the size of the cause's text.
-//   - Any other error that quotes GitHub's text, such as a bucket error that quotes a key
-//     (redeliver's bucketErr), is cut whole, with the size of its text (ShownErr).
+//   - Any other error that quotes GitHub's text is cut whole, with the size of its text
+//     (ShownErr).
 //   - A request's target, which a status error names, is cut alone, with the target's size. So is
 //     a next page link in nextLink's refusal. A target holds names Dispatch keeps and text GitHub
 //     gave (a next page link).
@@ -578,9 +476,7 @@ const shownErrMost = 2*(shownBodyRunes*utf8.UTFMax+len("… (9223372036854775807
 // bytes long.
 //
 // The package cuts with it the error of every JSON decode of an answer GitHub gave whose error it
-// returns, the error of send's request, and the error of send's read of the answer. Another
-// package cuts with it an error whose text quotes GitHub's text (redeliver's bucketErr, for a
-// bucket error that quotes a key).
+// returns, the error of send's request, and the error of send's read of the answer.
 func ShownErr(err error) error {
 	shown, _ := shownErr(err)
 	return shown
@@ -710,10 +606,9 @@ func checkResponseAt(status int, header http.Header, body []byte, now time.Time)
 	return &StatusError{Status: status, Body: string(body)}
 }
 
-// nextLinkMaxBytes is the longest next page link nextLink follows. GitHub's links of the deliveries
-// listing are about a hundred bytes. A link is GitHub's text, and once followed it is the target of
-// the next request and of each error that names that request, so a longer one is refused and shown
-// as ShownBody shows GitHub's text.
+// nextLinkMaxBytes is the longest next page link nextLink follows. A link is GitHub's text, and
+// once followed it is the target of the next request and of each error that names that request,
+// so a longer one is refused and shown as ShownBody shows GitHub's text.
 const nextLinkMaxBytes = 2048
 
 // nextLink returns the rel="next" target of an RFC 8288 Link header, refusing one outside the

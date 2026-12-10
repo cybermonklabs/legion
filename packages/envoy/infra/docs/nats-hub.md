@@ -176,9 +176,8 @@ It refuses:
   Of `envoy_ci_state` the set holds the calls of intake's read request alone
   (`natsgrant.ReadRequestCalls()`): the bucket's stream info, the put of a request's key
   `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get. It holds no subject of
-  `envoy_webhook_redelivery`, so the server refuses Dispatch's redelivery sweep the bucket's
-  stream info and the sweep asks GitHub nothing
-  ([Permission sets](../README.md#permission-sets)).
+  `envoy_webhook_redelivery`, the state of intake's redelivery sweep: Dispatch opens no
+  redelivery bucket ([Permission sets](../README.md#permission-sets)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the

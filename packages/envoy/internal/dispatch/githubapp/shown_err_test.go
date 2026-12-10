@@ -630,8 +630,6 @@ func TestABlobErrorShowsTheTreesShaAndPathToABound(t *testing.T) {
 // ShownBody shows it: whole within the bound, and past it the first 512 runes and the target's
 // size, never the target whole. Each row's request is answered 500:
 //
-//   - The deliveries listing's next page. The first page answers 200 with a Link header that
-//     names a next page link on the API origin of about 1,500 bytes, under nextLinkMaxBytes.
 //   - A Branch read of a name of 60 characters of three bytes, each byte path-escaped as %XX, so
 //     its target passes 512 runes (review of cybermonklabs/legion#4373 at e185c085).
 func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
@@ -639,22 +637,11 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 	branch := strings.Repeat("枝", 60)
 	for _, row := range []struct {
 		name string
-		// first is the listing's first page, which names target as its next page, and empty where
-		// the row's one request is to target.
-		first string
 		// target is the failed request's target after the client's base.
 		target string
 		// read is the client's read that fails.
 		read func(*Client) error
 	}{{
-		name:   "the deliveries listing's next page",
-		first:  "/app/hook/deliveries?per_page=100",
-		target: "/app/hook/deliveries?per_page=100&cursor=" + strings.Repeat("c", 1_450),
-		read: func(client *Client) error {
-			_, err := client.Deliveries(context.Background(), time.Time{}, nil)
-			return err
-		},
-	}, {
 		name:   "a branch of 60 characters of three bytes",
 		target: "/repos/acme/web/git/ref/heads/" + url.PathEscape(branch),
 		read: func(client *Client) error {
@@ -665,9 +652,6 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 		t.Run(strings.ReplaceAll(row.name, " ", "_"), func(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.RequestURI() {
-				case row.first:
-					w.Header().Set("Link", "<http://"+r.Host+row.target+`>; rel="next"`)
-					fmt.Fprint(w, "[]")
 				case row.target:
 					w.WriteHeader(http.StatusInternalServerError)
 					fmt.Fprint(w, failure)

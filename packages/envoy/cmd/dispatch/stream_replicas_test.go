@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -17,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -30,9 +23,6 @@ import (
 // resolveBootConfig read from the settings table, connecting in the background as main's do
 // (serverClient, connectDispatchStream), on an in-process three-server cluster
 // (testnats.StartCluster), one per test or subtest, unless a test says single server.
-
-// replicasTestClientID is the GitHub App the tests' webhook sweeper signs as.
-const replicasTestClientID = "Iv1.replicas"
 
 // dispatchStart is one Dispatch publisher start under test: the settings it resolved, the
 // client, the buffer that holds the client's log lines, and the overrides a failure names.
@@ -185,25 +175,6 @@ func reconcileFailure(logs string) hookFailure {
 	return hookFailure{}
 }
 
-// startDispatchNATS is all the Dispatch server's boot writes to NATS for overrides when it holds
-// an App key: the publisher's connect (startDispatchStream, which fails the test itself when it
-// does not reconcile) and the webhook sweeper's state bucket (webhookSweeper's Open, which the
-// first sweep calls), opened at the settings' replica count. The error it returns is the sweeper's.
-func startDispatchNATS(t *testing.T, urls []string, overrides map[string]string) error {
-	t.Helper()
-	client := startDispatchStream(t, urls, overrides)
-	_, pemText := githubapptest.Key(t)
-	app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
-	// The store only carries the GitHub rate limits a send reads; nothing here sends, and the
-	// bucket this opens reads none, so an empty one is every database this needs.
-	sweeper, err := webhookSweeper(client, &store.Store{}, app, "", resolveWith(t, overrides).NATSReplicas)
-	if err != nil {
-		return err
-	}
-	_, err = sweeper.Open(t.Context())
-	return err
-}
-
 // A Dispatch start whose first reconcile fails on a cluster that has lost its quorum waits that
 // failure out: with two of the three members stopped no majority is left to commit the stream's
 // assignment, so JetStream refuses the reconcile, the bus runs the reconnect hooks again, the
@@ -272,92 +243,15 @@ func TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 	}
 }
 
-// `redeliver-webhooks` with ENVOY_NATS_REPLICAS=3 raises the R1 webhook redelivery bucket an
-// earlier sweep at the default created to three copies, as the server's sweeper does.
-func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
-	// The earlier sweep's own start creates the bucket, through a context bounded by the ten
-	// seconds every production caller opens its own with (bus.RequestTimeout,
-	// cmd/listener/brokerauth.go:149). That bound is a per-send hang guard and not a budget for
-	// one request: a create or a lookup the server leaves unanswered is sent again rather than
-	// waited out (bus.EnsureKeyValue), so a clustered create that is merely slow is answered on
-	// the send it is answered on, and what a step that draws no answer at all costs is counted in
-	// that function's doc rather than here. The command below connects for itself and looks the
-	// bucket up on whichever member answers it, so every member answers for the bucket first.
-	//
-	// The create is the step a slow or unsettled cluster fails this row at, and its error alone
-	// says nothing of why: `open envoy_webhook_redelivery KV bucket: context deadline exceeded`
-	// in a CI log names neither how long the call waited nor what the members were doing while
-	// it did. So the failure prints the wall time of this one call, which tells a refusal the
-	// server answered at once from a wait that ran out, and every member's captured server log,
-	// where a meta leader election or a member that never came up is written down. A CI log is
-	// read from its last line backwards, so the short line that says what failed belongs at the
-	// end, and three logs of hundreds of lines each belong in blocks a reader can tell apart
-	// rather than inside that one line. A passing run prints none of it.
-	buckets, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
-	if err != nil {
-		t.Fatalf("open the JetStream context the earlier sweep's start uses: %v", err)
-	}
-	start := time.Now()
-	_, err = redeliver.OpenState(t.Context(), conn, buckets, 1)
-	elapsed := time.Since(start)
-	if err != nil {
-		for i, server := range cluster.Servers {
-			t.Logf("member %s logged:\n%s", cluster.Name(i), server.Log())
-		}
-		t.Fatalf("create the R1 redelivery bucket: %v (the call took %s)", err, elapsed.Round(time.Millisecond))
-	}
-	cluster.AwaitBucket(t, bus.WebhookRedeliveryBucket)
-	js := cluster.JetStream(t)
-	stream := "KV_" + bus.WebhookRedeliveryBucket
-	if info := testnats.AwaitSettledStream(t, js, stream); testnats.Copies(info.Cluster) != 1 {
-		t.Fatalf("the redelivery bucket has %d copies, want 1", testnats.Copies(info.Cluster))
-	}
-	key, pemText := githubapptest.Key(t)
-	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
-	database := storetest.Open(t)
-	// The command raises the bucket to three copies, which the member leading the JetStream meta
-	// group when the raise lands places only on members whose JetStream statistics it holds. When
-	// StartCluster returned, its leader held every member's, while another member could still hold
-	// none of a peer's; a leader without a member's refused the raise in envoy-go job 141082697743,
-	// "no suitable peers for placement, peer offline". So the command runs once every member holds
-	// every member's (testnats.Cluster.AwaitStatistics), whichever of them leads.
-	cluster.AwaitStatistics(t)
-
-	var stdout, stderr bytes.Buffer
-	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-		"NATS_URLS":                cluster.URL(),
-		"DATABASE_URL":             database.Pool.Config().ConnString(),
-		"XDG_CONFIG_HOME":          t.TempDir(),
-		"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
-		"DISPATCH_APP_PEM_B64":     pemText,
-		"DISPATCH_GITHUB_API_BASE": github.URL(),
-		"ENVOY_NATS_REPLICAS":      "3",
-	}), &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("redeliver-webhooks --dry-run: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
-	}
-	if info := testnats.AwaitSettledStream(t, js, stream); info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
-		t.Fatalf("the redelivery bucket has replicas %d with %d copies, want 3", info.Config.Replicas, testnats.Copies(info.Cluster))
-	}
-}
-
-// On a single server with the default settings, the Dispatch server's start creates the stream and
-// the webhook redelivery bucket at one copy, and its next start creates and updates nothing.
+// On a single server with the default settings, the Dispatch server's start creates the stream at
+// one copy and no KV bucket, and its next start creates and updates nothing.
 func TestADefaultDispatchStartOnASingleServerCreatesEverythingAtOneCopyAndTheNextWritesNothing(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	streams := []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket}
 
-	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, url, streams, func() {
+	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, url, []string{bus.Stream}, func() {
 		t.Helper()
-		if err := startDispatchNATS(t, []string{url}, nil); err != nil {
-			t.Fatalf("start the Dispatch server's NATS work: %v", err)
-		}
+		startDispatchStream(t, []string{url}, nil)
 	})
 }
 

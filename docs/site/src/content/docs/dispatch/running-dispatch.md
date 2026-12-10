@@ -60,8 +60,8 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 handed each server's host name unresolved.
 Dispatch's server creates and updates the `ENVOY_NOTIFICATIONS` stream as the Envoy listener
 does, so give it the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
-([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream and
-its webhook redelivery bucket with that many copies, raises one it finds with fewer, raises a
+([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream with
+that many copies, raises one it finds with fewer, raises a
 smaller byte limit, or none, to its own, never lowers either, and with no byte limit of its own
 keeps the one the stream has. The stream holds the most copies and the largest limit any Envoy
 program of the deployment carries, so a clustered deployment sets both alike in every listener and
@@ -501,11 +501,9 @@ itself.
 
 ### GitHub reads
 
-Three background loops read GitHub. Each runs under a lease, so one server makes each read in each
+Two background loops read GitHub. Each runs under a lease, so one server makes each read in each
 period. `github` holds one entry for each loop, in this order:
 
-- `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
-  failed, every 2 minutes.
 - `architecture_import`: the import of every enabled architecture source, every 5 minutes.
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
@@ -556,8 +554,6 @@ that the GitHub client counts on every request a pass sends:
 
 The second kind is a part of its read that a loop gives up:
 
-- The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
-  redelivery request, or a rate limit stops the sweep.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -673,8 +669,7 @@ before. It holds:
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (two of the loops above), `webhook_intake` (the delivery intakes), `api`
   (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  else).
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -705,7 +700,7 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
+an installation lookup, is charged to no installation and is in no count. Neither is a
 call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
 does not charge. A read of a repository that is named `rate_limit` is counted.
 
@@ -817,7 +812,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 31 for the work it runs once across the servers, the
+to 64 connections for requests, up to 30 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -831,7 +826,7 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 122
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 121
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs

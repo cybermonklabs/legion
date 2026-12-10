@@ -131,7 +131,7 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	}
 }
 
-// GitHub does not deliver webhooks in order, and Dispatch's redelivery sweep sends a failed one
+// GitHub does not deliver webhooks in order, and intake's redelivery sweep sends a failed one
 // again minutes later. A push whose before is not the base the row holds is not the next move of
 // that base, so a push of b1 delivered after the push of b2 leaves the base at b2; the reconcile,
 // not the event, settles a base no push extends.

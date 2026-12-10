@@ -172,7 +172,6 @@ packages/envoy:
       - internal/dispatch/routes                # 25 s
       - internal/dispatch/routefile
       - internal/dispatch/graphcensus           # 24 s
-      - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
       - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s

@@ -295,7 +295,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 			}
 
 			limits := ratelimit.New(database.Pool)
-			recorded, found, err := limits.Get(ctx, want)
+			recorded, found, err := limits.InForce(ctx, want)
 			if err != nil || !found {
 				t.Fatalf("github_rate_limits holds no limit under %s: %v, %v", want, found, err)
 			}
@@ -314,7 +314,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 				if other == want {
 					continue
 				}
-				if _, found, err := limits.Get(ctx, other); err != nil || found {
+				if _, found, err := limits.InForce(ctx, other); err != nil || found {
 					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's, shared with its REST calls, and a primary one its GraphQL budget alone",
 						other, found, err)
 				}
@@ -396,7 +396,7 @@ func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T)
 			}
 			limits := ratelimit.New(database.Pool)
 			for _, scope := range []string{GraphQLScope, "graphql:installation:7", "graphql:installation:8", InstallationScope(7)} {
-				_, found, err := limits.Get(ctx, scope)
+				_, found, err := limits.InForce(ctx, scope)
 				if err != nil {
 					t.Fatalf("read the limit under %s: %v", scope, err)
 				}
@@ -1006,27 +1006,6 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	requireHeld(t, err, "B's token mint after A's time ended as A recorded the limit")
 	if got := fake.count(); got != requests {
 		t.Fatalf("GitHub got %d more requests inside the limit A met, want none", got-requests)
-	}
-}
-
-// The webhook redelivery sweep's own backoff doubles to an hour under its own scope; the App's
-// token mints obey only GitHub's own wait, so a strike against redelivery never holds them.
-func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
-	fake := startLimitGitHub(t)
-	database := storetest.Open(t)
-	limits := ratelimit.New(database.Pool)
-	ctx := context.Background()
-	for range 7 {
-		if _, err := limits.Strike(ctx, "redelivery", time.Minute); err != nil {
-			t.Fatalf("strike: %v", err)
-		}
-	}
-	client := fake.newClient(t, WithLimits(limits))
-	if _, err := client.Token(ctx, 7); err != nil {
-		t.Fatalf("token mint under a redelivery backoff: %v", err)
-	}
-	if got := fake.count("POST /app/installations/7/access_tokens"); got != 1 {
-		t.Fatalf("token mints that reached GitHub = %d, want 1", got)
 	}
 }
 

@@ -3,23 +3,16 @@ package intake_test
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/hmac"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,20 +37,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
-	redeliveredProject  = "ACME"
-	redeliveredIssue    = "ACME-7"
-	redeliveredRepo     = "acme/widgets"
-	redeliveredNumber   = 7
-	redeliveredGUID     = "8a4f2c10-b5e6-11f0-9d3e-0c7f1e2a4b6d"
-	redeliveredSecret   = "redelivered-webhook-secret"
-	redeliveredClientID = "Iv1.redelivered"
-	githubSubjects      = "notifications.github.>"
+	redeliveredProject = "ACME"
+	redeliveredIssue   = "ACME-7"
+	redeliveredRepo    = "acme/widgets"
+	redeliveredNumber  = 7
+	redeliveredGUID    = "8a4f2c10-b5e6-11f0-9d3e-0c7f1e2a4b6d"
+	redeliveredSecret  = "redelivered-webhook-secret"
+	githubSubjects     = "notifications.github.>"
 )
 
 // redeliveredRepositories records an issue on acme/widgets at main, as the daemon would once
@@ -75,11 +65,11 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 // GitHub sends a pull request opened on an issue's branch while the stream does not capture
 // GitHub's subjects, so Envoy's listener cannot store it and answers 503, which GitHub records as
 // a failed attempt and never retries on its own. Once the stream captures the subjects again,
-// Dispatch's redelivery sweep (`envoy-dispatch redeliver-webhooks`) finds the failed attempt and
-// asks GitHub to redeliver it; GitHub re-sends the original body under the same delivery GUID, the
-// listener stores it, and the daemon's consumer applies it with the workflow's handler: the pull
-// request is recorded on its issue, once, under the delivery's fact id. The listener and the
-// sweep are the real binaries; GitHub is a fake that keeps the App webhook's delivery log.
+// GitHub redelivers the failed attempt, as intake's redelivery sweep asks it to: it re-sends the
+// original body under the same delivery GUID, the listener stores it, and the daemon's consumer
+// applies it with the workflow's handler: the pull request is recorded on its issue, once, under
+// the delivery's fact id. The listener is the real binary; GitHub is a fake that keeps the App
+// webhook's delivery log and re-sends a recorded attempt.
 //
 // The test's own listener also reports on notifications.legion.wake: a listener_ready report as
 // it starts and every five minutes after (packages/envoy/cmd/listener/main.go:1739-1744). Every
@@ -88,10 +78,10 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 // durable opened, under source envoy, at a time this test does not control. The test therefore
 // admits envoy rows in processed_events and holds its GitHub rows to exactly the redelivered
 // delivery (redeliveredGitHubEvents).
-func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
+func TestADeliveryNATSRefusedIsRedeliveredAndApplied(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	binaries := builtEnvoyBinaries(t)
+	listenerBinary := testbuild.EnvoyBinary(t, "./cmd/listener")
 
 	dsn := testpg.Clone(t, "legion_intake_redelivered_test")
 	pool := drainPool(t, dsn)
@@ -101,7 +91,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	natsURL := js.Conn().ConnectedUrl()
 
-	listener := startListener(t, binaries.listener, natsURL)
+	listener := startListener(t, listenerBinary, natsURL)
 
 	logs := &warnings{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -135,8 +125,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	setStreamSubjects(t, js, stream, slices.DeleteFunc(slices.Clone(captured), func(subject string) bool { return subject == githubSubjects }))
 	t.Logf("1. the stream ENVOY_NOTIFICATIONS captures %v: no %s", streamSubjects(t, stream), githubSubjects)
 
-	key, pemText := redeliveredAppKey(t)
-	github := newFakeGitHub(t, &key.PublicKey, redeliveredClientID, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github")
+	github := newFakeGitHub(t, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github")
 	body := redeliveredPullRequestOpened()
 	original := github.deliver(redeliveredGUID, "pull_request", "opened", body)
 	if original.StatusCode != http.StatusServiceUnavailable {
@@ -153,46 +142,13 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	setStreamSubjects(t, js, stream, captured)
 	t.Logf("3. the stream captures %s again", githubSubjects)
 
-	// redeliver-webhooks reads the GitHub rate limits every Dispatch process shares from
-	// Dispatch's own database, so it needs DATABASE_URL, and it migrates nothing: a deployment
-	// runs it against the database its server already migrated. This test gives it a database of
-	// its own and brings it to Dispatch's schema first, through a subcommand that migrates and then
-	// finds nothing to do on an empty database.
-	dispatchDSN := testdb.PlainDatabase(t, "legion_intake_redelivered_dispatch")
-	home := t.TempDir()
-	migrate := exec.Command(binaries.dispatch, "backfill-block-ids")
-	migrate.Dir = home
-	migrate.Env = []string{"HOME=" + home, "DATABASE_URL=" + dispatchDSN}
-	if output, err := migrate.CombinedOutput(); err != nil {
-		t.Fatalf("migrate Dispatch's database (envoy-dispatch backfill-block-ids): %v\n%s", err, output)
-	}
-
-	sweep := exec.Command(binaries.dispatch, "redeliver-webhooks", "--since", "1h")
-	sweep.Dir = home
-	sweep.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"DATABASE_URL=" + dispatchDSN,
-		"NATS_URLS=" + natsURL,
-		"DISPATCH_APP_CLIENT_ID=" + redeliveredClientID,
-		"DISPATCH_APP_PEM_B64=" + base64.StdEncoding.EncodeToString([]byte(pemText)),
-		"DISPATCH_GITHUB_API_BASE=" + github.url,
-	}
-	output, err := sweep.CombinedOutput()
-	if err != nil {
-		t.Fatalf("envoy-dispatch redeliver-webhooks --since 1h: %v\n%s", err, output)
-	}
-	t.Logf("4. envoy-dispatch redeliver-webhooks --since 1h exited 0:\n%s", strings.TrimSpace(string(output)))
-
-	requests, attempts := github.requestsAndLog()
-	if !slices.Equal(requests, []int64{original.ID}) {
-		t.Fatalf("redelivery requests %v, want one, for attempt %d", requests, original.ID)
-	}
-	if len(attempts) != 2 || attempts[1].GUID != redeliveredGUID || !attempts[1].Redelivery || attempts[1].StatusCode != http.StatusOK {
+	redelivered := github.redeliver(original.ID)
+	attempts := github.attempts()
+	if len(attempts) != 2 || redelivered.GUID != redeliveredGUID || !redelivered.Redelivery || redelivered.StatusCode != http.StatusOK {
 		t.Fatalf("GitHub's delivery log %+v, want the 503 and one redelivery of %s answered 200", attempts, redeliveredGUID)
 	}
-	t.Logf("5. the sweep asked GitHub once (POST /app/hook/deliveries/%d/attempts); GitHub re-sent %s and the listener answered %d (attempt %d, redelivery)",
-		original.ID, redeliveredGUID, attempts[1].StatusCode, attempts[1].ID)
+	t.Logf("4. GitHub re-sent %s (attempt %d) and the listener answered %d (attempt %d, redelivery)",
+		redeliveredGUID, original.ID, redelivered.StatusCode, redelivered.ID)
 
 	factID := "github." + redeliveredGUID
 	testwait.Eventually(t, "the daemon to apply "+factID, func() bool {
@@ -224,7 +180,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	if logged := logs.String(); logged != "" {
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above:\n%s", logged)
 	}
-	t.Logf("6. the daemon applied %s once: processed_events holds %v from GitHub, and %s#%d is recorded open on %s at %s",
+	t.Logf("5. the daemon applied %s once: processed_events holds %v from GitHub, and %s#%d is recorded open on %s at %s",
 		factID, redeliveredGitHubEvents(t, pool), redeliveredRepo, redeliveredNumber, pr.Issue, pr.HeadSHA)
 }
 
@@ -322,20 +278,6 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 		return err
 	}); err != nil {
 		t.Fatalf("seed %s: %v", redeliveredIssue, err)
-	}
-}
-
-// envoyBinaries are Envoy's listener and Dispatch, built from this checkout once per test process
-// (testbuild.EnvoyBinary).
-type envoyBinaries struct{ listener, dispatch string }
-
-// builtEnvoyBinaries is the pair of paths, each built on the first test of this process that
-// asked for it.
-func builtEnvoyBinaries(t *testing.T) envoyBinaries {
-	t.Helper()
-	return envoyBinaries{
-		listener: testbuild.EnvoyBinary(t, "./cmd/listener"),
-		dispatch: testbuild.EnvoyBinary(t, "./cmd/dispatch"),
 	}
 }
 
@@ -470,65 +412,61 @@ func storedOn(t *testing.T, stream jetstream.Stream, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-func redeliveredAppKey(t *testing.T) (*rsa.PrivateKey, string) {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the App key: %v", err)
-	}
-	return key, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-}
-
-// hookDelivery is one attempt in the App webhook's delivery log, in the shape GitHub's
-// `GET /app/hook/deliveries` serves it.
+// hookDelivery is one attempt in the App webhook's delivery log: its id, the delivery's GUID and
+// event, whether it was a redelivery, and the status the webhook answered with.
 type hookDelivery struct {
-	ID             int64     `json:"id"`
-	GUID           string    `json:"guid"`
-	DeliveredAt    time.Time `json:"delivered_at"`
-	Redelivery     bool      `json:"redelivery"`
-	Duration       float64   `json:"duration"`
-	Status         string    `json:"status"`
-	StatusCode     int       `json:"status_code"`
-	Event          string    `json:"event"`
-	Action         *string   `json:"action"`
-	InstallationID int64     `json:"installation_id"`
-	RepositoryID   int64     `json:"repository_id"`
+	ID         int64
+	GUID       string
+	Event      string
+	Action     string
+	Redelivery bool
+	Status     string
+	StatusCode int
 }
 
-// fakeGitHub keeps the App webhook's delivery log and serves its listing and redelivery request,
-// each only to an App JWT signed by the App's key for its client id. A delivery is GitHub posting
-// the body to the webhook URL, signed with the webhook secret, under its delivery GUID and event;
-// a redelivery re-posts the recorded attempt's body under the same GUID.
+// fakeGitHub keeps the App webhook's delivery log. A delivery is GitHub posting the body to the
+// webhook URL, signed with the webhook secret, under its delivery GUID and event; a redelivery
+// re-posts a recorded attempt's body under the same GUID, as GitHub does when its redelivery
+// endpoint is asked for one.
 type fakeGitHub struct {
-	t         *testing.T
-	url       string
-	publicKey *rsa.PublicKey
-	clientID  string
-	webhook   string
-	client    *http.Client
+	t       *testing.T
+	webhook string
+	client  *http.Client
 
-	mu       sync.Mutex
-	log      []hookDelivery
-	bodies   map[int64][]byte
-	nextID   int64
-	requests []int64
+	mu     sync.Mutex
+	log    []hookDelivery
+	bodies map[int64][]byte
+	nextID int64
 }
 
-func newFakeGitHub(t *testing.T, publicKey *rsa.PublicKey, clientID, webhook string) *fakeGitHub {
+func newFakeGitHub(t *testing.T, webhook string) *fakeGitHub {
 	t.Helper()
-	g := &fakeGitHub{t: t, publicKey: publicKey, clientID: clientID, webhook: webhook,
-		client: &http.Client{Timeout: 10 * time.Second}, bodies: map[int64][]byte{}, nextID: 3_844_000_000_000_000_000}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /app/hook/deliveries", g.list)
-	mux.HandleFunc("POST /app/hook/deliveries/{id}/attempts", g.attempt)
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	return g
+	return &fakeGitHub{t: t, webhook: webhook, client: &http.Client{Timeout: 10 * time.Second},
+		bodies: map[int64][]byte{}, nextID: 3_844_000_000_000_000_000}
 }
 
 // deliver posts body to the webhook as GitHub does and records the attempt with the status the
 // webhook answered (0 when it gave no HTTP answer).
 func (g *fakeGitHub) deliver(guid, event, action string, body []byte) hookDelivery {
 	return g.send(guid, event, action, body, false)
+}
+
+// redeliver re-sends the recorded attempt id under its GUID and records the redelivery's outcome,
+// and fails the test when the log holds no such attempt.
+func (g *fakeGitHub) redeliver(id int64) hookDelivery {
+	g.mu.Lock()
+	body, found := g.bodies[id]
+	var original hookDelivery
+	for _, row := range g.log {
+		if row.ID == id {
+			original = row
+		}
+	}
+	g.mu.Unlock()
+	if !found {
+		g.t.Fatalf("GitHub's delivery log holds no attempt %d", id)
+	}
+	return g.send(original.GUID, original.Event, original.Action, body, true)
 }
 
 func (g *fakeGitHub) send(guid, event, action string, body []byte, redelivery bool) hookDelivery {
@@ -544,7 +482,6 @@ func (g *fakeGitHub) send(guid, event, action string, body []byte, redelivery bo
 	request.Header.Set("X-GitHub-Delivery", guid)
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	started := time.Now()
 	code := 0
 	if response, err := g.client.Do(request); err == nil {
 		code = response.StatusCode
@@ -557,101 +494,16 @@ func (g *fakeGitHub) send(guid, event, action string, body []byte, redelivery bo
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.nextID += 17
-	recorded := hookDelivery{ID: g.nextID, GUID: guid, DeliveredAt: started.UTC(), Redelivery: redelivery,
-		Duration: time.Since(started).Seconds(), Status: status, StatusCode: code, Event: event,
-		Action: &action, InstallationID: 135459902, RepositoryID: 4242}
+	recorded := hookDelivery{ID: g.nextID, GUID: guid, Event: event, Action: action, Redelivery: redelivery,
+		Status: status, StatusCode: code}
 	g.log = append(g.log, recorded)
 	g.bodies[recorded.ID] = body
 	return recorded
 }
 
-// requestsAndLog is the delivery ids a redelivery was requested for, in order, and every attempt
-// in the order GitHub made them.
-func (g *fakeGitHub) requestsAndLog() ([]int64, []hookDelivery) {
+// attempts is every attempt in the order GitHub made them.
+func (g *fakeGitHub) attempts() []hookDelivery {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return slices.Clone(g.requests), slices.Clone(g.log)
-}
-
-// list serves the whole log newest first on one page.
-func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
-	if !g.verifyAppJWT(w, r) {
-		return
-	}
-	g.mu.Lock()
-	rows := slices.Clone(g.log)
-	g.mu.Unlock()
-	slices.Reverse(rows)
-	if err := json.NewEncoder(w).Encode(rows); err != nil {
-		g.t.Errorf("encode the delivery log: %v", err)
-	}
-}
-
-// attempt answers a redelivery request as GitHub does: it re-sends the recorded attempt, records
-// the redelivery's outcome under the original GUID, and answers 202.
-func (g *fakeGitHub) attempt(w http.ResponseWriter, r *http.Request) {
-	if !g.verifyAppJWT(w, r) {
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-		return
-	}
-	g.mu.Lock()
-	g.requests = append(g.requests, id)
-	body, found := g.bodies[id]
-	var original hookDelivery
-	for _, row := range g.log {
-		if row.ID == id {
-			original = row
-		}
-	}
-	g.mu.Unlock()
-	if !found {
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-		return
-	}
-	g.send(original.GUID, original.Event, *original.Action, body, true)
-	w.WriteHeader(http.StatusAccepted)
-	_, _ = w.Write([]byte("{}"))
-}
-
-// verifyAppJWT refuses a request whose bearer is not an RS256 JWT signed by the App's key with the
-// App's client id as its issuer and an expiry at most ten minutes ahead, as GitHub does, and fails
-// the test for it.
-func (g *fakeGitHub) verifyAppJWT(w http.ResponseWriter, r *http.Request) bool {
-	refuse := func(format string, args ...any) bool {
-		g.t.Errorf("%s %s: "+format, append([]any{r.Method, r.URL.Path}, args...)...)
-		http.Error(w, `{"message":"A JSON web token could not be decoded"}`, http.StatusUnauthorized)
-		return false
-	}
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	parts := strings.Split(raw, ".")
-	if !ok || len(parts) != 3 {
-		return refuse("Authorization %q is no App JWT", r.Header.Get("Authorization"))
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return refuse("decode the JWT signature: %v", err)
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(g.publicKey, crypto.SHA256, digest[:], signature); err != nil {
-		return refuse("the JWT does not verify against the App's key: %v", err)
-	}
-	encoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return refuse("decode the JWT claims: %v", err)
-	}
-	var claims struct {
-		Iss string `json:"iss"`
-		Exp int64  `json:"exp"`
-	}
-	if err := json.Unmarshal(encoded, &claims); err != nil {
-		return refuse("parse the JWT claims: %v", err)
-	}
-	if now := time.Now().Unix(); claims.Iss != g.clientID || claims.Exp <= now || claims.Exp > now+10*60 {
-		return refuse("JWT iss %q exp %d, want %q and an expiry within ten minutes", claims.Iss, claims.Exp, g.clientID)
-	}
-	return true
+	return slices.Clone(g.log)
 }

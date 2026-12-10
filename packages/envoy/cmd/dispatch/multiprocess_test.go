@@ -36,10 +36,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -66,14 +64,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -2461,35 +2456,30 @@ func storedCopiesOf(t *testing.T, js natsgo.JetStreamContext, head uint64, subje
 
 // githubFake is the loopback GitHub the test's processes send their App calls to, so no call
 // leaves the machine. It answers each path the processes read in the shape GitHub's API gives it
-// (githubFakeAnswer): an empty webhook delivery list, the App's one installation on acme/deploy
-// granting the reads the delivery reconcile checks for, an installation token, that
-// installation's one repository, an empty pull-request search and empty workflow run and job listings, and GitHub's 404 for any other
-// path. It holds the first webhook delivery listing - the webhook redelivery sweep's own first
-// request, made at boot - until release is closed, which is how a row makes one process hold that
-// sweep's lease long enough for the other to find it held. It counts those listings too: the
-// listing is the call the webhook-redelivery lease exists to make once however many processes
-// sweep, so a row about that lease reads the count rather than the log alone. It counts the pull
-// requests the processes fetch for the same reason: one envelope handed to one intake is one
-// fetch, and the count is the only thing that tells one bound subscriber from two
-// (TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce).
+// (githubFakeAnswer): the App's one installation on acme/deploy granting the reads the delivery
+// reconcile checks for, an installation token, that installation's one repository, an empty
+// pull-request search and empty workflow run and job listings, and GitHub's 404 for any other
+// path. It counts the delivery reconcile's lookups of the deploy repository's installation, the
+// permission check each pass makes first: one pass is at least one lookup, and a pass the
+// delivery-reconcile lease refuses makes none, so a row about that lease reads the count rather
+// than the log alone. It counts the pull requests the processes fetch for the same reason: one
+// envelope handed to one intake is one fetch, and the count is the only thing that tells one
+// bound subscriber from two (TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce).
 type githubFake struct {
-	server  *httptest.Server
-	release chan struct{}
-	once    sync.Once
+	server *httptest.Server
 
-	mu      sync.Mutex
-	listed  int
-	fetched int
+	mu       sync.Mutex
+	lookedUp int
+	fetched  int
 }
 
 // startGitHubFake serves on loopback until the test ends.
 func startGitHubFake(t *testing.T) *githubFake {
 	t.Helper()
-	fake := &githubFake{release: make(chan struct{})}
+	fake := &githubFake{}
 	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/hook/deliveries") {
-			fake.countDeliveryListing()
-			fake.holdFirstDeliveryListing(r.Context())
+		if r.Method == http.MethodGet && r.URL.Path == deployInstallationPath {
+			fake.countDeployInstallationLookup()
 		}
 		if pullRequestPath.MatchString(r.URL.Path) {
 			fake.countPullRequestFetch()
@@ -2498,72 +2488,28 @@ func startGitHubFake(t *testing.T) *githubFake {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}})
-	t.Cleanup(fake.Release)
 	return fake
 }
 
-// githubFakeInstallation is GitHub's installation object for the App on acme/deploy (the deploy
-// repository seedDeliverySettings names), with the Actions and Pull requests reads the delivery
-// reconcile's permission check requires (githubapp.Client.DeliveryPermissions).
-const githubFakeInstallation = `{"id":1,"app_slug":"multiprocess","account":{"login":"acme"},` +
-	`"permissions":{"actions":"read","pull_requests":"read","contents":"read","metadata":"read"}}`
+// deployInstallationPath is GitHub's path for the installation of the deploy repository
+// seedDeliverySettings names, which the delivery reconcile's permission check reads
+// (githubapp.Client.DeliveryPermissions).
+const deployInstallationPath = "/repos/acme/deploy/installation"
 
-// githubFakeAnswer is GitHub's status and body for r, in the shape its API gives each path the
-// processes read: the webhook redelivery sweep's listings, the installation lookups and token
-// mint every installation-token call makes, the installation's repository list and the
-// reconcile's GraphQL pull-request search over it, and its workflow run and job listings. Every listing is empty, so a pass reads its whole sequence and
-// finds nothing to import.
-func githubFakeAnswer(r *http.Request) (int, string) {
-	path := r.URL.Path
-	switch {
-	case strings.HasPrefix(path, "/app/hook/deliveries"):
-		return http.StatusOK, "[]"
-	case path == "/app/installations":
-		return http.StatusOK, "[" + githubFakeInstallation + "]"
-	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
-		return http.StatusCreated, fmt.Sprintf(`{"token":"ghs_multiprocess","expires_at":%q}`,
-			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-	case strings.HasPrefix(path, "/repos/") && strings.HasSuffix(path, "/installation"):
-		return http.StatusOK, githubFakeInstallation
-	case path == "/installation/repositories":
-		return http.StatusOK, `{"total_count":1,"repositories":[{"id":1,"name":"deploy","full_name":"acme/deploy","private":true,"owner":{"login":"acme"}}]}`
-	case r.Method == http.MethodPost && path == "/graphql":
-		return http.StatusOK, `{"data":{"search":{"issueCount":0,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}`
-	case strings.Contains(path, "/actions/workflows/") && strings.HasSuffix(path, "/runs"):
-		return http.StatusOK, `{"total_count":0,"workflow_runs":[]}`
-	case strings.Contains(path, "/actions/runs/") && strings.HasSuffix(path, "/jobs"):
-		return http.StatusOK, `{"total_count":0,"jobs":[]}`
-	}
-	return http.StatusNotFound, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest"}`
-}
-
-// holdFirstDeliveryListing blocks the first listing until Release, the caller gives up, or
-// githubHoldCap passes, whichever comes first; every later listing is answered at once.
-func (f *githubFake) holdFirstDeliveryListing(ctx context.Context) {
-	select {
-	case <-f.release:
-		return
-	default:
-	}
-	select {
-	case <-f.release:
-	case <-ctx.Done():
-	case <-time.After(githubHoldCap):
-	}
-}
-
-// countDeliveryListing records one webhook delivery listing, whichever process made it.
-func (f *githubFake) countDeliveryListing() {
+// countDeployInstallationLookup records one lookup of the deploy repository's installation,
+// whichever process made it.
+func (f *githubFake) countDeployInstallationLookup() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.listed++
+	f.lookedUp++
 }
 
-// deliveryListings is how many webhook delivery listings the processes have made between them.
-func (f *githubFake) deliveryListings() int {
+// deployInstallationLookups is how many lookups of the deploy repository's installation the
+// processes have made between them.
+func (f *githubFake) deployInstallationLookups() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.listed
+	return f.lookedUp
 }
 
 // pullRequestPath is GitHub's path for one pull request, /repos/<owner>/<repo>/pulls/<number>,
@@ -2586,12 +2532,10 @@ func (f *githubFake) pullRequestFetches() int {
 	return f.fetched
 }
 
-// githubHoldCap bounds the hold whatever the test does, well inside githubapp.RequestTimeout (20
-// s), so a row that fails before it releases leaves no request timing out.
+// githubHoldCap bounds a fake's hold of a request whatever the test does, well inside
+// githubapp.RequestTimeout (20 s), so a row that fails before it releases leaves no request
+// timing out.
 const githubHoldCap = 10 * time.Second
-
-// Release lets every held listing answer.
-func (f *githubFake) Release() { f.once.Do(func() { close(f.release) }) }
 
 // URL is the origin DISPATCH_GITHUB_API_BASE names.
 func (f *githubFake) URL() string { return f.server.URL }
@@ -2634,7 +2578,6 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	pair := newPair(t)
 	seedDeliverySettings(t, pair.database)
 	fake := startGitHubFake(t)
-	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	pair.start(t, env)
@@ -2717,7 +2660,6 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	pair := newPair(t)
 	seedDeliverySettings(t, pair.database)
 	fake := startGitHubFake(t)
-	fake.Release()
 	app := githubAppEnv(t, fake.URL())
 	// Every step from the refused process's first refusal to its stop runs inside the budget that
 	// wait is given: a live window and a heartbeat (processes.Register, 20 s). Past it the process
@@ -3333,7 +3275,6 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	seedDeliverySettings(t, pair.database)
 	addPopulationAuthor(t, pair.database, author)
 	fake := startGitHubFake(t)
-	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	pair.start(t, env)
@@ -4005,10 +3946,9 @@ func requireLeasedOnce(t *testing.T, pair *dispatchPair, lease string) {
 // can take longer than its period: at least one pass across the two processes, and no period in
 // which both of them passed. That is exactly what the lease guarantees. requireLeasedOnce's
 // "once overall" is a stronger claim than the lease makes, and a row whose run time passes its
-// period breaks it honestly: the block index's period is 30 s (docs.BlockIndexReconcileInterval)
-// and the webhook redelivery's 108 s (duty.LeasePeriod of redeliver.Interval's two minutes), so a
-// pass that overruns leaves the next honest pass in the next period and the count becomes two.
-// Waiting out more boundaries cannot mend that, since each boundary it waits for is another
+// period breaks it honestly: the block index's period is 30 s (docs.BlockIndexReconcileInterval),
+// so a pass that overruns leaves the next honest pass in the next period and the count becomes
+// two. Waiting out more boundaries cannot mend that, since each boundary it waits for is another
 // period a pass may serve (INFRA-985).
 func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) {
 	t.Helper()
@@ -4126,13 +4066,13 @@ const (
 // Every leased maintenance loop takes a named lease for the length of its pass, so the second
 // process's attempt finds it held and skips instead of doing the same work beside it. Each loop
 // observed here is held inside its own first statement while the other process's attempt fires -
-// by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
-// two processes' passes are made to overlap on purpose rather than by luck.
+// by a table lock this test takes - which is the only way two processes' passes are made to
+// overlap on purpose rather than by luck.
 //
-// Five of the fifteen leases are observable here inside a window a test can wait out, and they
-// keep different rules once the hold lets go. webhook-redelivery, block-index and
-// search-term-stats are timer loops whose first pass is immediate, and what this row holds them
-// to is per period: at least one pass across the two processes, and no period served twice.
+// Four of the fourteen leases are observable here inside a window a test can wait out, and they
+// keep different rules once the hold lets go. block-index and search-term-stats are timer loops
+// whose first pass is immediate, and what this row holds them to is per period: at least one pass
+// across the two processes, and no period served twice.
 // document-compaction's first tick is at start too, and it is not held inside its pass: its
 // period is the aligned hour, and the same per-period claim holds for it - at least one pass, and
 // no hour served twice - provided both first ticks fall in one hour, which
@@ -4171,13 +4111,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	// Four passes are held inside their leases at once, each on a lease connection of whichever
+	// Three passes are held inside their leases at once, each on a lease connection of whichever
 	// process took it, and the other process's tries for the same leases, and both processes'
 	// intakes, need lease connections beside them: production's lease pool has one per caller
 	// (store.LeasePoolSize), and one scaled below that can leave a try waiting for a connection
 	// rather than finding the lease held.
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
-		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
+		"this row holds three leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
 	// The term-statistics refresh writes nothing for a database with no project, so one exists
@@ -4229,25 +4169,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	}
 	waitForLease(t, pair, leaseRan, "block-index", 60*time.Second)
 	requireLeasedOncePerPeriod(t, pair, "block-index")
-
-	// The webhook redelivery sweep's first pass is held in its first GitHub call instead: it
-	// lists the App webhook's failed deliveries before it writes anything. What the release below
-	// needs is that pass to be inside that call, and the proof of that is the fake's own count:
-	// the fake counts the listing and only then holds it, so a counted listing means a pass is in
-	// the call or about to block in it. The pass's own log line is not that proof - startup_github_loops.go writes
-	// it at boot, before the sweeper goroutine starts, so it is there before any GitHub call is
-	// made. The other process's skip is no proof either, since a tick that lands in the next
-	// period passes rather than skipping, and waiting for a skip here failed for exactly that
-	// reason - two honest passes, each in a period of its own, and no skip at all (INFRA-985).
-	for deadline := time.Now().Add(60 * time.Second); fake.deliveryListings() == 0; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no webhook delivery listing reached the fake within %v, so no redelivery pass is inside its GitHub call:\nA:\n%s\nB:\n%s",
-				60*time.Second, pair.a.Output.String(), pair.b.Output.String())
-		}
-	}
-	fake.Release()
-	waitForLease(t, pair, leaseRan, "webhook-redelivery", 60*time.Second)
-	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
 	if err := excerptGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
@@ -4334,40 +4255,42 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 // second process is started only after the first has finished a pass and given the lease back -
 // and it is where "runs once overall" has to hold, not only while a pass is in flight.
 //
-// The webhook redelivery sweep is the loop driven here because its cost is countable from
-// outside: every pass lists the App webhook's failed deliveries from GitHub before it writes
-// anything, and its lease exists for exactly that reason ("N processes sweeping is N times those
-// list calls for one result", redeliver/sweep.go). So the GitHub fake's count of those listings
-// is what one sweep window cost the installation's rate limit, whichever process paid it.
+// The delivery reconcile is the loop driven here because its cost is countable from outside:
+// every pass checks the App's permissions on the deploy repository before it reads anything else,
+// by a lookup of that repository's installation, and its lease exists for exactly that reason ("N
+// processes reconciling is N times those calls for one result", delivery's reconcile.go). So the
+// GitHub fake's count of those lookups is what one reconcile period cost GitHub, whichever process
+// paid it. DISPATCH_TEST_RECONCILE_AT_START has each process take its first pass as it starts,
+// in place of a first tick jittered over the five-minute interval.
 //
 // A period is a bucket of the tick's due time (duty.Exclusive, migration 0115), so both
 // processes are started inside one bucket on purpose: a second process whose first tick lands
-// past a bucket boundary is entitled to sweep, and this row is about the one that lands inside
+// past a bucket boundary is entitled to reconcile, and this row is about the one that lands inside
 // the bucket its peer has already served. waitOutABucketBoundary is what keeps which of the two
-// this run gets from being luck. The sweep's period is 108 s, duty.LeasePeriod(redeliver.Interval),
-// and not the 120 s interval: the boundaries of epoch-aligned buckets of 108 s and of 120 s meet
-// only every 18 minutes, so waiting out a boundary of the interval's would leave one of the
-// period's inside the row in some runs, and the second process would then sweep a period of its
-// own.
+// this run gets from being luck. The reconcile's period is 4.5 minutes,
+// duty.LeasePeriod(delivery.ReconcileInterval), and not the five-minute interval: waiting out a
+// boundary of the interval's would leave one of the period's inside the row in some runs, and the
+// second process would then reconcile a period of its own.
 func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	waitOutABucketBoundary(t, duty.LeasePeriod(redeliver.Interval))
-	fake := startGitHubFake(t)
+	seedDeliverySettings(t, pair.database)
+	waitOutABucketBoundary(t, duty.LeasePeriod(delivery.ReconcileInterval))
 	// Nothing is held here: this row is about two passes that never meet, so the first one must
 	// finish and give the lease back before the second process exists.
-	fake.Release()
+	fake := startGitHubFake(t)
 	env := githubAppEnv(t, fake.URL())
+	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 		NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Env: env,
 	})
 	pair.a.waitHealthy(t)
-	pair.a.waitForLog(t, 60*time.Second, leaseRan, "lease=webhook-redelivery")
-	listedByA := fake.deliveryListings()
-	if listedByA == 0 {
-		t.Fatalf("the first process's sweep listed no webhook deliveries, so this row would measure nothing:\n%s",
+	pair.a.waitForLog(t, 60*time.Second, leaseRan, "lease=delivery-reconcile")
+	lookedUpByA := fake.deployInstallationLookups()
+	if lookedUpByA == 0 {
+		t.Fatalf("the first process's reconcile looked up no installation of the deploy repository, so this row would measure nothing:\n%s",
 			pair.a.Output.String())
 	}
 
@@ -4376,18 +4299,18 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	})
 	pair.b.waitHealthy(t)
 	deadline := time.Now().Add(60 * time.Second)
-	for countLease(pair.b, leaseRan, "webhook-redelivery")+countLease(pair.b, leaseSkipped, "webhook-redelivery") == 0 {
+	for countLease(pair.b, leaseRan, "delivery-reconcile")+countLease(pair.b, leaseSkipped, "delivery-reconcile") == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the second process reported no webhook-redelivery pass within a minute:\n%s",
+			t.Fatalf("the second process reported no delivery-reconcile pass within a minute:\n%s",
 				pair.b.Output.String())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	requireLeasedOnce(t, pair, "webhook-redelivery")
-	if listed := fake.deliveryListings(); listed != listedByA {
-		t.Errorf("the two processes listed the webhook's deliveries %d times for one sweep window; the first alone listed them %d times, and the lease is what keeps N processes from being N times those list calls",
-			listed, listedByA)
+	requireLeasedOnce(t, pair, "delivery-reconcile")
+	if lookedUp := fake.deployInstallationLookups(); lookedUp != lookedUpByA {
+		t.Errorf("the two processes looked up the deploy repository's installation %d times for one reconcile period; the first alone looked it up %d times, and the lease is what keeps N processes from being N times those calls",
+			lookedUp, lookedUpByA)
 	}
 }
 
@@ -7784,154 +7707,6 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		backDatePendingAttempts(t, pair.database)
 		requireDeliveredOnce(t, pair, listener, sweepWait, direct, mention)
 	})
-}
-
-// ───── webhook redelivery ───────────────────────────────────────────────────
-
-// heldRedeliveryProxy stands between the redelivery command and the GitHub webhook fake. It
-// forwards every call but the first redelivery request, which it holds and never forwards: held is
-// closed when that request arrives, and the hold ends when its caller goes away (a killed process)
-// or after githubHoldCap, answered 502 so a process that outlived it records a refusal.
-type heldRedeliveryProxy struct {
-	server *httptest.Server
-	held   chan struct{}
-	once   sync.Once
-}
-
-func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProxy {
-	t.Helper()
-	target, err := url.Parse(upstream)
-	if err != nil {
-		t.Fatalf("parse the GitHub fake's URL: %v", err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	proxy := &heldRedeliveryProxy{held: make(chan struct{})}
-	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attempts") {
-			first := false
-			proxy.once.Do(func() {
-				first = true
-				close(proxy.held)
-			})
-			if first {
-				select {
-				case <-r.Context().Done():
-				case <-time.After(githubHoldCap):
-					http.Error(w, `{"message":"held by the test"}`, http.StatusBadGateway)
-				}
-				return
-			}
-		}
-		forward.ServeHTTP(w, r)
-	}))
-	t.Cleanup(proxy.server.Close)
-	return proxy
-}
-
-// startRedeliverWebhooks starts `envoy-dispatch redeliver-webhooks --since 1h` with env, in a home
-// of its own and nothing from the caller's environment.
-func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string) *cmdtest.Process {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.Command(binary, "redeliver-webhooks", "--since", "1h")
-	cmd.Dir = home
-	environment := map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
-	maps.Copy(environment, env)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	slices.Sort(cmd.Env)
-	return cmdtest.Start(t, "redeliver-webhooks", cmd)
-}
-
-// backDateRedeliveryClaim moves the claimed_at of guid's record in the redelivery KV bucket back
-// by, through the test's own NATS client, so a row does not wait out a claim's deadline.
-func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duration) {
-	t.Helper()
-	nc, err := natsgo.Connect(natsURL)
-	if err != nil {
-		t.Fatalf("connect NATS: %v", err)
-	}
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	// One copy, as the single test NATS server holds and the runs under test open.
-	state, err := redeliver.OpenState(t.Context(), nc, js, 1)
-	if err != nil {
-		t.Fatalf("open the redelivery bucket: %v", err)
-	}
-	key := "guid." + guid
-	entry, err := state.Get(key)
-	if err != nil {
-		t.Fatalf("read the redelivery record of %s: %v", guid, err)
-	}
-	var stored map[string]any
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-		t.Fatalf("decode the redelivery record of %s: %v", guid, err)
-	}
-	stored["claimed_at"] = time.Now().Add(-by).UTC().Format(time.RFC3339Nano)
-	data, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.Update(key, data, entry.Revision()); err != nil {
-		t.Fatalf("back-date the redelivery claim of %s: %v", guid, err)
-	}
-}
-
-// A webhook redelivery whose process was killed between claiming the delivery and recording
-// GitHub's answer is requested again by the next sweep once the claim's deadline (three GitHub
-// request timeouts, a minute) has passed. Two `envoy-dispatch redeliver-webhooks --since 1h` runs
-// share one NATS, one database (the GitHub rate limits every process obeys) and one GitHub; the
-// first is SIGKILLed while its redelivery request is held on the way to GitHub, the test moves the
-// claim's time back past the deadline rather than waiting it out, and the second run asks GitHub
-// for the delivery, once.
-func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *testing.T) {
-	t.Parallel()
-	_, natsURL := multiprocessNATS(t)
-	key, pemText := githubapptest.Key(t)
-	const clientID = "Iv1.multiprocess"
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	failed := webhook.Record(githubapptest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
-		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-	proxy := startHeldRedeliveryProxy(t, webhook.URL())
-	env := githubAppEnv(t, proxy.server.URL)
-	env["DISPATCH_APP_CLIENT_ID"] = clientID
-	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
-	env["NATS_URLS"] = natsURL
-	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
-
-	first := startRedeliverWebhooks(t, binary, env)
-	select {
-	case <-proxy.held:
-	case <-first.Exited:
-		t.Fatalf("the first run exited before it asked GitHub for the delivery:\n%s", first.Output.String())
-	case <-time.After(60 * time.Second):
-		t.Fatalf("the first run asked GitHub for no delivery within a minute:\n%s", first.Output.String())
-	}
-	if err := first.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the first run: %v", err)
-	}
-	<-first.Exited
-	if got := webhook.Requests(); len(got) != 0 {
-		t.Fatalf("the killed run's held request reached GitHub: %v", got)
-	}
-
-	backDateRedeliveryClaim(t, natsURL, failed.GUID, 2*3*githubapp.RequestTimeout)
-	second := startRedeliverWebhooks(t, binary, env)
-	second.WaitExit(t, "it started")
-	if code := second.Cmd.ProcessState.ExitCode(); code != 0 {
-		t.Fatalf("the second run exited %d:\n%s", code, second.Output.String())
-	}
-	if got, want := webhook.Requests(), []int64{failed.ID}; !slices.Equal(got, want) {
-		t.Fatalf("GitHub got redelivery requests %v, want %v once:\n%s", got, want, second.Output.String())
-	}
-	if !strings.Contains(second.Output.String(), " redelivered=1") {
-		t.Fatalf("the second run does not report the delivery redelivered:\n%s", second.Output.String())
-	}
 }
 
 // ───── one GitHub rate limit across the processes ──────────────────────────

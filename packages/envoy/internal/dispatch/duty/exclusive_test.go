@@ -195,7 +195,7 @@ func TestExclusiveLeasesOfDifferentNamesDoNotExcludeEachOther(t *testing.T) {
 
 	otherRan := false
 	held := duty.Exclusive(ctx, nil, leases, "compaction", time.Time{}, 0, func(context.Context) {
-		otherRan = duty.Exclusive(ctx, nil, leases, "redelivery sweep", time.Time{}, 0, func(context.Context) {})
+		otherRan = duty.Exclusive(ctx, nil, leases, "delivery reconcile", time.Time{}, 0, func(context.Context) {})
 	})
 	if !held {
 		t.Fatal("the first lease was not taken")
@@ -270,7 +270,7 @@ func TestExclusiveSkipsASecondProcessInsideThePeriod(t *testing.T) {
 	second := storetest.SecondProcess(t, database)
 	leases, otherLeases := leasesOf(t, database), leasesOf(t, second)
 	ctx := context.Background()
-	const name = "webhook-redelivery"
+	const name = "delivery-reconcile"
 	const period = time.Hour
 
 	ran := false
@@ -296,8 +296,8 @@ func TestExclusiveSkipsASecondProcessInsideThePeriod(t *testing.T) {
 
 // A pass shutdown cut short is a part of a pass, not one, so it serves no period: the process
 // that is up at the next tick makes the pass. Recording it would cost a maintenance loop a whole
-// period of work for a task replaced mid-pass - for the webhook sweep, a window of failed
-// deliveries nobody lists - with nothing to show for it afterwards, and a rolling update's
+// period of work for a task replaced mid-pass - for the delivery reconcile, a window of GitHub
+// reads nobody makes - with nothing to show for it afterwards, and a rolling update's
 // SIGTERM is the ordinary way into it.
 func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing.T) {
 	t.Parallel()
@@ -432,7 +432,7 @@ func TestExclusiveWithoutAPeriodRunsWheneverTheLeaseIsFree(t *testing.T) {
 }
 
 // A period is its own loop's, as the lease is: the record is kept per lease, so the compaction
-// that has just run holds back no sweep.
+// that has just run holds back no other loop.
 func TestExclusiveAPeriodHoldsBackOnlyItsOwnLoop(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -444,7 +444,7 @@ func TestExclusiveAPeriodHoldsBackOnlyItsOwnLoop(t *testing.T) {
 		t.Fatal("the first loop's pass did not run")
 	}
 	ran := false
-	if !duty.Exclusive(ctx, nil, leases, "webhook-redelivery", tickDue, period, func(context.Context) { ran = true }) || !ran {
+	if !duty.Exclusive(ctx, nil, leases, "delivery-reconcile", tickDue, period, func(context.Context) { ran = true }) || !ran {
 		t.Error("a loop's pass was refused by another loop's period")
 	}
 }
@@ -488,7 +488,7 @@ func TestExclusiveRunsEachPeriodOfOneLeaseOncePerItsOwnPeriod(t *testing.T) {
 	second := storetest.SecondProcess(t, database)
 	leases, otherLeases := leasesOf(t, database), leasesOf(t, second)
 	ctx := context.Background()
-	const name = "webhook-redelivery"
+	const name = "delivery-reconcile"
 	const short, long = time.Minute, 5 * time.Minute
 	const tick, span = 30 * time.Second, 10 * time.Minute
 

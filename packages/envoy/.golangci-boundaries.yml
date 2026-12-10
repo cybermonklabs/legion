@@ -1092,7 +1092,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1263,7 +1262,6 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/events$
             - github.com/sjawhar/envoy/internal/dispatch/envoy$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
-            - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1402,7 +1400,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1580,7 +1577,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1623,7 +1619,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
-            - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
@@ -2079,7 +2074,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
-            - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
@@ -2221,7 +2215,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
-            - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
@@ -2384,22 +2377,7 @@ linters:
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path: _test\.go$
-      # dispatch://INFRA-7179 deletes the redeliver sweep and the window's cistore reads.
-      - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
-        linters: [forbidigo]
-        text: ^use of `[^`]*\.(JS|Conn)`
-      - path: ^internal/dispatch/redeliver/index\.go$ # kvwatch: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(kvwatch)'
-      - path: ^internal/dispatch/redeliver/state\.go$ # bus and kvwatch: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|kvwatch)'
-      - path: ^internal/dispatch/redeliver/sweep\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      # dispatch://INFRA-7179 deletes the window's cistore reads.
       - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
@@ -2680,15 +2658,6 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/prioritystore/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
-      - linters: [depguard]
-        path: ^internal/dispatch/redeliver/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubapp' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/redeliver/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/redeliver/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubreads' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/refs/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'

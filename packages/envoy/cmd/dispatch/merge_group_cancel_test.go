@@ -28,8 +28,8 @@ import (
 //   - B asks checks of a newer group of pull request 7, and the older group A's run and its
 //     replacement are force-cancelled, each once across both processes, after one process alone
 //     looked for B's run; every read and write of the cancel goes as the cancel App, on its
-//     installation, never as the primary App, whose own webhook redelivery sweep still goes as the
-//     primary App.
+//     installation, never as the primary App, whose own rate reading still lists its installations
+//     as the primary App.
 //   - D, destroyed because it merged, makes no request at all.
 //   - C (dequeued) and F (no reason) are destroyed with their branches already gone. Once each has
 //     its first snapshot persisted, the process that took C's is stopped, mid-wait; the other takes
@@ -43,13 +43,13 @@ import (
 // commit. Across both processes the cancel logs one decision line for each run an event judged and
 // one outcome line for each event, and each process one request line for each request the fake
 // answered it as the cancel App, with the rate headers it answered with. Both processes start with
-// the lease pool's reservations exactly its 31 connections: a process whose reservations were not
+// the lease pool's reservations exactly its 30 connections: a process whose reservations were not
 // (store.LeaseCallers.Complete) refuses to serve.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 31 || store.ConnectionsPerProcess != 122 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 31 and 122: the cancel's worker takes no lease",
+	if store.LeasePoolSize != 30 || store.ConnectionsPerProcess != 121 {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 30 and 121: the cancel's worker takes no lease",
 			store.LeasePoolSize, store.ConnectionsPerProcess)
 	}
 	for _, name := range groupCancelProcesses {
@@ -187,16 +187,16 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		}
 	}
 
-	// The primary App stays configured, and its webhook redelivery sweep still goes as the primary
-	// App.
-	sweeps := run.awaitRequests(t, "the webhook redelivery sweep's listing", func(r groupCancelRequest) bool { return r.Kind == "sweep" })
-	for _, r := range sweeps {
+	// The primary App stays configured, and its rate reading still lists its installations as the
+	// primary App.
+	listings := run.awaitRequests(t, "the rate reading's listing of the installations", func(r groupCancelRequest) bool { return r.Kind == "installations" })
+	for _, r := range listings {
 		if r.App != "primary" || r.Auth != "app_jwt" {
 			t.Errorf("%s went as %s %s, want the primary App's JWT", r, r.App, r.Auth)
 		}
 	}
 	for _, name := range groupCancelProcesses {
-		if line := `msg="dispatch: redelivering the GitHub App webhook's failed deliveries" client_id=` + groupCancelPrimaryClientID; !strings.Contains(run.processes[name].Output.String(), line) {
+		if line := `msg="dispatch: reading the GitHub rate counters of each installation of the App" client_id=` + groupCancelPrimaryClientID; !strings.Contains(run.processes[name].Output.String(), line) {
 			t.Errorf("%s did not log %s", name, line)
 		}
 	}

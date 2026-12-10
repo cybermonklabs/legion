@@ -202,9 +202,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	label := r.Method + " " + r.URL.Path
 	window, status, answer := true, http.StatusOK, ""
 	switch label {
-	case "GET /app/installations", "GET /app/hook/deliveries":
+	case "GET /app/installations":
 		// The rate reader gets an empty installation list, so it reads no counters or
-		// installation tokens. The redelivery sweep also gets an empty delivery list.
+		// installation tokens.
 		window, answer = false, `[]`
 	case "GET /app":
 		// The rate reader reads the same App identity as the window's publisher.

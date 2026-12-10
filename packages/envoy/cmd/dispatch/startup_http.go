@@ -160,16 +160,15 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
 	outboxStopped := state.outboxStopped
-	appCfg, sweeper := state.appCfg, state.sweeper
+	appCfg := state.appCfg
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
-	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
-	// private key, is a read it does not run.
+	// startGitHubLoops keeps. A loop this process did not start, for want of the App's private
+	// key, is a read it does not run.
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
-			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
 		}}

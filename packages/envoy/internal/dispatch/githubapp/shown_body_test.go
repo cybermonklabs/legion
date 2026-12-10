@@ -54,8 +54,6 @@ func TestAnErrorShowsGitHubsBodyToABound(t *testing.T) {
 				SHA: "abc", Files: []githubapp.DirFile{{Name: "a.md", Path: "notes/a.md", SHA: "def", Size: 1}}})
 			return err
 		}},
-		{"a delivery listing", "status 500: ", func() error { _, err := failing.Deliveries(ctx, time.Now().Add(-time.Hour), nil); return err }},
-		{"a redelivery", "status 500: ", func() error { return failing.Redeliver(ctx, 7) }},
 	} {
 		t.Run(strings.ReplaceAll(call.name, " ", "_"), func(t *testing.T) {
 			err := call.err()

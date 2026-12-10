@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// GitHub redelivers a delivery under its own X-GitHub-Delivery, and Dispatch's redelivery sweep asks
+// GitHub redelivers a delivery under its own X-GitHub-Delivery, and intake's redelivery sweep asks
 // for one up to 72 hours late, past the stream's duplicate window, while the listener mints a new
 // event_id for every request it is sent. A delivery the daemon has applied is dropped by its
 // dedupe_key when it arrives again, before any handler runs, and its consumer's position still

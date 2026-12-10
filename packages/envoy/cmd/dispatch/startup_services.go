@@ -139,9 +139,7 @@ func (startup *startupState) configureRuntime() {
 	// kind, which the two GitHub clients of the process that call with an installation token
 	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
 	// importer and the delivery intakes and reconcile share, and the merge-group cancel App's
-	// (mergeGroupCancelClient), whose installation the reading lists no line of. The
-	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
-	// installation, so it counts on nothing.
+	// (mergeGroupCancelClient), whose installation the reading lists no line of.
 	gitHubCalls := githubrate.NewCounter()
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)

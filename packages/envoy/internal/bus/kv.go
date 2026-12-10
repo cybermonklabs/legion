@@ -229,7 +229,7 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 }
 
 // Opened reports whether kv is a handle on a bucket rather than the zero value, for a caller that
-// opens its bucket once and keeps it (the webhook redelivery sweep's openState).
+// opens its bucket once and keeps it.
 func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
 }
@@ -278,7 +278,7 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 }
 
 // WatchFilteredKeys is WatchKeys over several key patterns at once, the watch a caller that reads
-// a window of a time-keyed bucket needs (the webhook redelivery index): one watcher, one
+// a window of a time-keyed bucket needs: one watcher, one
 // consumer, and the subjects of every pattern on it. Each pattern is checked as WatchKeys checks
 // its own, since each becomes a filter subject of the same create request.
 func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
@@ -773,8 +773,8 @@ func (kv KeyValue) RefusesRead(key string) error {
 //
 // It is for a caller that builds a key from text it does not control and must know, before it
 // acts, whether this build can ever write that key, rather than meet the refusal partway through
-// its writes: the webhook redelivery sweep keys a delivery by the GUID GitHub gave it, and leaves
-// out a delivery whose keys the bucket refuses. What it answers is exactly the refusal a write
+// its writes, such as a key that holds an id GitHub gave, leaving out the item whose keys the
+// bucket refuses. What it answers is exactly the refusal a write
 // answers before sending, so the two cannot drift silently: the writes' own check first (write),
 // then nats.go's key alphabet (natsKeyValid), as RefusesRead answers for a read. A write's bound
 // is tighter than a read's (watchOverhead against getOverhead), so a key RefusesRead takes may be

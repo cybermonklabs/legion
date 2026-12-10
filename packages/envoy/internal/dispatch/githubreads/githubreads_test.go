@@ -410,7 +410,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 	}
 
 	t.Run("a recorder that fails", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), WebhookRedelivery)
+		ctx, attempt := Begin(context.Background(), ArchitectureImport)
 		NoteSent(ctx)
 		logs := &logtest.Recorder{}
 		refused := errors.New("the database refused the write")
@@ -424,7 +424,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 			attributes[attribute.Key] = attribute.Value.String()
 			return true
 		})
-		if attributes["read"] != string(WebhookRedelivery) || attributes["error"] != refused.Error() {
+		if attributes["read"] != string(ArchitectureImport) || attributes["error"] != refused.Error() {
 			t.Fatalf("the ERROR line carries %v, want the read and the error", attributes)
 		}
 	})
@@ -507,8 +507,8 @@ func TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad(t *testing.T)
 		}
 		return n
 	}
-	first := Recorded{Read: WebhookRedelivery, At: time.Unix(1_800_000_000, 0).UTC(), Cause: "GET …: status 503: unavailable"}
-	second := Recorded{Read: WebhookRedelivery, At: first.At.Add(time.Minute), Succeeded: true}
+	first := Recorded{Read: ArchitectureImport, At: time.Unix(1_800_000_000, 0).UTC(), Cause: "GET …: status 503: unavailable"}
+	second := Recorded{Read: ArchitectureImport, At: first.At.Add(time.Minute), Succeeded: true}
 	holds := func(want Recorded) func() bool {
 		return func() bool {
 			rows, loaded := copied.Rows()

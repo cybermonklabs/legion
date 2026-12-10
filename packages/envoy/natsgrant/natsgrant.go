@@ -705,11 +705,9 @@ func ReadRequestCalls() []string {
 // this user and keeps each of bus.ListenerBuckets, so where it finds the CI store with fewer copies
 // than the deployment's count, the server refuses its keeper's raise and it logs that the keeper
 // could not raise the bucket at each pass, until a listener whose grant holds the raise raises it.
-// The set holds no subject of the webhook redelivery bucket (bus.WebhookRedeliveryBucket): the
-// server refuses envoy-dispatch's redelivery sweep the bucket's stream info, the first call of its
-// open (cmd/dispatch's webhookSweeper, redeliver.OpenState), so each sweep fails before it asks
-// GitHub anything; where the deployment's count (bus.ReplicasEnvVar) is above one, it refuses the
-// same read to its bus client's keeper at each pass (bus.WithKeptBuckets).
+// The set holds no subject of the webhook redelivery bucket (bus.WebhookRedeliveryBucket), the
+// state of intake's redelivery sweep: envoy-dispatch opens no redelivery bucket, and its bus
+// client keeps none (bus.WithKeptBuckets).
 //
 // The CI revisions durable is cievidence.DispatchDurable on cievidence.RevisionsStream, which
 // provisioning makes as the topology table declares it and internal/dispatch/delivery's

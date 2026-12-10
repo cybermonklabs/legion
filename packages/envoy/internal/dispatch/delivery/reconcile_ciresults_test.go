@@ -809,7 +809,7 @@ func TestACIResultsRunIsReadInAPassBehindADeliveryBacklog(t *testing.T) {
 	if held, found, err := limits.InForce(h.ctx, githubapp.InstallationScope(1)); err != nil || !found {
 		t.Fatalf("the secondary search limit did not hold the shared installation: %+v, %t, %v", held, found, err)
 	}
-	if primary, found, err := limits.Get(h.ctx, githubapp.GraphQLInstallationScope(1)); err != nil || found {
+	if primary, found, err := limits.InForce(h.ctx, githubapp.GraphQLInstallationScope(1)); err != nil || found {
 		t.Fatalf("the search recorded a primary GraphQL-only limit instead of a secondary installation limit: %+v, %t, %v", primary, found, err)
 	}
 	sent := h.github.count()

@@ -200,7 +200,7 @@ func (b *BodyBudget) readBody(ctx context.Context, w http.ResponseWriter, r *htt
 // in the budget, and 400 for any other failure, a body cut short or a read that outlasted its
 // deadline. The 503 logs a line and counts it (envoy_webhook_body_refused_total), since nothing
 // else records that the budget turned a delivery away. Slack retries it. A GitHub App webhook's
-// delivery waits for the redelivery sweep (packages/envoy/internal/dispatch/redeliver), which asks
+// delivery waits for intake's redelivery sweep, which asks
 // only for the App webhook's failed deliveries: a delivery from any other GitHub webhook is lost.
 func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err error) {
 	var tooLarge *http.MaxBytesError

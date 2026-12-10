@@ -156,7 +156,7 @@ const tokenExpirySlack = 5 * time.Minute
 // readPermissions bounds the ordinary installation token to the reads Dispatch uses. A mint asks
 // for only those reads the installation grants at read or write. Closing stale pull requests
 // uses a separate scoped write token. The merge window mints its repository-scoped check and
-// worker tokens separately. Token mints and webhook redelivery use the App JWT.
+// worker tokens separately. Token mints use the App JWT.
 var readPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
@@ -1753,9 +1753,7 @@ func noteFailure(ctx context.Context, err error) {
 // failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
-// held *RateLimitError (send, and GraphQL for each of its two GraphQL scopes), and a loop that a
-// limit stops notes words of its own: the redelivery sweep's
-// "a GitHub rate limit stopped the webhook redelivery sweep" (Sweeper.sweepAndReport).
+// held *RateLimitError (send, and GraphQL for each of its two GraphQL scopes).
 type failedAnswer[Detail string | []byte] struct {
 	method, target string
 	status         int

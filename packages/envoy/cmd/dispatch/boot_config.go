@@ -80,9 +80,9 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
-	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
-	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
-	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream, and
+	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte limit or 0 for none set
+	// (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
 	NATSReplicas     int
 	StreamMaxBytes   int64
 	TestHooksEnabled bool
@@ -117,10 +117,6 @@ type bootConfig struct {
 	// before its edit notice goes, zero for the document service's own 30 s; only
 	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
 	EditNoticeQuiet time.Duration
-	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
-	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
-	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
-	RedeliveryInterval time.Duration
 	// DeliveryReconcileInterval is how often the delivery reconcile pass runs, zero for
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.

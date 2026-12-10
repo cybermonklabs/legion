@@ -247,8 +247,8 @@ func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
 }
 
 // ExclusiveFunc is Exclusive's signature. A loop that gates its passes on a lease takes one of
-// these and is handed Exclusive itself (RunLeased, RunWoken, the webhook redelivery sweep's
-// Run), and a test of that loop's schedule hands it a lease of its own making instead: the
+// these and is handed Exclusive itself (RunLeased, RunWoken), and a test of that loop's schedule
+// hands it a lease of its own making instead: the
 // schedule is then a loop, a fake clock and nothing else, which is what lets it run inside a
 // synctest bubble, where a Postgres connection may not go (a bubbled goroutine blocked on a
 // socket never blocks durably, so the clock never advances past the statement it waits on).

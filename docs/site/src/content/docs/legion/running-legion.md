@@ -137,7 +137,7 @@ Beside the two role Apps, each preparation asks Dispatch whether its GitHub App,
 whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is installed on the
 repository, and a read of the live records asks it of each repository the read adds that no
 preparation checked. A repository it is not installed on is worked all the same, but GitHub sends
-Legion none of its events and Dispatch has no delivery of it to redeliver, so nothing brings its
+Legion none of its events and there is no delivery of it to redeliver, so nothing brings its
 pull requests' changes in and its issues stand still. `legion state` names each such repository
 on a `webhook App missing on <repo>: <reason>` line, and `--json` lists it with its `reason` under
 `repositories.withoutWebhookApp`: the App is not installed, `the webhook App check failed:
@@ -204,7 +204,7 @@ Whether the merge happens is GitHub's to decide, under the rules that repository
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
-arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep gives up after five
+arrives — GitHub can fail to deliver one, and intake's redelivery sweep gives up after five
 attempts. Here is what those reads apply and what still needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull

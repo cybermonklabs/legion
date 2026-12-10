@@ -11,7 +11,7 @@ import (
 )
 
 // A GitHub delivery can reach the intake more than once: NATS hands an envelope back after a
-// handler error, and Dispatch's redelivery sweep asks GitHub to send the deliveries of the last
+// handler error, and intake's redelivery sweep asks GitHub to send the deliveries of the last
 // three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
 // delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
 // effect: a delivery seen again writes none of the effects it applied, and a failed apply records
@@ -31,8 +31,8 @@ const (
 	effectDeployRecorded  = "deploy_recorded"
 )
 
-// AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
-// days of deliveries the redelivery sweep asks GitHub for (redeliver/index.go keeps 72 hours).
+// AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the 72
+// hours GitHub keeps a failed delivery, for which intake's redelivery sweep asks GitHub again.
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
 type deliveryIDKey struct{}

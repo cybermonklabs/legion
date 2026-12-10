@@ -116,8 +116,7 @@ An already-running participant needs an opening receipt at or before the interva
 A participant that joins within the interval opens its stream before any sending client exists.
 Closing coverage is a checkpoint at or after `min(end,left)`, or the stream's `close` no more than one minute before it.
 After its `close`, no attempt of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
-Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its three installation-token clients (the API's, the CI reconcile's and the merge-group cancel App's) stay on the counter, so an attempt any of them makes after the `close` is refused.
-Dispatch's webhook redelivery sweep calls with the App's JWT alone, which GitHub charges to no installation, so its client is on no counter and none of its calls has a receipt.
+Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its two installation-token clients (the API's and the merge-group cancel App's) stay on the counter, so an attempt either of them makes after the `close` is refused.
 The daemon closes its stream last in its stop, after it takes the counter off its REST transport.
 The exception: a daemon API handler that outlives the API drain's deadline (8 s of the 10 s stop budget) can reach GitHub through the default client after the stop, until the process exits, with no receipt.
 After the `close` the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a `left` measured at the exit follows the `close` by less than that, and one minute leaves room for the census's own clock.

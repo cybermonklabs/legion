@@ -17,29 +17,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
-	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
+	boot, gitHubCalls := startup.boot, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
-	redeliverLeases := leases.redeliver
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
-	// Each of the three loops that read GitHub under a lease - the webhook redelivery sweep and
-	// the architecture import below, and the delivery reconcile startDelivery starts - records its
-	// newest attempt in the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its
-	// pass ends, and this process keeps a copy of the record, loaded at start and again at every
-	// write any process makes (the wake configureWakes registers), which GET /healthz answers from
-	// (gitHubReads), so the probe sends the database nothing. Without the GitHub App no loop reads
-	// GitHub, and there is nothing to record or keep.
+	// Each of the two loops that read GitHub under a lease - the architecture import below and the
+	// delivery reconcile startDelivery starts - records its newest attempt in the record of GitHub
+	// reads (githubreads, store.GitHubReadAttempts) when its pass ends, and this process keeps a
+	// copy of the record, loaded at start and again at every write any process makes (the wake
+	// configureWakes registers), which GET /healthz answers from (gitHubReads), so the probe sends
+	// the database nothing. Without the GitHub App no loop reads GitHub, and there is nothing to
+	// record or keep.
 	var (
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
@@ -49,23 +47,6 @@ func (startup *startupState) startGitHubLoops() {
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
-	}
-
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
-	if err != nil {
-		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
-	}
-	redeliveryInterval := redeliver.Interval
-	if boot.RedeliveryInterval > 0 {
-		redeliveryInterval = boot.RedeliveryInterval
-	}
-	if sweeper != nil {
-		sweeper.GitHubReads = recordGitHubRead
-		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
-		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
-	} else {
-		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
 	switch {
@@ -151,7 +132,6 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
-	startup.sweeper = sweeper
 }
 
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through

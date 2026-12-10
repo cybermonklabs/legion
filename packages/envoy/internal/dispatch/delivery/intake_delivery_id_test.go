@@ -16,7 +16,7 @@ import (
 )
 
 // publishDelivery publishes one envelope of GitHub's delivery on topic, a new message each time:
-// the same delivery seen again, as NATS's redelivery or Dispatch's redelivery sweep hands it back.
+// the same delivery seen again, as NATS's redelivery or intake's redelivery sweep hands it back.
 func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) {
 	t.Helper()
 	payload, err := json.Marshal(fields)

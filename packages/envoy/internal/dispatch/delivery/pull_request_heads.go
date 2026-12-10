@@ -1561,9 +1561,8 @@ const PullRequestHeadBatch = 200
 // each change GitHub makes to an open pull request — a push is `synchronize`, a close or a merge
 // `closed`, a reopen `reopened`, a new base branch `edited`, and a rename of its head branch
 // closes it — and the intake writes the row from each (recordPullRequestHead). A delivery the
-// listener failed is sent again by the redelivery sweep (redeliver) for as long as GitHub keeps
-// it, 72 hours, and the intake's durable keeps what reached the stream while no process consumed
-// it.
+// listener failed is sent again by intake's redelivery sweep for as long as GitHub keeps it, 72
+// hours, and the intake's durable keeps what reached the stream while no process consumed it.
 //
 // This list is the one statement of the pass's limits; every other passage cites it. Each of these
 // reaches an open pull request's row only at the pull request's next event or its merge:

@@ -164,8 +164,7 @@ func agentSecretsURLRefusal(raw string) error {
 // GitHub App client builds every request on the base and names the request's URL in its own
 // words on a failed call (githubapp's `<method> <target>: …`), password and all, which reaches
 // the 502 of the App installation route, a CI check's detail and the GitHub read record /healthz
-// serves. The server and redeliver-webhooks each read it. A base with a path (GitHub Enterprise's
-// `/api/v3`) loads.
+// serves. The server reads it. A base with a path (GitHub Enterprise's `/api/v3`) loads.
 func gitHubAPIBaseRefusal(raw string) error {
 	if err := credentialURLRefusal("DISPATCH_GITHUB_API_BASE", "the GitHub API's base URL", raw); err != nil {
 		return err

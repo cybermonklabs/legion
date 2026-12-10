@@ -40,7 +40,7 @@ const issueRead = 30 * time.Second
 // request that leaves.
 //
 // It is the backstop for a webhook that never arrived: GitHub can fail to deliver one, and
-// Dispatch's redelivery sweep gives up after five attempts, which leaves the record holding a head,
+// intake's redelivery sweep gives up after five attempts, which leaves the record holding a head,
 // a review or a mergeability GitHub has moved past, and every later decision judged against it.
 //
 // It runs at two moments and at no other: as the workflow runtime starts (readIssuesAtStart), which

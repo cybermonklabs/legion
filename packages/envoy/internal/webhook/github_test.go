@@ -449,7 +449,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 	}
 }
 
-// Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, under the same
+// Intake's redelivery sweep asks for a failed delivery again for 72 hours, under the same
 // X-GitHub-Delivery. The listener's alarms count `<action> refused` and `github publish failed`,
 // so each delivery logs that line at its first failure only and every redelivery's failure as
 // `redelivery <delivery>: …`, which no alarm counts, while the answer stays the same. Another

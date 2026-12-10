@@ -49,12 +49,11 @@ func (startup *startupState) openLeasePool() {
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
-	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
-	//     import every 5 minutes, each starting after a random delay within one interval
-	//     (duty.RunJittered), and the webhook redelivery sweep every 2, sweeping at start
-	//     (redeliver.Sweeper.Run). A push of a source's branch imports that source at once
-	//     (delivery.PushImports, architecture.Importer.Pushed), so the architecture import's
-	//     timer repairs a push that never arrived. Each then
+	//     never arrived: the delivery reconcile and the architecture import every 5 minutes, each
+	//     starting after a random delay within one interval (duty.RunJittered). A push of a
+	//     source's branch imports that source at once (delivery.PushImports,
+	//     architecture.Importer.Pushed), so the architecture import's timer repairs a push that
+	//     never arrived. Each then
 	//     waits its interval less up to a tenth of it, drawn afresh every time
 	//     (duty.JitteredWithin), so no wait is longer than
 	//     the interval and two processes' ticks drift apart rather than staying in step. Under
@@ -176,9 +175,6 @@ func (startup *startupState) reserveLeases() {
 	// before the added queues, and the pool's size stays what it was.
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")
-	// The webhook redelivery sweep's, reserved whether or not this configuration runs it, as every
-	// caller's here is: the count the pool is sized for is the same in every configuration.
-	leases.redeliver = reserve("webhook redelivery")
 	leases.windowReconcile = reserve("merge window reconcile")
 	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
 	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.

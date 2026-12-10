@@ -64,8 +64,6 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Absolute path of a file whose trimmed content names the durable a test process's CI revisions reader binds on `ENVOY_CI_REVISIONS`, in place of the fixed `dispatch-ci-revisions`. The reader reads the file at each bind, so a test that writes another name there and then deletes the bound durable moves the reader to the durable it names, with no restart. For an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER", Default: "`1m`", Required: "no",
 			Description: "How long a test process's CI revisions reader waits after a bind that failed before it binds again, in place of the minute a deployment waits; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		{Name: "DISPATCH_TEST_REDELIVERY_INTERVAL", Default: "`2m`", Required: "no",
-			Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",

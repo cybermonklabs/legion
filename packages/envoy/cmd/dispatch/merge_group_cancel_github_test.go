@@ -226,8 +226,6 @@ func groupCancelKind(method, path string) (string, int64) {
 		return "app", 0
 	case get && path == "/app/installations":
 		return "installations", 0
-	case get && path == "/app/hook/deliveries":
-		return "sweep", 0
 	case get && path == groupCancelRepoPath+"/installation":
 		return "installation", 0
 	case get && path == groupCancelRepoPath+"/actions/workflows/"+groupCancelWorkflow+"/runs":
@@ -277,7 +275,7 @@ func (g *groupCancelGitHub) signer(bearer string) *groupCancelApp {
 func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, body []byte) (int, any) {
 	notFound := map[string]any{"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
 	switch req.Kind {
-	case "app", "installations", "sweep", "installation", "grant", "mint":
+	case "app", "installations", "installation", "grant", "mint":
 		if app == nil {
 			return http.StatusUnauthorized, map[string]any{"message": "A JSON web token could not be decoded"}
 		}
@@ -293,7 +291,7 @@ func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, 
 	switch req.Kind {
 	case "app":
 		return http.StatusOK, map[string]any{"id": app.id, "slug": app.name, "name": app.name}
-	case "installations", "sweep":
+	case "installations":
 		return http.StatusOK, []any{}
 	case "installation":
 		return http.StatusOK, installation()

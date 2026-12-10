@@ -69,7 +69,7 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "Envoy listener could not publish to JetStream (`listener exception publish failed` or " +
 			"`<webhook> publish failed`, e.g. `nats: no response from stream`) — a delivery from the " +
-			"Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is " +
+			"Dispatch GitHub App (legion-envoy) waits for intake's redelivery sweep, a Slack event is " +
 			"retried by Slack three times with backoff and lost only if every attempt fails, any other " +
 			"GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub " +
 			"delivery is counted at its first failure in each listener task; a later failure of it is logged " +
@@ -90,7 +90,7 @@ var ListenerLogSignals = []LogSignal{
 		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
 			"or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the " +
 			"commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub " +
-			"delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks " +
+			"delivery is counted at its first refusal in each listener task: intake's redelivery sweep asks " +
 			"for a failed delivery again for 72 hours, and each later refusal of it is logged " +
 			"`redelivery <delivery>: <action> refused` and not counted. A delivery refused before a fix " +
 			"deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused " +

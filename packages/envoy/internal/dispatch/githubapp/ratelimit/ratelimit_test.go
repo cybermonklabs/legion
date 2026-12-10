@@ -10,9 +10,10 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// scope is the one scope these tests strike. It is the webhook redelivery sweep's own name,
-// since that is the only caller Strike has.
-const scope = "redelivery"
+// scope is the one scope these tests strike: an installation's, where Strike records the
+// secondary limits that installation's GraphQL queries meet (githubapp.Client.recordGraphQLLimit),
+// the one caller Strike has.
+const scope = "installation:7"
 
 // quiet moves a scope's last strike back by age, which is how these tests reach an hour ago
 // without waiting an hour. It writes struck_at and updated_at, exactly as a strike of that age
@@ -61,10 +62,8 @@ func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 }
 
 // A strike after an hour of quiet starts the run again: one strike, one minute. Without the
-// reset the count only ever rose -- Clear is reached only by a sweep that found GitHub willing
-// again within the pass that was already backing off -- so a scope struck seven times over a
-// month met its next limit, unrelated to any of them, with a 64-minute wait: an hour of webhook
-// redeliveries not made because of a limit weeks old.
+// reset the count only ever rose, so a scope struck seven times over a month met its next limit,
+// unrelated to any of them, with a 64-minute wait.
 func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	for range 7 {
@@ -150,29 +149,5 @@ func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	}
 	if again.Wait < 50*time.Minute {
 		t.Fatalf("the strike shortened a limit still in force to %s, want the hour or so it had left", again.Wait)
-	}
-}
-
-// PreviewStrike answers what Strike would write and writes nothing, the reset included: the
-// sweep reads it to log the wait it would take without taking it.
-func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
-	store := New(storetest.Open(t).Pool)
-	strikeNow(t, store)
-	strikeNow(t, store)
-	quiet(t, store, StrikeReset+time.Minute)
-
-	preview, err := store.PreviewStrike(t.Context(), scope, 0)
-	if err != nil {
-		t.Fatalf("preview a strike of %s: %v", scope, err)
-	}
-	if preview.Strikes != 1 {
-		t.Fatalf("the preview says %d strikes, want the 1 the reset gives", preview.Strikes)
-	}
-	stored, found, err := store.Get(t.Context(), scope)
-	if err != nil || !found {
-		t.Fatalf("read %s back: found=%v err=%v", scope, found, err)
-	}
-	if stored.Strikes != 2 {
-		t.Fatalf("the preview wrote the row: it holds %d strikes, want the 2 it held before", stored.Strikes)
 	}
 }

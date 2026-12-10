@@ -17,14 +17,13 @@ import (
 )
 
 // namedRequest is err, a JetStream request's answer, with request, the request that drew it, in
-// front of it: `KV_envoy_webhook_redelivery STREAM.INFO: context deadline exceeded`. A caller
-// wraps the whole of EnsureKeyValue in one line of its own (`open envoy_webhook_redelivery KV
-// bucket: ...`, internal/dispatch/redeliver/sweep.go:117), and that line names the bucket but not
-// which of the bucket's requests went unanswered, which is the one thing a start that timed out
-// is read for. The answer is wrapped with %w, so every errors.Is through the name still reads the
-// server's own error: EnsureKeyValue's switch reads nats.ErrBucketNotFound and
-// nats.ErrStreamNameAlreadyInUse through it, and so does a caller of its own. nil is returned as
-// it is, so a call that answered is named nothing.
+// front of it: `KV_envoy_sessions STREAM.INFO: context deadline exceeded`. A caller wraps the
+// whole of EnsureKeyValue in one line of its own (`open envoy_sessions KV bucket: ...`), and that
+// line names the bucket but not which of the bucket's requests went unanswered, which is the one
+// thing a start that timed out is read for. The answer is wrapped with %w, so every errors.Is
+// through the name still reads the server's own error: EnsureKeyValue's switch reads
+// nats.ErrBucketNotFound and nats.ErrStreamNameAlreadyInUse through it, and so does a caller of
+// its own. nil is returned as it is, so a call that answered is named nothing.
 func namedRequest(request string, err error) error {
 	if err == nil {
 		return nil
@@ -113,14 +112,13 @@ func namedRequest(request string, err error) error {
 // EnsureKeyValue is how a program opens a bucket it needs before it can serve: the listener's
 // start, where losing that answer ends the program for the buckets it must hold before it
 // serves, while the legion agent registry's open logs one ERROR, leaves the registry
-// unavailable and is retried in the background (openLegionAgentRegistry), and Dispatch's
-// webhook redelivery sweep (redeliver.OpenState), which logs the failure and tries again on its
-// next pass. A caller that waits on a budget of its own, such as a request or a watcher's
-// repair, opens a bucket through OpenKeyValue or WrapKeyValue instead, which send it once.
+// unavailable and is retried in the background (openLegionAgentRegistry). A caller that waits on
+// a budget of its own, such as a request or a watcher's repair, opens a bucket through
+// OpenKeyValue or WrapKeyValue instead, which send it once.
 //
 // ctx is the context the caller runs under, so a stop that ends it ends a start that waits: the
-// listener's start, which a signal ends at once, runs under no other; the legion agent registry's
-// retry passes the retry's context, and the webhook redelivery sweep the context of its pass.
+// listener's start, which a signal ends at once, runs under no other, and the legion agent
+// registry's retry passes the retry's context.
 //
 // Its lines, the WARNs of its waits and of a request it sends again, go where the client that owns
 // conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning),
@@ -243,9 +241,9 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 			// group at 90% caught up rather than when it is current (server/jetstream_cluster.go:
 			// 2622-2641, v2.10.29): a read taken now can be answered "key not found" by a copy
 			// that does not hold the key yet. The caller reads keys as soon as this call answers
-			// (the webhook redelivery sweep reads its cursor and its index), and a stale miss
-			// there asks GitHub for a delivery it has already redelivered, so the start waits for
-			// the copies and fails rather than reading early.
+			// (a registry reads every record it holds), and a stale miss there reads a record the
+			// bucket holds as absent, so the start waits for the copies and fails rather than
+			// reading early.
 			err = awaitReplicasCurrent(ctx, logger, js, stream, config.Replicas)
 		case leaderless(info):
 			// Another program raised or created the bucket's stream just before this start read
@@ -374,8 +372,8 @@ func raiseStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 // fails its start on it. Carrying on instead would hand the caller a bucket whose direct gets a
 // copy that is 90% caught up may answer "key not found" for a key that is there
 // (server/jetstream_cluster.go:2622-2641, v2.10.29), and a start that reads one wrong answer is
-// worse than a start that does not come up: the webhook redelivery sweep reads its records the
-// moment this call answers, and a stale miss there asks GitHub for a redelivery it already made.
+// worse than a start that does not come up: a registry reads its records the moment this call
+// answers, and a stale miss there reads a record the bucket holds as absent.
 func awaitReplicasCurrent(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, stream string, replicas int) error {
 	return awaitStream(ctx, logger, js, afterRaise, stream, fmt.Sprintf("%d copies were not current", replicas), "envoy nats kv raised copies not current yet, waiting", func(info *nats.StreamInfo) string {
 		return copiesBehind(info, replicas)
