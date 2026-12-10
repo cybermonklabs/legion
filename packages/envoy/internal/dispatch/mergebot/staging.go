@@ -172,7 +172,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if len(members) == 0 {
 		return false, nil
 	}
-	last, found, err := b.Store.LastEndedStaging(ctx, repo)
+	last, found, err := b.Store.LastAuthoritativeStaging(ctx, repo)
 	if err != nil {
 		return false, err
 	}

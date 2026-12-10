@@ -108,6 +108,7 @@ type BotStore interface {
 	StagingUnitHold(ctx context.Context, repo string, members []Member) (StagingHold, error)
 	NextHalf(ctx context.Context, repo string) (split Staging, members []int, ok bool, err error)
 	LastEndedStaging(ctx context.Context, repo string) (Staging, bool, error)
+	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
 	ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error)
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)

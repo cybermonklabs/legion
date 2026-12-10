@@ -93,6 +93,7 @@ go_test(
         "staging_head_intents_test.go",
         "staging_readiness_test.go",
         "staging_recovery_test.go",
+        "staging_restart_test.go",
         "staging_resume_test.go",
         "staging_test.go",
         "staging_unknown_contract_fakes_external_test.go",
