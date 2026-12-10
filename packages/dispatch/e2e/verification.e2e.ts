@@ -15,6 +15,7 @@ import {
 import { connectedDot, documentEditor, paste, placeCaret } from "./editor";
 import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -67,6 +68,32 @@ async function seedIssue(title: string, head: string) {
     },
   });
   return issue;
+}
+
+/** Stores what the delivery reconcile stores once it has read the fake GitHub for the reads a
+ *  results read owes: each repository's default branch, readable (readOwedDefaultBranch), and an
+ *  answered read of each commit's pull requests (readOwedCommitPulls), for as long as an answer
+ *  of no pull request at its head stands (delivery.CommitPullReadStaleAfter, five minutes). A
+ *  results read answers those from stored rows alone, reads a missing one as `unknown`
+ *  (`read_failed`), and owes it to that reconcile, which the browser stack runs at a deployment's
+ *  five minutes (run-server.sh), so a row that asserts where such a result stands stores those
+ *  answers before its first read, as delivery.e2e.ts's rows store delivery state with sql. */
+async function storeReconciledAnswers(
+  repositories: readonly string[],
+  commits: readonly { repo: string; sha: string }[]
+) {
+  await sql(
+    ...repositories.map(
+      (repo) => `INSERT INTO repository_default_branches (repo, branch, readable, read_at)
+        VALUES (${sqlLiteral(repo)}, 'main', true, now())
+        ON CONFLICT (repo) DO UPDATE SET branch = 'main', readable = true, read_at = now()`
+    ),
+    ...commits.map(
+      ({ repo, sha }) => `INSERT INTO commit_pull_reads (repo, sha, not_before, answered)
+        VALUES (${sqlLiteral(repo)}, ${sqlLiteral(sha)}, now() + interval '5 minutes', true)
+        ON CONFLICT (repo, sha) DO UPDATE SET not_before = excluded.not_before, answered = true`
+    )
+  );
 }
 
 // SLOW(>=2s): 2.3 s - a project, its default repository, a pull request in the fake GitHub, a
@@ -268,6 +295,13 @@ A result at another commit of the linked repository names that repository.
     },
     tester
   );
+  // A commit of the linked repository no stored head is reads as not known until the delivery
+  // reconcile has read that repository's default branch and the commit's pull requests, which
+  // GitHub answers with none.
+  await storeReconciledAnswers(
+    [repository, linkedRepository],
+    [{ repo: linkedRepository, sha: linkedOther }]
+  );
 
   const alice = await asUser(browser, "alice");
   try {
@@ -361,6 +395,10 @@ A result at the head is a pass that stands.
     },
     tester
   );
+  // The first result's commit now heads no stored pull request, so it reads as not known until
+  // the delivery reconcile has read the repository's default branch and that commit's pull
+  // requests, which GitHub answers with none now that the head has moved on.
+  await storeReconciledAnswers([repository], [{ repo: repository, sha: firstHead }]);
 
   const alice = await asUser(browser, "alice");
   try {
