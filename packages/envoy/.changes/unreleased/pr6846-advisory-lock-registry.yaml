@@ -15,8 +15,14 @@ body: |-
   statement that failed answers that failure and records no wait and no hold.
   `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
-  50 ms among the buckets; the load test's report reads them from the server's own `/metrics`,
-  and its commit-order lock probe, whose lock no build takes any more, is gone.
+  50 ms among the buckets. A take in a batch is timed on the server's clock, since Postgres
+  answers a batch only at its end: its wait runs from its own statement's start to its grant, so
+  a statement queued before it counts in no wait, and its hold starts at its grant. Such a take
+  sends its statement inside a select that also answers the server's clock, which
+  `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
+  and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. The
+  load test's report reads the timers from the server's own `/metrics`, and its commit-order
+  lock probe, whose lock no build takes any more, is gone.
   A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
   names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
   registry. The stack's standalone metrics port is gone too: `loadgen`

@@ -1,7 +1,5 @@
 package advisorystore
 
-import "github.com/jackc/pgx/v5"
-
 // A take that waits for its lock goes out between two statements of its own, in the take's round
 // trip: one before it that lifts the session's default statement_timeout for it alone
 // (LiftDefaultStatementTimeout), behind the one that keeps the statement_timeout in force
@@ -21,6 +19,8 @@ import "github.com/jackc/pgx/v5"
 //
 // These statements are the one spelling of that policy: the store's waits for a row's or a table's
 // lock (store.ExecLockWait, store.WriteBatch.QueueLockWait) send the same ones around their lock.
+// A take's batch sends the lift as liftWithClock, which answers the server's clock too: the take's
+// start, as the take's own statement answers its grant (Batch.Send).
 
 // DefaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
 // holds, in which each connection Dispatch opens on its database keeps the statement_timeout its
@@ -66,23 +66,8 @@ const (
 // embeds it (Embed), whose bound is the caller's.
 func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }
 
-// aroundWaits is queued, a batch's queries, with the statements around a lock wait before and
-// after the query of each take of takes that waits; waits counts those takes. The statements
-// around a wait carry no callback, so Close reads their answers and a QueuedTake's reads them by
-// hand.
-func aroundWaits(queued []*pgx.QueuedQuery, takes map[*pgx.QueuedQuery]*attempt, waits int) []*pgx.QueuedQuery {
-	sent := make([]*pgx.QueuedQuery, 0, len(queued)+3*waits)
-	around := make([]pgx.QueuedQuery, 3*waits)
-	for _, q := range queued {
-		if a := takes[q]; a == nil || !a.take.waits() {
-			sent = append(sent, q)
-			continue
-		}
-		around[0].SQL = SaveStatementTimeout
-		around[1].SQL = LiftDefaultStatementTimeout
-		around[2].SQL = RestoreStatementTimeout
-		sent = append(sent, &around[0], &around[1], q, &around[2])
-		around = around[3:]
-	}
-	return sent
-}
+// liftWithClock is LiftDefaultStatementTimeout as a take's batch sends it, the statement just
+// before the take's own: its second column is the server's clock as it ran, the start of the take's
+// wait (Batch.Send). The lift itself is LiftDefaultStatementTimeout's, so the policy keeps one
+// spelling, and the store's own lock waits send that constant as it is.
+const liftWithClock = LiftDefaultStatementTimeout + `, clock_timestamp()`

@@ -226,7 +226,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.take(r.pool, LockIssueRank("ACME"))
 			r.counts(&IssueRank, 1, 1)
 		}},
-		{"batch take waits from send to its own result", func(r timerTest) {
+		{"batch take waits for its own lock", func(r timerTest) {
 			r.waitBehind(true)
 		}},
 		{"one statement over two rows", func(r timerTest) {
@@ -423,17 +423,15 @@ func TestTheHoldTable(t *testing.T) {
 	}
 }
 
+// waitBehind takes the issue rank lock behind a holder of that same lock, which lets it go 300 ms
+// after the take queued behind it: through Exec, or in a batch behind a text begin, where the
+// take's wait is its own statement's, timed on the server's clock (Batch.Send).
 func (r timerTest) waitBehind(asBatch bool) {
 	r.t.Helper()
 	holder, waiter := r.tx(), r.conn()
-	const gate int64 = 4789327462
 	lock := LockIssueRank("ACME")
-	if asBatch {
-		r.sql(holder, `select pg_advisory_xact_lock($1)`, gate)
-	} else {
-		sql, args := lock.SQL()
-		r.sql(holder, sql, args...)
-	}
+	sql, args := lock.SQL()
+	r.sql(holder, sql, args...)
 	pid := waiter.Conn().PgConn().PID()
 	result := make(chan error, 1)
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -448,16 +446,13 @@ func (r timerTest) waitBehind(asBatch bool) {
 			var batch pgx.Batch
 			var tracked Batch
 			batch.Queue(`begin`)
-			batch.Queue(`select pg_advisory_xact_lock($1)`, gate)
 			item := tracked.Queue(&batch, lock)
 			batch.Queue(`select 1`)
 			res := tracked.Send(ctx, waiter, &batch)
 			defer func() { _ = res.Close() }()
-			for range 2 {
-				if _, err := res.Exec(); err != nil {
-					result <- err
-					return
-				}
+			if _, err := res.Exec(); err != nil {
+				result <- err
+				return
 			}
 			_, err := item.Exec(res)
 			result <- err
@@ -481,7 +476,7 @@ func (r timerTest) waitBehind(asBatch bool) {
 		return waiting, waiting
 	})
 	// The state witness above orders the test. This timer gives the metrics assertion a real
-	// minimum elapsed wait, including when a previous result in the batch waits instead.
+	// minimum elapsed wait of the take's own lock.
 	select {
 	case <-time.After(300 * time.Millisecond):
 	case <-r.ctx.Done():

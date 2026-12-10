@@ -34,6 +34,18 @@ import (
 // The holds are the tracer's: a savepoint's rollback removes the holds taken after it, and a
 // connection without the tracer records nothing. The recorder sees one connection's holds, so it
 // records no edge between two connections: a wait through a row lock or a pool is not in it.
+//
+// The takes of a line follow the timers' skip rule (timers.go). On a traced connection, a
+// transaction-scope take skips each key whose transaction lock the connection already holds in the
+// same mode, or exclusive when the take is shared, where a try counts as exclusive: a skipped key
+// observes no wait, starts no hold and is not among the line's takes, although the line's held
+// classes still list the earlier hold. Each row of the statement with an unheld key observes one
+// wait, except where a batched owner try answers no row, which observes none (a try that answers
+// false keeps its wait); it starts one hold for its unheld keys and adds one take to the line only
+// when the statement succeeded and, for a try, the key was granted. So a statement that failed, a
+// try that answered false, a polled try that answered false and a batched take that its context
+// cancelled add no take, and a statement whose every key is held writes no line. An exclusive take
+// under a shared hold is a new grant, timed, held and recorded.
 const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
 
 // createdSuffix marks the class of a created owner's lock.

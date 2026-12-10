@@ -254,7 +254,7 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	left := deadline.Sub(c.Now())
 	if locked {
 		lock := advisorystore.LockSearchCoverageCounts()
-		fragment, _ := lock.SQL()
+		fragment, _ := lock.Fragment()
 		if _, err := lock.Embed(store.StatementTimeoutSetting(left)+"; "+fragment).Exec(ctx, tx); err != nil {
 			return fmt.Errorf("bound the statements and take the counts lock: %w", err)
 		}

@@ -712,7 +712,7 @@ end
 func TieSession(ctx context.Context, q advisorystore.RowSender, session, login string) error {
 	var written int
 	lock := advisorystore.TieSession(session, login)
-	fragment, args := lock.SQL()
+	fragment, args := lock.Fragment()
 	if err := lock.Embed(`
 		with locked as (
 			`+fragment+`

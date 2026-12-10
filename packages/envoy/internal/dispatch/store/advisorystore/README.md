@@ -1,7 +1,7 @@
 # Advisory lock registry
 
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and each Go call takes its lock through that row's take (`take.go`).
-This file publishes the order in which a transaction takes those locks, and the access facts that a write reads before its locks.
+This file publishes the order in which a transaction takes those locks, and the access facts that a write reads before its locks, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer and a record work.
 
 ## The lock order
@@ -143,3 +143,23 @@ The project that a request's address names is read once.
 `withinProjectScope` (`internal/dispatch/api/project_scope.go`) reads it as the request's admission read.
 A request admitted before a change of its project's visibility is ordered before that change, as an authorization at admission is.
 A second read under the project's owner lock would make each scoped write wait on every writer of its project.
+
+## Timing a take in a batch
+
+The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
+A take that goes out alone, a try or a statement that embeds a take, is timed by the client, from its send to its answer.
+
+pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
+A take in a batch, where every take that waits goes, is timed on the server's clock instead (`Batch.Send`).
+Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's time as pgx sends the part, and a server time T is the client time S + (T - T0).
+A take's start is the clock that the lift just before a take that waits answers, or a clock read just before a take that does not wait, and its grant is the clock that its own statement answers after its lock.
+Its wait runs from its start to its grant, and its hold starts at its grant, also when a later statement of the batch fails.
+A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
+A batched owner try that took no key answers no clock, and observes no wait.
+
+A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
+A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).
+
+When the Go context of a batch ends before a take of it answers, pgx closes the connection, and no clock arrives.
+That take observes no wait, starts no hold and adds no take to the recorder.
+Where the tracer saw its batch go out, `envoy_dispatch_advisory_lock_cancelled_total{lock}` counts one for each row of it with a key that its transaction does not already hold; a batch the tracer never saw go out, whose context ended before it had a connection or which went on a connection without the tracer, counts nothing.

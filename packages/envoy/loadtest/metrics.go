@@ -20,8 +20,10 @@ import (
 // summarizeMetrics reduces the in-window samples to the Pools and admission table, and
 // summarizeAdvisoryLocks the lock timers to the Advisory locks table.
 
-// advisoryLockPrefix names the two histograms Dispatch's advisory-lock registry times each lock
-// by (envoy_dispatch_advisory_lock_wait_seconds and _hold_seconds, labelled by the lock's row).
+// advisoryLockPrefix opens the name of every series of Dispatch's advisory-lock registry: the two
+// histograms it times each lock by (envoy_dispatch_advisory_lock_wait_seconds and _hold_seconds)
+// and its count of cancelled batched takes (envoy_dispatch_advisory_lock_cancelled_total), each
+// labelled by the lock's row. The sampler keeps them all; the report reads the two histograms.
 const advisoryLockPrefix = "envoy_dispatch_advisory_lock_"
 
 var metricsPrefixes = []string{"dispatch_", advisoryLockPrefix}

@@ -106,9 +106,14 @@ type lockTimers struct {
 
 var lockSeriesLine = regexp.MustCompile(`^(envoy_dispatch_advisory_lock_(?:wait|hold)_seconds)(_bucket|_sum|_count)\{([^}]*)\} (\S+)$`)
 
+// lockCancelledLine is a series of the count of batched takes whose context cancelled them
+// (envoy_dispatch_advisory_lock_cancelled_total), labelled by the lock alone as the histograms are.
+var lockCancelledLine = regexp.MustCompile(`^envoy_dispatch_advisory_lock_cancelled_total\{([^}]*)\} (\S+)$`)
+
 // lockSeries reads every series of the two lock histograms in scrape, and fails the test on one
 // whose labels are not the lock alone (and le, for a bucket), or whose lock names no row of the
-// registry: a label that held an issue key, a project key or a session would show here.
+// registry: a label that held an issue key, a project key or a session would show here. It holds
+// each series of the count of cancelled takes to the lock alone, naming a row, too.
 func lockSeries(t *testing.T, scrape string) lockTimers {
 	t.Helper()
 	rows := map[string]bool{}
@@ -121,22 +126,27 @@ func lockSeries(t *testing.T, scrape string) lockTimers {
 			continue
 		}
 		timers.text = append(timers.text, line)
+		if match := lockCancelledLine.FindStringSubmatch(line); match != nil {
+			labels := lockLabels(t, match[1], line)
+			lock := labels["lock"]
+			if len(labels) != 1 || lock == "" {
+				t.Errorf("a lock series carries labels other than lock: %s", line)
+			}
+			if !rows[lock] {
+				t.Errorf("a lock series is labelled %q, which names no row of the registry: %s", lock, line)
+			}
+			if _, err := strconv.ParseInt(match[2], 10, 64); err != nil {
+				t.Errorf("a cancelled count reads as no integer: %s", line)
+			}
+			continue
+		}
 		match := lockSeriesLine.FindStringSubmatch(line)
 		if match == nil {
 			t.Errorf("a lock series reads as no histogram line: %s", line)
 			continue
 		}
 		metric, suffix, value := match[1], match[2], match[4]
-		labels := map[string]string{}
-		for _, pair := range strings.Split(match[3], ",") {
-			name, quoted, ok := strings.Cut(pair, "=")
-			unquoted, err := strconv.Unquote(quoted)
-			if !ok || err != nil {
-				t.Errorf("a lock series has a label that reads as no name and value (%q): %s", pair, line)
-				continue
-			}
-			labels[name] = unquoted
-		}
+		labels := lockLabels(t, match[3], line)
 		lock, le := labels["lock"], labels["le"]
 		if want := map[bool]int{true: 2, false: 1}[suffix == "_bucket"]; len(labels) != want || lock == "" || (suffix == "_bucket" && le == "") {
 			t.Errorf("a lock series carries labels other than lock (and le for a bucket): %s", line)
@@ -161,6 +171,23 @@ func lockSeries(t *testing.T, scrape string) lockTimers {
 		timers.buckets[metric][lock][le] = count
 	}
 	return timers
+}
+
+// lockLabels reads the labels of a lock series, set, the text between its braces, and fails the
+// test on a label that reads as no name and quoted value.
+func lockLabels(t *testing.T, set, line string) map[string]string {
+	t.Helper()
+	labels := map[string]string{}
+	for _, pair := range strings.Split(set, ",") {
+		name, quoted, ok := strings.Cut(pair, "=")
+		unquoted, err := strconv.Unquote(quoted)
+		if !ok || err != nil {
+			t.Errorf("a lock series has a label that reads as no name and value (%q): %s", pair, line)
+			continue
+		}
+		labels[name] = unquoted
+	}
+	return labels
 }
 
 // aboveOneSecond is how many observations of metric for lock are above 1 s: the +Inf bucket's

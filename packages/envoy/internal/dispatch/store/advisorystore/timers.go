@@ -11,51 +11,95 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The two timers of each lock that the server's Go code takes, in this process, each labelled by
-// the lock's row name alone (lock, observe): waitMetric is the time of the lock statement, and
-// holdMetric runs from the grant to the end of its transaction, to the rollback of the savepoint
-// it was taken under, to the unlock of a session lock, or to the close of its connection. stateKey
-// is where a traced connection keeps the holds it has not ended (tracked).
+// The timers of each lock that the server's Go code takes, in this process, each labelled by the
+// lock's row name alone (lock, observe): waitMetric is the time of the lock statement; holdMetric
+// runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken
+// under, to the unlock of a session lock, or to the close of its connection; and cancelledMetric
+// counts the batched takes whose batch their context cancelled. stateKey is where a traced
+// connection keeps the holds it has not ended (tracked).
+//
+// A take that goes out alone - a try, or a statement of the caller's that embeds a take (Embed) -
+// is timed by the client, from its send to its answer, also when its context ends. A polled try is
+// timed from its first try to its grant, and one that answers false records nothing. A take in a
+// batch (Batch.Send), where every take that waits goes, is timed on the server's clock, since pgx
+// sends a batch as one pipeline and Postgres sends its answers only at its end. Each part of a
+// batch that holds a take starts with the server's clock, T0, against S, the client's clock as pgx
+// sent the part, and a server time T is the client time S + (T - T0). A take's start is the clock
+// that the lift just before a take that waits answers, or the clock read just before a take that
+// does not; its grant is the clock its own statement answers after it took its lock, the last row's
+// for a statement of several rows. Its wait runs from its start to its grant, and its hold starts
+// at its grant, also where a later statement of the batch fails. A take whose statement fails - a
+// statement_timeout, a lock_timeout, a cancel the server answers - waits from its start to its
+// failure's arrival, and starts no hold. A batched take that answers no row answers no clock and
+// observes nothing, as a batched owner try that took no key does. A batched take whose part its
+// context cancelled before the take answered reads no answer, since pgx closes the connection: it
+// observes no wait, starts no hold and adds no take to the recorder. It counts one cancellation for
+// each row of it with an unheld key where the tracer saw its part go out (TraceBatchStart); a part
+// the tracer never saw go out - its context ended before it had a connection, or it went on a
+// connection without the tracer's mark - counts nothing, since nothing shows that its take waited.
+// A batched take behind a statement of its part that failed never ran, and records nothing.
+//
+// On a traced connection, a transaction-scope take skips each key whose transaction lock the
+// connection already holds in the same mode, or exclusive when the take is shared, where a try
+// counts as exclusive. A skipped key observes no wait, starts no hold, counts no cancellation and
+// is not among the recorder line's takes, although the line's held classes still list the earlier
+// hold. Each row of the statement with an unheld key observes one wait, except where a batched
+// owner try answers no row, which observes none (a try that answers false keeps its wait); it
+// starts one hold for its unheld keys and adds one take to the recorder line only when the
+// statement succeeded and, for a try, the key was granted. A statement whose every key is held
+// writes no recorder line. An exclusive take under a shared hold is a new grant, timed, held and
+// recorded.
 const (
-	waitMetric = "envoy_dispatch_advisory_lock_wait_seconds"
-	holdMetric = "envoy_dispatch_advisory_lock_hold_seconds"
-	stateKey   = "dispatch.advisory.holds"
+	waitMetric      = "envoy_dispatch_advisory_lock_wait_seconds"
+	holdMetric      = "envoy_dispatch_advisory_lock_hold_seconds"
+	cancelledMetric = "envoy_dispatch_advisory_lock_cancelled_total"
+	stateKey        = "dispatch.advisory.holds"
 )
 
 // buckets are both timers' bounds, in seconds, from 1 ms to an hour, with 20 ms and 50 ms among
 // them.
 var buckets = []float64{0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 300, 1800, 3600}
 
-type histograms struct{ wait, hold *metrics.Histogram }
+type lockMetrics struct {
+	wait, hold *metrics.Histogram
+	cancelled  *metrics.Counter
+}
 
-var activeMetrics atomic.Pointer[histograms]
+var activeMetrics atomic.Pointer[lockMetrics]
 
-// Instrument registers the lock timers. Call it with the server's registry before opening its
-// store so that startup takes (including migrations) are timed too.
+// Instrument registers the lock timers and the count of cancelled takes. Call it with the server's
+// registry before opening its store so that startup takes (including migrations) are timed too.
 func Instrument(m *metrics.Registry) {
-	activeMetrics.Store(&histograms{
-		wait: m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),
-		hold: m.NewHistogram(holdMetric, "Time a Dispatch advisory lock was held.", buckets),
+	activeMetrics.Store(&lockMetrics{
+		wait:      m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),
+		hold:      m.NewHistogram(holdMetric, "Time a Dispatch advisory lock was held.", buckets),
+		cancelled: m.NewCounter(cancelledMetric, "Batched takes of a Dispatch advisory lock whose batch their context cancelled before they answered."),
 	})
 }
 
 func observe(h *metrics.Histogram, row *Row, elapsed time.Duration) {
-	h.Observe(elapsed.Seconds(), [2]string{"lock", row.Name})
+	// The server's clock can step back, and a grant converted from it can fall after the client's end.
+	h.Observe(max(elapsed, 0).Seconds(), [2]string{"lock", row.Name})
 }
 
 type attemptKey struct{}
 
+// attempt is one statement of a take as it goes out. A take that goes out alone keeps started,
+// the client's clock at its send; a batched take keeps sent, its part, and start and grant, the
+// server's clock at its start and at its grant.
 type attempt struct {
-	take        Take
-	metrics     *histograms
-	started     time.Time
-	pollStarted time.Time
-	traced      bool
-	done        bool
-	granted     bool
-	ownerGrant  string
-	ownerGrants map[string]struct{}
-	site        string // the take's call site, while the recorder runs
+	take         Take
+	metrics      *lockMetrics
+	started      time.Time
+	pollStarted  time.Time
+	sent         *sentPart
+	start, grant time.Time
+	traced       bool
+	done         bool
+	granted      bool
+	ownerGrant   string
+	ownerGrants  map[string]struct{}
+	site         string // the take's call site, while the recorder runs
 }
 
 func newAttempt(t Take) *attempt {
@@ -73,10 +117,22 @@ func (a *attempt) context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, attemptKey{}, a)
 }
 
-func (a *attempt) untraced() {
-	if !a.traced && a.metrics != nil && !a.started.IsZero() {
-		a.finish(context.Background(), nil, nil, time.Now(), true, false)
+// untraced ends the attempt at its answer, where err is its statement's failure, on a connection
+// without the tracer's mark, where no tracer ends it.
+func (a *attempt) untraced(err error) {
+	if !a.traced && a.metrics != nil && (a.sent != nil || !a.started.IsZero()) {
+		a.end(context.Background(), nil, nil, time.Now(), err, false)
 	}
+}
+
+// end ends the attempt at its statement's answer, at, where err is the statement's failure: a
+// batched take whose part its context ended is cancelled, and any other is finished.
+func (a *attempt) end(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, err error, inBatch bool) {
+	if a.sent != nil && a.sent.ended(err) {
+		a.cancel(state)
+		return
+	}
+	a.finish(ctx, conn, state, at, err == nil, inBatch)
 }
 
 // abandon ends an attempt whose statement never answered, as one behind a statement of its batch
@@ -85,9 +141,42 @@ func (a *attempt) abandon() {
 	a.done = true
 }
 
+// cancel ends a batched take whose part its context cancelled before the take answered: pgx closes
+// the connection, so neither the take's clock nor its answer arrives, and the take observes no
+// wait, starts no hold and adds no take to the recorder. Where the tracer saw the part go out
+// (sentPart.traced), it counts one cancellation for each row of the take with a key that state,
+// the connection's holds, does not hold. A part the tracer never saw go out - its context ended
+// before it had a connection, or it went on a connection without the tracer's mark - counts
+// nothing: nothing shows that its take waited.
+func (a *attempt) cancel(state *connection) {
+	if a.done {
+		return
+	}
+	a.done = true
+	if a.metrics == nil || !a.sent.traced {
+		return
+	}
+	t := &a.take
+	mode := t.statement.Mode
+	if mode == Tried {
+		mode = Exclusive
+	}
+	var counted uint8
+	for idx, id := range t.members {
+		id.mode = mode
+		if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
+			continue
+		}
+		if counted&(1<<idx) == 0 {
+			a.metrics.cancelled.Inc([2]string{"lock", id.row.Name})
+			counted |= 1 << idx
+		}
+	}
+}
+
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
-	if (!a.traced && a.metrics != nil) || (a.traced && a.take.owners && a.take.statement.Mode == Tried) {
-		return &watchedRows{Rows: rows, a: a}
+	if a.sent != nil || (!a.traced && a.metrics != nil) || (a.traced && a.take.owners && a.take.statement.Mode == Tried) {
+		return &takeRows{Rows: rows, a: a}
 	}
 	return rows
 }
@@ -117,9 +206,10 @@ func (t *Take) members(yield func(int, lockID) bool) {
 	}
 }
 
-// finish runs at the take's own result, while the connection still belongs to this operation.
-// The order recorder sees the held rows here before any new grant enters the tracker; the call
-// site it names was captured in newAttempt (which runs at a direct take or at queue time).
+// finish runs at the take's own result, at, while the connection still belongs to this operation;
+// ok says the statement succeeded. The order recorder sees the held rows here before any new grant
+// enters the tracker; the call site it names was captured in newAttempt (which runs at a direct
+// take or at queue time).
 func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, ok, inBatch bool) {
 	if a.done {
 		return
@@ -128,6 +218,24 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	t := &a.take
 	if !a.pollStarted.IsZero() && !a.granted {
 		return
+	}
+	// waited is when the take's wait began, and granted when it ended: at its grant, where its hold
+	// starts, or at its failure's arrival.
+	waited, granted := a.started, at
+	if !a.pollStarted.IsZero() {
+		waited = a.pollStarted
+	}
+	if p := a.sent; p != nil {
+		if a.start.IsZero() || p.t0.IsZero() {
+			return
+		}
+		waited = p.client(a.start)
+		if ok {
+			if a.grant.IsZero() {
+				return
+			}
+			granted = p.client(a.grant)
+		}
 	}
 	mode := t.statement.Mode
 	if mode == Tried {
@@ -147,18 +255,14 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			continue
 		}
 		if a.metrics != nil && waits&(1<<idx) == 0 {
-			start := a.started
-			if !a.pollStarted.IsZero() {
-				start = a.pollStarted
-			}
-			observe(a.metrics.wait, row, at.Sub(start))
+			observe(a.metrics.wait, row, granted.Sub(waited))
 			waits |= 1 << idx
 		}
 		if state == nil || !ok || !a.hasGrant(key) {
 			continue
 		}
 		if holds[idx] == nil {
-			h := &hold{row: row, started: at}
+			h := &hold{row: row, started: granted}
 			if a.metrics != nil {
 				h.metric = a.metrics.hold
 			}
@@ -502,17 +606,17 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 	s.reconcile(conn)
 }
 
+// TraceBatchStart marks a part that Batch.Send sent, and its takes, as traced, and sets the part's
+// S as pgx sends it, after the wait for a pool's connection (sentPart).
 func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	s := tracked(conn)
-	if b, _ := ctx.Value(batchKey{}).(*Batch); b != nil {
+	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
 		s.batch = data.Batch
 		s.batchIndex = 0
-		started := time.Now()
-		for _, q := range data.Batch.QueuedQueries {
-			if a := b.takes[q]; a != nil {
-				a.traced = true
-				a.started = started
-			}
+		p.at = time.Now()
+		p.traced = true
+		for _, a := range p.attempts {
+			a.traced = true
 		}
 	}
 	return ctx
@@ -523,8 +627,8 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
 		q := s.batch.QueuedQueries[s.batchIndex]
 		s.batchIndex++
-		if a := ctx.Value(batchKey{}).(*Batch).takes[q]; a != nil {
-			a.finish(ctx, conn, s, time.Now(), data.Err == nil, true)
+		if a := ctx.Value(batchKey{}).(*sentPart).takes[q]; a != nil {
+			a.end(ctx, conn, s, time.Now(), data.Err, true)
 		}
 	}
 	if data.Err == nil {
@@ -532,15 +636,13 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	}
 }
 
-func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
-	if b, _ := ctx.Value(batchKey{}).(*Batch); b != nil && s.batch != nil && s.batchIndex < s.batch.Len() {
-		// A take that has not answered by the batch's end never will: a statement before it failed.
-		for _, q := range s.batch.QueuedQueries[s.batchIndex:] {
-			if a := b.takes[q]; a != nil {
-				a.abandon()
-			}
-		}
+	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
+		// A take that has not answered by the part's end never will: a statement before it failed,
+		// or the part's context ended. Its end reads the holds of the connection before reconcile
+		// ends them.
+		p.end(s, data.Err)
 	}
 	s.batch = nil
 	s.reconcile(conn)

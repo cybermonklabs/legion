@@ -224,9 +224,9 @@ const statementTimeoutSpelled = "set local statement_timeout = ?"
 // of Embed whose first argument renders to text (embeddedTakeText), named by its function, with that
 // statement normalised. Such a take goes out without the lift (Take.Embed), so each is a site the
 // inventory holds to the two lists, whatever its statement shows: the take's own lock is a fragment
-// the statement reads at run time (Take.SQL), which renders as a gap. An Embed whose statement is no
-// text the scan renders is beyond its reach. A call of an embedder's Embed takes a context first,
-// which renders to no text.
+// the statement reads at run time (Take.Fragment), which renders as a gap. An Embed whose statement
+// is no text the scan renders is beyond its reach. A call of an embedder's Embed takes a context
+// first, which renders to no text.
 func embeddedTakes(file *ast.File, constants map[string]string, locals map[ast.Node]foldedLocals) []locatedStatement {
 	var takes []locatedStatement
 	for _, declared := range file.Decls {
