@@ -133,7 +133,6 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
-        "//packages/envoy/internal/pgmigrate:reads_dispatch",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
