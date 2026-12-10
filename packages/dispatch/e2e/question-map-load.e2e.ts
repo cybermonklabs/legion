@@ -1749,10 +1749,10 @@ async function askIds(page: Page, selector: string, attribute: string): Promise<
 
 /**
  * Opens A's Conversation as alice under the page clock, with A's Referenced by panel open but on a
- * freshness page, and proves the load: every page of A's comments read, every read the scene names
- * answered, one request each however many references observe it, no other read of the four
- * families, the page cites `DISTINCT_SUMMARY_KEYS` issues, and each ask is read by a card or by
- * references, never both.
+ * freshness page, and proves the load: every page of A's comments read, a card of each of A's asks
+ * drawn, every read the scene names answered, one request each however many references observe
+ * it, no other read of the four families, the page cites `DISTINCT_SUMMARY_KEYS` issues, and each
+ * ask is read by a card or by references, never both.
  */
 async function openClassPage(
   page: Page,
@@ -1779,6 +1779,15 @@ async function openClassPage(
     page.getByText("Loading older comments…", { exact: true }),
     "the load reads every page of A's comments"
   ).toHaveCount(0, { timeout: 60_000 });
+  // The Conversation draws its cards in steps, each in a timer of its own (`useDrawnCount`), and
+  // A's asks, older than every comment, are drawn last. The clock's pause below stops the steps,
+  // so this waits for a card of each ask while the clock still flows, as a person's page does.
+  await expect
+    .poll(async () => (await askIds(page, '[data-turn^="ask:"]', "data-turn")).length, {
+      message: "the load draws a card of each of A's asks",
+      timeout: 60_000,
+    })
+    .toBe(scene.threads.length);
   if (!freshness) {
     await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
