@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -28,10 +29,18 @@ var legionSimBuildDir string
 
 // legionSimBuild builds this package's `legion-sim` once for the whole test binary and answers
 // its path: the binary a caller runs, with no test code linked in, as cmd/legion's legionBuild
-// builds `legion`. Every test that runs it only runs it, so one build serves them all.
+// builds `legion`. Every test that runs it only runs it, so one build serves them all. It builds
+// in the checkout's directory of this package (testcheckout), since under Bazel the runfiles
+// tree holds links, which go:embed refuses.
 var legionSimBuild = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(legionSimBuildDir, "legion-sim")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	build := exec.Command("go", "build", "-o", binary, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil
