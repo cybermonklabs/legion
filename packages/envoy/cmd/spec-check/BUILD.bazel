@@ -192,3 +192,24 @@ harness_test(
     ],
     tags = ["quality"],
 )
+
+# Judge this repository's spec tree with envoy-go-build's --allow-empty and the model manifest.
+# harness.sh copies the runfiles into real files, since the spec reader follows no file link.
+# keep
+harness_test(
+    name = "check_repository",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :spec-check)",
+        "tree",
+        "--dir",
+        ".dispatch/spec",
+        "--allow-empty",
+    ],
+    data = [
+        ":spec-check",
+        "//:dispatch_spec",
+        "//tests/models:manifest.json",
+    ],
+    tags = ["quality"],
+)
