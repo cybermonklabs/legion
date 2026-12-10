@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A merge-window reconcile holder repairs stale mergeability for the newest live print
+  evaluator even when the holder's own repositories are off. With no process cutoff or
+  live print barrier, it performs no targeted GitHub read.
+time: 2026-12-10T22:35:26Z
+custom:
+  Issue: merge-window-live-print-cutoff
