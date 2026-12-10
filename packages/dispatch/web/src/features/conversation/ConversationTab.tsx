@@ -18,7 +18,7 @@ import { issueStateRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { drawsFailure } from "../../api/read-failure";
-import { promoteFetchOutOf, readerOf, readInBackground } from "../../api/read-purpose";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -104,25 +104,6 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Closed", value: "closed" },
 ];
 
-/** Whether `element` is on the screen, as an `IntersectionObserver` reports it: false while there
- *  is no element, and where the browser reports no intersections. */
-function useOnScreen(element: Element | null): boolean {
-  const [onScreen, setOnScreen] = useState(false);
-  useEffect(() => {
-    if (element === null || typeof IntersectionObserver !== "function") {
-      setOnScreen(false);
-      return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-      const last = entries.at(-1);
-      if (last !== undefined) setOnScreen(last.isIntersecting);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return onScreen;
-}
-
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
  * `packages/dispatch/web/src/AGENTS.md`):
@@ -185,6 +166,12 @@ export function ConversationTab({
   // The route answers no comment on an ask: the asks read carries those, in each ask's thread.
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
+  // The next page while one follows, the last read of one did not fail, and no read of the pages
+  // is out: a refetch of the pages (an event's, a write's) is let finish rather than cancelled
+  // by the next page's read, which would start over from the page it stands on.
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
   const messages = useQuery({
@@ -358,40 +345,6 @@ export function ConversationTab({
     onClose: phone.leave,
     open: phoneThread !== undefined,
   });
-  // The next page of older comments, while one follows, the last read of one did not fail and no
-  // read of the pages is out: a refetch of the pages (an event's, a write's) is let finish rather
-  // than cancelled by the next page's read, which would start over from the page it stands on.
-  // The tab reads on by itself while the cards it has drawn stay usable, so such a page is a
-  // background read (`readInBackground`), which waits for the browser's budget of background
-  // starts. A page a person waits on is theirs: while the address names a conversation the pages
-  // read so far do not reach (`seeksFocus`), or while the reader has the line under the list that
-  // says older comments are on their way on the screen, with no phone thread over it
-  // (`olderReached`), the next page is read as the person's (`fetchNextPage` with no purpose said,
-  // `read-purpose.ts`), and a read of the pages out, which the next page waits for, is promoted by
-  // its key (`promoteFetchOutOf`).
-  const [olderLine, setOlderLine] = useState<HTMLElement | null>(null);
-  const olderReached = useOnScreen(olderLine) && visible && phoneThread === undefined;
-  const seeksFocus =
-    !loading &&
-    focusItemId !== undefined &&
-    (focus === undefined || !reached.some((conversation) => conversation.id === focus.id));
-  const waitsOnOlder = seeksFocus || olderReached;
-  useEffect(() => {
-    if (!hasNextPage || isFetchNextPageError) return;
-    if (!isFetching) {
-      void (waitsOnOlder ? fetchNextPage() : readInBackground(queryClient, () => fetchNextPage()));
-    } else if (waitsOnOlder) {
-      promoteFetchOutOf(queryClient, conversationCommentsQuery(issueKey).queryKey);
-    }
-  }, [
-    fetchNextPage,
-    hasNextPage,
-    isFetchNextPageError,
-    isFetching,
-    issueKey,
-    queryClient,
-    waitsOnOlder,
-  ]);
   const commentActions = useCommentActionQueue({
     issue: issueKey,
     // Resolving a comment, or accepting or rejecting its suggestion, is the reader done with its
@@ -820,7 +773,7 @@ export function ConversationTab({
               Could not load {olderLeft} older comment {olderLeft === 1 ? "thread" : "threads"}.
             </p>
           ) : hasNextPage ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} ref={setOlderLine} role="status">
+            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
               Loading older comments…
             </p>
           ) : null}

@@ -64,7 +64,6 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
-import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -3441,18 +3440,17 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
   }
 });
 
-// The Conversation reads on through the pages of older comments by itself while the reader uses
-// the cards it has drawn, so each page of that walk is a background read, which waits for the
-// browser's budget of background starts. A page the reader waits on is theirs: once the line
-// under the list that says older comments are on their way is on the screen, the page out goes
-// at once as the person's read, and so does each page after it while the line stays there. The
-// tab's first page is read as it mounts, before the budget is shut: a row opens no scope, so a
-// mount's reads are background reads, which the suite's budget starts at once
-// (`__tests__/setup.ts`). From the moment that page is out the budget hands out no start, as
-// where the browser's storage refused it, so the walk's own page waits until the line is on the
-// screen, and the page's own background read waits throughout.
-test("read ownership: the Conversation reads its older pages in the background until the line that says they are on their way is on the screen, and as the person's from then on, while admission stays shut", async () => {
-  const user = userEvent.setup();
+// The Conversation draws a card only once the pages of comments read so far reach its activity
+// (`activityFrontier`), so the walk over the pages of older comments is how the cards the reader
+// opened the tab for are drawn, and a person waits on each page of it: the tab reads each page
+// after the first by itself as the person's read (`fetchNextPage` with no purpose said,
+// `read-purpose.ts`), which waits for no budget of background starts, with the line under the
+// list that says older comments are on their way off the screen and no press. The tab's first
+// page is read as it mounts, before the budget is shut: a row opens no scope, so a mount's reads
+// are background reads, which the suite's budget starts at once (`__tests__/setup.ts`). From the
+// moment that page is out the budget hands out no start, as where the browser's storage refused
+// it, so the page's own background read waits throughout.
+test("read ownership: the Conversation walks its older pages as the person's while admission stays shut, and draws every card with the line under the list off the screen", async () => {
   const viewport = installIntersectionObserver();
   /** A thread of one comment, its last activity at minute `minute`. */
   const written = (id: string, minute: number) =>
@@ -3494,7 +3492,6 @@ test("read ownership: the Conversation reads its older pages in the background u
   const stub = stubLists();
   // The pages are read from the network, where the row answers them, not from the stub's page.
   (api.listCommentThreads as Mock<typeof api.listCommentThreads>).mockRestore();
-  const pages = conversationCommentsQuery("CORE-1").queryKey;
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   let admit: { mockRestore(): void } | undefined;
@@ -3518,61 +3515,29 @@ test("read ownership: the Conversation reads its older pages in the background u
     await waitFor(() =>
       expect(starts, "the page's own read asked for no start").toBeGreaterThan(0)
     );
-    const automaticStarts = starts;
 
-    // The first page drawn, the walk asks for the next by itself while the screen reports no part
-    // of the line under the list: that page asks the budget for a start and waits, and nothing of
-    // it reaches the network.
+    // The first page drawn, the walk reads the next page and the one after it by itself, each as
+    // the person's, while the screen reports no part of the line under the list, and the older
+    // cards draw.
     firstAnswer.resolve();
     await waitFor(() =>
       expect({
-        asked: starts > automaticStarts,
         drawn: drawn(),
         line: screen.queryByText("Loading older comments…") !== null,
-        out: queryClient.getQueryState(pages)?.fetchStatus,
         walk: walk(),
-      }).toEqual({
-        asked: true,
-        drawn: ["newest", "newer"],
-        line: true,
-        out: "fetching",
-        walk: [],
-      })
-    );
-    // The cards drawn are the reader's to use meanwhile.
-    const card = screen.getByText("Body of newest").closest("[data-turn]") as HTMLElement;
-    await user.click(within(card).getByRole("button", { name: "Expand thread" }));
-    await screen.findByRole("textbox", { name: "Reply" });
-    expect({ drawn: drawn(), stateSent, walk: walk() }).toEqual({
-      drawn: ["newest", "newer"],
-      stateSent: 0,
-      walk: [],
-    });
-
-    // The line comes on the screen: the page out goes at once as the person's read, the page after
-    // it goes as theirs too, and the older cards draw.
-    act(() => viewport.show(screen.getByText("Loading older comments…")));
-    await waitFor(() =>
-      expect({
-        drawn: drawn(),
-        line: screen.queryByText("Loading older comments…") !== null,
       }).toEqual({
         drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
         line: false,
+        walk: [
+          { before: "older-1", read: "interactive" },
+          { before: "older-2", read: "interactive" },
+        ],
       })
     );
     expect({
       automatic: queryClient.getQueryState(userStateQuery().queryKey)?.fetchStatus,
       stateSent,
-      walk: walk(),
-    }).toEqual({
-      automatic: "fetching",
-      stateSent: 0,
-      walk: [
-        { before: "older-1", read: "interactive" },
-        { before: "older-2", read: "interactive" },
-      ],
-    });
+    }).toEqual({ automatic: "fetching", stateSent: 0 });
   } finally {
     await act(async () => {
       view.unmount();
