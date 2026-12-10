@@ -1306,16 +1306,11 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 // TestTheListenerStartEndsAtTheCredentialBound (c-start-never): the start's wait has a bound. A
 // start whose credential the server never admits ends once the bound has passed, and main's step
 // (openListenerBus) then ends the process 1 at its last line, which names the credential's public
-// key and the last refusal; a start whose server is not there at all ends after main's ten tries,
-// not at the bound; and the production start's bound is 180 s, which main
-// passes to the start (newNATSStart), whose options connectListenerBus hands to the owning connect
-// and, on an edge listener, to bus.Connect, and startRoleLane and startSessionDelivery hand to the
-// role lane's and the session consumers' connects: bus.WithCredentialWait has one call outside
-// tests, natsStart.options in cmd/listener, and bus.WithStartClock none, so every start outside a
-// test waits on the process's clock. main hands its step the log package's logger and
-// os.Exit, so the line the first row reads where its own exit is called is the process's last, and
-// the process exits 1 at it. The first two rows run on a held clock (heldStart), each wait the one
-// the start asked for.
+// key and the last refusal; a start whose server is not there at all, a port that refuses every
+// dial, ends after main's ten tries, not at the bound. main hands its step the log package's
+// logger and os.Exit, so the line the first row reads where its own exit is called is the
+// process's last, and the process exits 1 at it. Both rows run on a held clock (heldStart), each
+// wait the one the start asked for.
 func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 	t.Parallel()
 

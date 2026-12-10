@@ -843,6 +843,7 @@ GROUPS = [
         "TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer",
         "TestGoogleIssuerAliasesReachTheGoogleBranch",
         "TestGoogleIssuerOnAProjectedOnlyListener",
+        "TestHealthzConsumerLag",
         "TestHealthzReadyzOfTheListenerBinaryAnswers200OnlyOnceV1Serves",
         "TestHealthzReportsARecreatedDurableThroughAHookStall",
         "TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass",

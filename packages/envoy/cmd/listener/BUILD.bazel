@@ -454,8 +454,9 @@ go_test(
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
-        # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-        # the callers of bus.WithCredentialWait.
+        # TestEdgeListenerLinksNoDispatchStore (edge_mode_test.go) and packageInboxCalls
+        # (inbox_prefix_test.go) run go list -deps in the checkout (testcheckout.Dir), and
+        # packageInboxCalls parses the non-test sources of each package of this module it lists.
         "//packages/envoy:tree",  # keep
     ],
     embed = [":listener_lib"],

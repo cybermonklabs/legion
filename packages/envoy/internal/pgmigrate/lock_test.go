@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/testskip"
 )
 
-// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms.
-var lockTimeoutSetting = Locking{}.timeoutSetting()
-
 // A Locking with Timeout 500 ms uses 500ms for lock_timeout and the first lock's timeout, and
 // derives a 20 ms lock-watch interval. Its Timeout leaves the index build's bound at 300000ms.
 // A Locking with IndexBuildTimeout 400 ms uses 400ms for the build's lock_timeout and leaves
