@@ -1293,9 +1293,13 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	return out, w.runEndStop(workCtx)
 }
 
-// workloadSessionConcurrency is how many sessions a step starts, binds roles for or deregisters at
-// once: one at a time, a full profile's 2,169 sessions and 2,008 roles take minutes.
-const workloadSessionConcurrency = 32
+// workloadSessionConcurrency bounds parallel initial session starts and role binds so 2,169
+// sessions start well within the ramp without saturating NATS JetStream consumer creation.
+// workloadCloseConcurrency bounds parallel deregistrations at step teardown.
+const (
+	workloadSessionConcurrency = 4
+	workloadCloseConcurrency   = 32
+)
 
 // workloadSessions is a step's sessions. mu guards specs, roles, registrations and initialStarts,
 // since the schedule starts sessions and binds roles concurrently (StartConcurrency).
@@ -1335,8 +1339,18 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 			break
 		}
 	}
-	if err := s.ListenerSessions.StartSession(ctx, spec); err != nil {
-		return err
+	var startErr error
+	for attempt := range 5 {
+		startErr = s.ListenerSessions.StartSession(ctx, spec)
+		if startErr == nil || !strings.Contains(startErr.Error(), "consumer_error") {
+			break
+		}
+		if err := workloadSleep(ctx, time.Duration(attempt+1)*250*time.Millisecond); err != nil {
+			return startErr
+		}
+	}
+	if startErr != nil {
+		return startErr
 	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
@@ -2393,7 +2407,7 @@ func (s *workloadSessions) Close() error {
 	errs := make([]error, len(ids))
 	next := make(chan int)
 	var workers sync.WaitGroup
-	for range min(workloadSessionConcurrency, len(ids)) {
+	for range min(workloadCloseConcurrency, len(ids)) {
 		workers.Go(func() {
 			for i := range next {
 				errs[i] = s.ListenerSessions.StopSession(ctx, ids[i])
