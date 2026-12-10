@@ -62,6 +62,52 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 	return &reconnectErrThrottle{now: now}
 }
 
+// publishRefusalSubjects bounds how many subjects one connection remembers having logged a refused
+// publish of (publishRefusalLines). A connection is refused publishes to a handful of subjects a
+// grant leaves out - the JetStream API subjects of a bucket it may not open or purge - so the
+// bound is far above that, and it keeps a connection refused ever new subjects from growing the
+// set without end. Past it a refusal of a subject the set does not hold is logged at ERROR, and
+// is not remembered, so the bound hides no refusal.
+const publishRefusalSubjects = 256
+
+// publishRefusalLines is the subjects whose refused publish one connection has logged at ERROR
+// since it last connected. The server refuses each publish a grant leaves out, and a caller that
+// retries a refused request - a purge, an open or a read on its own interval - meets the same
+// refusal every time, which would be one identical ERROR line per attempt for as long as the
+// process runs. Each subject's first refusal is the fault, and it is logged at ERROR; a later one
+// of the same subject is logged at DEBUG. A connection that connects again may carry another
+// grant, since the server asks the auth service again, so each connect starts the set afresh and
+// a refusal that outlives it is logged at ERROR once more. The server still logs and counts every
+// refusal, and the caller still receives its own (ErrPublishDenied, refusedBy).
+type publishRefusalLines struct {
+	mu       sync.Mutex
+	subjects map[string]struct{}
+}
+
+// first reports whether subject's refusal is the first this connection has logged since it last
+// connected, and remembers it, up to publishRefusalSubjects subjects.
+func (p *publishRefusalLines) first(subject string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, logged := p.subjects[subject]; logged {
+		return false
+	}
+	if len(p.subjects) < publishRefusalSubjects {
+		if p.subjects == nil {
+			p.subjects = make(map[string]struct{})
+		}
+		p.subjects[subject] = struct{}{}
+	}
+	return true
+}
+
+// reset forgets every subject, for a connection that has just connected.
+func (p *publishRefusalLines) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	clear(p.subjects)
+}
+
 // WithSilentCutDetection uses silentCutPingInterval by default and always uses
 // silentCutMaxPingsOut. nats.go counts a ping out at each interval and declares the connection
 // stale on the interval that would put a third one out, and any PONG clears the count, so a
@@ -396,6 +442,8 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	// throttle and a second client's first failure is never swallowed by this one's minute. The
 	// writer is not built here: every attempt of one connect hands its lines to the same lines.
 	throttle := newReconnectErrThrottle(now)
+	// refusals is per connection for the same reason (publishRefusalLines).
+	refusals := &publishRefusalLines{}
 	// note tells callbacks.state of each event, so a caller that reads the flag it keeps reads
 	// what the last event of this connection said.
 	note := func(nc *nats.Conn, up bool) {
@@ -462,6 +510,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		// Each outage reports its own first failed attempt at once, rather than staying silent for
 		// what is left of the previous outage's minute.
 		throttle.reset()
+		refusals.reset()
 		// ConnectedUrl is the server's URL.String(), userinfo and all, and a server nats.go
 		// discovered inherits the configured URL's (nats.go v1.55.0 ConnectedUrl), so the line names
 		// the server by its position alone (natsconn.ServerPosition). It is read before the event
@@ -479,6 +528,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	opts.ConnectedCB = func(nc *nats.Conn) {
 		note(nc, true)
 		throttle.reset()
+		refusals.reset()
 	}
 	opts.ClosedCB = func(nc *nats.Conn) {
 		note(nc, false)
@@ -517,6 +567,9 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// as long as cmd/listener's startListenerSubscription bound it, since that refuses one that
 			// does; a replaced connection binds the same durable again without that check.
 			level = slog.LevelWarn
+		}
+		if subject, refused := RefusedPublishSubject(err); refused && errors.Is(err, nats.ErrPermissionViolation) && !refusals.first(subject) {
+			level = slog.LevelDebug
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted

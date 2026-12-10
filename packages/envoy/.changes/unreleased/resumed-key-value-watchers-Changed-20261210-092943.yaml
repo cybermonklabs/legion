@@ -20,7 +20,10 @@ body: |-
   seconds old by the stream's server time, so `envoy_roles` no longer grows with every release.
   The NATS auth service adds `$JS.API.STREAM.PURGE.KV_envoy_roles` to its answer for `listener`
   and `webhook-listener` entries only, and no rendered grant changes. A listener whose grant lacks
-  the purge purges nothing and logs the refusal once.
+  the purge purges nothing and logs the refusal once. Every Envoy NATS connection now logs the
+  server's refusal of a publish at ERROR once for each subject until it connects again, and each
+  repeat at DEBUG: a retry the grant refuses, such as a listener's open of a bucket it may not read
+  or its marker purge, no longer writes an ERROR line on every attempt.
 
   A role release now reads its claim from the role bucket stream's leader. A replica that had not
   applied the newest write could answer a release, which then left the claim standing for the

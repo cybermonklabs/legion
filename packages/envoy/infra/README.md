@@ -5048,8 +5048,9 @@ It publishes to:
   `GET /v1/sessions/{session_id}/successors`.
   That WARN is the store's own line, not the whole log a missing grant leaves: the server refuses
   each open attempt's publish to `$JS.API.STREAM.INFO.KV_envoy_known_sessions`, which the
-  connection reports as one `envoy nats async error` at ERROR per attempt (`options`' async error
-  callback, `internal/bus/connect.go`).
+  connection reports as one `envoy nats async error`, at ERROR for its first refusal of that
+  subject since it last connected and at DEBUG for each repeat (`options`' async error callback,
+  `internal/bus/connect.go`).
   It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
   reconnect), so it takes the grant without a restart;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its

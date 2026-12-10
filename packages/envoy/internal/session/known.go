@@ -75,10 +75,11 @@ const knownBucketServeWait = 10 * time.Second
 // waits over and makes an attempt at once (Rewatch). A listener started before its hub's grant
 // carries this bucket picks the bucket up within the cap of the grant arriving, with no restart.
 // Past the cap a denied listener asks 12 times an hour, for as long as it runs: each is one
-// dropped request and one permissions violation in the server's log, and in the listener's own
-// the `envoy nats async error` ERROR its connection writes for that violation
-// (internal/bus/connect.go) and no line of the store's, since the store logs only the first
-// failure (OpenKnownSessions) and a success after it (awaitOpened, attemptRepair).
+// dropped request and one permissions violation in the server's log. In the listener's own, its
+// connection writes the first violation of each connection as an `envoy nats async error` ERROR
+// and each later one at DEBUG (internal/bus/connect.go, publishRefusalLines), and the store writes
+// no line, since it logs only the first failure (OpenKnownSessions) and a success after it
+// (awaitOpened, attemptRepair).
 const (
 	knownBucketRetryFirst = time.Second
 	knownBucketRetryMax   = 5 * time.Minute
@@ -540,9 +541,9 @@ const (
 // The only lines it writes are the repairs (awaitOpened, attemptRepair), and none for an attempt
 // that failed: the first failure is logged where it happened (OpenKnownSessions, and the
 // listener's reconnect hook), and a line per attempt would be one every five minutes for the life
-// of a listener whose grant never arrives. The connection still logs each attempt the server
-// refuses, as one `envoy nats async error` at ERROR for the permissions violation
-// (internal/bus/connect.go); this loop writes nothing beside it.
+// of a listener whose grant never arrives. The connection logs the first attempt the server
+// refuses on each connection as one `envoy nats async error` at ERROR, and each later one at DEBUG
+// (internal/bus/connect.go, publishRefusalLines); this loop writes nothing beside it.
 func (s *KnownSessions) repairUntilStopped() {
 	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
 	for wait := s.retryFirst; ; {

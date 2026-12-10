@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -43,6 +44,55 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	}
 	if got, want := strings.Join(levels, " "), "_INBOX.watcher=WARN _INBOX.other=ERROR _INBOX.recreate=ERROR _INBOX.drained=ERROR"; got != want {
 		t.Fatalf("async error levels = %s, want %s", got, want)
+	}
+}
+
+// The server refuses each publish a grant leaves out, and a caller that retries one on its own
+// interval meets the same refusal each time. A connection logs a subject's first refusal at ERROR
+// and a repeat of it at DEBUG (publishRefusalLines), so a retry adds no ERROR line, while a
+// refusal of another subject, and a refusal of a subscription, are each an ERROR. A connection
+// that connects again may carry another grant, so its next refusal of the subject is an ERROR
+// again. Past publishRefusalSubjects subjects a new subject is logged at ERROR and not remembered,
+// so its repeat is an ERROR too: the bound hides no refusal.
+func TestARepeatedPublishRefusalIsAnErrorOncePerConnection(t *testing.T) {
+	t.Parallel()
+	logs := captureLogs()
+	logs.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	lines := newCallbackLines(logs.logger, "refusal-test")
+	opts := options(lines, "refusal-test", nil, connectCallbacks{}, nil)
+	refused := func(subject string) error {
+		return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, fmt.Sprintf("Permissions Violation for Publish to %q", subject))
+	}
+	purge := "$JS.API.STREAM.PURGE.KV_envoy_roles"
+	opts.AsyncErrorCB(nil, nil, refused(purge))
+	opts.AsyncErrorCB(nil, nil, refused(purge))
+	opts.AsyncErrorCB(nil, nil, refused("$JS.API.STREAM.INFO.KV_envoy_known_sessions"))
+	opts.AsyncErrorCB(nil, nil, fmt.Errorf("%w: %s", nats.ErrPermissionViolation, `Permissions Violation for Subscription to "notifications.>"`))
+	opts.AsyncErrorCB(nil, nil, fmt.Errorf("%w: %s", nats.ErrPermissionViolation, `Permissions Violation for Subscription to "notifications.>"`))
+	opts.ConnectedCB(nil)
+	opts.AsyncErrorCB(nil, nil, refused(purge))
+	for i := range publishRefusalSubjects {
+		opts.AsyncErrorCB(nil, nil, refused(fmt.Sprintf("filler.%d", i)))
+	}
+	opts.AsyncErrorCB(nil, nil, refused("past.the.bound"))
+	opts.AsyncErrorCB(nil, nil, refused("past.the.bound"))
+
+	var levels []string
+	for _, record := range recordsHandedBefore(t, lines, logs, "refusal-test") {
+		text, _ := record["error"].(string)
+		if strings.Contains(text, "filler.") {
+			continue
+		}
+		_, subject, _ := strings.Cut(text, " to ")
+		levels = append(levels, fmt.Sprint(subject, "=", record["level"]))
+	}
+	want := strings.Join([]string{
+		`"` + purge + `"=ERROR`, `"` + purge + `"=DEBUG`, `"$JS.API.STREAM.INFO.KV_envoy_known_sessions"=ERROR`,
+		`"notifications.>"=ERROR`, `"notifications.>"=ERROR`, `"` + purge + `"=ERROR`,
+		`"past.the.bound"=ERROR`, `"past.the.bound"=ERROR`,
+	}, " ")
+	if got := strings.Join(levels, " "); got != want {
+		t.Fatalf("async error levels =\n%s\nwant\n%s", got, want)
 	}
 }
 

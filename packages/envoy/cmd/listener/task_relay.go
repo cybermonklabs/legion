@@ -23,10 +23,11 @@ import (
 // is reported once an interval. Thirty seconds is the self-health monitor's own interval and the
 // session relays' prune interval, so a bucket a daemon creates is relayed from within that long.
 // A listener whose grant lacks the reads pays for each interval with the lookup (one STREAM.INFO),
-// the relay's ERROR line, the bus's "envoy nats async error" line, also at ERROR, for the server's
-// permissions violation (internal/bus's connect.go), and one count in the hub's AuthErrors, which
-// an aws:NatsService's auth-error metric filter takes from the server's Publish Violation line
-// (infra/aws/rendering's metricfilters.go).
+// the relay's ERROR line, the bus's "envoy nats async error" line for the server's permissions
+// violation, at ERROR for the connection's first and at DEBUG after it (internal/bus's connect.go,
+// publishRefusalLines), and one count in the hub's AuthErrors, which an aws:NatsService's
+// auth-error metric filter takes from the server's Publish Violation line (infra/aws/rendering's
+// metricfilters.go).
 const taskRelayInterval = 30 * time.Second
 
 // taskRelayReadInterval is how long after each whole read of the task bucket that completed the
