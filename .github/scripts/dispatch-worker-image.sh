@@ -8,12 +8,18 @@
 # to SHA, then reads the run's jobs until its build job completes, and exits 0 when that job
 # succeeded, printing the job's URL and the run's: that job builds the image, probes it and pushes
 # its tag, and the proof does not wait for the run's attest job, which gives it nothing it reads.
-# While that build job has not started, it reads the list again each round, and a run there
-# completed with success ends the wait with exit 0, naming that run: a commit's pending build can
-# wait behind another run's build of it past the step's limit.
+# A commit's builds share one group, so a build job that has not started can wait there behind
+# another run's build of SHA past the step's limit, and that run completes only after its attest
+# job. So once the run's jobs list a build job that has not started, it reads the list again, and
+# a run there completed with success ends the wait with exit 0, naming that run; else the list
+# names the holder, the oldest run there queued or in progress that it has not waited on, which
+# holds the group, and later rounds read the holder's jobs instead of the list: the holder's build
+# job's success ends the wait with exit 0, whatever the holder's own status, naming the holder and
+# that job, and its end without success, or jobs that list no build job, send it back to the list.
 # GitHub cancels a commit's pending build when a newer run of the commit queues its own, so when
 # the build job completes cancelled, it reads that list again, up to MOVE_READS reads WAIT_SECONDS
-# apart until one names a run it has not waited on yet, and ends the wait at a success there, as
+# apart, until one names a run it has not waited on that completed with success or is queued or in
+# progress (a failed or cancelled run does not stop it), and ends the wait at a success there, as
 # above, or else waits instead on the oldest such run queued or in progress, naming both runs, up
 # to MOVES_MAX times; it dispatches nothing more then.
 # e2e.yaml's head-worker-image job runs it when the select job writes head_worker_image=true, and
@@ -45,7 +51,7 @@
 #   * the run's build job completes with any conclusion but success, cancelled included when
 #     MOVE_READS reads of the list after it hold no other run to wait on,
 #   * GitHub refuses every read of that list read again after a cancelled build job, or while the
-#     build job has not started,
+#     build job has not started, or every read of the holder's jobs,
 #   * the build jobs of MOVES_MAX + 1 runs it waited on each complete cancelled,
 #   * or the run completes while its jobs list no build job, so with no result of that job.
 #
@@ -53,11 +59,12 @@
 # run and the run's jobs through gh_read, which ends a read at a 404. GitHub can answer 404 for a
 # run it has just created, so the first read of a run it dispatched, and the first read of that
 # run's jobs, each read again through a 404, up to four reads NEW_RUN_WAIT_SECONDS apart; any other
-# 404, a reused run's or one it moved to included, ends the script. Each wait makes one call, the
-# read of the jobs; one more, a read of the run, only while the jobs list no build job; and one
-# more, a read of the list of runs, only while the build job has not started. After a cancelled
-# build job it reads that list 1 to MOVE_READS times, and the run it moves to once; it moves at
-# most MOVES_MAX times. The step's timeout-minutes bounds the wait.
+# 404, a reused run's or one it moved to included, ends the script. Each round of the wait makes
+# at most two calls: the read of the run's jobs, then, while they list no build job, a read of the
+# run, or, while they list a build job that has not started, a read of the list of runs while it
+# knows no holder, else a read of the holder's jobs. After each of the first MOVES_MAX cancelled
+# build jobs it reads that list 1 to MOVE_READS times, and the run it moves to once; after one more
+# it reads it no more. The step's timeout-minutes bounds the wait.
 #
 # Run from anywhere: GH_TOKEN=... GITHUB_REPOSITORY=... REF=... SHA=...
 #   .github/scripts/dispatch-worker-image.sh
@@ -92,6 +99,9 @@ MOVES_MAX=3
 MOVE_READS=7
 # The runs this script waited on, in turn: the reused or dispatched one, then each it moved to.
 followed=()
+# The holder: the run whose build the listed, not started build job of run run_id waits behind in
+# the commit's group, as "<id> <html_url>", or nothing while the script knows none.
+holder=''
 
 # read_run <var> <reads> <what> <command>...: sets <var> to what gh_read <command>... printed and
 # returns gh_read's status. With <reads> above 1, a read gh_read ends on a 404 (its status 77, and
@@ -183,6 +193,37 @@ take_success() {
   exit 0
 }
 
+# read_holder: reads the jobs of run holder once, through gh_read. A build job of that run that
+# completed with success built the image of SHA, whatever the run's own status, so it then prints
+# that run and job and exits 0; one that completed otherwise, or jobs that list none, forget the
+# holder, so the next round reads the list again; one not completed is added to waiting.
+read_holder() {
+  local id html_url build status conclusion job_id job_url
+  read -r id html_url <<<"$holder"
+  if ! build=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+    --jq 'first(.jobs[] | select(.name == "build") | "\(.status) \(.conclusion) \(.id) \(.html_url)")'); then
+    echo "::error::GitHub refused every read of the jobs of worker-image.yaml run $id ($html_url) (see gh's error above), the run whose build run $run_id's build job waits behind, while $waiting, so this job cannot tell whether that run built the image of $SHA. The kind proof does not start."
+    exit 1
+  fi
+  if [ -z "$build" ]; then
+    echo "the jobs of worker-image.yaml run $id list no build job; this job reads the list of runs of $SHA again in the next round: $html_url"
+    holder=''
+    return
+  fi
+  read -r status conclusion job_id job_url <<<"$build"
+  if [ "$status $conclusion" = "completed success" ]; then
+    echo "worker-image.yaml run $id's build job $job_id built, probed and pushed the image of $SHA: $job_url"
+    echo "run $id holds the build group of $SHA, so this job waits no more on run $run_id, whose build job has not started, nor on run $id's attest job, which gives the proof nothing it reads; the run: $html_url"
+    exit 0
+  fi
+  if [ "$status" = completed ]; then
+    echo "the build job $job_id of worker-image.yaml run $id completed with conclusion $conclusion, not success: $job_url; this job reads the list of runs of $SHA again in the next round"
+    holder=''
+    return
+  fi
+  waiting="$waiting, behind run $id's build job $job_id, which is $status: $job_url"
+}
+
 if ! find_run; then
   echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above). This job cannot tell whether a build of $SHA already runs, so it dispatches none."
   exit 1
@@ -250,6 +291,7 @@ while :; do
           echo "the build job of worker-image.yaml run $run_id of $SHA completed with conclusion cancelled: $job_url. GitHub cancels a commit's pending build when a newer run of the commit queues its own; waiting instead on worker-image.yaml run $next_id, the oldest dispatched build of $SHA listed that is queued or in progress (move ${#followed[@]} of $MOVES_MAX): $next_url"
           run_id=$next_id
           followed+=("$run_id")
+          holder=''
           take_run
           continue
         fi
@@ -277,15 +319,26 @@ while :; do
     waiting="run $run_id is $status, and its jobs list no build job yet"
   fi
   # A build job that has not started can wait in its commit's group behind another run's build of
-  # SHA past the step's limit, though that build succeeded, so a success listed then ends the wait.
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-  if [ -z "$build" ] || [ "$status" != in_progress ]; then
-    if ! find_run "while $waiting"; then
-      echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above) while $waiting, so this job cannot tell whether another run of $SHA built its image. The kind proof does not start."
-      exit 1
-    fi
-    if [ -n "$success_run" ]; then
-      take_success "whose build job has not started"
+  # SHA past the step's limit, though that build succeeded, and that run completes only after its
+  # attest job, so a success listed, or the success of the holder's build job, ends the wait. Jobs
+  # that list no build job have none waiting there yet, so that round reads the run alone.
+  # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+  if [ -n "$build" ] && [ "$status" != in_progress ]; then
+    if [ -n "$holder" ]; then
+      read_holder
+    else
+      if ! find_run "while $waiting"; then
+        echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above) while $waiting, so this job cannot tell whether another run of $SHA built its image. The kind proof does not start."
+        exit 1
+      fi
+      if [ -n "$success_run" ]; then
+        take_success "whose build job has not started"
+      fi
+      holder=$live_run
+      if [ -n "$holder" ]; then
+        read -r holder_id holder_url <<<"$holder"
+        echo "worker-image.yaml run $holder_id holds the build group of $SHA, which run $run_id's build job waits in: it is the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on; this job reads that run's jobs from the next round on: $holder_url"
+      fi
     fi
   fi
   echo "$waiting; reading the run's jobs again in $WAIT_SECONDS s"
