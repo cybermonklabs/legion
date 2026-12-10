@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The session registry's connection-loss delete tests and its late-write test now wait until the
+  test's give-up for every answer they need, under `go test -timeout 0` too: the connection-loss
+  tests' reads from the bucket stream's leader, and every delete-marker read and registry request
+  these tests make, no longer end at the 10 s defaults. The connection-loss tests keep their
+  reconnect and completion bounds, and the late-write test keeps its cancelled caller and its
+  500 ms window. The package's NATS test fixture (`setupNATS`) takes bus connect options for this.
+time: 2026-12-10T15:30:46Z
+custom:
+  Issue: prNNNN

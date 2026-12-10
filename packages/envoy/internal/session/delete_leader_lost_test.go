@@ -22,16 +22,22 @@ const leaderReadLostBound = 8 * time.Second
 // relayedDeletes dials a client through a relay that drops the sends of subject once armed, opens
 // the registry on that client's connection, and registers sessionID with entry, the record each
 // row's read reads before the cut and again after it. It returns the relay, the client's
-// connection and the registry.
+// connection and the registry. The client's reads from the bucket stream's leader
+// (bus.WithBucketReadTimeout) and its JetStream requests (bus.WithRequestWait, which the
+// registration's delete-marker read waits), and the registry's requests (WithSessionRequestWait),
+// wait until the test's give-up (untilGiveUp) rather than their 10 s defaults, which a loaded
+// runner can pass: a call made with no deadline of its own, as each row's call made again after
+// the reconnect is under -timeout 0, would otherwise end there. The cut call keeps its own bound
+// (requireDeleteLostBeforeHalfItsBound).
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry := openBindingRegistry(t, client)
+	registry := openBindingRegistry(t, client, WithSessionRequestWait(untilGiveUp(t)))
 	if err := registry.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
