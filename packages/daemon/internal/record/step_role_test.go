@@ -2,12 +2,14 @@ package record
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -353,6 +355,48 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 				t.Errorf("%s at step records the step role %q with %q working its step, want %q, the step of its own scope",
 					issue.Key, read.ObservedStepRole, read.WorkerAt(phase.Step), tc.want)
 			}
+		})
+	}
+}
+
+// PutIssue records the configured deployment role of task b when task a stands at any builtin
+// role's step. The candidates come from the canonical definitions, so adding a builtin exercises
+// the same write and column read without changing this test.
+func TestPutIssueExcludesEveryCanonicalBuiltinFromTheObservedStepRole(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
+	at := TaskPlace{Kind: PlaceStep, Position: 1}
+	for i, builtin := range plan.BuiltinRolesInOrder() {
+		t.Run(builtin.Name, func(t *testing.T) {
+			issue := issueFixture(fmt.Sprintf("LEGION-%d", 216+i))
+			issue.Phase = phase.Step
+			v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+			var tasks []PlanTask
+			var steps []PlanStep
+			for _, task := range []struct{ id, role string }{{"a", builtin.Name}, {"b", "checker"}} {
+				role := deployment.Roles[task.role]
+				tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: 1,
+					BlockText: "Check " + task.id + ".", State: TaskRunning, Place: at})
+				steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1,
+					Role: role.Name, Type: role.Type})
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				putPlan(t, tx, v, tasks, steps)
+				must(t, records.PutIssue(ctx, tx, issue))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				var got string
+				must(t, tx.QueryRow(ctx, `select observed_step_role from issues where key = $1`, issue.Key).Scan(&got))
+				if got != "checker" {
+					t.Errorf("PutIssue recorded observed_step_role %q with canonical builtin %q before configured deployment role %q, want %q",
+						got, builtin.Name, "checker", "checker")
+				}
+			})
 		})
 	}
 }
