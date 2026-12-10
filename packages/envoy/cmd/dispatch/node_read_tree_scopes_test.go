@@ -304,16 +304,14 @@ func TestNodeReadTreeScopes(t *testing.T) {
 			map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "\nChild edit.\n"}}}, "", http.StatusOK)
 		// Child's check doc edit changes graph walk digest.
 		childDocs := apitest.TreeRequire(t, narrow, http.MethodGet, "/api/v1/issues/"+f.Child+"/artifacts", nil, "", http.StatusOK)
-		var listed struct {
-			Artifacts []model.Artifact `json:"artifacts"`
-		}
+		var listed []model.Artifact
 		if err := json.Unmarshal(childDocs.Body, &listed); err != nil {
 			t.Fatal(err)
 		}
-		for _, a := range listed.Artifacts {
+		for _, a := range listed {
 			if a.Slug == "verification-md" {
 				apitest.TreeRequire(t, narrow, http.MethodPost, "/api/v1/artifacts/"+a.ID+"/edits",
-					map[string]any{"ops": []map[string]string{{"op": "replace", "target": "Child check.", "with": "Edited child check."}}}, "", http.StatusOK)
+					map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Child check.", "with": "Edited child check."}}}, "", http.StatusOK)
 			}
 		}
 		stale := narrow(http.MethodGet, "/api/v2/issues/"+f.Issue+"/tree?"+url.Values{"view": {"graph"}, "cursor": {*first.Cursor}}.Encode(), nil, "")

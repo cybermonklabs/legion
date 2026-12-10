@@ -427,7 +427,7 @@ func CheckTreeDescendantResultStates(t *testing.T, database Database, send TreeS
 	t.Run("retracted", func(t *testing.T) { compare(t, "retracted") })
 
 	TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+checkDoc+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "replace", "target": "Original check words.", "with": "Updated check words."}},
+		"ops": []map[string]any{{"op": "replace", "find": "Original check words.", "with": "Updated check words."}},
 	}, "", http.StatusOK)
 	t.Run("older-words", func(t *testing.T) { compare(t, "older-words") })
 
