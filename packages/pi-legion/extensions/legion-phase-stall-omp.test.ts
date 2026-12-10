@@ -37,6 +37,8 @@ import {
   TIMER_RECORD_ROOTS,
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
@@ -250,24 +252,6 @@ interface HandoffRecord {
   readonly author: unknown;
   readonly created_at: string;
   readonly body: string;
-}
-
-/** Runs `argv` in `cwd` as the pane's identity, failing loudly on a non-zero exit, and answers
- * its stdout. */
-async function runAsPane(argv: readonly string[], cwd: string): Promise<string> {
-  const child = Bun.spawn([...argv], {
-    cwd,
-    env: { ...process.env, ...PANE_IDENTITY },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) throw new Error(`${argv.join(" ")} exited ${code}:\n${stderr}`);
-  return stdout.trim();
 }
 
 /** What the stand-in daemon calls the work it answers the implementer owes
@@ -637,18 +621,25 @@ async function stallPane(
         ...options.env,
       },
       prepare: async ({ workspace, bin }) => {
-        // The pane's PATH is the harness's fixed one plus `bin`: the jj this test process finds is
-        // linked into `bin`, so the pane's `handoff_complete` runs the one that made its workspace.
-        const jj = Bun.which("jj");
-        if (jj === null) throw new Error("jj is not on PATH");
+        // The pane's PATH is the harness's fixed one plus `bin`: the jj and git binaries this test
+        // process's `jj` and `git` run (`jjBinary`, `gitBinary`) are linked into `bin`, so the
+        // pane's `handoff_complete` runs the ones that made its workspace. The fixtures below run
+        // them too, with `bin` first on their PATH, so the git `jj git push` runs is that git.
+        const scratch = path.dirname(workspace);
+        const jj = await jjBinary(scratch);
+        const git = await gitBinary(scratch);
         await symlink(jj, path.join(bin, "jj"));
-        origin = path.join(path.dirname(workspace), "origin.git");
-        if ((await Bun.spawn(["git", "init", "--bare", "--quiet", origin]).exited) !== 0) {
-          throw new Error(`git init --bare ${origin} failed`);
-        }
-        await runAsPane([jj, "git", "init", workspace], path.dirname(workspace));
+        await symlink(git, path.join(bin, "git"));
+        const env = {
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          ...versionControlEnvironment(path.join(scratch, "fixture-home")),
+          ...PANE_IDENTITY,
+        };
+        origin = path.join(scratch, "origin.git");
+        await runTool(git, scratch, env, ["init", "--bare", "--quiet", origin]);
+        await runTool(jj, scratch, env, ["git", "init", workspace]);
         // From here on, every command runs in the workspace, as the pane's own shell does.
-        const jjIn = (...args: string[]) => runAsPane([jj, ...args], workspace);
+        const jjIn = (...args: string[]) => runTool(jj, workspace, env, args);
         await jjIn("git", "remote", "add", "origin", origin);
         await writeFile(path.join(workspace, "main.py"), 'print("stall")\n');
         await jjIn("describe", "-m", "implement: the change");
@@ -1530,23 +1521,39 @@ const ROLE_MESSAGE_WAKE =
  * identity. Answers the commit it pushed.
  */
 async function pushAsAnotherRole(origin: string): Promise<string> {
-  const clone = path.join(path.dirname(origin), "another-role");
-  await runAsPane(
-    ["git", "clone", "--quiet", "--branch", "legion/STALL-2", origin, clone],
-    path.dirname(origin)
-  );
+  const scratch = path.dirname(origin);
+  const clone = path.join(scratch, "another-role");
+  const binary = await gitBinary(scratch);
+  const env = {
+    PATH: process.env.PATH ?? "",
+    ...versionControlEnvironment(path.join(scratch, "fixture-home")),
+    ...PANE_IDENTITY,
+  };
+  await runTool(binary, scratch, env, [
+    "clone",
+    "--quiet",
+    "--branch",
+    "legion/STALL-2",
+    origin,
+    clone,
+  ]);
   await writeFile(path.join(clone, "test_main.py"), "import main\n");
-  const git = [
-    "git",
+  const gitArgs = [
     "-c",
     `user.name=${PANE_IDENTITY.JJ_USER}`,
     "-c",
     `user.email=${PANE_IDENTITY.JJ_EMAIL}`,
   ];
-  await runAsPane([...git, "add", "test_main.py"], clone);
-  await runAsPane([...git, "commit", "--quiet", "-m", "test: the stall"], clone);
-  await runAsPane([...git, "push", "--quiet", "origin", "HEAD:legion/STALL-2"], clone);
-  return runAsPane(["git", "rev-parse", "HEAD"], clone);
+  await runTool(binary, clone, env, [...gitArgs, "add", "test_main.py"]);
+  await runTool(binary, clone, env, [...gitArgs, "commit", "--quiet", "-m", "test: the stall"]);
+  await runTool(binary, clone, env, [
+    ...gitArgs,
+    "push",
+    "--quiet",
+    "origin",
+    "HEAD:legion/STALL-2",
+  ]);
+  return runTool(binary, clone, env, ["rev-parse", "HEAD"]);
 }
 
 /** The `dispatch` command's own source, which a pane runs with bun: the plugin's `bin/dispatch`
@@ -1643,10 +1650,12 @@ test.skipIf(skip)(
     // commit, and not the one the completion named.
     expect(pushed).not.toBe(pane.pushedTip);
     expect(
-      await runAsPane(
-        ["git", "--git-dir", origin, "rev-parse", "refs/heads/legion/STALL-2"],
-        origin
-      )
+      await runTool(await gitBinary(path.dirname(origin)), origin, undefined, [
+        "--git-dir",
+        origin,
+        "rev-parse",
+        "refs/heads/legion/STALL-2",
+      ])
     ).toBe(pushed);
     // Both runs ended with the daemon asked what the claim owes, and both times it answered
     // nothing: the completion had moved STALL-2 on to testing.

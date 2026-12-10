@@ -2092,12 +2092,14 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // carries it (DisallowUnknownFields), so a rollback waits for such rows to run
 // (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //
-// PodUID, on the suspension a left pod's close queues after its launcher's clean read, is the pod
-// that read found clean (IssueWorkspaceCheck.PodUID): the suspension takes that pod or nothing,
-// read under the runtime's pod lock (internal/daemon's suspendIssue). "" binds no pod. A release
-// before this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for
-// such rows to run too (docs/kubernetes.md, "Rolling back the release that keeps no saved
-// workspace").
+// PodUID, on the suspension a left pod's close queues after its check, is the pod that check's
+// read named, else the pod the check was queued over (IssueWorkspaceCheck.PodUID): the pod a clean
+// read, through a live role or the pod's launcher, found clean, or the pod a person's confirmation
+// let go where no path of it could read the workspace (internal/daemon's checkLeftPodWorkspace).
+// The suspension takes that pod or nothing, read under the runtime's pod lock (internal/daemon's
+// suspendIssue). "" binds no pod. A release before this field refuses a row that carries it
+// (DisallowUnknownFields), so a rollback waits for such rows to run too (docs/kubernetes.md,
+// "Rolling back the release that keeps no saved workspace").
 type IssueSuspend struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -2148,11 +2150,13 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // a rollback waits for such rows to run (docs/kubernetes.md, "Rolling back the release that keeps
 // no saved workspace").
 //
-// PodUID, on a launcher's row, is the pod the pass read the runtime holding when it queued the
-// check (pods.IdleView.PodUID), "" where it could not say: a read the launcher made of another pod
-// is evidence of that pod alone, and is discarded (internal/daemon's checkIssueWorkspace and
-// checkLeftPodWorkspace), and the teardown and the suspension that a clean read lets through take
-// that pod or nothing (IssueRelease.PodUID, IssueSuspend.PodUID).
+// PodUID, on a launcher's row and on a role's row alike, is the pod the pass read the runtime
+// holding when it queued the check (pods.IdleView.PodUID), "" where it could not say: a read made
+// in another pod, through the launcher, through a role's shim or the fallback reader of a shim that
+// cannot read, is evidence of that pod alone, and is discarded (internal/daemon's
+// checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
+// read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
+// IssueSuspend.PodUID).
 type IssueWorkspaceCheck struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -2199,13 +2203,14 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
 // last pod used.
 //
-// PodUID, on the teardown of a release whose launcher reads the workspace first, is the pod that
-// check reads (IssueWorkspaceCheck.PodUID): the teardown takes that pod or nothing, read under the
-// runtime's pod lock, and a pod that took its place since cancels the release (internal/daemon's
-// releaseIssue). "" binds no pod. A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so a rollback waits for such rows to run, an issue_release row behind
-// its check among them (docs/kubernetes.md, "Rolling back the release that keeps no saved
-// workspace").
+// PodUID, on the teardown of a release whose check reads the workspace first, through a live role
+// or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
+// teardown takes that pod or nothing, read under the runtime's pod lock, whether a clean read or a
+// person's confirmation of a pod no path can read let it through, and a pod that took its place
+// since cancels the release (internal/daemon's releaseIssue). "" binds no pod. A release before
+// this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
+// rows to run, an issue_release row behind its check among them (docs/kubernetes.md, "Rolling back
+// the release that keeps no saved workspace").
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
@@ -4832,6 +4837,15 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
 //
+// `workspace-no-reader` (WorkspaceNoReaderNotice) reports a read of an issue pod that found no
+// reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
+// names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
+// none was asked. It includes work an earlier read found and an update round's reason and waiting
+// launches, where present. Then it gives the steps of its reader for what the read shows, so the
+// architect's copy (Notice) and the controller's copy (ControllerNotice) end in different words
+// (internal/daemon's noReaderArchitectSteps and noReaderControllerSteps). No earlier release
+// decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
+//
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
 // within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
@@ -4913,6 +4927,7 @@ var validNoticeKinds = []NoticeKind{
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", "close-wait-no-result",
 	"close-wait-standing", "checks-unapproved", "next-change-count",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
+	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice,
 }
@@ -4921,6 +4936,10 @@ var validNoticeKinds = []NoticeKind{
 // recorded as the head of another issue's pull request in the same project and repository
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
+
+// WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its
+// reader in Notice.Reason or ControllerNotice.Reason. See validNoticeKinds for the payload.
+const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
