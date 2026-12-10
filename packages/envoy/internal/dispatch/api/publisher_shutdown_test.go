@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -41,7 +42,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
-			t.Cleanup(publisher.Close)
+			testcleanup.Add(t, publisher.Close)
 			testwait.Eventually(t, "the publisher to connect and read the deployed subjects", func() bool {
 				return publisher.HookedConnectionEvents() != 0
 			})
