@@ -290,12 +290,12 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 }
 
 // documentRow reads whether the artifacts row of the document id stands, and whether it carries
-// the deleted mark: deleted_at and deleted_by, both set.
+// the deleted mark: deleted_at and deleted_by of its row of artifact_deletions, both set.
 func documentRow(t *testing.T, builds *twoBuilds, id string) (stands, marked bool) {
 	t.Helper()
 	if err := builds.database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from artifacts where id = $1),
-			exists (select 1 from artifacts where id = $1 and deleted_at is not null and deleted_by is not null)
+			exists (select 1 from artifact_deletions where artifact_id = $1 and deleted_at is not null and deleted_by is not null)
 	`, id).Scan(&stands, &marked); err != nil {
 		t.Fatalf("read the row of document %s: %v", id, err)
 	}

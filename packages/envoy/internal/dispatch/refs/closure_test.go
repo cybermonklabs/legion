@@ -978,8 +978,8 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	// A deletion takes precedence over a retirement's redirect until the document is restored.
 	archive, archiveKey := retired("archive")
 	if _, err := tx.Exec(ctx, `
-		update artifacts set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
-		where id = $1::uuid
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')
+		on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by
 	`, archive); err != nil {
 		t.Fatalf("delete the retired document: %v", err)
 	}
@@ -993,7 +993,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 		t.Fatalf("the deleted retired document's address = %+v, found %v; want its artifact and alice's deleted mark", deleted, found)
 	}
 	if _, err := tx.Exec(ctx, `
-		update artifacts set deleted_at = null, deleted_by = null where id = $1::uuid
+		update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid
 	`, archive); err != nil {
 		t.Fatalf("restore the retired document: %v", err)
 	}

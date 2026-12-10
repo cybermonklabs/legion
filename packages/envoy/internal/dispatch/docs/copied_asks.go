@@ -351,9 +351,9 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 // owedCopiesQuery reads owner's other documents, the document settled being $2, whose latest
 // version holds an ask block opener of the pairs ($1 block id, $4 LIKE pattern for its opener)
 // with no ask of its own under that id, read through asks_block_id_unique as copiedAskSourcesQuery
-// reads it, and returns the value it binds as $3. A deleted document is left out (deleted_at), so
-// no settlement of copies is owed of one and none writes it: its restore settles it
-// (SettleRestoredDocument). The ask is looked for by a scalar subquery,
+// reads it, and returns the value it binds as $3. A deleted document is left out (its row of
+// artifact_deletions), so no settlement of copies is owed of one and none writes it: its restore
+// settles it (SettleRestoredDocument). The ask is looked for by a scalar subquery,
 // `(select … limit 1) is null`, not by NOT EXISTS: Postgres may run a NOT EXISTS as a hashed
 // subplan, whose hash table it builds from a full scan of asks (Postgres 18 does even with
 // sequential scans disabled), while it runs a scalar subquery once per candidate document and
@@ -367,15 +367,17 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			select v.markdown from artifact_versions v
 			where v.artifact_id = d.id order by v.number desc limit 1
 		) latest on true
-		where ` + documents + ` and d.id <> $2 and d.deleted_at is null and exists (
-			select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
-			where latest.markdown like copied.pattern and (
-				select 1 from asks a
-				where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
-					and a.block_id = copied.block_id
-				limit 1
-			) is null
-		)
+		where ` + documents + ` and d.id <> $2
+			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
+			and exists (
+				select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
+				where latest.markdown like copied.pattern and (
+					select 1 from asks a
+					where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
+						and a.block_id = copied.block_id
+					limit 1
+				) is null
+			)
 		order by d.id
 	`, ownerKey
 }

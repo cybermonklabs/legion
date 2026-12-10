@@ -303,7 +303,7 @@ export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 /**
  * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
  * connection is not of the document its page read: the count of deletes it carries is lower than
- * the document's own (`artifacts.delete_count`), so the document was deleted after the page read
+ * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the page read
  * it, or the room it joined holds another document than the one that read answered, because the
  * room was loaded before a delete the document has had since or has dropped an update. What the
  * page holds of the document, and what it typed since, is not the document's to store. The page

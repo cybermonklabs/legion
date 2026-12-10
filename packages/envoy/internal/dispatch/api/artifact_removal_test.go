@@ -102,14 +102,14 @@ func issueIn(t *testing.T, handler http.Handler, project, title string) string {
 	return decodeBody[model.Issue](t, response).Key
 }
 
-// deletedMark is the deleted mark the document's row holds: its time and its actor, both nil for a
-// live document.
+// deletedMark is the deleted mark the document's row of artifact_deletions holds: its time and its
+// actor, both nil for a live document, one with no row there among them.
 func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.Time, *model.Actor) {
 	t.Helper()
 	var at *time.Time
 	var by []byte
 	if err := database.Pool.QueryRow(context.Background(),
-		`select deleted_at, deleted_by from artifacts where id = $1`, artifactID).Scan(&at, &by); err != nil {
+		`select d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, artifactID).Scan(&at, &by); err != nil {
 		t.Fatalf("read the mark of %s: %v", artifactID, err)
 	}
 	deletedAt, deletedBy, err := model.DeletedPostMark(at, by)
@@ -1047,8 +1047,9 @@ func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLoc
 
 			// Mark the document deleted under the held owner lock, as DELETE /artifacts/{id} does,
 			// and commit so the waiting create sees the committed mark the moment it acquires the lock.
-			if _, err := tx.Exec(ctx,
-				`update artifacts set deleted_at = now(), deleted_by = '{"kind": "user", "id": "alice"}' where id = $1`,
+			if _, err := tx.Exec(ctx, `
+				insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1, now(), '{"kind": "user", "id": "alice"}')
+				on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by`,
 				doc.ID); err != nil {
 				t.Fatalf("mark %s deleted under the lock: %v", doc.ID, err)
 			}

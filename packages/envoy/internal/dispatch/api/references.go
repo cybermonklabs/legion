@@ -1430,10 +1430,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, a.deleted_at, a.deleted_by,
+		       a.created_by, a.created_at, ad.deleted_at, ad.deleted_by,
 		       `+versionColumns+`
 		from artifacts a
 		`+versions+`
+		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.ref_key = any($1)
 		order by a.ref_key, v.number
 	`, refKeys)

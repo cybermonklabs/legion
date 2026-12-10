@@ -1455,8 +1455,9 @@ func TestTheConversionLeavesASectionWhoseAnsweredAskStandsInADeletedDocument(t *
 		"The person ruled it in dispatch://DOC-1/ask/"+noted+", and we read it as the database we back up, which shapes dispatch://DOC-1/spec#b-r1.\n")
 	heading := issue.headingID(decisions, title)
 	if _, err := issue.database.Pool.Exec(ctx, `
-		update artifacts set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}', delete_count = delete_count + 1
-		where id = $1
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+		on conflict (artifact_id) do update
+			set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = artifact_deletions.delete_count + 1
 	`, notes); err != nil {
 		t.Fatalf("mark notes.md deleted: %v", err)
 	}

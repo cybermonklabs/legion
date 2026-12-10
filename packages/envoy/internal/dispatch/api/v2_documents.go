@@ -413,10 +413,11 @@ func (list *artifactList) bySlugOrStanding(slug string) {
 }
 
 // live leaves out every document its delete marked, which an owner's list does unless it is
-// asked include_deleted=true. At a cut the mark is the one each document held then (the
-// artifacts shadow).
+// asked include_deleted=true: an anti-join on the document's row of artifact_deletions, which the
+// count of the list, which joins no mark, reads as the page does. At a cut the mark is the one
+// each document held then (the artifact_deletions shadow).
 func (list *artifactList) live() {
-	list.where("deleted_at is null")
+	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
 
 // answerArtifactList answers one page of the artifacts list holds, oldest first, as artifact rows
@@ -432,7 +433,7 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 	limit, offset := list.argument(query.Limit), list.argument(query.Offset)
 	rows, err := pool.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where `+clause+`
+		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
 		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))

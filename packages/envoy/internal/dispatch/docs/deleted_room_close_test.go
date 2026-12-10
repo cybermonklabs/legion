@@ -73,7 +73,10 @@ func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifa
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return fmt.Errorf("take the room's lock of %s for the delete: %w", artifactID, err)
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}', delete_count = delete_count + 1 where id = $1`,
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+		on conflict (artifact_id) do update
+			set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = artifact_deletions.delete_count + 1`,
 		artifactID); err != nil {
 		return fmt.Errorf("mark %s deleted: %w", artifactID, err)
 	}
@@ -105,7 +108,7 @@ func restoreDocumentIn(ctx context.Context, tx pgx.Tx, issueKey, artifactID stri
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
 		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifactID); err != nil {
+	if _, err := tx.Exec(ctx, `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("clear the mark of %s: %w", artifactID, err)
 	}
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
@@ -678,7 +681,7 @@ func restoreInRouteOrder(service *Service, issueKey, artifactID string, ask mode
 		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifactID)
+		b.Queue("", `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`, artifactID)
 		return nil
 	}); err != nil {
 		return fmt.Errorf("queue the clear of the mark of %s: %w", artifactID, err)

@@ -1553,10 +1553,12 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 	var scope *string
 	ask, err := scanAskRow(tx.QueryRow(ctx, `
 		select `+askRowColumns+`,
-			ba.id is not null, ba.slug, ba.name, ba.deleted_at, ba.deleted_by,
-			pa.id is not null, pa.slug, pa.name, pa.deleted_at, pa.deleted_by,
+			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
+			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
 			`+askScopeColumn+`
 		`+askRowFrom+askScopeJoin+`
+		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
+		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
 		where a.id = $1
 	`, id), append(append(block.targets(), approval.targets()...), &scope)...)
 	if err != nil {

@@ -1318,15 +1318,16 @@ type artifactText struct {
 	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
 	// release before answered every document, and the document marks it optional to a reader.
 	Asks []model.TextAsk `json:"asks,omitzero"`
-	// DeleteCount is how many times the document has been deleted (artifacts.delete_count), read
-	// after the text (documentDeleteCount) and answered for every document, 0 for one never
-	// deleted: the dashboard reads it with the text it admits a document by, and puts it on the
-	// document socket it opens next, where the server closes a connection that carries a lower
-	// count than the document's with a code of its own (contracts.DocumentDeletedCloseCode). It is
-	// a pointer, set by every text read of this build, so the document marks the member optional:
-	// the release before this one does not answer it, two builds serve one database while a
-	// release rolls, and a reader that finds none sends none, which the socket admits as it did
-	// before the count. The /api/v2 rows that include the text do not carry it.
+	// DeleteCount is how many times the document has been deleted (artifact_deletions'
+	// delete_count), read after the text (documentDeleteCount) and answered for every document, 0
+	// for one never deleted: the dashboard reads it with the text it admits a document by, and
+	// puts it on the document socket it opens next, where the server closes a connection that
+	// carries a lower count than the document's with a code of its own
+	// (contracts.DocumentDeletedCloseCode). It is a pointer, set by every text read of this build,
+	// so the document marks the member optional: the release before this one does not answer it,
+	// two builds serve one database while a release rolls, and a reader that finds none sends
+	// none, which the socket admits as it did before the count. The /api/v2 rows that include the
+	// text do not carry it.
 	DeleteCount *int64 `json:"delete_count,omitempty"`
 	Markdown    string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
@@ -1464,14 +1465,17 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 }
 
 // documentDeleteCount is how many times the document artifactID has been deleted
-// (artifacts.delete_count): each delete adds one, in the statement that marks the document
-// (deleteArtifactAs), and the restore leaves it. A text route answers it beside the text
-// (artifactText.DeleteCount) for the dashboard to carry on its document socket, which the server
-// holds to the document's own count (docs.Service.ServeHTTP). At a past time it is the count the
-// events before the cut give (asof), as every other column of the row is read.
+// (artifact_deletions.delete_count, 0 for a document with no row there): each delete adds one, in
+// the statement that marks the document (deleteArtifactAs), and the restore leaves it. A text
+// route answers it beside the text (artifactText.DeleteCount) for the dashboard to carry on its
+// document socket, which the server holds to the document's own count (docs.Service.ServeHTTP).
+// At a past time it is the count the events before the cut give (asof), as every other column of
+// the row is read. A document with no artifacts row is an error, as it was.
 func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
 	var deletes int64
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select delete_count from artifacts where id = $1`, artifactID).Scan(&deletes); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1
+	`, artifactID).Scan(&deletes); err != nil {
 		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
 	}
 	return &deletes, nil
@@ -2323,13 +2327,15 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
 // reader of the issue shows them, a document its delete marked left out; collectArtifacts reads
 // its rows. The issue read queues it in a batch with its other reads (getIssue), so the statement
-// and the scan live apart from the sequential loader that every other route calls. At a cut the
-// mark is the one the document held then (the artifacts shadow), so a document deleted after the
-// cut is listed as it stood. A retired document is in no list of its issue's documents
-// (docs.RetireDocument), and its own address and id still read it unless it is also deleted.
+// and the scan live apart from the sequential loader that every other route calls. The mark is
+// the row of artifact_deletions the columns join (docs.ArtifactDeletionJoin), whose deleted_at
+// the list tests too; at a cut it is the one the document held then (the artifact_deletions
+// shadow), so a document deleted after the cut is listed as it stood. A retired document is in no
+// list of its issue's documents (docs.RetireDocument), and its own address and id still read it
+// unless it is also deleted.
 const issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and artifact_deletions.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
 
 // issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted document
@@ -2338,7 +2344,7 @@ const issueArtifactsStatement = `
 // left out.
 const issueArtifactsWithDeletedStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
 
 // loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
@@ -2488,7 +2494,7 @@ func parseArtifactID(id string) (string, error) {
 // three the path names it: a filename finds a deleted document as it finds a live one
 // (loadDocumentReferences), so a read by filename is refused as one by slug is, and not answered
 // 404. The mark is read with the row, so a read at a cut decides on the mark as it stood at the
-// cut (the artifacts shadow). A route that reads what hangs on the document - its events,
+// cut (the artifact_deletions shadow). A route that reads what hangs on the document - its events,
 // comments, asks, reviews, check results and references - reads its row through loadArtifact,
 // which answers a deleted document as it answers a live one.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
@@ -2579,14 +2585,14 @@ func isArtifactNotFound(err error) bool {
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
 	query := `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	value := target.Project
 	if target.IssueKey != nil {
 		value = *target.IssueKey
 	} else {
 		query = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	}
 	rows, err := q.Query(ctx, query, value)
 	if err != nil {
@@ -2776,7 +2782,7 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
 	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where ref_key = $1
+		from artifacts`+docs.ArtifactDeletionJoin+` where ref_key = $1
 	`, refKey))
 }
 
@@ -2823,7 +2829,7 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id = $1
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
 	`, parsed))
 }
 
@@ -2849,7 +2855,7 @@ const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_i
 // slug and another whose name it is, which uploads stored before this lookup read slugs) gets the
 // one whose slug it is, the one a read by that reference resolves to (resolveDocumentReference).
 const (
-	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts where ` + artifactOwnerKey +
+	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + artifactOwnerKey +
 		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
 	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + artifactOwnerKey + ` = $1 and slug = $2)`
 )

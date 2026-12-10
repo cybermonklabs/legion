@@ -29,10 +29,11 @@ const documentDeletedAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` 
 // deleted: the document of a block ask is the one holding its block (block_artifact_id), and that
 // of an approval request the one it asks approval of (approval->>'artifact_id'), the two kinds of
 // ask the delete of a document withdraws (withdrawDocumentAsks); every other ask holds it, an ask
-// on a passage of a deleted document among them.
+// on a passage of a deleted document among them. The mark is the document's row of
+// artifact_deletions, read alone: the row stands only beside the document's own.
 const askOfLiveDocument = `not exists (
-		select from artifacts d
-		where d.deleted_at is not null and d.id = coalesce(a.block_artifact_id,
+		select from artifact_deletions d
+		where d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,
 			case when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end))`
 
 // restorableAsk is the SQL predicate, on asks a, that holds for an ask a close withdrew whose

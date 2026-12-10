@@ -608,7 +608,8 @@ select p.lexeme from probe p
     or exists (select 1
                  from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
                  join artifacts a on a.id = v.artifact_id
-                where a.kind = 'doc' and a.project_key = $1 and a.deleted_at is null
+                where a.kind = 'doc' and a.project_key = $1
+                  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
     or exists (select 1 from comments c
                  left join issues i on i.key = c.issue_key

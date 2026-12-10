@@ -438,7 +438,7 @@ type referenceRowV2 struct {
 // from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
-	from artifacts
+	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1

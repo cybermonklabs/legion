@@ -50,14 +50,14 @@ var errSettleJoined = errors.New("docs: an issue's documents settle outside ever
 // their restore writes and settles them (WriteDocumentAskStates, SettleRestoredDocument).
 // WriteIssueAskStates reads each document's retirement again under its owner's lock before it
 // writes into it (retiredUnderOwnerLock).
-const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
 
 // issueDocumentRooms lists the non-deleted documents of the issue $1, a retired one too, in id
 // order: the order SettleIssueDocuments settles them. A retired document's settlement stores the
 // updates it reads and writes no version (commitVersion, which reads artifactOwner.Retired under
 // the owner's lock the settlement takes). A deleted document keeps its pending settlement until
 // its restore (SettleRestoredDocument).
-const issueDocumentRooms = `select id::text from artifacts where issue_key = $1 and kind = 'doc' and deleted_at is null order by id`
+const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
 type lifecycleWriteContextKey struct{}
 
@@ -357,7 +357,8 @@ func (s *Service) writeDocumentAskStates(
 // settlement it owes (SettleRestoredDocument).
 const reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
-	where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null
+	where a.issue_key = $1 and a.kind = 'doc'
+		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		and (exists (select from doc_ask_block_authors b where b.artifact_id = a.id)
 			or a.id = any($6::uuid[])
 			or exists (
@@ -632,7 +633,8 @@ type closedEditSource struct {
 const issueDocumentEditSources = `
 	select a.id::text, kept.last_actor
 	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
-	where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null
+	where a.issue_key = $1 and a.kind = 'doc'
+		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 	order by a.id`
 
 // dropSettledClosedEditSources deletes the kept closed edit source of each document of the issue

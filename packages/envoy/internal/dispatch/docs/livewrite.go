@@ -64,7 +64,7 @@ type liveWrite struct {
 	// closed issue (gateAppend, appendBrowser). A write that never read the owner holds the zero
 	// value, which forks as every write does.
 	ownerClosed bool
-	// deletes is the document's count of deletes (artifacts.delete_count) the transaction's one
+	// deletes is the document's count of deletes (artifact_deletions.delete_count) the transaction's one
 	// read of the document found, under the document's advisory lock the transaction holds from
 	// then to its end (readFork), so no delete moves it while the write runs. The room the write
 	// meets after that read, its loss check's among them, is judged by it (residentRoomAt).

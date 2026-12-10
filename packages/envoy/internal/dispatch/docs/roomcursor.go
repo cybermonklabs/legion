@@ -337,7 +337,7 @@ type roomCursor struct {
 	// delete sets the mark itself where it chooses what to render from (dropOutlivedInstance), and
 	// the choosers and the settlement's reads then treat it as one that dropped an update.
 	refusalDropped atomic.Bool
-	// deletes is the count of the document's deletes (artifacts.delete_count) as of the read the
+	// deletes is the count of the document's deletes (artifact_deletions.delete_count) as of the read the
 	// instance's room load made of a live document (readLiveDeletes), set once when the instance
 	// starts (roomLoad.start) and never changed. The document's count is raised by each delete
 	// in the transaction that sets the mark and by nothing else, so a count in the row above this

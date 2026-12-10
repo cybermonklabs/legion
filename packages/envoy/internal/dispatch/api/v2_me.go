@@ -516,7 +516,7 @@ const (
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
 	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
 		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
-		  and not exists (select 1 from artifacts a where a.id = r.artifact_id and a.deleted_at is not null)
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
 		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`

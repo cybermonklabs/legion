@@ -238,8 +238,10 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 	return nil, true, nil
 }
 
-// unlinkedArtifactRead reads the row and the deleted mark of a document no issue owns.
-const unlinkedArtifactRead = `select slug, name, deleted_at, deleted_by from artifacts where id = $1 and issue_key is null`
+// unlinkedArtifactRead reads the row and the deleted mark of a document no issue owns, the mark
+// its row of artifact_deletions holds.
+const unlinkedArtifactRead = `select a.slug, a.name, d.deleted_at, d.deleted_by
+	from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1 and a.issue_key is null`
 
 // refuseMissingArtifact is the refusal of unlinkedArtifactRead's answer err: a document that does
 // not exist is ARTIFACT_NOT_FOUND, any other failure err itself.

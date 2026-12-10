@@ -106,9 +106,11 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false
 	}
+	// The renamed row is read through a common table expression named as the table, so the mark
+	// joins it as it joins every read of a row (docs.ArtifactDeletionJoin).
 	renamed, err := docs.ScanArtifact(tx.QueryRow(r.Context(), `
-		update artifacts set name = $2 where id = $1
-		returning `+docs.ArtifactColumns, artifact.ID, name))
+		with renamed as (update artifacts set name = $2 where id = $1 returning *)
+		select `+docs.ArtifactColumns+` from renamed artifacts`+docs.ArtifactDeletionJoin, artifact.ID, name))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false

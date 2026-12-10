@@ -887,7 +887,7 @@ func movedApprovalArtifacts(
 	// and cost the whole report, where this read simply returns no row for it.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

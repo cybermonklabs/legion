@@ -158,7 +158,7 @@ var entryFactKinds = []string{
 // decisionEntriesRead is the statement decisionEntries reads an issue's entries with, bound to
 // the issue $1, the acting credential $2 (refs.VisibilityArg) and entryFactKinds $3. It reads no
 // node of another issue: the asks by asks.issue_key, and the decisions from the issue's own
-// documents (artifacts.issue_key) that no delete has marked (deleted_at), each document through
+// documents (artifacts.issue_key) that no delete has marked (artifact_deletions), each document through
 // its own rows, so a deleted document's decisions, and the readings inside them, are listed again
 // only once it is restored. A reading of any entry whose own document is deleted - one in a copy
 // of an answered ask on another document - is left out the same way (reading_document), the
@@ -178,7 +178,8 @@ func decisionEntriesRead() string {
 		with documents as (
 			select a.id, a.ref_key,
 			       not exists (select 1 from document_block_versions v where v.artifact_id = a.id and v.version is not null) as owed
-			from artifacts a where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null
+			from artifacts a where a.issue_key = $1 and a.kind = 'doc'
+			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		),
 		decision_nodes as (
 			select held.id from documents doc
@@ -253,7 +254,8 @@ func decisionEntriesRead() string {
 		        ) author on true
 		        where part.asserted
 		          and not exists (select 1 from artifacts reading_document
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_document.deleted_at is not null))
+		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
+		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (

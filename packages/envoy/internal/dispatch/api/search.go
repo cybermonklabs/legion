@@ -340,8 +340,9 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // the pre-deploy census lets a migration touch), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue, and leaves out a document its delete marked, whose
-// document_search row stays, so its restore finds it again with no new index.
+// decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
+// document its delete marked, whose document_search row stays, so its restore finds it again with
+// no new index.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -362,7 +363,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq and ` + projects.of("p.key") +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + projects.of("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -1446,7 +1447,8 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and a.deleted_at is null and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
    order by distance

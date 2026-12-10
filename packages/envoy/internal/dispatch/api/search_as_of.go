@@ -51,12 +51,12 @@ import (
 //     project's posts alone (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). Posts use
 //     their immutable present columns; mutable filter columns and the fields a hit shows come from
 //     the shadows when needed. Issues use their present rows where unchanged at the cut
-//     (searchAsOfIssueThen), and documents use the artifacts shadow. Each window carries what the
-//     arm projects of it. Every arm but the issue arm reads the issue of the windows it keeps as
-//     it stood at the cut after its walk, once for each distinct issue (searchAsOfKeptIssues), and
-//     the comment and document arms read the projects at the cut once for the statement
-//     (searchAsOfProjects). The ask and message arms test each post once for all its windows
-//     (searchAsOfPostWindows).
+//     (searchAsOfIssueThen), and documents use the artifacts and artifact_deletions shadows. Each
+//     window carries what the arm projects of it. Every arm but the issue arm reads the issue of
+//     the windows it keeps as it stood at the cut after its walk, once for each distinct issue
+//     (searchAsOfKeptIssues), and the comment and document arms read the projects at the cut once
+//     for the statement (searchAsOfProjects). The ask and message arms test each post once for
+//     all its windows (searchAsOfPostWindows).
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
 //
 // A search at a cut does not broaden (D2): search_term_stats counts the present text only.
@@ -530,9 +530,9 @@ const searchAsOfAskDocumentProject = `(
 // statement for `issue` at the newest event of a copy of production's event log, to find the
 // documents whose newest version came later, of which that cut has none. Both arms carry the
 // present arm's columns, filters and rank, and its rule for a document its delete marked, read as
-// of the cut: artifacts is the shadow there, whose deleted_at is the mark the document held at
-// the cut (asof.artifactsShadow), so a document deleted after the cut is found and one deleted at
-// the cut is not.
+// of the cut: artifact_deletions is the shadow there, whose deleted_at is the mark the document
+// held at the cut (asof.artifactDeletionsShadow), so a document deleted after the cut is found and
+// one deleted at the cut is not.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -544,7 +544,8 @@ func searchAsOfDocumentLegs(cut string) string {
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -555,7 +556,8 @@ func searchAsOfDocumentLegs(cut string) string {
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and a.deleted_at is null and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
@@ -702,9 +704,10 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // where no state event of the comment is after the cut (searchAsOfMeaningCommentEditedAt).
 // The page reads anchors, ask documents and ask blocks from the shadows (searchAsOfShown);
 // the ask's project filter reads its shadow only when its issue does not decide the project.
-// A document uses the artifacts shadow, including its name at the cut, and its present newest
-// version only if that version was made at or before the cut. Delete marks are always present
-// values, as in store.TextVersions.SQL.
+// A document uses the artifacts shadow, including its name at the cut, its deleted mark at the cut
+// from the artifact_deletions shadow, one probe of that table's key for a document never deleted,
+// and its present newest version only if that version was made at or before the cut. A post's
+// delete marks are always present values, as in store.TextVersions.SQL.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page
@@ -771,8 +774,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                   with document_row as materialized (
                     select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
                       from artifacts a
+                      left join artifact_deletions ad on ad.artifact_id = a.id
                       join meaning_projects p on p.key = a.project_key, q
-                     where a.id = `+windowOwnerUUID+` and a.kind = 'doc' and a.deleted_at is null
+                     where a.id = `+windowOwnerUUID+` and a.kind = 'doc' and ad.deleted_at is null
                        and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
 				project("p.key")+searchStatusFilter(searchAsOfIssueStatusOf("a.issue_key", cut))+searchAuthorFilter("a.created_by")+`
                   )

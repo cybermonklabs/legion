@@ -568,7 +568,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
 // exact: head is the version the history stands at; deletes, the document's count of deletes
-// (artifacts.delete_count) as read under that lock, which no write of this transaction changes
+// (artifact_deletions.delete_count) as read under that lock, which no write of this transaction changes
 // and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
 // whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
 // says a queued rebuild deleted every row the table holds; appended counts the rows queued since,

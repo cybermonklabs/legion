@@ -255,7 +255,7 @@ func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 			}
 			var marked bool
 			if err := fixture.database.Pool.QueryRow(context.Background(),
-				`select deleted_at is not null and deleted_by is not null from artifacts where id = $1`, document.ID).Scan(&marked); err != nil {
+				`select coalesce(d.deleted_at is not null and d.deleted_by is not null, false) from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, document.ID).Scan(&marked); err != nil {
 				t.Fatalf("read the document's mark: %v", err)
 			}
 			if !marked {

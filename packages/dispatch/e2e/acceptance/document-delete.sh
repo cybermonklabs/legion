@@ -1271,8 +1271,8 @@ row_other_project() {
   answers 403 PROJECT_SCOPE "POST /api/v1/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE on a private project"
   request broker:other POST "/api/v2/artifacts/$doc_id/restores"
   answers 403 PROJECT_SCOPE "POST /api/v2/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE on a private project"
-  query "$row" "read the mark of design.md" "select deleted_at is null from artifacts where id = '$doc_id'"
-  [[ "$answer" == t ]] || fail "$row" "the refused deletes left design.md live" "deleted_at is null reads '$answer'"
+  query "$row" "read the mark of design.md" "select d.deleted_at is null from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = '$doc_id'"
+  [[ "$answer" == t ]] || fail "$row" "the refused deletes left design.md live" "artifact_deletions.deleted_at is null reads '$answer'"
   pass "$row" "the refused deletes left design.md live"
   delete_doc v1 broker:own "$doc_id" "design.md, by a token of $project"
 }

@@ -109,7 +109,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(tx.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
-			from artifacts
+			from artifacts`+docs.ArtifactDeletionJoin+`
 			where issue_key = $1 and (id::text = $2 or slug = $2)
 		`, *owner.IssueKey, artifactRef))
 	}
@@ -118,7 +118,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	}
 	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts
+		from artifacts`+docs.ArtifactDeletionJoin+`
 		where id = $1 and issue_key is null
 	`, *owner.ArtifactID))
 	if err != nil {

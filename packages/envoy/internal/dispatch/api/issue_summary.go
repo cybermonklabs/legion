@@ -71,7 +71,9 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
-		from artifacts a where a.issue_key = $1 and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.created_at, a.id
+		from artifacts a where a.issue_key = $1
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.created_at, a.id
 	`, summary.Key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,8 +103,8 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		var deletedBy []byte
 		err := q.QueryRow(ctx, `
 			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, a.kind, `+summaryLatestVersion+`,
-			       a.deleted_at, a.deleted_by
-			from artifacts a where `+predicate, value).Scan(
+			       ad.deleted_at, ad.deleted_by
+			from artifacts a left join artifact_deletions ad on ad.artifact_id = a.id where `+predicate, value).Scan(
 			&summary.ID, &summary.Project, &summary.Slug, &summary.Name, &summary.Kind, &summary.LatestVersion,
 			&deletedAt, &deletedBy,
 		)

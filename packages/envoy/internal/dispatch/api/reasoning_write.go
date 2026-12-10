@@ -305,10 +305,12 @@ func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) er
 // deletedStandingDocumentQuery is the slug, the name and the deleted mark of the document the node
 // whose stored kind and id are $1 and $2 stands on (refs.StandingDocumentSQL) where its delete
 // marked it, and no row where that node stands on no document, on one no row stands at, or on a
-// live one: one probe of the artifacts table's unique index on ref_key after the part_of walk.
-var deletedStandingDocumentQuery = `select stood.slug, stood.name, stood.deleted_at, stood.deleted_by
+// live one: one probe of the artifacts table's unique index on ref_key after the part_of walk, and
+// one of artifact_deletions' primary key for the mark.
+var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_at, mark.deleted_by
 	from artifacts stood
-	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and stood.deleted_at is not null`
+	join artifact_deletions mark on mark.artifact_id = stood.id
+	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and mark.deleted_at is not null`
 
 // refuseDeletedDocumentParents is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write of
 // nodes one of whose parents stands on a document its delete marked (deletedStandingDocumentQuery),

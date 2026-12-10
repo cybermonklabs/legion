@@ -332,7 +332,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		// blocks, so there the mark skips nothing.
 		skipped := `not dv.visible`
 		if who != nil {
-			skipped += ` or (a.deleted_at is not null and a.deleted_by is not null)`
+			skipped += ` or (a_deletion.deleted_at is not null and a_deletion.deleted_by is not null)`
 		}
 		latestSelect = `v.number, coalesce(vs.stamp, 0)::bigint, coalesce(vs.own, false),
 			case when v.number is null or ` + skipped + ` then null::text
@@ -360,7 +360,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
 	query := `
 		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
-		       a.issue_key, coalesce(a.name, ''), a.deleted_at, a.deleted_by,
+		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       ` + documentRevisionSQL(`d.id`) + `,
 		       ` + ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`) + `,
 		       ` + projectRevisionSQL(`a.project_key`) + `,
@@ -369,6 +369,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
 		from (values (` + key + `::uuid)) d (id)
 		left join artifacts a on a.id = d.id
+		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
 		cross join lateral (select ` + docVisible + ` as visible) dv` + latestJoin + `
 		cross join lateral (
 			select array_agg(k.block_id order by k.block_id) as block_ids,

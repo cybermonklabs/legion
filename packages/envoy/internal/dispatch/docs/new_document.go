@@ -21,13 +21,21 @@ import (
 // with the document service (Join). They queue writes on the ledger, which Commit sends as one
 // batch in the write phase.
 
-// ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role. deleted_at and
-// deleted_by are a deleted document's mark (migration 20261130142332_artifacts_deleted), so every
-// read of an artifact row carries it, and a write that reads the row first sees whether its
-// document is deleted. model.Artifact.Retired independently records whether artifact_retirements
-// holds a row for the document.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, deleted_at, deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+// ArtifactColumns is the canonical artifact column list ScanArtifact reads, from the artifacts
+// table named as itself and joined to its deleted mark (ArtifactDeletionJoin). role is read
+// through coalesce because model.Artifact carries it as "" when the document plays no role.
+// deleted_at and deleted_by are a deleted document's mark, its row of artifact_deletions
+// (migration 20261210055750_artifact_deletions), so every read of an artifact row carries it, and
+// a write that reads the row first sees whether its document is deleted. model.Artifact.Retired
+// independently records whether artifact_retirements holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+
+// ArtifactDeletionJoin joins the artifacts table, named as itself, to the document's row of
+// artifact_deletions, which ArtifactColumns reads the mark from: a statement that selects
+// ArtifactColumns writes it after `from artifacts`. A document never deleted has no row, and a
+// restored one a row whose mark is null, so either reads live. One probe of the table's primary
+// key gives both columns of the mark.
+const ArtifactDeletionJoin = ` left join artifact_deletions on artifact_deletions.artifact_id = artifacts.id`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".

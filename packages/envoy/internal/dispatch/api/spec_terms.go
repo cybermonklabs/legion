@@ -189,7 +189,8 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 			) latest
 			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = latest.version
 		) approved
-		where covered.kind = 'doc' and covered.deleted_at is null and (
+		where covered.kind = 'doc'
+		  and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = covered.id and deletion.deleted_at is not null) and (
 			(covered.issue_key = any($1::text[]) and (covered.is_primary or `+documentRolePredicate("covered", model.ArtifactRoleVerification)+`))
 			or (covered.issue_key = $2 and covered.slug = $3)
 		)

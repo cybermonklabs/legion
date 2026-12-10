@@ -23,7 +23,7 @@ interface PendingRow {
   update: Uint8Array;
   /** When the edit was recorded, in milliseconds since the epoch. */
   at: number;
-  /** The count of the document's deletes (`artifacts.delete_count`) the writing connection carried;
+  /** The count of the document's deletes (`artifact_deletions.delete_count`) the writing connection carried;
    * absent for a row written by an earlier build, or under a server that answered no count. */
   deletes?: number;
 }

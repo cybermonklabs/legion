@@ -29,13 +29,13 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	// A retired document is in no list of its project's documents (docs.RetireDocument).
 	query := `
 		select ` + docs.ArtifactColumns + `
-		from artifacts
+		from artifacts` + docs.ArtifactDeletionJoin + `
 		where project_key = $1 and not is_primary and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 	if unlinked {
 		query += ` and issue_key is null`
 	}
 	if !includeDeleted {
-		query += ` and deleted_at is null`
+		query += ` and artifact_deletions.deleted_at is null`
 	}
 	query += ` order by created_at, id`
 	s.writeArtifactList(w, r, query, project)

@@ -770,7 +770,7 @@ type artifactOwner struct {
 // lock, so it serialises this writer against every other writer of the owner without taking a row
 // lock, and so without giving the transaction a transaction id or blocking the `for key share` a
 // child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open,
-// whether the document is marked deleted (deleted_at) or its row has gone (Removed), and whether
+// whether the document is marked deleted (its row of artifact_deletions) or its row has gone (Removed), and whether
 // it is retired (Retired) are read in the statement after the lock, sent with it
 // (store.LockOwnerAndRead), so a close, delete or retirement committed while this waited is seen.
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
@@ -783,7 +783,8 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	if owner.IssueKey == nil {
 		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
-			select a.deleted_at is not null, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+			select exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null),
+				exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 			from artifacts a where a.id = $1 and a.issue_key is null
 		`, []any{artifactID}, &owner.Removed, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
@@ -792,7 +793,9 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	var open bool
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
-		select closed_at is null, not exists (select 1 from artifacts where id = $2 and deleted_at is null),
+		select closed_at is null,
+			not exists (select 1 from artifacts a where a.id = $2
+				and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)),
 			exists (select 1 from artifact_retirements r where r.artifact_id = $2)
 		from issues where key = $1
 	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed, &owner.Retired); err != nil {
@@ -2599,14 +2602,15 @@ func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string
 }
 
 // currentHeadAndDeletes is currentUpdateCursor with the document's count of deletes
-// (artifacts.delete_count) read in the same statement, 0 for a row that has gone: what a writer
-// that renders from a room reads under the document's advisory lock to tell a room instance that
-// was loaded before a delete the document has had since from one that was not
-// (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The delete takes that lock before it
-// writes its mark, so the count stands where it is read until the lock is given back.
+// (artifact_deletions.delete_count) read in the same statement, 0 for a document with no row there
+// and for a row that has gone: what a writer that renders from a room reads under the document's
+// advisory lock to tell a room instance that was loaded before a delete the document has had since
+// from one that was not (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The delete
+// takes that lock before it writes its mark, so the count stands where it is read until the lock
+// is given back.
 func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID string) (head, deletes int64, err error) {
 	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0), (select coalesce(max(delete_count), 0) from artifacts where id = $1)
+		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
 		from doc_updates where artifact_id = $1
 	`, artifactID).Scan(&head, &deletes); err != nil {
 		return 0, 0, fmt.Errorf("read document update cursor: %w", err)
@@ -2725,7 +2729,7 @@ type BlockIDBackfill struct {
 }
 
 // BackfillBlockIDs runs the identity closure against every live document: a deleted one is left
-// out of the list (deleted_at), since no room of it loads (issueOpen) and the closure runs in a
+// out of the list (its row of artifact_deletions), since no room of it loads (issueOpen) and the closure runs in a
 // room. A document failure is reported with that document so later documents can still be
 // stamped. A document whose delete lands after the list is made is reported as skipped, not as a
 // failure: either its room does not load, or the room that stood is behind the delete's count and
@@ -2733,7 +2737,8 @@ type BlockIDBackfill struct {
 // left it, which is what the delete asked for.
 func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
 	ctx = store.WithTransactionTracking(ctx)
-	rows, err := s.store.Pool.Query(ctx, `select id::text from artifacts where kind = 'doc' and deleted_at is null order by id`)
+	rows, err := s.store.Pool.Query(ctx, `select a.id::text from artifacts a where a.kind = 'doc'
+		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
@@ -3094,14 +3099,14 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 }
 
 // residentArtifactsStatement reads which of the documents in $1 still have an artifacts row that
-// is neither deleted nor retired. A row that has gone, one marked deleted (deleted_at), and one
+// is neither deleted nor retired. A row that has gone, one marked deleted (artifact_deletions), and one
 // marked retired (artifact_retirements, RetireDocument) each owe their room a close. It reads no
 // kind: a row whose kind changed is no removal
 // (recheckRemovedRooms). $1 holds the resident rooms' own names, which are canonical uuids
 // because the admission refuses a socket whose room is spelled any other way (ServeHTTP): every
 // element is cast to uuid here, and one Postgres could not read as a uuid would error the whole
 // statement, taking the answer for every other room with it.
-const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
+const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 // recheckRemovedRooms is the removal lane's work after each LISTEN stands: a delete or retirement
 // notified while the hub had no connection reached nobody, and nothing says it again - the
@@ -4015,7 +4020,8 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 	if err := q.QueryRow(ctx, `
 		select coalesce(i.closed_at is null, true)
 		from artifacts a left join issues i on i.key = a.issue_key
-		where a.id = $1 and a.kind = 'doc' and a.deleted_at is null
+		left join artifact_deletions d on d.artifact_id = a.id
+		where a.id = $1 and a.kind = 'doc' and d.deleted_at is null
 	`, artifactID).Scan(&open); err != nil {
 		return false, fmt.Errorf("check document issue: %w", err)
 	}
@@ -4023,7 +4029,8 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 }
 
 // readLiveDeletes reads from q how many times the document artifactID has been deleted
-// (artifacts.delete_count), in the statement that finds it live: a room's load records it on the
+// (artifact_deletions.delete_count, 0 for a document with no row there), in the statement that
+// finds it live, through the one left join that gives the mark and the count: a room's load records it on the
 // instance it leaves (roomLoad.start), and the gate holds every run of that instance to it
 // (roomCursor.outlivedDelete). The row is read live, as issueOpen reads it, an error where the
 // document is deleted or has gone, so the count it answers is one a live document had at the
@@ -4036,7 +4043,8 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var deletes int64
 	if err := q.QueryRow(ctx, `
-		select delete_count from artifacts where id = $1 and kind = 'doc' and deleted_at is null
+		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id
+		where a.id = $1 and a.kind = 'doc' and d.deleted_at is null
 	`, artifactID).Scan(&deletes); err != nil {
 		return 0, fmt.Errorf("read the live document's count of deletes: %w", err)
 	}

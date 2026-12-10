@@ -8,8 +8,9 @@ import (
 )
 
 // documentRemovedStatement reads whether a document's artifacts row has gone or is marked deleted
-// (deleted_at): either way the document owes no settlement this process can run.
-const documentRemovedStatement = `select not exists(select 1 from artifacts where id = $1 and deleted_at is null)`
+// (its row of artifact_deletions): either way the document owes no settlement this process can run.
+const documentRemovedStatement = `select not exists(select 1 from artifacts a where a.id = $1
+	and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`
 
 // documentRemoved reports whether the document this settlement is about has been deleted or
 // removed (settleRoomWithin): a settlement that stopped short asks it. A settlement that holds the

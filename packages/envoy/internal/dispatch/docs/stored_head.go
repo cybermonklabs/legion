@@ -46,7 +46,7 @@ func (s *Service) flushOtherRooms(ctx context.Context, tx store.Queryer, artifac
 
 // readStoredHeadAndDeletes is the stored head a read of artifactID compares a resident room's
 // cursor against (roomHoldsHead): the greatest stored version, as the gate and a version capture
-// read it (currentUpdateCursor), and the document's count of deletes (artifacts.delete_count) in
+// read it (currentUpdateCursor), and the document's count of deletes (artifact_deletions.delete_count) in
 // the same statement (currentHeadAndDeletes), which the read judges the room's instance by
 // (residentRoomAt). It reads through the caller's transaction when there is one, since a second
 // connection of the shared pool taken under it is what deadlocks the pool

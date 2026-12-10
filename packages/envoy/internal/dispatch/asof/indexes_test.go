@@ -108,7 +108,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		},
 		{
 			name:      "the deleted marks of an issue's documents",
-			statement: `select a.id, a.deleted_at, a.deleted_by from artifacts a where a.issue_key = $1 order by a.slug`,
+			statement: `select a.id, d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
 			index:     "events_artifact_deleted",
 		},

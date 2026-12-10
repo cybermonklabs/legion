@@ -444,10 +444,11 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	var deletedAt *time.Time
 	var deletedBy []byte
 	err := tx.QueryRow(ctx, `
-		select a.id::text, a.kind, a.is_primary, a.slug, a.name, a.deleted_at, a.deleted_by,
+		select a.id::text, a.kind, a.is_primary, a.slug, a.name, ad.deleted_at, ad.deleted_by,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
 		       v.number, v.markdown
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
+		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1
 	`, source.refKey, key).Scan(&source.id, &kind, &primary, &document.Slug, &document.Name, &deletedAt, &deletedBy,

@@ -108,12 +108,14 @@ const closeMargin = 2 * time.Second
 // prune or a compaction replaced (appendGateRead.historyIntact, historyReplaced), how long ago
 // the document's issue closed, in microseconds on the database's clock, null while it is open and
 // for a document of no issue (as issueOpen has it open), whether the document is deleted
-// (deleted_at; false for a row that has gone, which the doc_updates foreign key refuses itself)
-// and how many times it has been deleted (delete_count; 0 for a row that has gone). It is one
-// indexed scan of one document's rows at each end and one primary-key lookup in artifacts and in
-// issues, the artifacts row read once for the issue, the mark and the count (the lateral join,
-// which leaves them null for a row that has gone). The age is read at clock_timestamp(), the
-// moment of the read, not now(), the start of the appending transaction.
+// (artifact_deletions.deleted_at; false for a row that has gone, which the doc_updates foreign
+// key refuses itself, and for a document never deleted, which has no row there) and how many times
+// it has been deleted (artifact_deletions.delete_count; 0 for a row that has gone and for a
+// document never deleted). It is one indexed scan of one document's rows at each end and one
+// primary-key lookup in artifacts, in artifact_deletions and in issues, the artifacts row read
+// once for the issue and its row of artifact_deletions once for the mark and the count (the
+// lateral join, which leaves them null for a row that has gone). The age is read at
+// clock_timestamp(), the moment of the read, not now(), the start of the appending transaction.
 //
 // The room's cursor is no parameter of it: the bound comes back and the comparison is made in Go,
 // so the read takes the document's id alone and a batch can queue it into the very pipeline that
@@ -142,8 +144,10 @@ const appendGateStatement = `
 	) h
 	left join lateral (
 		select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint as closed_micros,
-			a.deleted_at is not null as deleted, a.delete_count as deletes
-		from artifacts a left join issues i on i.key = a.issue_key where a.id = $1
+			ad.deleted_at is not null as deleted, coalesce(ad.delete_count, 0) as deletes
+		from artifacts a left join issues i on i.key = a.issue_key
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1
 	) d on true`
 
 // appendGateRead is what one appendGateStatement read says about a document: latest, its head
@@ -151,7 +155,7 @@ const appendGateStatement = `
 // how long ago its issue closed on the database's clock, nil while it is open and for a document
 // of no issue; pruneCeiling, a crashed prune's checkpoint, nil while none stands; deleted,
 // whether its delete marked it; and deletes, how many deletes it has had, the one that marks it
-// now among them (artifacts.delete_count).
+// now among them (artifact_deletions.delete_count).
 type appendGateRead struct {
 	latest       int64
 	oldest       int64
@@ -295,10 +299,10 @@ func updateAge(observed time.Time) time.Duration {
 // A run, of either kind, of a room instance that was loaded before a delete the document has had
 // since is refused whole as well (ErrDocumentDeleted), whether the document's restore has
 // cleared the mark by now or not, and before any rule but the instance's mark
-// (roomCursor.outlivedDelete): the delete's count (artifacts.delete_count) is read here with the
-// mark, and the instance recorded the count when its room loaded, so a count above the instance's
-// says the instance was open when a delete committed. The room's close for the delete may not
-// have run yet - the announcement on its way, the deleting process's own close behind a restore
+// (roomCursor.outlivedDelete): the delete's count (artifact_deletions.delete_count) is read here
+// with the mark, and the instance recorded the count when its room loaded, so a count above the
+// instance's says the instance was open when a delete committed. The room's close for the delete
+// may not have run yet - the announcement on its way, the deleting process's own close behind a restore
 // that committed first, which finds the document live and closes nothing - and the mark alone
 // cannot tell, since the restore cleared it. Such an instance holds what its browsers typed while
 // the document was deleted, and that is stored never, whatever the mark reads. An appendBrowser

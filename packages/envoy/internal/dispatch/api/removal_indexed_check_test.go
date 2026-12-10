@@ -293,11 +293,11 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	}
 }
 
-// documentDeletedMark reads whether the document's row is marked deleted.
+// documentDeletedMark reads whether the document is marked deleted (its row of artifact_deletions).
 func documentDeletedMark(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var deleted bool
-	if err := database.Pool.QueryRow(ctx, `select deleted_at is not null from artifacts where id = $1`, artifactID).Scan(&deleted); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select d.deleted_at is not null from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, artifactID).Scan(&deleted); err != nil {
 		t.Fatalf("read the deleted mark of %s: %v", artifactID, err)
 	}
 	return deleted

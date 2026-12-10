@@ -81,9 +81,9 @@ func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Lease
 //
 // A deleted document's row is left as it stands, unpicked and unstamped: its settlement would end
 // without a word (settlement.documentRemoved), and its restore arms the settlement the row names
-// (SettleRestoredDocument). The candidates' read leaves it out, reading the document's row through
-// its primary key, so the pick, the one statement that takes a row lock, names the pending table
-// alone and locks no owner row (the rule at lockDocumentRoom). A document deleted between the read
+// (SettleRestoredDocument). The candidates' read leaves it out, reading the document's row of
+// artifact_deletions through its primary key, so the pick, the one statement that takes a row
+// lock, names the pending table alone and locks no owner row (the rule at lockDocumentRoom). A document deleted between the read
 // and the pick is picked and stamped, and its settlement ends as a deleted document's does,
 // keeping its row.
 //
@@ -95,8 +95,8 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 		select p.artifact_id::text from doc_settlements_pending p
 		where p.marked_at <= now() - make_interval(secs => $1)
 			and not exists (
-				select from artifacts a
-				where a.id = p.artifact_id and a.deleted_at is not null
+				select from artifact_deletions d
+				where d.artifact_id = p.artifact_id and d.deleted_at is not null
 			)
 		order by p.tried_at is not null, p.tried_at, p.marked_at
 		limit $2

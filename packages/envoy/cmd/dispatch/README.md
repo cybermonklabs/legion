@@ -2575,7 +2575,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   The close for a refused append reads no mark: the room took the edit the store refused, so it closes that room even when the restore has committed first, and leaves alone a room a browser loaded after the restore (`docs.Service.refuseDeletedDocumentAppend`); a refused update the service recorded no room for is closed as the announcement closes it.
   Until that close, nothing more of that room is stored, whatever the restore or a reopen lifts: the room's later edits can build on the one the store refused, so the append gate refuses them as it refused that one (`docs.gateAppend`), a write on that process reads the document from the store instead of that room, and a settlement of it ends and settles from the store once the room has closed (`docs.roomCursor.refusalDropped`).
   A room that stays open across a delete and its restore stores nothing more once the delete has committed, whether or not its close has run by the time its append arrives.
-  Each room instance records the document's count of deletes (`artifacts.delete_count`, which each delete raises by one and the restore leaves) when it loads, and the append gate refuses every run of an instance that recorded a lower count than the row holds, as it refuses one to a deleted document (`docs.gateAppend`, `docs.roomCursor.outlivedDelete`).
+  Each room instance records the document's count of deletes (`artifact_deletions.delete_count`, which each delete raises by one and the restore leaves, `0` for a document never deleted) when it loads, and the append gate refuses every run of an instance that recorded a lower count than the row holds, as it refuses one to a deleted document (`docs.gateAppend`, `docs.roomCursor.outlivedDelete`).
   The refused append marks the instance and starts its close as any other refused for the delete does.
   A write, a version's capture or a settlement on that process reads the count under the document's lock with the head, and finds such an instance before it renders from it: it marks the instance as one that dropped an update, starts the instance's close, and reads the document from the store, so a restore's own write into the document goes on and answers `200` (`docs.Service.dropOutlivedInstance`).
   A room that loads after the restore records the current count and stores as any room does.
@@ -2583,7 +2583,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   After a close, the browser reconnects and syncs a reloaded room.
 
 - **A page's count of deletes.**
-  One rule holds at each place that joins, replays or forks: a writer - a room instance, a page's connection or an edit the browser kept - takes part only while its count of the document's deletes (`artifacts.delete_count`) equals the row's current count.
+  One rule holds at each place that joins, replays or forks: a writer - a room instance, a page's connection or an edit the browser kept - takes part only while its count of the document's deletes (`artifact_deletions.delete_count`) equals the row's current count.
   A writer with a lower count is stale: it is dropped or closed, and it is never synced with, relayed or replayed.
   A page holds a count of its own, the one its read of the document's text answered (`delete_count`), and sends it as `delete_count` in the query of every document socket it opens.
   While the document is deleted its socket is answered `404` at the read of its issue, before any count is read.
@@ -2864,7 +2864,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **A deleted document.**
   The delete of a document keeps every row of it and marks it deleted (`DELETE /api/v1/artifacts/{id}`, Routes below).
-  A build before migration `20261130142332_artifacts_deleted` does not read the mark (Database migrations, below), so this is what an earlier build does with a deleted document while a release rolls:
+  A build before migration `20261210055750_artifact_deletions` does not read the mark (Database migrations, below), so this is what an earlier build does with a deleted document while a release rolls:
 
   - It shows a deleted document and writes it: an upload under its name, an edit, a document socket and a settlement.
     Each such write lands in the rows the delete kept, and the restore brings it back with the document.
@@ -5276,24 +5276,21 @@ An added nullable column with no default writes no row; the index is built in th
 The release before this one neither reads nor writes the column and rolls beside this one.
 Its census answers `0`.
 
-Migration `20261130142332_artifacts_deleted` adds `artifacts.deleted_at` and `artifacts.deleted_by`, nullable and with no default, and the check `artifacts_deleted_together`, `not valid`, which holds the two columns set together or null together.
-The delete of a document sets both (`DELETE /api/v1/artifacts/{id}`, Routes below), and its restore sets both to null again, so every document stored before this release reads live.
-The statement writes the catalog alone and reads and rewrites no row, and it holds `artifacts` in `ACCESS EXCLUSIVE` only for the migration's short transaction.
-The release before this one names neither column, so both builds run together, and "A deleted document" in "Two builds at once" (above) says what that release does with a deleted document.
+Migration `20261210055750_artifact_deletions` creates `artifact_deletions`, a document's deleted mark, keyed by the document (`artifact_id`, which references `artifacts` with `on delete cascade`): `deleted_at` and `deleted_by`, nullable, and `delete_count`, `bigint not null default 0`, how many times the document has been deleted.
+The check `artifact_deletions_deleted_together` holds `deleted_at` and `deleted_by` set together or null together.
+A document is deleted while its row holds `deleted_at`; a document with no row has never been deleted, reads live and counts `0`, which is how every document stored before this release reads.
+The delete of a document inserts its row, or sets the mark again on the row a restore cleared, and adds one to `delete_count` in the same statement (`DELETE /api/v1/artifacts/{id}`, Routes below); the restore sets `deleted_at` and `deleted_by` back to null and keeps the row, so the count survives it.
+A room instance records the count when it loads, and the append gate refuses every run of an instance that recorded a lower count than the row holds, so a room that was open when a delete committed stores nothing after it, whether or not the restore has committed and whether or not the room has been closed (Running more than one process, above).
+The mark is a table of its own, and no column of `artifacts`, because an added column takes `ACCESS EXCLUSIVE` on `artifacts` for its catalog write, behind every long read of a document; `search_text_versions_spec` keeps its marks out of `search_text_versions` for the same reason.
+The foreign key holds `artifacts` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a write of `artifacts` waits behind it while a read does not; no row of `artifacts` is read or rewritten.
+The release before this one names no `artifact_deletions` table, so both builds run together: it reads a document this release deletes as live, and "A deleted document" in "Two builds at once" (above) says what it does with one.
+That release deletes no document by its mark either: it removes the row of a document nobody wrote in, which takes that document's row of `artifact_deletions` with it.
 Its census answers `0`.
 
 Migration `20261130142333_events_artifact_deleted` builds `events_artifact_deleted` concurrently, on `((payload->'artifact'->>'id'), id)` where `type` is `artifact.removed` or `artifact.restored`.
-A read at a past time finds through it whether a document was deleted at the cut, from the newest of those two events of the document at or before the cut (`asof.ArtifactDeletedTypes`); it reads the index only for a document whose `delete_count` is above `0`, since a document never deleted holds neither event and is live at every cut.
+A read at a past time finds through it whether a document was deleted at the cut, from the newest of those two events of the document at or before the cut (`asof.ArtifactDeletedTypes`), in the `artifact_deletions` shadow; it reads the index only for a document that holds a row of `artifact_deletions`, since a document never deleted holds neither event and is live at every cut.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on, and the census does not apply its size limit to it (Pre-deploy census, below).
 A build that fails leaves an invalid index, which the next boot drops and builds again.
-Its census answers `0`.
-
-Migration `20261203020029_artifacts_delete_count` adds `artifacts.delete_count`, `bigint not null default 0`: how many times the document has been deleted.
-Each delete adds one in the transaction that sets the mark (`DELETE /api/v1/artifacts/{id}`, Routes below), and the restore leaves it as it is.
-A room instance records the count when it loads, and the append gate refuses every run of an instance that recorded a lower count than the row holds, so a room that was open when a delete committed stores nothing after it, whether or not the restore has committed and whether or not the room has been closed (Running more than one process, above).
-A constant default is recorded in the catalog and rewrites no row, so the statement holds `artifacts` in `ACCESS EXCLUSIVE` only for the migration's short transaction, and every document stored before this release reads `0`.
-The release before this one names every column of its inserts into `artifacts`, so a row it inserts takes the default, and it neither reads nor writes the column, so both builds run together.
-That release deletes no document by its mark either: it removes the row of a document nobody wrote in, so it keeps no count of deletes, and "A deleted document" in "Two builds at once" (above) says what it does with a deleted document.
 Its census answers `0`.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
@@ -10585,7 +10582,7 @@ Each item below names a path with its method and identity, then its purpose.
   Any credential that may write the document's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token that does not cover a private project is `403 PROJECT_SCOPE`.
   A session names itself in `actor` where its credential proves none, and a person's own credential (a browser cookie, or a personal token) is that person and names nothing.
   Dispatch keeps every row of the document: its versions, comments, asks, reviews, check results and links.
-  It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`), adds one to the document's count of deletes (`artifacts.delete_count`) in the same statement, answers `204` with no body, and appends `artifact.removed` to the issue's history, or to a project document's own events.
+  It marks the document deleted with who deleted it and when (`deleted_at` and `deleted_by` of its row of `artifact_deletions`), adds one to the document's count of deletes (`artifact_deletions.delete_count`) in the same statement, answers `204` with no body, and appends `artifact.removed` to the issue's history, or to a project document's own events.
   A second delete of a deleted document answers `204` and appends nothing.
   The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`.
   Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
@@ -10638,7 +10635,7 @@ Each item below names a path with its method and identity, then its purpose.
   Read a live document's markdown.
   `{id}` must be a UUID.
   A stored tree outside the Proof schema is `409 DOC_SCHEMA`, a stored tree holding an element this build cannot read `409 DOC_NEWER_CONTENT`, and a stored history that cannot load `409 DOCUMENT_UNLOADABLE` (Document errors).
-  It answers `delete_count`, how many times the document has been deleted (`artifacts.delete_count`), `0` for a document never deleted, read after the text: the dashboard sends it with the document socket it opens next (Running more than one process, above).
+  It answers `delete_count`, how many times the document has been deleted (`artifact_deletions.delete_count`), `0` for a document never deleted, read after the text: the dashboard sends it with the document socket it opens next (Running more than one process, above).
   The release before this one answers none, and the member is optional in the document for that reason.
   The `/api/v2` rows that include the text do not carry it.
 

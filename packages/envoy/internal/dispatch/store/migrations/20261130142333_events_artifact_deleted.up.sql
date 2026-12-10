@@ -2,22 +2,23 @@
 -- 20261130142333_events_artifact_deleted.up.sql: the index on events through which a read at a
 -- cut finds whether each document was deleted at the cut, built concurrently.
 --
--- Why it exists. A document's delete marks its row (artifacts.deleted_at and deleted_by,
--- 20261130142332_artifacts_deleted) and appends artifact.removed, and its restore clears the mark
+-- Why it exists. A document's delete marks it (its row of artifact_deletions,
+-- 20261210055750_artifact_deletions) and appends artifact.removed, and its restore clears the mark
 -- and appends artifact.restored; each names the document in its payload (artifact.id). A read at
 -- a cut gives a document as deleted where the newest of those two events of it at or before the
 -- cut is artifact.removed, with that event's time and actor as the mark
--- (internal/dispatch/asof, artifactsShadow). Without this index the only index that narrows that
--- read is the owner's, so each document's read would read every event of its issue from the
--- table, as the read of a document's renames did before 20261120140007_events_artifact_renamed.
+-- (internal/dispatch/asof, artifactDeletionsShadow). Without this index the only index that
+-- narrows that read is the owner's, so each document's read would read every event of its issue
+-- from the table, as the read of a document's renames did before
+-- 20261120140007_events_artifact_renamed.
 -- The index holds only the events of those two types, keyed by the document's id, in id order,
 -- so the read finds the newest one at or before the cut. The only artifact.removed events the log
 -- holds before this release are the removals of untouched documents, and no build before this
 -- one appends artifact.restored, so the index starts near empty.
 --
--- The predicate must stay the shadow's word for word: artifactsShadow names the two types in its
--- read, in this order (asof.ArtifactDeletedTypes). When the two do not agree, the answer stays
--- correct, but the read does not use this index (asof.TestTheShadowsUseTheirIndexes,
+-- The predicate must stay the shadow's word for word: artifactDeletionsShadow names the two types
+-- in its read, in this order (asof.ArtifactDeletedTypes). When the two do not agree, the answer
+-- stays correct, but the read does not use this index (asof.TestTheShadowsUseTheirIndexes,
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads).
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment

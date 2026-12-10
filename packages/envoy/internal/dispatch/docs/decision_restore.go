@@ -629,7 +629,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	}
 	documents, err := r.tx.Query(ctx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		where a.issue_key = $1 and a.kind = 'doc'
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		order by a.created_at, a.id
 	`, r.issue)
 	if err != nil {
@@ -649,8 +651,8 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		return fmt.Errorf("read the documents of %s: %w", r.issue, err)
 	}
 	deleted, err := r.tx.Query(ctx, `
-		select a.id::text from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is not null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		select a.id::text from artifacts a join artifact_deletions d on d.artifact_id = a.id
+		where a.issue_key = $1 and a.kind = 'doc' and d.deleted_at is not null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	`, r.issue)
 	if err != nil {
 		return fmt.Errorf("read the deleted documents of %s: %w", r.issue, err)
@@ -666,7 +668,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
+		where a.issue_key = $1 and a.kind = 'doc'
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
 	`, r.issue, r.spec.id, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)

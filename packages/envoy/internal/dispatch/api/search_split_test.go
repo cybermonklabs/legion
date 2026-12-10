@@ -292,11 +292,11 @@ type searchSplitSQL struct{ ranked, rankFree string }
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
 // The document arm's where clause as main wrote it and as the head writes it: the head's arm
-// leaves out a document its delete marked, the one clause by which the head's keyword legs differ
-// from main's frozen legs. Each appears once in the legs.
+// leaves out a document its delete marked (an anti-join on artifact_deletions), the one clause by
+// which the head's keyword legs differ from main's frozen legs. Each appears once in the legs.
 const (
 	searchSplitMainDocumentWhere = "where a.kind = 'doc' and v.search @@ q.tsq"
-	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq"
+	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq"
 )
 
 // searchSplitHeadLegsOfMain is legs, main's, with the head's document clause in place of main's,

@@ -968,9 +968,10 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 		documents[index], ids[index], pins[index] = block.Document, block.Block, int64(block.Pin)
 	}
 	rows, err := q.Query(ctx, `
-		select b.n, a.deleted_at, a.deleted_by
+		select b.n, mark.deleted_at, mark.deleted_by
 		from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as b (document, block_id, pin, n)
-		join artifacts a on a.ref_key = b.document and a.deleted_at is not null
+		join artifacts a on a.ref_key = b.document
+		join artifact_deletions mark on mark.artifact_id = a.id and mark.deleted_at is not null
 		where `+VisibleKind("artifact", "a.ref_key", "$4")+` and
 		      `+VisibleKind("block", "a.ref_key || '#' || b.block_id", "$4")+`
 		  and case when b.pin = 0 then exists (
@@ -1164,10 +1165,11 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // issue and its reads. Until its restore, a deleted retired document keeps its own address and
 // its deleted mark.
 // The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable. Whether a document is retired is read through a lateral join
-// that its limit keeps the planner from flattening, so that each document probes
-// artifact_retirements by its primary key, where an exists in the select list, like a flattened
-// join, is hashed over the whole table once the planner expects enough documents.
+// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
+// read through a lateral join that its limit keeps the planner from flattening, so that each
+// document probes artifact_retirements and artifact_deletions by their primary keys, where an
+// exists in the select list, like a flattened join, is hashed over the whole table once the
+// planner expects enough documents.
 //
 // One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
 // of one node asks for - the document a block's address names, read before the block - and an
@@ -1193,7 +1195,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, a.deleted_at, a.deleted_by, `+storedColumns+`, retirement.retired is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1202,6 +1204,9 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		left join lateral (
 			select true as retired from artifact_retirements r where r.artifact_id = a.id limit 1
 		) retirement on true
+		left join lateral (
+			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
+		) deletion on true
 		`+storedJoin+`
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), addressed, VisibilityArg(who))
 	if err != nil {
@@ -1297,7 +1302,9 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
-			from artifacts a where a.id = d.artifact_id and a.deleted_at is null limit 1
+			from artifacts a where a.id = d.artifact_id
+				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
+			limit 1
 		) a
 		left join lateral (
 			select changed.authors from artifact_versions changed

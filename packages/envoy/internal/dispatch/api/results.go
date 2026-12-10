@@ -951,7 +951,7 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // request's second document.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
 		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
 		limit 1
 	`, issueKey, slug))

@@ -215,14 +215,15 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 }
 
 // deleteSubjects deletes the issue's and the project's documents as alice, and marks the issue's
-// decisions.md deleted by alice in its row, as a delete marks a document, since the fixture also
-// stores that document below the routes.
+// decisions.md deleted by alice in its row of artifact_deletions, as a delete marks a document,
+// since the fixture also stores that document below the routes.
 func (f *deletedFixture) deleteSubjects(t *testing.T) {
 	t.Helper()
 	removedDocument(t, f.handler, f.issueDoc.artifact.ID)
 	removedDocument(t, f.handler, f.projDoc.artifact.ID)
-	if _, err := f.database.Pool.Exec(context.Background(),
-		`update artifacts set deleted_at = now(), deleted_by = '{"kind": "user", "id": "alice"}' where id = $1`,
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1, now(), '{"kind": "user", "id": "alice"}')
+		on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by`,
 		f.decisions.artifact.ID); err != nil {
 		t.Fatalf("mark decisions.md deleted: %v", err)
 	}

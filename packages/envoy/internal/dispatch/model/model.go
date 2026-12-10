@@ -1709,7 +1709,7 @@ type Artifact struct {
 	CreatedAt time.Time `json:"created_at"`
 	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
 	// when, and the actor that deleted it. Both are set together and cleared together by its
-	// restore (artifacts_deleted_together), and a live document carries neither, so its JSON is
+	// restore (artifact_deletions_deleted_together), and a live document carries neither, so its JSON is
 	// what it was before documents were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`

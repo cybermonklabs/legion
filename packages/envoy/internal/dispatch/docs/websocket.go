@@ -36,7 +36,7 @@ type connectionState struct {
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
 	// fence is what the socket's admission knew of the document's count of deletes
-	// (artifacts.delete_count): the count the page carried on its request, as the query's
+	// (artifact_deletions.delete_count): the count the page carried on its request, as the query's
 	// delete_count, and the row's own as the admission read it (deleteFence). A page of the build
 	// before this one sends no count, and is admitted whatever the document's. ServeHTTP refuses a
 	// socket whose count is below the row's, or whose room is stale, before any sync

@@ -366,7 +366,7 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // that append's own read and knows the head its queue leaves, so it reads nothing here
 // (transactionHead).
 //
-// It answers the document's count of deletes beside the head (artifacts.delete_count), read in
+// It answers the document's count of deletes beside the head (artifact_deletions.delete_count), read in
 // the same statement and so under the same lock, which the delete takes before it writes its mark
 // (LockDocumentRoom): the count stands where it is read until tx ends, so a writer that renders
 // from a room instance tells one that was loaded before a delete from one that was not
@@ -401,7 +401,7 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 	recovered := ceilingOf(ceiling, recovering)
 	var latest, deletes int64
 	if err := tx.QueryRow(ctx, `
-		select coalesce(max(version), 0), (select coalesce(max(delete_count), 0) from artifacts where id = $1)
+		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
 		from doc_updates
 		where artifact_id = $1 and ($2::bigint is null or version <= $2)
 	`, room, recovered).Scan(&latest, &deletes); err != nil {

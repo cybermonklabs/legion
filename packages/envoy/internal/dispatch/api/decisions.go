@@ -102,7 +102,8 @@ func (s *server) standingDecisionsDocument(ctx context.Context, key string) (*st
 	var deletedAt *time.Time
 	_, atCut := asof.CutFrom(ctx)
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, a.deleted_at
+		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+		       (select d.deleted_at from artifact_deletions d where d.artifact_id = a.id)
 		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary, &deletedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -123,7 +124,7 @@ func (s *server) standingDecisionsDocument(ctx context.Context, key string) (*st
 func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
 	artifact, err := s.loadArtifactRow(ctx, s.deps.Store.Pool, s.deps.Store.Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where issue_key = $1 and is_primary and kind = 'doc'
+		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
 	if err != nil {
 		if artifactMissing(err) {

@@ -248,18 +248,21 @@ func runDocumentRoomLockStep(document *string) storeStep {
 	}
 }
 
-// runArtifactRowStep is the update of the document's artifacts row (setting or clearing its deleted
-// mark), held on that row for no key update so it waits at that update without interfering with the
-// plain reads of the read phase or the event append's table lock.
+// runArtifactRowStep is the write of the document's row of artifact_deletions (setting or clearing
+// its deleted mark), held on that row: the holder upserts it and leaves the upsert uncommitted, so
+// the delete's insert of a row its document never had waits on the key as the restore's update of
+// the row it has waits on the row, without interfering with the plain reads of the read phase or
+// the event append's table lock.
 func runArtifactRowStep(name, statement string, document *string) storeStep {
 	return storeStep{
 		name: name, order: projectionStep,
 		hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 			t.Helper()
-			holdRow(t, ctx, holder, `select 1 from artifacts where id = $1::uuid for no key update`, *document)
+			holdRow(t, ctx, holder, `insert into artifact_deletions (artifact_id) values ($1::uuid)
+				on conflict (artifact_id) do update set delete_count = artifact_deletions.delete_count`, *document)
 		},
 		at:    statement,
-		takes: []tableLock{{"artifacts", rowExclusiveMode}},
+		takes: []tableLock{{"artifact_deletions", rowExclusiveMode}},
 	}
 }
 
