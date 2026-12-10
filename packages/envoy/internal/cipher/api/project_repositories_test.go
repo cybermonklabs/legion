@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -56,7 +57,7 @@ func repositoriesDispatch(t *testing.T) *projectaccesstest.Server {
 // broker's start reads them (config.ParseNATSServices, config.NATSCallout.EdgeListeners).
 func edgeListeners(t *testing.T, services string) []api.EdgeListener {
 	t.Helper()
-	parsed, err := config.ParseNATSServices(services)
+	parsed, err := config.ParseNATSServices(services, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,6 +557,67 @@ func TestAGoogleEdgeListenerIsAnsweredItsProjectsRepositories(t *testing.T) {
 				return
 			}
 			requireRefused(t, status, body, row.status, row.code)
+		})
+	}
+}
+
+// TestAnEdgeListenerIsTakenOnlyFromTheIssuersItsEntryNames: on a broker that trusts two named
+// clusters, an edge listener whose entry names both issuers is answered for its token of the
+// second cluster as for its token of the first; the same edge listener under an entry naming the
+// first issuer alone, as an entry naming none is read at load, is refused its token of the second
+// 403 NOT_AN_EDGE_LISTENER, as an account no edge-listener entry names is, the refusal saying its
+// entry does not name that issuer. No refusal reaches Dispatch.
+func TestAnEdgeListenerIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
+	const unnamedIssuer = "this account's edge-listener entry of BROKER_NATS_SERVICES does not name the issuer that signed its token"
+	for _, c := range []struct {
+		name     string
+		entry    string
+		takesTwo bool
+	}{
+		{"an entry naming both issuers", "edge-listener/edge-a/PRIV=" + edgeAccount + "=first,second", true},
+		{"an entry naming none, so the first issuer alone", "edge-listener/edge-a/PRIV=" + edgeAccount, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			second := oidctest.New(t)
+			secondKey := second.PublishKey(t, "second-key")
+			dispatch := repositoriesDispatch(t)
+			ts := newTestServerWith(t, func(d *api.Deps) {
+				withNamedIssuers(t, second, []string{"first", "second"})(d)
+				d.EdgeListeners = namedEdgeListeners(t, c.entry, d.Enroll.Issuers)
+				d.ProjectRepositories = projectrepos.New(dispatch.URL, dispatch.Account, nil)
+			})
+			ask := func(t *testing.T, bearer string) (int, []byte) {
+				t.Helper()
+				status, body, err := askRepositories(ts.URL, bearer, "PRIV")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return status, body
+			}
+			t.Run("its token of the first issuer", func(t *testing.T) {
+				status, body := ask(t, ts.accountToken(t, edgeAccount, "", time.Hour))
+				requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
+			})
+			t.Run("its token of the second issuer", func(t *testing.T) {
+				calls := dispatch.Calls()
+				status, body := ask(t, issuedToken(t, second, secondKey, edgeAccount, ""))
+				if c.takesTwo {
+					requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
+					return
+				}
+				requireRefused(t, status, body, http.StatusForbidden, "NOT_AN_EDGE_LISTENER")
+				if refusal := decode[wireError](t, body); refusal.Error != unnamedIssuer {
+					t.Fatalf("the refusal says %q, want %q", refusal.Error, unnamedIssuer)
+				}
+				if dispatch.Calls() != calls {
+					t.Fatal("the refused edge listener's call reached Dispatch")
+				}
+			})
+			t.Run("an account no edge-listener entry names, with a token of the second issuer", func(t *testing.T) {
+				status, body := ask(t, issuedToken(t, second, secondKey, otherEdgeAccount, ""))
+				requireRefused(t, status, body, http.StatusForbidden, "NOT_AN_EDGE_LISTENER")
+			})
 		})
 	}
 }

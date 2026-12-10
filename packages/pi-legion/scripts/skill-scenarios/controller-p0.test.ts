@@ -2106,6 +2106,7 @@ test.each([
 
 test.each([
   ["a short option with a value", 'env bash -o pipefail -c "$(echo dispatch) login"'],
+  ["a clustered short option with a value", 'bash -euo pipefail -c "$(echo dispatch) login"'],
   ["an earlier short option", 'bash -e -c "$(echo dispatch) login"'],
   ["an earlier long option", 'bash --norc -c "$(echo dispatch) login"'],
   ["a shopt option with a value", 'bash -O extglob -c "$(echo dispatch) login"'],

@@ -291,7 +291,7 @@ func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 // shared wait, which would fail naming it; and a form that waited for it a while and then gave up
 // is late against a deadline of 0, beyond the time this process was held up (requireOnTime).
 //
-//nolint:paralleltest // it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:341); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
+//nolint:paralleltest // it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:341); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, main.onTimeWithin).
 func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		withNoBrokerIdentity(t)

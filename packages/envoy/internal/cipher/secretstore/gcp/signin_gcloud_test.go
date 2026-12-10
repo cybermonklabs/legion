@@ -223,9 +223,10 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			}
 			var runs []run
 			runner := func(cmd *exec.Cmd) error {
+				args := strings.Join(cmd.Args[1:], " ")
 				err := gcptest.Run(cmd)
 				mu.Lock()
-				runs = append(runs, run{Args: strings.Join(cmd.Args[1:], " "), State: cmd.ProcessState})
+				runs = append(runs, run{Args: args, State: cmd.ProcessState})
 				mu.Unlock()
 				return err
 			}

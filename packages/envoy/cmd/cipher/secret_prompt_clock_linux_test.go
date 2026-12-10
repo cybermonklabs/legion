@@ -81,7 +81,11 @@ func (s deadlineStep) String() string {
 // that step is reported. Call it after usePromptClock.
 func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (controller *os.File, terminal int, steps <-chan deadlineStep) {
 	t.Helper()
-	controller, terminal = openPTY(t)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	read, ended := stopReaderFirst(t)
 	out := make(chan deadlineStep, 16)
 	// A send never holds the reader: a step past the buffer comes from a prompt the steps
@@ -287,7 +291,11 @@ func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd
 func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
-	controller, terminal := openPTY(t)
+	controller, tty := openPTY(t)
+	terminal, err := rawFd(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	read, ended := stopReaderFirst(t)
 	released := make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
