@@ -1131,9 +1131,8 @@ func streamsRefusal(r streams.Report, err error) error {
 // made is recreated, with no write of its own; one it raised or put back is kept. A stream outside
 // streamset.HoldStreams that update makes or raises, or that the census updates back, is not the
 // postcheck's, since step 1 reads only those: ENVOY_MEASURE, which the hold does not protect
-// (streamset.MeasureStream), and the Legion task bucket (legiontasks.Stream), whose one writer, the
-// Legion daemon, the hold refuses with every other client, so neither change holds a write the
-// hold must account for.
+// (streamset.MeasureStream), and the Legion task bucket (legiontasks.Bucket). No program writes
+// either store, so neither change holds a write the hold must account for.
 func streamChanges(r streams.Report) map[string]Change {
 	protected := streamset.HoldStreams()
 	changes := map[string]Change{}

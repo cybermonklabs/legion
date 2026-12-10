@@ -455,14 +455,14 @@ func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 // A streams run's changes reach the postcheck for the hold's protected streams alone
 // (streamset.HoldStreams): a made protected stream is recreated, and the made ENVOY_MEASURE, the one
 // declared stream the hold does not protect (streamset.MeasureStream), and the made Legion task
-// bucket (legiontasks.Stream), a declared bucket outside the hold's list, are left out. The
+// bucket (legiontasks.Bucket), a declared bucket outside the hold's list, are left out. The
 // postcheck compares only what step 1 read, so a change it is handed to either stops every update
 // that makes it UNKNOWN. A raised stream and a consumer's removal are not a stream's make.
 func TestHoldTheMeasureStreamIsNotPostchecked(t *testing.T) {
 	roles := kvStreamPrefix + bus.RoleClaimBucket
 	changes := streamChanges(streams.Report{Changes: []streams.Finding{
 		{Stream: streamset.MeasureStream, What: "made"},
-		{Stream: legiontasks.Stream, What: "made"},
+		{Stream: kvStreamPrefix + legiontasks.Bucket, What: "made"},
 		{Stream: roles, What: "made"},
 		{Stream: bus.Stream, What: "raised"},
 		{Stream: bus.Stream, Consumer: "old", What: "removed"},

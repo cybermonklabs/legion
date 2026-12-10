@@ -75,7 +75,7 @@ func TestStreamsUpdateRefusesToSetASubjectDeleteMarkerTTL(t *testing.T) {
 	report, err = streams.UpdateRowsWithoutTheMarkerRefusal(ctx, conn, rows, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	fault := markerRefusalFault(report, h.writes.Take(t), streamset.MeasureStream)
-	require.Contains(t, fault, "$JS.API.STREAM.CREATE."+legiontasks.Stream, "fault control: %v", report.Lines())
+	require.Contains(t, fault, "$JS.API.STREAM.CREATE.KV_"+legiontasks.Bucket, "fault control: %v", report.Lines())
 	require.Contains(t, fault, "$JS.API.STREAM.CREATE."+streamset.MeasureStream, "fault control: %v", report.Lines())
 	info, err := h.js.StreamInfo(streamset.MeasureStream)
 	require.NoError(t, err, "fault control: %s was not made", streamset.MeasureStream)

@@ -130,7 +130,7 @@ func openKeyValueAtStart(ctx context.Context, logger *slog.Logger, guard time.Du
 
 // BucketMissing reports whether err is an answer that the bucket's stream is not there, however
 // the legacy or the jetstream package names it: the answer to the lookup of a bucket nobody has
-// made yet (the listener's task relay, the copied buckets' reads).
+// made yet (the copied buckets' reads).
 func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) || streamNotFound(err)
 }

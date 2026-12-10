@@ -74,7 +74,7 @@ const floorMaxBytes = 64 << 20
 // legionTasksSizing is legiontasks.Bucket's input: no code writes the bucket, so it holds no key but
 // the hold barrier (keyedRowsDecision, item 3). Whoever writes it later brings its own bound.
 func legionTasksSizing() *Sizing {
-	const none = "no code writes it: no daemon package imports envoy/legiontasks on main or on any open head, and only the listener's task relay reads it (cmd/listener/task_relay.go). The person retired its design (dispatch://INFRA-2811/ask/b7b7f3fb-40cc-4799-b08d-23cd0a4254da), and INFRA-8609's spec version 10 replaces it (" + keyedRowsDecision + ", item 3)"
+	const none = "no program reads or writes task values: legiontasks keeps only Bucket, and natsgrant.Listener keeps its reads for earlier listeners. The person retired its design (dispatch://INFRA-2811/ask/b7b7f3fb-40cc-4799-b08d-23cd0a4254da), and INFRA-8609's spec version 10 replaces it (" + keyedRowsDecision + ", item 3)"
 	return &Sizing{
 		Terms: []Term{
 			{
@@ -178,9 +178,9 @@ func rowsINFRA7052() []Store {
 				Replicas: 3,
 			},
 			Owner:     "INFRA-7052",
-			Writer:    "none: no code writes it; the listener's task relay reads it (cmd/listener/task_relay.go)",
+			Writer:    "none: no program reads or writes task values; the listener's grant keeps reads for earlier listeners",
 			WriteRule: "holds no key but the hold barrier; the row stays because #6707's declared set names the bucket, and a later writer brings its own bound",
-			Source:    "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config); the byte limit is Sizing's 64 MiB floor, since no code writes the bucket (" + keyedRowsDecision + ", item 3)",
+			Source:    "cybermonklabs/legion#6707 at a51db471 declared legiontasks.Bucket with one history entry, file storage and no age limit; the byte limit is Sizing's 64 MiB floor, since no code writes the bucket (" + keyedRowsDecision + ", item 3)",
 			Sizing:    legionTasksSizing(),
 		},
 		{

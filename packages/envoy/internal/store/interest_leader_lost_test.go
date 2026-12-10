@@ -15,59 +15,51 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// lostReconnectWait is nats.go's wait between reconnect rounds, so the relayed client redials soon
+// after the relay cuts its links. No verdict reads its duration or counts reconnect attempts.
+const lostReconnectWait = 20 * time.Millisecond
+
 // relayedRegistry dials a client through a relay that drops the sends of subject once armed and
 // opens the registry on that client's connection. It returns the relay, the client's connection
-// and the registry.
+// and the registry. The client and registry requests wait until the test's give-up, so only the
+// connection loss can end a dropped request before then, and the client's own bounds run on a
+// clock held to that give-up (bustest.HeldClient).
 func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *natsgo.Conn, *Registry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client, err := bus.Connect([]string{relay.URL()})
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
-	return relay, client.Connection(), openRegistry(t, bustest.Fixture(client.Conn))
+	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWait(untilGiveUp(t)))
+	conn := bustest.Fixture(client.Connection())
+	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }
 
-// requireLostBeforeHalfTheBound arms relay to drop the next send of its subject, makes call within
-// leaderReadLostBound on a goroutine of its own, and cuts every link of the relay once that send
-// is out: the order of a request whose bytes reached the socket and died with it. It requires conn
-// to reconnect within a quarter of the bound from call's start, and call to answer
-// bus.ErrRequestLostWithConnection before half of it: a call that fails that soon failed at the
-// reconnect, and one that waited for its bound fails the row.
-func requireLostBeforeHalfTheBound(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn, what string, call func(context.Context) error) {
+// requireLostAtTheReconnect arms relay to drop the next send of its subject, makes call on a
+// goroutine of its own, and cuts every link of the relay once that send is out. The request must
+// still be pending before the cut and answer bus.ErrRequestLostWithConnection after reconnect.
+// call and every request it makes wait until the test's give-up (relayedRegistry), so a call that
+// waits out its bound instead fails the wait for its answer.
+func requireLostAtTheReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn, what string, call func(context.Context) error) {
 	t.Helper()
 	relay.Arm(1)
-	began := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	type answer struct {
-		err error
-		at  time.Time
+	ctx := testwait.Context(t)
+	answers := make(chan error, 1)
+	go func() { answers <- call(ctx) }()
+	testwait.Until(t, "the relay to count a send of "+relay.Subject(), func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent >= 1
+	})
+	select {
+	case err := <-answers:
+		t.Fatalf("%s answered %v before the relay's links were cut, while the request the relay dropped was still out", what, err)
+	default:
 	}
-	answers := make(chan answer, 1)
-	go func() {
-		err := call(ctx)
-		answers <- answer{err: err, at: time.Now()}
-	}()
-	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the relay to count a send of "+relay.Subject(), func() bool { return relay.Sent() >= 1 })
 	before := conn.Stats().Reconnects
 	relay.Drop()
-	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the connection to reconnect through the relay", func() bool { return conn.Stats().Reconnects > before })
-	reconnected := time.Now()
-	if took := reconnected.Sub(began); took > leaderReadLostBound/4 {
-		t.Fatalf("the connection reconnected %s after %s began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
-			took.Round(time.Millisecond), what, leaderReadLostBound)
-	}
-	var got answer
-	select {
-	case got = <-answers:
-	case <-time.After(leaderReadLostBound + time.Second):
-		t.Fatalf("%s whose connection was cut has not answered %s after it began", what, leaderReadLostBound+time.Second)
-	}
-	if took := got.at.Sub(began); !errors.Is(got.err, bus.ErrRequestLostWithConnection) || took >= leaderReadLostBound/2 {
-		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
-			what, got.err, took.Round(time.Millisecond), got.at.Sub(reconnected).Round(time.Millisecond), bus.ErrRequestLostWithConnection, leaderReadLostBound)
+	testwait.Until(t, "the connection to reconnect through the relay", func() (uint64, bool) {
+		reconnects := conn.Stats().Reconnects
+		return reconnects, reconnects > before
+	})
+	if err := testwait.Receive(t, what+", whose connection was cut under it, to answer", answers); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("%s whose connection was cut under it answered %v; want %v, at the reconnect", what, err, bus.ErrRequestLostWithConnection)
 	}
 }
 
@@ -80,12 +72,12 @@ func requireLostBeforeHalfTheBound(t *testing.T, relay *testnats.UnansweredRelay
 // dialled through the relay; the relay drops that request, and the cut comes once it is out.
 // Remove reads the record by a direct get and releases the session's role claim before that
 // delete, so the claim found free after the cut says the request lost was the delete's, and not
-// the record's read, which a relay armed on the direct get would lose. The reconnect takes at most
-// a quarter of the bound, and the deregistration fails before half of it; the deregistration made
-// again on the connection that came back reads the record and deletes it. Control: with
-// deleteInterest's read made without bus.BoundedOn, it waits out its bound and the row fails.
+// the record's read, which a relay armed on the direct get would lose. The deregistration waits
+// until the test's give-up, so only the reconnect ends it (requireLostAtTheReconnect); the
+// deregistration made again on the connection that came back reads the record and deletes it.
+// Control: without bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
 func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the deregistration and reconnect must return within wall-clock bounds.
+	t.Parallel()
 	const (
 		holder = "ses_interest_delete_leader_lost"
 		role   = "reviewer"
@@ -99,10 +91,9 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 		return err
 	}
 
-	requireLostBeforeHalfTheBound(t, relay, conn, "the delete of "+holder+"'s interest record", deregister)
+	requireLostAtTheReconnect(t, relay, conn, "the delete of "+holder+"'s interest record", deregister)
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
+	again := testwait.Context(t)
 	if claim, err := registry.RoleClaim(again, role); err != nil || claim.Revision != 0 {
 		t.Fatalf("%s's claim after the deregistration whose delete was lost = %+v, %v; want it released, so the request lost was the record's delete", role, claim, err)
 	}
@@ -120,11 +111,11 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 // socket and died with it fails with bus.ErrRequestLostWithConnection at the reconnect, rather
 // than waiting out its bound. The topic is a controller notice lane, so the claim is read: a
 // stream message get, `$JS.API.STREAM.MSG.GET.KV_<role bucket>`, which the relay drops before the
-// cut. The reconnect takes at most a quarter of the bound, and the read fails before half of it;
-// the read made again on the connection that came back names the claim's holder. Control: with
-// roleClaimFromLeader's read made without bus.BoundedOn, it waits out its bound and the row fails.
+// cut. The read waits until the test's give-up, so only the reconnect ends it
+// (requireLostAtTheReconnect); the read made again names the claim's holder. Control: without
+// bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
 func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the read and reconnect must return within wall-clock bounds.
+	t.Parallel()
 	const holder = "ses_lane_holders_leader_lost"
 	role := contracts.ControllerRoleToken("lost")
 	lane, ok := bus.ControllerNoticeLane(role)
@@ -136,13 +127,12 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 
-	requireLostBeforeHalfTheBound(t, relay, conn, "the read of "+lane+"'s holder", func(ctx context.Context) error {
+	requireLostAtTheReconnect(t, relay, conn, "the read of "+lane+"'s holder", func(ctx context.Context) error {
 		_, err := registry.ReadLaneHolders(ctx, []string{lane})
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
+	again := testwait.Context(t)
 	if holders, err := registry.ReadLaneHolders(again, []string{lane}); err != nil || holders[role] != holder {
 		t.Fatalf("the read of %s's holder again after the reconnect = %v, %v; want %s holding %s", lane, holders, err, holder, role)
 	}
@@ -153,12 +143,12 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 // reached the socket and died with it fails with bus.ErrRequestLostWithConnection at the
 // reconnect, rather than waiting out its bound. The read is bus.KeyValue.ReadFromLeader's, a
 // stream message get, `$JS.API.STREAM.MSG.GET.KV_<interest bucket>`, which the relay drops before
-// the cut. The reconnect takes at most a quarter of the bound, and the plan fails before half of
-// it; the plan made again on the connection that came back is made over the stored record, at its
-// revision. Control: with readInterest's leader read made without bus.BoundedOn, it waits out its
-// bound and the row fails.
+// the cut. The plan waits until the test's give-up, so only the reconnect ends it
+// (requireLostAtTheReconnect); the plan made again is over the stored record, at its revision.
+// Control: without bus.BoundedOn, the leader read waits for an answer nothing sends and the row
+// fails.
 func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the plan and reconnect must return within wall-clock bounds.
+	t.Parallel()
 	const (
 		sessionID = "ses_plan_leader_read_lost"
 		stored    = "notifications.team.stored"
@@ -173,13 +163,12 @@ func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBoun
 		t.Fatalf("read %s's interest record: %v", sessionID, err)
 	}
 
-	requireLostBeforeHalfTheBound(t, relay, conn, "the plan of "+sessionID+"'s registration after a conflict", func(ctx context.Context) error {
+	requireLostAtTheReconnect(t, relay, conn, "the plan of "+sessionID+"'s registration after a conflict", func(ctx context.Context) error {
 		_, err := registry.PlanInterestAfterConflict(ctx, sessionID, []string{requested})
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
+	again := testwait.Context(t)
 	if plan, err := registry.PlanInterestAfterConflict(again, sessionID, []string{requested}); err != nil || plan.Revision != revision || !slices.Contains(plan.Topics, stored) {
 		t.Fatalf("the plan of %s's registration again after the reconnect = %+v, %v; want one over the stored record at revision %d, holding %s", sessionID, plan, err, revision, stored)
 	}
@@ -191,11 +180,11 @@ func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBoun
 // bound. It is readInterest's other read, bus.KeyValue.ReadStored (latestStored for a caller that
 // plans a write), and the record is the session's own row, so it is the direct get alone,
 // `$JS.API.DIRECT.GET.KV_<interest bucket>.$KV.<interest bucket>.<session id>`, which the relay
-// drops before the cut. The reconnect takes at most a quarter of the bound, and the read fails
-// before half of it; the read made again on the connection that came back answers the record.
-// Control: with that read made without bus.BoundedOn, it waits out its bound and the row fails.
+// drops before the cut. The read waits until the test's give-up, so only the reconnect ends it
+// (requireLostAtTheReconnect); the read made again answers the record. Control: without
+// bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
 func TestAnInterestRefreshLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the read and reconnect must return within wall-clock bounds.
+	t.Parallel()
 	const (
 		sessionID = "ses_interest_refresh_lost"
 		topic     = "notifications.team.stored"
@@ -205,13 +194,12 @@ func TestAnInterestRefreshLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(
 		t.Fatalf("register %s's interests: %v", sessionID, err)
 	}
 
-	requireLostBeforeHalfTheBound(t, relay, conn, "the read of "+sessionID+"'s interest record", func(ctx context.Context) error {
+	requireLostAtTheReconnect(t, relay, conn, "the read of "+sessionID+"'s interest record", func(ctx context.Context) error {
 		_, _, err := registry.RefreshAt(ctx, sessionID)
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
+	again := testwait.Context(t)
 	if record, revision, err := registry.RefreshAt(again, sessionID); err != nil || revision == 0 || !slices.Contains(record.Topics, topic) {
 		t.Fatalf("the read of %s's interest record again after the reconnect = %+v at revision %d, %v; want the stored record holding %s", sessionID, record, revision, err, topic)
 	}

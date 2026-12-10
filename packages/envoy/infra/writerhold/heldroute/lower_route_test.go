@@ -18,26 +18,24 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The stores the lower route's cases lower. KV_legion_tasks is the one declared bucket row that
-// `streams lower` takes to its table row and that a head listener reads, so its /healthz reports it
-// current or differing; KV_envoy_session_consumers is the three-copy bucket every hold's census
-// reads behind its barrier, whose next hold's barrier puts show the reserve; and
+// The stores the lower route's cases lower. KV_legion_agents is a declared bucket with no
+// TTL that `streams lower` takes to its table row and a head listener reads, so its /healthz
+// reports it current or differing; KV_envoy_session_consumers is the three-copy bucket every
+// hold's census reads behind its barrier, whose next hold's barrier puts show the reserve; and
 // ENVOY_INTAKE_DELIVERIES is the declared stream with a message-count limit.
 const (
-	tasksStream     = legiontasks.Stream
+	agentsStream    = "KV_" + bus.LegionAgentBucket
 	consumersStream = "KV_" + topology.SessionConsumersBucket
 	intakeStream    = topology.IntakeDeliveriesStream
 )
 
-// tasksReaders are the head serving processes whose topology report reads KV_legion_tasks: the
-// plain and the GitHub listener (an edge listener runs no task relay, and Dispatch reads only the
-// notification stream).
-var tasksReaders = []string{"listener", "listener-github"}
+// agentsReaders are the head serving processes whose topology report reads the Legion agent
+// registry: the plain, GitHub and edge listeners. Dispatch reads only the notification stream.
+var agentsReaders = []string{"listener", "listener-github", "listener-edge"}
 
 // TestHeldLowerRoute is storage-v-held-lower: after the cut, the held `streams lower` lowers byte
 // and message-count limits that fit with the barrier reserve, preserving every stored record,
@@ -50,11 +48,11 @@ func TestHeldLowerRoute(t *testing.T) {
 	t.Parallel()
 	res := requireResources(t)
 
-	// (1) Byte cases. A: KV_legion_tasks from a larger finite byte limit and KV_envoy_session_consumers
+	// (1) Byte cases. A: the agent registry from a larger finite byte limit and KV_envoy_session_consumers
 	// from no limit, the latter holding exactly its row's limit less the three-record reserve; one
 	// `streams lower` without --hold lowers both, the update and release complete the route, every
 	// record stays, the head listener reports the route current, and the next hold's barrier puts on
-	// the just-lowered three-copy bucket are each accepted. B: KV_legion_tasks overfull, from a finite
+	// the just-lowered three-copy bucket are each accepted. B: the agent registry overfull, from a finite
 	// limit, from no limit, and one barrier record short of the reserve, each its own fixture: lower
 	// refuses before its update naming the store, the limit, the measured bytes and the excess, the
 	// unchanged-stop release ends the hold, and the head listener reports the store differing.
@@ -62,20 +60,20 @@ func TestHeldLowerRoute(t *testing.T) {
 		t.Parallel()
 		t.Run("A_fitting", func(t *testing.T) {
 			t.Parallel()
-			var tasksRow, consumersRow int64
+			var agentsRow, consumersRow int64
 			record := streams.BarrierRecordBytes(topology.SessionConsumersBucket)
 			s := startStack(t, res, func(ctx context.Context, a *admin) {
 				a.makeDeclared(ctx)
-				tasksRow = declaredStream(t, a.settings, tasksStream).Config.MaxBytes
+				agentsRow = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
 				consumersRow = declaredStream(t, a.settings, consumersStream).Config.MaxBytes
-				a.update(ctx, tasksStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * tasksRow })
-				kv, err := a.js.KeyValue(ctx, legiontasks.Bucket)
+				a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * agentsRow })
+				kv, err := a.js.KeyValue(ctx, bus.LegionAgentBucket)
 				if err != nil {
-					t.Fatalf("open %s: %v", legiontasks.Bucket, err)
+					t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
 				}
 				for i := range 10 {
-					if _, err := kv.Put(ctx, fmt.Sprintf("task-%d", i), []byte(fmt.Sprintf(`{"heldroute":%d}`, i))); err != nil {
-						t.Fatalf("put task-%d: %v", i, err)
+					if _, err := kv.Put(ctx, fmt.Sprintf("agent-%d", i), []byte(fmt.Sprintf(`{"heldroute":%d}`, i))); err != nil {
+						t.Fatalf("put agent-%d: %v", i, err)
 					}
 				}
 				a.update(ctx, consumersStream, func(config *nats.StreamConfig) { config.MaxBytes = -1 })
@@ -85,7 +83,7 @@ func TestHeldLowerRoute(t *testing.T) {
 			before := s.jsreadStores(names)
 			id := s.routeLower()
 			readings := s.lowerReadings(id)
-			for _, store := range []string{tasksStream, consumersStream} {
+			for _, store := range []string{agentsStream, consumersStream} {
 				if !readings[store].Changed {
 					t.Fatalf("lower did not lower %s: %+v", store, readings[store])
 				}
@@ -97,7 +95,7 @@ func TestHeldLowerRoute(t *testing.T) {
 				t.Fatalf("%s's fit measurement is not the exact boundary of %d bytes with three barrier records of %d bytes and no barrier key: %+v",
 					consumersStream, consumersRow, record, consumers)
 			}
-			s.requireLowerHeld(id, before, map[string]int64{tasksStream: tasksRow, consumersStream: consumersRow}, nil)
+			s.requireLowerHeld(id, before, map[string]int64{agentsStream: agentsRow, consumersStream: consumersRow}, nil)
 			s.completeRoute(id)
 			after := s.jsreadStores(names)
 			requireDeclaredAndStamped(t, s.settings, after, before)
@@ -117,29 +115,30 @@ func TestHeldLowerRoute(t *testing.T) {
 				t.Parallel()
 				var row int64
 				var stored uint64
-				record := streams.BarrierRecordBytes(legiontasks.Bucket)
+				record := streams.BarrierRecordBytes(bus.LegionAgentBucket)
 				s := startStack(t, res, func(ctx context.Context, a *admin) {
 					a.makeDeclared(ctx)
-					row = declaredStream(t, a.settings, tasksStream).Config.MaxBytes
+					row = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
 					stored = b.stored(row, record)
-					a.update(ctx, tasksStream, func(config *nats.StreamConfig) { config.MaxBytes = b.current(row) })
-					a.fillBucket(ctx, legiontasks.Bucket, stored)
+					a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = b.current(row) })
+					// The hold's preflight adds one barrier record before lower measures this bucket.
+					a.fillBucket(ctx, bus.LegionAgentBucket, stored-record)
 				})
 				names := declaredNames()
 				before := s.jsreadStores(names)
 				r := s.streams("lower")
 				excess := stored + 3*record - uint64(row)
-				for _, want := range []string{tasksStream, "max_bytes", fmt.Sprintf("want %d: %d stored bytes plus a reserve of %d bytes", row, stored, 3*record),
+				for _, want := range []string{agentsStream, "max_bytes", fmt.Sprintf("want %d: %d stored bytes plus a reserve of %d bytes", row, stored, 3*record),
 					fmt.Sprintf("exceed it by %d bytes", excess)} {
 					if r.code != 1 || !strings.Contains(r.output(), want) {
-						t.Fatalf("lower of the overfull %s exited %d, want its refusal naming %q:\n%s", tasksStream, r.code, want, r.output())
+						t.Fatalf("lower of the overfull %s exited %d, want its refusal naming %q:\n%s", agentsStream, r.code, want, r.output())
 					}
 				}
 				id := s.row().HoldID
 				s.requireStopUnchanged(id, writerhold.CommandStreamsLower)
 				s.release(id, "the refused lower changed nothing")
 				requireUnchanged(t, before, s.jsreadStores(names), "a refused overfull lowering")
-				s.requireServingDiffers(tasksStream, tasksReaders...)
+				s.requireServingDiffers(agentsStream, agentsReaders...)
 			})
 		}
 	})
@@ -226,11 +225,11 @@ func TestHeldLowerRoute(t *testing.T) {
 		}
 	})
 
-	// (3) Order: a fitting byte lowering (KV_legion_tasks) and a required raise (the listener state
+	// (3) Order: a fitting byte lowering (the agent registry) and a required raise (the listener state
 	// bucket at one copy): lower without --hold, non-final, whose hold release refuses while only the
 	// lower is done, then update --hold, final, then release; one journal holds both in that order
 	// and the readback shows both the lowering and the raise. Mismatch: a fitting byte lowering and a
-	// replica raise on KV_legion_tasks, every store at the version before this head's: lower succeeds,
+	// replica raise on the agent registry, every store at the version before this head's: lower succeeds,
 	// the update given another --session-max-age is refused before any write, its stop beside the done
 	// lower, and the admitted abort leaves the lowered limit, the unraised copies, the older stamps
 	// and the head listener reporting the store stale or older.
@@ -241,14 +240,14 @@ func TestHeldLowerRoute(t *testing.T) {
 			var row int64
 			s := startStack(t, res, func(ctx context.Context, a *admin) {
 				a.makeDeclared(ctx)
-				row = declaredStream(t, a.settings, tasksStream).Config.MaxBytes
-				a.update(ctx, tasksStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * row })
+				row = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
+				a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * row })
 				a.update(ctx, listenerStateStream, func(config *nats.StreamConfig) { config.Replicas = 1 })
 			})
 			names := declaredNames()
 			before := s.jsreadStores(names)
 			id := s.routeLower()
-			s.requireLowerHeld(id, before, map[string]int64{tasksStream: row}, nil)
+			s.requireLowerHeld(id, before, map[string]int64{agentsStream: row}, nil)
 			s.completeRoute(id)
 			want := []string{"hold set intent", "hold set done", "streams lower intent", "streams lower done", "streams update intent", "streams update done",
 				"hold release intent", "hold release done"}
@@ -257,8 +256,8 @@ func TestHeldLowerRoute(t *testing.T) {
 			}
 			after := s.jsreadStores(names)
 			requireDeclaredAndStamped(t, s.settings, after, before)
-			if after[tasksStream].Config.MaxBytes != row || after[listenerStateStream].Config.Replicas != s.settings.Replicas {
-				t.Fatalf("the route left %s at %d bytes and %s at %d copies, want %d and %d", tasksStream, after[tasksStream].Config.MaxBytes,
+			if after[agentsStream].Config.MaxBytes != row || after[listenerStateStream].Config.Replicas != s.settings.Replicas {
+				t.Fatalf("the route left %s at %d bytes and %s at %d copies, want %d and %d", agentsStream, after[agentsStream].Config.MaxBytes,
 					listenerStateStream, after[listenerStateStream].Config.Replicas, row, s.settings.Replicas)
 			}
 			s.requireServingCurrent()
@@ -268,8 +267,8 @@ func TestHeldLowerRoute(t *testing.T) {
 			var row int64
 			s := startStack(t, res, func(ctx context.Context, a *admin) {
 				a.makeDeclared(ctx)
-				row = declaredStream(t, a.settings, tasksStream).Config.MaxBytes
-				a.update(ctx, tasksStream, func(config *nats.StreamConfig) {
+				row = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
+				a.update(ctx, agentsStream, func(config *nats.StreamConfig) {
 					config.MaxBytes = 2 * row
 					config.Replicas = 1
 				})
@@ -291,16 +290,15 @@ func TestHeldLowerRoute(t *testing.T) {
 				t.Fatalf("hold abort --hold %s exited %d: %s", id, a.code, a.stderr)
 			}
 			s.requireReleased(id, holdrecord.CommandAbort)
-			// The operator's released grant reads no info of KV_legion_tasks, so the store is read as
-			// jsread, the row released.
-			tasks := s.jsreadStores([]string{tasksStream})[tasksStream]
-			version, inputs, _ := tasks.stamps()
+			// Read as jsread after the row released, as every post-release readback does.
+			agents := s.jsreadStores([]string{agentsStream})[agentsStream]
+			version, inputs, _ := agents.stamps()
 			bound, boundInputs := appliedStamps()
-			if tasks.Config.MaxBytes != row || tasks.Config.Replicas != 1 || (version == bound && inputs == boundInputs) || version != before[tasksStream].Config.Metadata[topology.VersionMetadataKey] {
+			if agents.Config.MaxBytes != row || agents.Config.Replicas != 1 || (version == bound && inputs == boundInputs) || version != before[agentsStream].Config.Metadata[topology.VersionMetadataKey] {
 				t.Fatalf("after the abort %s holds max_bytes %d, %d copies and stamps %q, %q; want the lowered %d, the unraised 1 copy and its older stamps, not lower's %q, %q",
-					tasksStream, tasks.Config.MaxBytes, tasks.Config.Replicas, version, inputs, row, bound, boundInputs)
+					agentsStream, agents.Config.MaxBytes, agents.Config.Replicas, version, inputs, row, bound, boundInputs)
 			}
-			s.requireServingDiffers(tasksStream, tasksReaders...)
+			s.requireServingDiffers(agentsStream, agentsReaders...)
 		})
 	})
 
@@ -365,7 +363,7 @@ func TestHeldLowerRoute(t *testing.T) {
 				names := declaredNames()
 				before := s.jsreadStores(names)
 				requests := map[string][]byte{}
-				for _, target := range []string{tasksStream, consumersStream, intakeStream} {
+				for _, target := range []string{agentsStream, consumersStream, intakeStream} {
 					config := before[target].Config
 					config.MaxBytes = declaredStream(t, s.settings, target).Config.MaxBytes / 2
 					requests["$JS.API.STREAM.UPDATE."+target] = streamBody(t, config)
@@ -387,13 +385,13 @@ func TestHeldLowerRoute(t *testing.T) {
 			var row int64
 			s := startStack(t, res, func(ctx context.Context, a *admin) {
 				a.makeDeclared(ctx)
-				row = declaredStream(t, a.settings, tasksStream).Config.MaxBytes
-				a.update(ctx, tasksStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * row })
+				row = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
+				a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * row })
 			})
 			names := declaredNames()
 			before := s.jsreadStores(names)
 			id := s.routeLower()
-			s.requireLowerHeld(id, before, map[string]int64{tasksStream: row}, nil)
+			s.requireLowerHeld(id, before, map[string]int64{agentsStream: row}, nil)
 			s.completeRoute(id)
 			requireDeclaredAndStamped(t, s.settings, s.jsreadStores(names), before)
 			s.requireServingCurrent()

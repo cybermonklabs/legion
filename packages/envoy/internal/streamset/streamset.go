@@ -128,7 +128,7 @@ func row(store topology.Store, s Settings, first bool) Stream {
 	if store.Name() == bus.Stream && s.StreamMaxBytes > 0 {
 		config.MaxBytes = s.StreamMaxBytes
 	}
-	declared := Stream{Name: store.Name(), Protected: first || store.Name() == legiontasks.Stream, Config: config}
+	declared := Stream{Name: store.Name(), Protected: first || store.Name() == "KV_"+legiontasks.Bucket, Config: config}
 	if store.Bucket != nil {
 		bucket := *store.Bucket
 		bucket.Replicas = s.replicas()

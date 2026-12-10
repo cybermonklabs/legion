@@ -1,7 +1,9 @@
 // Package bustest holds the fill the full-stream tests begin from, the narrowing of a hub move's
-// quiesce with its restore (narrow.go), and the close of a client through the shared wait. The
-// bus's own tests cannot import it (it imports the bus) and keep their own copies:
-// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go. Their full-stream tests use
+// quiesce with its restore (narrow.go), the clients whose bounds run on a test's clock (client.go),
+// and the close of a client through the shared wait. The bus's own tests cannot import it (it
+// imports the bus) and keep their own copies: narrowedAsTheQuiesce in
+// internal/bus/adhoc_topic_test.go, and answered and movedAtTheGiveUp in
+// internal/bus/clock_options_test.go. Their full-stream tests use
 // testnats.FillStream, except TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a
 // single-server stream, where nats-server checks the store with no clustered in-flight count, and
 // it reads back every envelope it filled by stream sequence. Every test outside package bus takes
@@ -49,7 +51,8 @@ func FillStream(t *testing.T, client *bus.Client) {
 	testnats.FillStream(t, client.JS(), bus.Stream, FillSubject)
 }
 
-// Close closes client, as a test's cleanup does once the test is over, through the shared wait:
+// Close closes client, as a test's cleanup does once the test is over, or as a test does to end
+// what runs on the client's connection the way a lost connection would, through the shared wait:
 // a close that never returns fails the test naming the close rather than hanging the binary to its
 // timeout.
 func Close(t testing.TB, client *bus.Client) {

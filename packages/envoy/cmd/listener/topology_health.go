@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -63,14 +62,11 @@ func newListenerTopology(stores []string) *listenerTopology {
 }
 
 // listenerTopologyStores includes the notification stream and each store this listener opens.
-// Only the GitHub listener needs the CI store and revision stream. An edge listener reads the
-// same copied stores, but opens no Legion task relay.
-func listenerTopologyStores(ci, edge bool) []string {
+// Only the GitHub listener needs the CI store and revision stream. No listener of this build
+// opens the Legion task bucket, so its retained compatibility grant adds no topology read.
+func listenerTopologyStores(ci bool) []string {
 	buckets := append(bus.ListenerBuckets(), bus.CopiedBuckets()...)
 	buckets = append(buckets, topology.DPoPProofBucket, topology.LegionAgentBucket)
-	if !edge {
-		buckets = append(buckets, legiontasks.Bucket)
-	}
 	stores := []string{bus.Stream}
 	if ci {
 		stores = append(stores, topology.CIRevisionsStream)

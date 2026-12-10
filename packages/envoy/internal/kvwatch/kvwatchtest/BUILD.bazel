@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "kvwatchtest",
     srcs = [
+        "following.go",
         "held_stream_read.go",
         "kvwatchtest.go",
     ],
@@ -10,6 +11,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )

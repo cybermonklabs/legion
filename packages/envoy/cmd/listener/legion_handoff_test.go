@@ -686,7 +686,7 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	ctx := testwait.Context(t)
 	const sessionID = "ses-not-a-legion-agent"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t))...)
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, handoffRegistryOptions(t)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

@@ -58,7 +58,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	fake := clocktest.New(time.Unix(0, 0))
 	harness.config.clock = fake
 	harness.sessions.StopWatch()
-	agents, err := legionagents.Open(t.Context(), client.Conn, append(handoffRegistryOptions(t))...)
+	agents, err := legionagents.Open(t.Context(), client.Conn, handoffRegistryOptions(t)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

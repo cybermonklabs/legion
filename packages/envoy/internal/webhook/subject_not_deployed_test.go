@@ -23,11 +23,10 @@ import (
 // 2xx, which GitHub takes as delivered.
 func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *testing.T) {
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(client.Close)
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
 	js, err := raw.JetStream()

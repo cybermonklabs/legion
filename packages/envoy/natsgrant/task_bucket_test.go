@@ -12,7 +12,7 @@ import (
 // listenerTaskBucketReads are the reads of the Legion daemons' task bucket that Listener and
 // ListenerHost list after the session consumers' calls, written out literally: the bucket's stream
 // info, its direct and stored-message gets, its watch's consumer create and delete, and their
-// flow-control replies. No create, update or write of the bucket: the daemon is its one writer.
+// flow-control replies. No create, update or write of the bucket.
 var listenerTaskBucketReads = []string{
 	"$JS.API.STREAM.INFO.KV_legion_tasks",
 	"$JS.API.DIRECT.GET.KV_legion_tasks.>",
@@ -39,12 +39,11 @@ var taskBucketCalls = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
-// The daemon is the task bucket's one writer, and its grant holds no subject of the bucket: no
-// entry of Daemon names the bucket or its stream, and no publish entry of it collides, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with a call on the bucket. The daemon code that writes the bucket brings the daemon's grant. The
-// control is a grant of the calls a writer of the bucket makes (KVWrite), which collides with every
-// call but the stream's create, update and purge, none of which KVWrite holds.
+// The daemon's grant holds no subject of the task bucket: no entry of Daemon names the bucket or
+// its stream, and no publish entry of it collides, by nats-server's own rule for two subjects one
+// literal subject could both match (SubjectsCollide), with a call on the bucket. The control is a
+// grant of the calls a writer of the bucket makes (KVWrite), which collides with every call but
+// the stream's create, update and purge, none of which KVWrite holds.
 func TestDaemonHoldsNoSubjectOfTheTaskBucket(t *testing.T) {
 	daemon := natsgrant.Daemon()
 	require.NotEmpty(t, daemon.Publish, "Daemon() publishes nothing, so no entry can collide")

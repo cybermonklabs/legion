@@ -143,7 +143,7 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
 	_, err = c.js.AddStream(&measureConfig)
 	require.NoError(t, err)
-	info, err = c.js.StreamInfo(legiontasks.Stream)
+	info, err = c.js.StreamInfo("KV_" + legiontasks.Bucket)
 	require.NoError(t, err)
 	tasksRepublishing := info.Config
 	tasksRepublishing.RePublish = &natsgo.RePublish{Source: "$KV." + legiontasks.Bucket + ".k", Destination: "plant.tasks"}
@@ -163,16 +163,16 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	requireFailureNaming(t, report, interests, "republish")
 	requireFailureNaming(t, report, streamset.MeasureStream, "republish")
 	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
-	requireFailureNaming(t, report, legiontasks.Stream, "republish")
-	require.Contains(t, report.Lines(), "CHANGED "+legiontasks.Stream+": updated back to the build's configuration, without republish")
+	requireFailureNaming(t, report, "KV_"+legiontasks.Bucket, "republish")
+	require.Contains(t, report.Lines(), "CHANGED KV_"+legiontasks.Bucket+": updated back to the build's configuration, without republish")
 	for _, change := range report.Changes {
 		require.NotEqual(t, interests, change.Stream, "the census changed the protected stream %s: %v", interests, report.Lines())
-		if change.Stream == legiontasks.Stream {
+		if change.Stream == "KV_"+legiontasks.Bucket {
 			require.Equal(t, "updated back to the build's configuration, without republish", change.What, "the census changed the Legion task bucket otherwise: %v", report.Lines())
 		}
 	}
 	for _, failure := range report.Failures {
-		if failure.Stream == legiontasks.Stream {
+		if failure.Stream == "KV_"+legiontasks.Bucket {
 			require.Equal(t, "republish", failure.What, "the census named the Legion task bucket otherwise: %v", report.Lines())
 		}
 	}
@@ -181,9 +181,9 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 
 	_, err = c.js.StreamInfo("PLANT")
 	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census left PLANT")
-	info, err = c.js.StreamInfo(legiontasks.Stream)
+	info, err = c.js.StreamInfo("KV_" + legiontasks.Bucket)
 	require.NoError(t, err, "the census removed the Legion task bucket")
-	require.Nil(t, info.Config.RePublish, "the census left %s's republish", legiontasks.Stream)
+	require.Nil(t, info.Config.RePublish, "the census left %s's republish", "KV_"+legiontasks.Bucket)
 	left := c.consumers(t, bus.Stream)
 	require.NotContains(t, left, "plant")
 	require.NotContains(t, left, bus.ListenerDurable("x"))

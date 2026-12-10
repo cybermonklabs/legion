@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -147,7 +148,7 @@ func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
 	key := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
 	c.logBucketRefusal(key)
 	create := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
-	if _, err := (KeyValue{owner: c}).watchRefused(create, func() (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
+	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), create, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if c.hasBucketRefusalLog.Load() || !c.logBucketRefusal(key) {
@@ -175,7 +176,7 @@ func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) 
 		t.Fatal("a consumer create refusal left unset the flag an answered watch reads")
 	}
 	watch := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
-	if _, err := (KeyValue{owner: c}).watchRefused(watch, func() (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
+	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), watch, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if c.hasBucketRefusalLog.Load() {

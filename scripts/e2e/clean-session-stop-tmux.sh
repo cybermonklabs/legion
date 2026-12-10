@@ -706,7 +706,7 @@ go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/test
 while IFS= read -r line; do note "$line"; done < <(
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/envoy-listener"
 ) || fail "lib/built-from.sh could not say what the run built"
-(cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/logs/bun-install.log"
 
 # The Oh My Pi profile every pane and the daemon's own boot gate run under: this checkout's two

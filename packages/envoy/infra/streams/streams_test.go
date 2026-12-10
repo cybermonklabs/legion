@@ -385,7 +385,7 @@ func TestStreamsCheckListsNoSubjects(t *testing.T) {
 // configuration, and one found at one copy on a hub whose deployment keeps three is raised to
 // three, each with that one write of ENVOY_MEASURE, after which check reports nothing of it. A
 // missing Legion task bucket, a declared bucket no listener copies, it makes in the same run with
-// the bucket's one configuration (legiontasks.Config): one entry of history, on file, at the
+// the bucket's topology row: one entry of history, on file, at the
 // deployment's three copies, with no age limit. A second update finds nothing to make or raise and
 // sends nothing.
 func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
@@ -405,14 +405,14 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	require.Equal(t, []string{"$JS.API.STREAM.CREATE." + legiontasks.Stream, "$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
+	require.Equal(t, []string{"$JS.API.STREAM.CREATE.KV_" + legiontasks.Bucket, "$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
 	info := testnats.AwaitStreamCopies(t, h.js, streamset.MeasureStream, 3)
 	require.Empty(t, streamset.Drift(measure, streamset.Info{StreamInfo: *info}), "update made ENVOY_MEASURE unlike the build's configuration")
-	tasks := testnats.AwaitStreamCopies(t, h.js, legiontasks.Stream, 3)
+	tasks := testnats.AwaitStreamCopies(t, h.js, "KV_"+legiontasks.Bucket, 3)
 	require.Equal(t, int64(1), tasks.Config.MaxMsgsPerSubject, "the task bucket's history")
 	require.Equal(t, natsgo.FileStorage, tasks.Config.Storage, "the task bucket's storage")
 	require.Zero(t, tasks.Config.MaxAge, "the task bucket's age limit")
-	declaredTasks, ok := streamset.Find(streamset.Declared(settings), legiontasks.Stream)
+	declaredTasks, ok := streamset.Find(streamset.Declared(settings), "KV_"+legiontasks.Bucket)
 	require.True(t, ok, "the task bucket is not declared")
 	require.Empty(t, streamset.Drift(declaredTasks, streamset.Info{StreamInfo: *tasks}), "update made the task bucket unlike its configuration")
 

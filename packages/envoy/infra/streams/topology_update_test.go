@@ -132,7 +132,7 @@ func TestStreamsUpdateRefusesUnlimitedToFiniteMaxMsgs(t *testing.T) {
 	dpop := "KV_" + bus.DPoPProofBucket
 	require.NoError(t, h.js.DeleteKeyValue(bus.DPoPProofBucket))
 	rows := withRow(t, streamset.Declared(settings), streamset.MeasureStream, func(c *natsgo.StreamConfig) { c.MaxMsgs = 100 })
-	rows = withRow(t, rows, legiontasks.Stream, func(c *natsgo.StreamConfig) { c.MaxMsgs = 1000 })
+	rows = withRow(t, rows, "KV_"+legiontasks.Bucket, func(c *natsgo.StreamConfig) { c.MaxMsgs = 1000 })
 	conn := h.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -145,8 +145,8 @@ func TestStreamsUpdateRefusesUnlimitedToFiniteMaxMsgs(t *testing.T) {
 	require.Empty(t, h.writes.Take(t), "the refused update sent a store write")
 	require.Empty(t, report.Changes, "the refused update changed a store")
 	requireFailureNaming(t, report, streamset.MeasureStream, "max_msgs is -1 (no limit), want 100: "+refusedBeforeAnyWrite)
-	requireFailureNaming(t, report, legiontasks.Stream, "max_msgs is -1 (no limit), want 1000: "+refusedBeforeAnyWrite)
-	for _, name := range []string{streamset.MeasureStream, legiontasks.Stream} {
+	requireFailureNaming(t, report, "KV_"+legiontasks.Bucket, "max_msgs is -1 (no limit), want 1000: "+refusedBeforeAnyWrite)
+	for _, name := range []string{streamset.MeasureStream, "KV_" + legiontasks.Bucket} {
 		info, err := h.js.StreamInfo(name)
 		require.NoError(t, err)
 		require.LessOrEqual(t, info.Config.MaxMsgs, int64(0), "the refused update set %s's message limit", name)
@@ -157,7 +157,7 @@ func TestStreamsUpdateRefusesUnlimitedToFiniteMaxMsgs(t *testing.T) {
 	report, err = streams.UpdateRowsWithoutTheLoweringGuard(ctx, conn, rows, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, []string{"$JS.API.STREAM.CREATE." + dpop}, h.writes.Take(t), "fault control: %v", report.Lines())
-	requireFailureNaming(t, report, legiontasks.Stream, "max_msgs is -1 (no limit), want 1000")
+	requireFailureNaming(t, report, "KV_"+legiontasks.Bucket, "max_msgs is -1 (no limit), want 1000")
 	t.Logf("fault control, without the refusal before any write: %v", report.Lines())
 }
 

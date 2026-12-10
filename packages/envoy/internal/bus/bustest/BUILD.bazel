@@ -4,6 +4,7 @@ go_library(
     name = "bustest",
     srcs = [
         "bustest.go",
+        "client.go",
         "fixture.go",
         "narrow.go",
         "owning.go",
@@ -13,6 +14,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",

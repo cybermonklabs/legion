@@ -521,3 +521,21 @@ func TestAFailedAgeReadKeepsTheLastValue(t *testing.T) {
 		t.Fatalf("failed read after recovery logged %d warnings in total, want 2: %s", got, r.logs.String())
 	}
 }
+
+func TestListenerTopologyReadsOnlyStoresThisBuildUses(t *testing.T) {
+	t.Parallel()
+	for _, ci := range []bool{false, true} {
+		stores := listenerTopologyStores(ci)
+		if slices.Contains(stores, "KV_legion_tasks") {
+			t.Fatalf("CI enabled %t: topology reads the retired task bucket: %v", ci, stores)
+		}
+		if !slices.Contains(stores, bus.Stream) || !slices.Contains(stores, "KV_"+bus.LegionAgentBucket) {
+			t.Fatalf("CI enabled %t: topology omits a serving store: %v", ci, stores)
+		}
+		for _, store := range []string{"KV_" + bus.CIStateBucket, topology.CIRevisionsStream} {
+			if got := slices.Contains(stores, store); got != ci {
+				t.Fatalf("CI enabled %t: topology stores %v include %s = %t", ci, stores, store, got)
+			}
+		}
+	}
+}

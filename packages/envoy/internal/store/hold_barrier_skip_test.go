@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // holdBarrierID is the hold id a held command's bucket barrier stores as the plain value of the
@@ -29,6 +29,7 @@ const holdBarrierID = "hold-123"
 // stored after the barrier are the controls: the view reads past the barrier, and the log takes
 // the interest watcher's warning for a value it cannot decode.
 func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
+	t.Parallel()
 	var logs logtest.Buffer
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -60,14 +61,8 @@ func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
 		t.Fatalf("store the control interest: %v", err)
 	}
 
-	registry, err := Open(t.Context(), conn, WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-	if err != nil {
-		t.Fatalf("open the registry over the barrier key: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
+	registry := openRegistry(t, conn, WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the cache: %v", err)
 	}
 
@@ -102,6 +97,7 @@ func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
 // live interest records. A hold.barrier entry stored before or after the real interests must be
 // skipped so it never pins floor, floorWritten or newest.
 func TestTheHoldBarrierKeyIsNoInterestMarkerFloor(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	js, err := conn.JetStream()
@@ -132,20 +128,13 @@ func TestTheHoldBarrierKeyIsNoInterestMarkerFloor(t *testing.T) {
 		t.Fatalf("get live interest: %v", err)
 	}
 
-	registry, err := Open(t.Context(), conn)
-	if err != nil {
-		t.Fatalf("open registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
+	registry := openRegistry(t, conn)
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for cache: %v", err)
 	}
 
 	collector := &interestMarkerCollector{
 		registry: registry,
-		scanIdle: kvwatch.ScanIdleTimeout,
 		purgeAge: time.Hour,
 		log:      slog.New(slog.DiscardHandler),
 	}

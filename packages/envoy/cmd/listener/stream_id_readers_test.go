@@ -171,7 +171,7 @@ func TestTheRoleKeepSweepReadsTheRestoredStreamsID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepInterval(time.Hour)))
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t))
 			cfg := harness.config
 			cfg.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 			const role = "sweep-restored-id"
