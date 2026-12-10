@@ -1,0 +1,25 @@
+{
+  "D": {
+    "readers": [
+      "the Remaining read of the result wait (both trees)",
+      "underWay's TeardownContext read, teardownDeadlineOf (the head; the base has no underWay)"
+    ],
+    "value": "the moment of the selected read plus 29 seconds",
+    "why": "Remaining fails when 30 s or less is left, so a deadline 29 s ahead fails it at its own check. TeardownContext reserves min(30 s, a quarter of what is left): read just after the same D was forced, it leaves about 29 s x 3/4 = 21.75 s for the join, which is longer than W."
+  },
+  "W": {
+    "value_seconds": 10,
+    "where": "store.BoundAfterAcquire(ctx, 10*time.Second, 10*time.Second), in both trees, in TestAResumeWaitsForAStopTransactionUnderWay only (not pauseRig.resume)",
+    "why": "Resume runs under context.WithoutCancel, so no cancel ends it. The write bound is a context value, which WithoutCancel keeps (store/commit.go), and TransactWith counts it from the connection's hand-out, so the store cuts the transaction about W after Resume began, with context.DeadlineExceeded on a write that had begun."
+  },
+  "limits": "The recorded times decide the observation, not this arithmetic. A Resume that returned before the read, before the join began or with another error, an O that was released first, a base operation that had returned at the audit and a starved run that let W pass are unknown, with no retry and no other W.",
+  "order": [
+    "O takes its share lock on the pause row before Resume begins",
+    "Resume begins and waits on the first transaction and on O",
+    "the first transaction commits; Resume waits on O alone",
+    "the Remaining read is forced to D and fails the case",
+    "the head's underWay cancels, which does not end Resume, and begins its join under D less the reserve",
+    "W after its start Resume answers context.DeadlineExceeded on a begun write, while O still holds its lock",
+    "the join returns; the audit runs; the verdict is written; only then O rolls back"
+  ]
+}

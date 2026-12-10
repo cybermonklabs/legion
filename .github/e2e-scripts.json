@@ -468,6 +468,18 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "m1-grade-controls.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "M1_GRADE_CONTROLS_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "A diagnostic, never merged: one arm of the launcher's budget-owner controls, whose children make a PID namespace through the tests' own `sudo -n unshare --pid --fork --mount-proc`, which takes a full kernel and passwordless sudo, both on a GitHub-hosted ubuntu-24.04 runner. Run it as `gh workflow run e2e.yaml --ref <branch> -f script=m1-grade-controls`; it needs go, git, python3, sudo and util-linux's unshare and setsid, all on that runner, and the worker image's jj, which the job installs. It compiles there, reads the Go module proxy, starts no PostgreSQL, no NATS server and no container, and needs no secret. It is dispatch_only: it binds its checkout to the commit testdata/m1-grade-controls/arm.json pins, one commit on that commit with the same tree but for the diagnostic's own paths, which only a dispatch at that branch's head checks out, never a label's merge commit or the nightly's main. No run of it has been timed: the limit is headroom, and the run starts no further step once 125 minutes are spent",
+      "jj": true,
+      "dispatch_only": true
     }
   ],
   "elsewhere": [
