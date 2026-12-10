@@ -38,6 +38,14 @@ for (const layoutCase of layoutCases) {
     test.setTimeout(layoutRowTimeoutMs(layoutCase));
     const keep = await routeLayoutSockets(page, testInfo);
     await answerIssueReadMarks(page);
+    // DIAG ONLY, never merged: the page scroller's anchoring off, so the band's flip loop is absent.
+    await page.context().addInitScript(() => {
+      document.addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.textContent = "html, body { overflow-anchor: none !important; }";
+        document.head.append(style);
+      });
+    });
     try {
       await checkLayout(page, layoutCase, scene);
     } finally {
