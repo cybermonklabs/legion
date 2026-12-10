@@ -1058,6 +1058,17 @@ const DocumentWindowKind = "document_block"
 // partial predicate for, whatever a parameter holds (writeWindows).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
+// blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
+// QueueBlockEmbeddingStates queues, of the windows of kind $1 under owner key $2: each block a
+// window covers, and whether every window covering it holds a vector of its current text.
+const blockEmbeddingStatesStatement = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embeddings e cross join unnest(e.covers) as covered(block_id)
+		where e.kind = $1 and e.kind in ` + WindowKinds + `
+		  and split_part(e.id, '#', 1) = $2
+		group by covered.block_id
+	`
+
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
 // are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
@@ -1071,16 +1082,29 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
+	return scanBlockEmbeddingStates(rows, kind, ownerKey)
+}
+
+// QueueBlockEmbeddingStates queues in b the read BlockEmbeddingStates makes of the blocks of the
+// owner whose windows are kind kind under ownerKey, for a caller that reads several owners' at
+// once (api's describedTexts). Once b's results close with no error, *states holds what
+// BlockEmbeddingStates answers; a failure of the read is the error the close answers, worded as
+// BlockEmbeddingStates words it.
+func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string) {
+	b.Queue(blockEmbeddingStatesStatement, kind, ownerKey).Query(func(rows pgx.Rows) error {
+		read, err := scanBlockEmbeddingStates(rows, kind, ownerKey)
+		*states = read
+		return err
+	})
+}
+
+// scanBlockEmbeddingStates reads rows, the answer of blockEmbeddingStatesStatement for the windows
+// of kind kind under ownerKey, into the states BlockEmbeddingStates answers.
+func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]string, error) {
 	defer rows.Close()
 	states := map[string]string{}
 	for rows.Next() {

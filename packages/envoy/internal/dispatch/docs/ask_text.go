@@ -78,6 +78,25 @@ func (s *Service) KeptText(ctx context.Context, artifactID string, withBlocks bo
 	return s.askedText(ctx, artifactID, withBlocks, true)
 }
 
+// TextsWithAsks is TextWithAsks of each document artifactIDs names, in their order, for a read of
+// many documents' text at once (api's documentTexts, which reads a list's page): each is read as
+// TextWithAsks reads it, but the stamp of each document that neither a transaction's fork nor a
+// room of this process holds is read beside the others' in one batch
+// (VersionedStore.DocumentStamps), and each such document's cold read looks it up in the read
+// cache from there (coldReadAt). It answers the texts of the documents before the first whose
+// read fails, and that read's error.
+func (s *Service) TextsWithAsks(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error) {
+	return s.askedTexts(ctx, artifactIDs, withBlocks, false)
+}
+
+// KeptTexts is TextsWithAsks for a reader that reads no asks member: each document as KeptText
+// serves it.
+//
+// kept for one release: stored-ask-state
+func (s *Service) KeptTexts(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error) {
+	return s.askedTexts(ctx, artifactIDs, withBlocks, true)
+}
+
 // servedAskTree is tree as the text routes serve it, and whether an ask block of it held an
 // attribute the read takes off: every server-owned attribute of each ask block taken off
 // (withoutAskServerAttributes) for TextWithAsks, and only those KeptText takes off
@@ -102,26 +121,107 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 	return withoutAskServerAttributes(tree)
 }
 
-// askedText is TextWithAsks, or KeptText where kept.
+// askedText is TextWithAsks, or KeptText where kept: its read of the document (heldAskedRead, and
+// coldRead where neither a fork nor a room holds it) and the answer of that read (askedFrom).
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
-	var stored *AskedText
+	held := s.heldAskedRead(ctx, artifactID, withBlocks)
+	if held.cold {
+		held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
+	}
+	return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
+}
+
+// askedTexts is TextsWithAsks, or KeptTexts where kept: askedText of each document in turn, made
+// in three steps so the stamps the cold reads look up are read together. First each document's
+// read up to its cold read (heldAskedRead), in order, up to the first that fails; then, in one
+// batch, the stamps of the documents whose read is cold (VersionedStore.DocumentStamps); then, in
+// order, each such document's cold read from its stamp (coldReadAt) and each document's answer
+// (askedFrom), up to the first that fails. So a document's stamp is read after its fork, its room
+// and its room's recovery are weighed, as coldRead reads it, and only the cold read of a document
+// whose stamp the batch could not read meets that failure.
+func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]AskedText, error) {
+	held := make([]askedRead, 0, len(artifactIDs))
+	var cold []string
+	for _, artifactID := range artifactIDs {
+		document := s.heldAskedRead(ctx, artifactID, withBlocks)
+		held = append(held, document)
+		if document.err != nil {
+			break
+		}
+		if document.cold {
+			cold = append(cold, artifactID)
+		}
+	}
+	stamps, stampErr := s.persistence.DocumentStamps(ctx, cold)
+	texts := make([]AskedText, 0, len(held))
+	for index := range held {
+		artifactID := artifactIDs[index]
+		if held[index].cold {
+			var stamp DocumentStamp
+			err := stampErr
+			if len(stamps) > 0 {
+				stamp, err, stamps = stamps[0], nil, stamps[1:]
+			}
+			held[index].read, held[index].tree, held[index].err = s.coldReadAt(ctx, artifactID, stamp, err)
+		}
+		text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index])
+		if err != nil {
+			return texts, err
+		}
+		texts = append(texts, text)
+	}
+	return texts, nil
+}
+
+// askedRead is what askedText has read of a document before it answers (askedFrom): served, the
+// answer itself, where the latest version's stored text, holding no ask block's opener, is the
+// document's own (storedText); else stored, that text where it holds an opener, and the
+// document's read as readDocument answers it - read and tree, or err - or, where cold, none of
+// them yet: neither a transaction's fork nor a room of this process holds the document, so its
+// read is the cold read of the stamp the store answers (coldRead, coldReadAt).
+type askedRead struct {
+	served, stored *AskedText
+	read           *documentRead
+	tree           *pmdoc.Node
+	err            error
+	cold           bool
+}
+
+// heldAskedRead is askedText's read of artifactID up to its cold read: the latest version's stored
+// text where withBlocks asks for no blocks (storedText), then the document as a transaction's fork
+// or a room of this process holds it (heldDocument), which readDocument reads before a cold read.
+func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBlocks bool) askedRead {
+	var held askedRead
 	if !withBlocks {
 		markdown, token, served, err := s.storedText(ctx, artifactID)
 		if err != nil {
-			return AskedText{}, err
+			return askedRead{err: err}
 		}
 		if served {
 			if !holdsAskOpener(markdown) {
 				// kept for one release: stored-ask-state
-				return AskedText{Markdown: markdown, Kept: markdown, Token: token}, nil
+				return askedRead{served: &AskedText{Markdown: markdown, Kept: markdown, Token: token}}
 			}
-			stored = &AskedText{Markdown: markdown, Token: token}
+			held.stored = &AskedText{Markdown: markdown, Token: token}
 		}
 	}
-	read, tree, err := s.readDocument(ctx, artifactID)
+	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, true)
+	held.read, held.tree, held.err, held.cold = read, tree, err, err == nil && !isHeld
+	return held
+}
+
+// askedFrom is askedText's answer of artifactID from held, its read of the document: the stored
+// text served from a tree of its own where the read found the document's history unloadable
+// (storedAskedText), and else the read's rendering, or its tree rendered, as the text routes
+// serve it.
+func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, kept bool, held askedRead) (AskedText, error) {
+	if held.served != nil {
+		return *held.served, nil
+	}
+	read, tree, err := held.read, held.tree, held.err
 	if err != nil {
-		if stored != nil && errors.Is(err, ErrDocumentUnloadable) {
-			return s.storedAskedText(ctx, artifactID, *stored, err, kept)
+		if held.stored != nil && errors.Is(err, ErrDocumentUnloadable) {
+			return s.storedAskedText(ctx, artifactID, *held.stored, err, kept)
 		}
 		return AskedText{}, err
 	}

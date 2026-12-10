@@ -278,9 +278,12 @@ func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 
 // artifactRowsV2 is artifacts as rows, each with its head from heads (keyed by id) and the
 // approval it was read with, include's members on each document, and the trees of every
-// approval's reason and every markdown for a caller that asked for them.
+// approval's reason and every markdown for a caller that asked for them. include=text reads the
+// texts of every document of the rows at once (documentTexts).
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
+	// documents is the index of each row whose text include=text reads, in order.
+	var documents []int
 	for index := range artifacts {
 		row := &rows[index]
 		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
@@ -289,13 +292,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		}
 		switch {
 		case include.text:
-			// kept for one release: stored-ask-state
-			text, err := s.documentText(ctx, row.ID, include.blocks, !readsAsks(r))
-			if err != nil {
-				return nil, err
-			}
-			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
-			row.Asks = text.Asks
+			documents = append(documents, index)
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -307,6 +304,22 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 				blocks = []model.ArtifactBlock{}
 			}
 			row.Blocks = &blocks
+		}
+	}
+	if len(documents) > 0 {
+		ids := make([]string, len(documents))
+		for position, index := range documents {
+			ids[position] = rows[index].ID
+		}
+		// kept for one release: stored-ask-state
+		texts, err := s.documentTexts(ctx, ids, include.blocks, !readsAsks(r))
+		if err != nil {
+			return nil, err
+		}
+		for position, index := range documents {
+			row, text := &rows[index], &texts[position]
+			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
+			row.Asks = text.Asks
 		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))

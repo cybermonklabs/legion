@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -52,11 +53,18 @@ const documentStampSQL = `
 
 // readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
 func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {
-	var stamp DocumentStamp
-	if err := q.QueryRow(ctx, documentStampSQL, room).Scan(&stamp.Version, &stamp.Row); err != nil {
+	stamp, err := scanDocumentStamp(q.QueryRow(ctx, documentStampSQL, room))
+	if err != nil {
 		return DocumentStamp{}, fmt.Errorf("read document stamp: %w", err)
 	}
 	return stamp, nil
+}
+
+// scanDocumentStamp reads row, a row of documentStampSQL, as the DocumentStamp it names.
+func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
+	var stamp DocumentStamp
+	err := row.Scan(&stamp.Version, &stamp.Row)
+	return stamp, err
 }
 
 // documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
@@ -348,12 +356,19 @@ type coldFold struct {
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
-	if err != nil {
+	return s.coldReadAt(ctx, artifactID, stamp, err)
+}
+
+// coldReadAt is coldRead from the store's answer to the read of artifactID's stamp: stamp, or
+// stampErr, why the store could not read it. coldRead reads the stamp itself; a list's read of
+// many documents reads every one's in one batch (askedTexts, VersionedStore.DocumentStamps).
+func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp DocumentStamp, stampErr error) (*documentRead, *pmdoc.Node, error) {
+	if stampErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		s.failRoom(artifactID, err)
-		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		s.failRoom(artifactID, stampErr)
+		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, stampErr)
 	}
 	if stamp.Version == 0 {
 		return nil, nil, nil

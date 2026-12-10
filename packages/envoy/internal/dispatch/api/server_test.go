@@ -1190,6 +1190,10 @@ func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentSta
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
 }
 
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
+}
+
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
 }

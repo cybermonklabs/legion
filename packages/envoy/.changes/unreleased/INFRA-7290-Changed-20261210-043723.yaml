@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch's `/api/v2` document lists, `GET /api/v2/projects/{key}/artifacts` and
+  `GET /api/v2/issues/{key}/artifacts`, read their page's documents at once with `include=text`:
+  the stored state of every document no room of the process holds is read in one batch, and each
+  document's block references and embedding states (with `include=blocks`) and the version named
+  beside its text in a second, each by the statement it was read with before. A page of documents
+  now waits for two round trips for those reads in place of up to four a document, and every row
+  keeps its bytes. A page that holds one document, as `GET /api/v2/artifacts/{id}` does, and a
+  read at a cut read each document as before.
+time: 2026-12-10T04:37:23Z
+custom:
+  Issue: INFRA-7290

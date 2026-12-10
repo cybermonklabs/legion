@@ -6027,6 +6027,28 @@ func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (
 	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
+// DocumentStamps answers every room as DocumentStamp answers it: the same injected failure or
+// stand-in stamp, else the store's own batch.
+func (s failingVersionedStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	if s.respectContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		stamps := make([]DocumentStamp, len(rooms))
+		for index := range stamps {
+			stamps[index] = DocumentStamp{Version: 1}
+		}
+		return stamps, nil
+	}
+	return s.VersionedStore.DocumentStamps(ctx, rooms)
+}
+
 func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	if s.respectContext && ctx.Err() != nil {
 		return LoadedDocument{}, ctx.Err()

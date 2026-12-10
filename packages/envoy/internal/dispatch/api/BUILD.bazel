@@ -1690,6 +1690,7 @@ go_test(
         "v2_broker_refusals_test.go",
         "v2_command_bar_fields_test.go",
         "v2_comment_state_test.go",
+        "v2_document_list_texts_test.go",
         "v2_every_create_stores_its_node_test.go",
         "v2_linked_repositories_test.go",
         "v2_marks_race_test.go",

@@ -1377,8 +1377,9 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string, withBlocks
 // version stores an ask block in the kept form (R5), so the version is named by the markdown in that
 // form (docs.AskedText.Kept), which a reader that reads asks reads with the kept attributes taken
 // off. It is what the /api/v1 text routes answer and what include=text adds to a /api/v2 artifact
-// row, with the blocks where include names blocks too; include=blocks alone reads documentBlocks
-// instead (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
+// row, with the blocks where include names blocks too, and what a list reads for its page's
+// documents at once (documentTexts); include=blocks alone reads documentBlocks instead
+// (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
 // tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
 // were not computed over; nil blocks for a read that asked for none, which pays for none of that
 // rendering. At a cut they come from the document's newest version then, in the same form, and the
@@ -1408,13 +1409,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			if err := s.describeBlocks(ctx, artifactID, text.Blocks); err != nil {
 				return artifactText{}, err
 			}
-			// A document with no blocks answers the empty list, never a missing key: the key is
-			// absent only where the request asked for no blocks.
-			listed := text.Blocks
-			if listed == nil {
-				listed = []model.ArtifactBlock{}
-			}
-			blocks = &listed
+			blocks = listedBlocks(text.Blocks)
 		}
 	}
 	// kept for one release: stored-ask-state
@@ -1422,9 +1417,121 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	if err != nil {
 		return artifactText{}, err
 	}
+	return answeredText(text, blocks, version, unsettled), nil
+}
+
+// listedBlocks is blocks as a text read that asked for them answers them: a document with no
+// blocks answers the empty list, never a missing key, which is absent only where the request
+// asked for no blocks.
+func listedBlocks(blocks []model.ArtifactBlock) *[]model.ArtifactBlock {
+	if blocks == nil {
+		blocks = []model.ArtifactBlock{}
+	}
+	return &blocks
+}
+
+// answeredText is documentText's answer of text, the document's text as the document service
+// served it, with blocks, its blocks as listed (nil for a read that asked for none), and the
+// version versionOfText names beside its markdown.
+func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *int, unsettled bool) artifactText {
 	return artifactText{
 		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
-	}, nil
+	}
+}
+
+// documentTexts is documentText of each document artifactIDs names, in their order, as
+// artifactRowsV2 reads a page's documents: on the present, the reads each document's text makes
+// are sent for all of the documents at once rather than one document after another, so a page
+// waits for two round trips in place of up to four a document. The document service reads in one
+// batch the stored state of each document no room of this process holds (docs.TextsWithAsks, or
+// docs.KeptTexts where kept), and describedTexts sends in a second each document's block
+// references and embedding states where withBlocks, and the version named beside its text: each
+// the statement documentText sends, so each answer is documentText's. Its error is the one
+// documentText meets first, reading the documents in turn.
+//
+// At a cut, and for one document, documentText reads each document itself: at a cut no room is
+// read (artifactTextAtTheCut), and one document - the row of GET /api/v2/artifacts/{id} - keeps the
+// read of its version a statement of its own, which TestADocumentTextReadNamesTheVersionOfItsText
+// puts another session's write in front of from a query tracer, and a batch's statements reach no
+// query tracer.
+func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]artifactText, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
+		texts := make([]artifactText, len(artifactIDs))
+		for index, artifactID := range artifactIDs {
+			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			if err != nil {
+				return nil, err
+			}
+			texts[index] = text
+		}
+		return texts, nil
+	}
+	read := s.deps.Docs.TextsWithAsks
+	// kept for one release: stored-ask-state
+	if kept {
+		read = s.deps.Docs.KeptTexts
+	}
+	// asked holds the texts of the documents before the first whose text failed, if one did:
+	// documentText reads their blocks and versions before it reads that text, so a failure of
+	// theirs is the error it meets first.
+	asked, askErr := read(ctx, artifactIDs, withBlocks)
+	texts, err := s.describedTexts(ctx, artifactIDs[:len(asked)], asked, withBlocks)
+	if err != nil {
+		return nil, err
+	}
+	if askErr != nil {
+		return nil, askErr
+	}
+	return texts, nil
+}
+
+// describedTexts is documentText's answer of each of texts, the text of the document artifactIDs
+// names at its index as the document service served it (docs.TextsWithAsks): its blocks described
+// where withBlocks (describeBlocksFrom), and the version versionOfText names beside its kept
+// markdown. One batch sends every statement, each document's in the order documentText sends
+// them - its block references (blockReferencesStatement) and its blocks' embedding states
+// (refs.QueueBlockEmbeddingStates), then its version (versionOfTextStatement) - so the batch ends
+// at the first that fails, with the error documentText answers for that statement. A batch refused
+// before any statement answers (no connection, a statement it cannot prepare) answers that
+// refusal as it is, as every other batch of this package does.
+func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts []docs.AskedText, withBlocks bool) ([]artifactText, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	references := make([]map[string]model.BlockReferences, len(texts))
+	embedding := make([]map[string]string, len(texts))
+	versions := make([]*int, len(texts))
+	unsettled := make([]bool, len(texts))
+	batch := &pgx.Batch{}
+	for index, artifactID := range artifactIDs {
+		if withBlocks {
+			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
+				var err error
+				references[index], err = scanBlockReferences(rows)
+				return err
+			})
+			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &embedding[index])
+		}
+		// kept for one release: stored-ask-state
+		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
+			var err error
+			versions[index], unsettled[index], err = scanVersionOfText(row)
+			return err
+		})
+	}
+	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	answers := make([]artifactText, len(texts))
+	for index, text := range texts {
+		var blocks *[]model.ArtifactBlock
+		if withBlocks {
+			describeBlocksFrom(text.Blocks, references[index], embedding[index])
+			blocks = listedBlocks(text.Blocks)
+		}
+		answers[index] = answeredText(text, blocks, versions[index], unsettled[index])
+	}
+	return answers, nil
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
@@ -1489,6 +1596,14 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 	if err != nil {
 		return err
 	}
+	describeBlocksFrom(blocks, references, embedding)
+	return nil
+}
+
+// describeBlocksFrom is describeBlocks's write onto each block of blocks, from references, the
+// comments and asks anchored to each block of the document (blockReferences), and embedding,
+// where meaning search stands on each (refs.BlockEmbeddingStates).
+func describeBlocksFrom(blocks []model.ArtifactBlock, references map[string]model.BlockReferences, embedding map[string]string) {
 	for index := range blocks {
 		counts := references[blocks[index].ID]
 		for _, descendantID := range blocks[index].DescendantIDs {
@@ -1499,7 +1614,6 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 		blocks[index].References = counts
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
 	}
-	return nil
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
@@ -1523,13 +1637,11 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, path)
 }
 
-// blockReferences counts the comments and asks anchored directly to each block.
-// getArtifactBlocks adds a table's descendant-cell counts before it serves the
-// table block. The predicate is two conjuncts (is not null, then not the empty
-// string) rather than nullif(...) is not null so the planner can use the partial
-// comments_/asks_anchor_block_id_idx indexes.
-func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+// blockReferencesStatement counts the comments and asks anchored directly to each block of
+// document $1. The predicate is two conjuncts (is not null, then not the empty string) rather
+// than nullif(...) is not null so the planner can use the partial comments_/asks_anchor_block_id_idx
+// indexes.
+const blockReferencesStatement = `
 		select anchor_block_id,
 		       count(*) filter (where kind = 'comment'),
 		       count(*) filter (where kind = 'ask')
@@ -1543,10 +1655,22 @@ func (s *server) blockReferences(ctx context.Context, artifactID string) (map[st
 			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
 		) anchored
 		group by anchor_block_id
-	`, artifactID)
+	`
+
+// blockReferences counts the comments and asks anchored directly to each block
+// (blockReferencesStatement). getArtifactBlocks adds a table's descendant-cell counts before it
+// serves the table block.
+func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, blockReferencesStatement, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("list block references: %w", err)
 	}
+	return scanBlockReferences(rows)
+}
+
+// scanBlockReferences reads rows, the answer of blockReferencesStatement, as blockReferences
+// answers it.
+func scanBlockReferences(rows pgx.Rows) (map[string]model.BlockReferences, error) {
 	defer rows.Close()
 
 	references := make(map[string]model.BlockReferences)

@@ -461,6 +461,34 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			maxVersionStats: listedDocsBound,
 		},
 		{
+			// A page of twenty documents with their text and blocks, over the sizes whose project
+			// holds more than a page: the page sends the same statements however many documents its
+			// project holds.
+			name:  "v2 project artifact list include=text,blocks",
+			sizes: []string{"medium", "large", "wide"},
+			path: func(in seededCostIssue) string {
+				return "/api/v2/projects/" + in.shape.project + "/artifacts?include=text,blocks&limit=20"
+			},
+			v2: true,
+			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
+				t.Helper()
+				var listed struct {
+					Items []map[string]json.RawMessage `json:"items"`
+				}
+				if err := json.Unmarshal(body, &listed); err != nil {
+					t.Fatalf("%s: decode the project's documents: %v", issue.shape.name, err)
+				}
+				if len(listed.Items) != 20 {
+					t.Fatalf("%s: the page lists %d documents, want 20", issue.shape.name, len(listed.Items))
+				}
+				for index, item := range listed.Items {
+					if item["markdown"] == nil || item["blocks"] == nil {
+						t.Fatalf("%s: listed document %d carries no markdown or no blocks", issue.shape.name, index)
+					}
+				}
+			},
+		},
+		{
 			name: "v2 outgoing references",
 			path: func(in seededCostIssue) string {
 				return "/api/v2/artifacts/" + in.citerID + "/references?direction=out"

@@ -81,12 +81,21 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 // lengths before it reads them, so a version of another length costs the match no read of its
 // markdown. One statement, so the newest version and the match are of one snapshot.
 func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	var matched, latest *int
-	if err := q.QueryRow(ctx, `
+	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+}
+
+// versionOfTextStatement is the read versionOfText sends of document $1 by the markdown $2 its
+// read answers: the newest version that stores $2, and the newest version.
+const versionOfTextStatement = `
 		select
 			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
 			(select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, markdown).Scan(&matched, &latest); err != nil {
+	`
+
+// scanVersionOfText reads row, the answer of versionOfTextStatement, as versionOfText answers it.
+func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
+	var matched, latest *int
+	if err := row.Scan(&matched, &latest); err != nil {
 		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
 	}
 	if matched != nil {
