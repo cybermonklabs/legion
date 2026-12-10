@@ -168,6 +168,19 @@ export type IdempotencyLandedCode =
 export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
 
 /**
+ * How long Dispatch runs a keyed handler after taking off its client's cancellation.
+ * Past this limit its context ends, its work rolls back, and the key is released as after a 5xx.
+ * Ten minutes is far past what any route takes (an architecture refresh's imports each end at two
+ * minutes), so the limit only stops a run that would otherwise hold its key, its connections and
+ * the server's shutdown wait for ever.
+ * Lease renewal stops at this limit even if the handler ignores its context, so a run holds its
+ * key for at most this limit and one `IDEMPOTENCY_LEASE_MS` after it began.
+ * Clients waiting for a still-running write use the same limit to collect its stored answer.
+ * Generated into Go as `contracts.IdempotencyRunLimit`.
+ */
+export const IDEMPOTENCY_RUN_LIMIT_MS = 10 * 60 * 1000;
+
+/**
  * The words that open the Envoy listener's refusal of a session it will not answer for, one it
  * holds no record of or whose record is past the gone horizon: its `404` to a send and to
  * `GET /v1/registry/<id>` reads `no live session <id>`, and may say more after the id

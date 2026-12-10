@@ -460,7 +460,10 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The rollback runs on the batch's context: once that has ended, pgx closes the connection
+	// rather than wait on a database that may not answer, and Postgres rolls back the transaction
+	// of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	locked, err := f.lockBatch(ctx, tx, "batch", "keyword fill")
 	if err != nil {
 		return batchResult{}, err

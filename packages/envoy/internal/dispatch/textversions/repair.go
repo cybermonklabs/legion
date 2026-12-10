@@ -168,7 +168,10 @@ func (f *filler) repairBatch(ctx context.Context, after repairKey) (repairResult
 	if err != nil {
 		return repairResult{}, fmt.Errorf("keyword fill: begin a first-body repair batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The rollback runs on the batch's context, as the fill's own batch does: once that has ended,
+	// pgx closes the connection rather than wait on a database that may not answer, and Postgres
+	// rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	locked, err := f.lockBatch(ctx, tx, "first-body repair batch", "keyword fill's first-body repair")
 	if err != nil {
 		return repairResult{}, err

@@ -276,29 +276,72 @@ export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }
 
+/** One read of the one read's `inbox` state a hold has armed (`holdOneRead`'s `nextRead`):
+ *  whether it has been asked, and its own landing, which stays addressable after another read is
+ *  armed. */
+export interface HeldOneRead {
+  readonly requested: Promise<void>;
+  readonly land: (held: OneReadHeld) => Promise<void>;
+}
+
 /** The one read's `inbox` state (`meInboxQuery`), which the page draws every row of the reader's
  *  own Inbox from, their asks and their threads alike, held until the test lands it with what it
- *  holds: until then the page draws none of those rows. Every other state of the one read - an
- *  owner's unread set, the unread count - answers at once from what has landed, which is nothing
- *  before the landing. */
-export function holdOneRead(): {
+ *  holds, or refuses it: until then the page draws none of those rows. Every other state of the
+ *  one read - an owner's unread set, the unread count - answers at once from what has landed,
+ *  which is nothing before the landing. `land` and `refuse` answer the newest `inbox` read the
+ *  hold has armed; `nextRead` arms the next one, which `requested` says has been asked. Given
+ *  `first`, the hold starts landed with it: the first read answers it at once, and so does every
+ *  read until `nextRead` arms one. */
+export function holdOneRead(first?: OneReadHeld): {
   land: (held: OneReadHeld) => Promise<void>;
+  refuse: (error: Error) => Promise<void>;
+  nextRead: () => HeldOneRead;
   restore: () => void;
 } {
-  const landing = Promise.withResolvers<void>();
-  let landed: OneReadHeld = {};
+  let landed: OneReadHeld = first ?? {};
+  let pending = Promise.withResolvers<void>();
+  if (first !== undefined) pending.resolve();
+  let handled = pending.promise.catch(() => undefined);
+  let requested = Promise.withResolvers<void>();
   const read = spyOn(api, "getMeInboxPage").mockImplementation(async (query) => {
-    if (query.state === "inbox") await landing.promise;
+    if (query.state === "inbox") {
+      requested.resolve();
+      await pending.promise;
+    }
     return oneReadReply(query, landed);
   });
   return {
     land: async (held) => {
+      const response = pending;
       await act(async () => {
         landed = held;
-        landing.resolve();
-        await landing.promise;
+        response.resolve();
+        await response.promise;
       });
     },
     restore: () => read.mockRestore(),
+    refuse: async (error) => {
+      await act(async () => {
+        pending.reject(error);
+        await handled;
+      });
+    },
+    nextRead: () => {
+      pending = Promise.withResolvers<void>();
+      handled = pending.promise.catch(() => undefined);
+      requested = Promise.withResolvers<void>();
+      const response = pending;
+      return {
+        requested: requested.promise,
+        // Keep this response addressable after another read is armed, including after a cancel.
+        land: async (held) => {
+          await act(async () => {
+            landed = held;
+            response.resolve();
+            await response.promise;
+          });
+        },
+      };
+    },
   };
 }

@@ -91,6 +91,8 @@ export function PersonPage(): ReactNode {
             const deleted = postDeletion(row);
             // kept for one release: person-node-title
             const line = row.first_line ?? row.title;
+            // kept for one release: person-node-title
+            const lineTree = row.first_line_tree ?? row.title_tree;
             return (
               <li
                 className={`rounded-xl border p-3 ${card} ${borderDefault}`}
@@ -108,8 +110,9 @@ export function PersonPage(): ReactNode {
                   ))}
                 </div>
                 {/* The record's first line as the server cut it, drawn from the server's reading
-                    of it (`first_line_tree`); a row a server of the release before answers
-                    carries no tree, and the preview parses its line. */}
+                    of it (`first_line_tree`, or `title_tree` from a server of the release before,
+                    which names the line `title`); a row that carries neither tree has the preview
+                    parse its line. */}
                 <PostPreview
                   className="mt-2 text-sm"
                   deleted={deleted}
@@ -126,7 +129,7 @@ export function PersonPage(): ReactNode {
                     unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
                   )}
                   surface="person-node-title"
-                  tree={row.first_line_tree}
+                  tree={lineTree}
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

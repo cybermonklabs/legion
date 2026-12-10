@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // personNodeFirstLineRunes is how much of a row's text the page shows: its first line, cut here
@@ -49,6 +50,11 @@ type personNode struct {
 	// every stored text is drawn with. The line is a cut, which no writer stores a tree of, so it
 	// is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
 	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
+	// TitleTree is FirstLineTree again, under the name the release before answers it by
+	// (title_tree), as Title is FirstLine again: a page of that release draws the row's line from
+	// it under `Dispatch-Trees: 1`. It goes with Title (root-deletes.txt).
+	// kept for one release: person-node-title
+	TitleTree model.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:
@@ -441,13 +447,20 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	return response, true, rows.Err()
 }
 
-// shapePersonNodeLines fills each of rows' FirstLineTree, for a caller that sent `Dispatch-Trees:
-// 1` (trees): the line is a cut, which no writer stores a tree of, so it is read where it stands
-// (shapeBuilt). Both versions' answers of a person's page shape their rows through it.
+// shapePersonNodeLines fills each of rows' FirstLineTree, and its TitleTree, for a caller that
+// sent `Dispatch-Trees: 1` (trees): the line is a cut, which no writer stores a tree of, so it is
+// read where it stands (shapeBuilt), as an edge's excerpt is, in the mode of the row's kind
+// (texttrees.ModeOfKind): a comment's or a message's in the body mode its body is read in, every
+// other kind's in the latest one. Title is the same line, so both fields are filled from the one
+// reading of it. Both versions' answers of a person's page shape their rows through it.
 func shapePersonNodeLines(trees bool, rows []personNode) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.text(&rows[index].FirstLineTree, rows[index].FirstLine)
+			row := &rows[index]
+			mode := texttrees.ModeOfKind(row.Kind)
+			reader.textIn(mode, &row.FirstLineTree, row.FirstLine)
+			// kept for one release: person-node-title
+			reader.textIn(mode, &row.TitleTree, row.Title)
 		}
 	})
 }

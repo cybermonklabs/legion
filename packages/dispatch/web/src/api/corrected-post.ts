@@ -357,7 +357,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   the post (`subject` empty) or whose latest reply is (`reply.first_line` empty), and a reply
  *   of the reader's answers (`["me", "answers"]`, `body` empty);
  * - a row of a person's page (`["people", login, "nodes"]`) that is the post: an empty
- *   `first_line` and no `first_line_tree`;
+ *   `first_line` and no `first_line_tree`, and the same of `title` and `title_tree`;
  * - a search hit of the post (`["search", …]`): an empty `snippet` and no `snippet_tree`;
  * - a graph read (`["references", "to", …]`) whose node is the post or a block of it, and each of
  *   its edges whose other end is: the node with no text, no tree and no pinned text, and an edge
@@ -879,7 +879,7 @@ function renamedVersionRead(
 
 /** Whether `answer` is an infinite read's (`useInfiniteQuery`): its pages, each one request's
  *  answer. */
-function isPages<P>(answer: unknown): answer is InfiniteData<P> {
+export function isPages<P>(answer: unknown): answer is InfiniteData<P> {
   return (
     typeof answer === "object" &&
     answer !== null &&
@@ -1288,14 +1288,16 @@ function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes |
 /** A row of a person's page that is the post, once `mark` is written: the edit's time, or the
  *  delete's mark with no first line and no tree of it, as the server answers the row of a deleted
  *  comment or issue message, whose cleared body leaves no first line (`listPersonNodes` in
- *  `api/person_nodes.go`), under either of its names: `first_line`, and `title`, the name a page of
- *  the release before reads. An edit keeps the first line, as every other copy keeps its words,
- *  until a read gives the new ones. */
+ *  `api/person_nodes.go`), under either of its names: `first_line` with `first_line_tree`, and
+ *  `title` with `title_tree`, the names a page of the release before reads. An edit keeps the
+ *  first line and its trees, as every other copy keeps its words, until a read gives the new
+ *  ones. */
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, first_line_tree: _tree, ...kept } = row;
+  // kept for one release: person-node-title
+  const { deleted_by: _by, first_line_tree: _tree, title_tree: _titleTree, ...kept } = row;
   // kept for one release: person-node-title
   return { ...kept, ...deletionMarks(mark.deletion), first_line: "", title: "" };
 }

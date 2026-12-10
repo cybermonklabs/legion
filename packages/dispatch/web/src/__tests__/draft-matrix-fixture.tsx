@@ -50,7 +50,7 @@ import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
 import { SEND_KIND_WORDS, UNKEYED_RETRY_NOTE } from "../features/writes/write-words";
-import { commentDeliveryFields } from "./comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { sameKeyRetryWords } from "./kept-sends-harness";
 
@@ -250,13 +250,17 @@ export interface Lists {
 /** The four reads the Conversation builds its list from, plus the two one-row event reads that
  *  carry the unread boundary and the issue's head, the read of one handoff's body, and the read
  *  of a comment's body an opened comment editor makes, answered with no blocks under ETag `"0"`
- *  unless `bodyRead` says otherwise. The returned `lists` is live: a test that changes it changes
- *  what the next refetch answers. */
+ *  unless `bodyRead` says otherwise. The comments are answered both as the issue's flat list and
+ *  as the paged route's one page of them (`commentThreadPage`), which the Conversation reads. The
+ *  returned `lists` is live: a test that changes it changes what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
+    spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(lists.comments ?? [])
+    ),
     spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {

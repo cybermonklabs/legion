@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
@@ -210,6 +211,27 @@ test("a row whose comment its author edited says so after its kind, and one nobo
       expect(page.row("comment-standing")?.textContent).toContain("Ship it on Friday.");
     });
     expect(page.row("comment-standing")?.textContent).not.toContain("edited");
+  } finally {
+    page.restore();
+  }
+});
+
+// The line is drawn from the reading the person nodes read sends of it (`first_line_tree`), never
+// a parse of the first line: drawn from the line's markdown, the row would read `Thursday` where
+// the tree reads `Friday`.
+test("a node's line is drawn from the tree the person nodes read sends of it", async () => {
+  const page = renderPage([
+    commentNode("comment-treed", {
+      first_line: "Ship it on Thursday.",
+      first_line_tree: displayTree("Ship it on Friday."),
+    }),
+  ]);
+
+  try {
+    await waitFor(() => {
+      expect(page.row("comment-treed")?.textContent).toContain("Ship it on Friday.");
+    });
+    expect(page.row("comment-treed")?.textContent).not.toContain("Thursday");
   } finally {
     page.restore();
   }

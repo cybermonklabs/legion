@@ -20,6 +20,7 @@ import {
 } from "../lib/browser-timings";
 import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
+import { commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
@@ -216,6 +217,7 @@ async function onTimedShell(
       spyOn(api, "getIssueEvents").mockResolvedValue([]),
       spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
       spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),

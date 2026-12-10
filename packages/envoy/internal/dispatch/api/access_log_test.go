@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -344,7 +345,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
@@ -1113,7 +1114,7 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 			live := true
 			var sent []map[string]any
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 			issue := createInteractionIssue(t, handler, project, "Restores beside own replies", "A spec")
 			f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
@@ -1223,7 +1224,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 			live := true
 			var sent []map[string]any
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
@@ -1277,7 +1278,7 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux, pid
 }
 
@@ -1368,7 +1369,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		testwait.Pause(late)
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The listener client's window and the roster read's timeout run on the wall clock, and the row
 	// needs neither to end it: both are set past the run, out of reach on any machine.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
@@ -1568,7 +1569,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, database)
 		defer release()
 		before := len(accessLines(t, logged))
@@ -1594,7 +1595,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, w.database)
 		defer release()
 		before := len(accessLines(t, logged))

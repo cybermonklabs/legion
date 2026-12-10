@@ -424,12 +424,13 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 20 reads the page and its shell send whatever the
- *  message cites, the same 20 that `live.e2e.ts`'s fresh load of a Conversation names one by one.
- *  The shell's Needs-you count reads the reader's own asks from
- *  `GET /api/v1/me/inbox?state=inbox`, the margin reads every open ask the reader can see from
- *  `GET /api/v1/asks/open`, and the unread count's one-entry page is `GET /api/v1/me/inbox`. */
-const FIRST_LOAD_GETS = 70;
+ *  (`tagTimedPolls`): the 50 summaries and the 21 reads the page and its shell send whatever the
+ *  message cites, among them the Conversation's first page of comment threads
+ *  (`?order=activity`) beside the review margin's list of the comments. The shell's Needs-you
+ *  count reads the reader's own asks from `GET /api/v1/me/inbox?state=inbox`, the margin reads
+ *  every open ask the reader can see from `GET /api/v1/asks/open`, and the unread count's
+ *  one-entry page is `GET /api/v1/me/inbox`. */
+const FIRST_LOAD_GETS = 71;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
