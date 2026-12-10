@@ -4,6 +4,7 @@ import { turn as nextTurn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { createComment, getInbox, withRequestTimeout } from "../api";
 import {
   BROAD_RULES,
+  type BusySettle,
   type BusySettleCause,
   broadRuleLines,
   type CrashWhere,
@@ -785,6 +786,79 @@ describe("lists", () => {
     expect(listAnswerOf('{"items":[1,2],"total":2}')).toStrictEqual({ itemsAnswered: 2 });
     expect(listAnswerOf("<html>Bad gateway</html>")).toStrictEqual({ itemsAnswered: null });
     expect(listAnswerOf('{"error":"internal"}')).toStrictEqual({ itemsAnswered: null });
+  });
+
+  /** The busy settle that stopped a run at ask.answered, its issue tab stalled, with its
+   *  readings. */
+  const BUSY: BusySettle = {
+    boundMs: 600_000,
+    pages: ["issue"],
+    probes: [],
+    stalled: [{ clockMs: 1_765_000_000_000, page: "issue", readWallMs: 720_300, taskMs: 300_006 }],
+    targetMs: 1_765_000_001_101,
+    waitedMs: 600_012,
+    what: "context.clock.runFor for ask.answered's settle",
+    where: "ask.answered",
+  };
+  /** That settle's identity alone, as each UNKNOWN it causes names it. */
+  const BUSY_CAUSE: BusySettleCause = { pages: ["issue"], what: BUSY.what, where: BUSY.where };
+
+  test("an answer the run's busy settle cut off unread takes that settle, without its readings, as its cause on a page still read; a lost page's answer keeps its loss's cause", () => {
+    expect(unreadAnswer(undefined, BUSY)).toStrictEqual({
+      busyOf: BUSY_CAUSE,
+      itemsAnswered: null,
+    });
+    const crash: LostTab = { cause: "crash", page: "board", where: "comment.created", words: null };
+    expect(unreadAnswer(crash, BUSY)).toStrictEqual({
+      crashedAt: "comment.created",
+      itemsAnswered: null,
+    });
+    const silentOrHung: readonly LostTab[] = [
+      { cause: "silent", missed: "marker", page: "board", where: "comment.created" },
+      { cause: "hung", page: "board", where: "comment.created" },
+    ];
+    for (const loss of silentOrHung) {
+      expect(unreadAnswer(loss, BUSY)).toStrictEqual({ itemsAnswered: null });
+    }
+  });
+
+  test("an uncounted answer's cause is the busy settle that stopped the run only where that stop cut off every uncounted answer of the read", () => {
+    const BOARD_ISSUES = "GET /api/v1/issues?limit=200&project=P";
+    const family = "the project's issues, which the board reads";
+    const cutOff: ListRead = { ...unreadAnswer(undefined, BUSY), key: BOARD_ISSUES, page: "board" };
+    const counted: ListRead = { itemsAnswered: 40, key: BOARD_ISSUES, page: "board" };
+    // Every uncounted answer cut off by the stop, beside a counted one, on a page the settle did
+    // not stall: the settle is the cause.
+    expect(judgeLists([cutOff, counted, cutOff]).unknowns).toStrictEqual([
+      {
+        busyOf: BUSY_CAUSE,
+        classType: null,
+        group: "lists",
+        page: "board",
+        why: `${family}: 2 of 3 answers to ${BOARD_ISSUES} went uncounted: a busy settle stopped the run at ask.answered during ${BUSY.what} before they were read`,
+      },
+    ]);
+    // An answer whose read failed while the page was still read, before the stop, beside one the
+    // stop cut off: the settle is no cause of the first, so the UNKNOWN has none.
+    const failedBefore: ListRead = { ...unreadAnswer(undefined), key: BOARD_ISSUES, page: "board" };
+    expect(judgeLists([failedBefore, cutOff]).unknowns).toStrictEqual([
+      {
+        classType: null,
+        group: "lists",
+        page: "board",
+        why: `${family}: 2 of 2 answers to ${BOARD_ISSUES} went uncounted`,
+      },
+    ]);
+    // Answers cut off by two different settles name neither.
+    const otherSettle: ListRead = {
+      busyOf: { ...BUSY_CAUSE, where: "comment.created" },
+      itemsAnswered: null,
+      key: BOARD_ISSUES,
+      page: "board",
+    };
+    expect(judgeLists([cutOff, otherSettle]).unknowns.map((item) => item.busyOf)).toEqual([
+      undefined,
+    ]);
   });
 });
 

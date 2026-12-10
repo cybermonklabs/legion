@@ -1,6 +1,13 @@
 import type { Page } from "@playwright/test";
 
-import { type ListAnswer, type ListRead, type LostTab, listAnswerOf, unreadAnswer } from "./bounds";
+import {
+  type BusySettleCause,
+  type ListAnswer,
+  type ListRead,
+  type LostTab,
+  listAnswerOf,
+  unreadAnswer,
+} from "./bounds";
 import type { TabWorkPage } from "./pages";
 import { readKey } from "./reads";
 
@@ -25,9 +32,11 @@ export interface ListResponseCapture {
   reads(): ListRead[];
   /** Waits for body reads already started, including any started while waiting. */
   settle(): Promise<void>;
-  /** Snapshots unanswered requests and body reads at this page's first loss or normal cutoff.
-   *  Call before closing the page. Already counted or uncounted answers never change. */
-  stop(loss?: LostTab): void;
+  /** Snapshots unanswered requests and body reads at this page's first loss or normal cutoff, or
+   *  at the busy settle `busy` that stopped the run, which is then the cause of each answer this
+   *  page, still read, had not read (`unreadAnswer`). Call before closing the page. Already
+   *  counted or uncounted answers never change. */
+  stop(loss?: LostTab, busy?: BusySettleCause): void;
   /** Stops capture, releases the Network buffers and settles all outstanding body reads. */
   close(): Promise<void>;
 }
@@ -86,8 +95,9 @@ export async function captureListResponses(
           body.base64Encoded ? Buffer.from(body.body, "base64").toString("utf8") : body.body
         );
       } catch {
-        // stop() records a crash only at its cutoff. A body failure seen earlier stays UNKNOWN
-        // without a cause, even if this page crashes later.
+        // stop() records a crash or a busy settle only at its cutoff. A body failure seen earlier
+        // stays UNKNOWN without a cause, even if this page crashes or a busy settle stops the run
+        // later.
         if (read.answer === undefined) read.answer = unreadAnswer(undefined);
       }
     })();
@@ -95,11 +105,11 @@ export async function captureListResponses(
     void done.then(() => pending.delete(done));
   });
 
-  const stop = (loss?: LostTab) => {
+  const stop = (loss?: LostTab, busy?: BusySettleCause) => {
     if (stopped) return;
     stopped = true;
     for (const read of reads) {
-      if (read.answer === undefined) read.answer = unreadAnswer(loss);
+      if (read.answer === undefined) read.answer = unreadAnswer(loss, busy);
     }
     requests.clear();
   };

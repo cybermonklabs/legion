@@ -2079,7 +2079,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       loggedBeforeClose = log.length;
       for (const [name, capture] of listCaptures) {
         doing(`stopping the ${name} tab's list response capture`, name);
-        capture.stop(lossOf(name));
+        // A busy settle that stopped the run is the cause of each answer it left unread on a tab
+        // still read; a lost tab's capture already stopped at its loss.
+        capture.stop(lossOf(name), stop?.busy);
       }
     },
     stopped: (failure) => {

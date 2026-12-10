@@ -27,6 +27,7 @@ import {
   isTabWorkGroup,
   type RendererCrash,
   type SettleProbe,
+  sameBusySettle,
   type TabWorkGroup,
   type TaskTimeRead,
 } from "./bounds";
@@ -82,16 +83,9 @@ function isNamedCrash(verdict: TabWorkVerdict, item: GroupUnknown): boolean {
 function isNamedBusy(verdict: TabWorkVerdict, item: GroupUnknown): boolean {
   const cause = item.busyOf;
   if (cause === undefined || item.crashOf !== undefined) return false;
-  return verdict.breaches.some((named) => {
-    const busy = named.busy;
-    return (
-      busy !== undefined &&
-      busy.what === cause.what &&
-      busy.where === cause.where &&
-      busy.pages.length === cause.pages.length &&
-      busy.pages.every((page) => cause.pages.includes(page))
-    );
-  });
+  return verdict.breaches.some(
+    (named) => named.busy !== undefined && sameBusySettle(named.busy, cause)
+  );
 }
 
 /** The UNKNOWNs that decide `verdict`'s exit: the run's own, and each of a checked group. */

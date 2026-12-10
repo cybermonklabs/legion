@@ -138,7 +138,8 @@ export interface GroupUnknown {
    *  every uncounted answer of a list read unread (`judgeLists`); absent where the cause is any
    *  other, a zero count with no crash among them. */
   readonly crashOf?: RendererCrash;
-  /** The busy settle that is this UNKNOWN's one cause. */
+  /** The busy settle that is this UNKNOWN's one cause (`judgeStop`), or that cut off every
+   *  uncounted answer of a list read unread (`judgeLists`). */
   readonly busyOf?: BusySettleCause;
 }
 
@@ -727,10 +728,15 @@ export function listItems(body: unknown): number | null {
 /** What became of the original answer to one request of a list read: the items it held, or no
  *  count where its request failed, the body holds no list, or its body could not be read.
  *  `crashedAt` names where the requesting page's renderer crashed, only where that crash kept
- *  the answer from being read (`unreadAnswer`). */
+ *  the answer from being read, and `busyOf` the busy settle that stopped the run, only where that
+ *  stop cut the answer off unread on a page still read (`unreadAnswer`). */
 export type ListAnswer =
   | { readonly itemsAnswered: number }
-  | { readonly itemsAnswered: null; readonly crashedAt?: CrashWhere };
+  | {
+      readonly itemsAnswered: null;
+      readonly crashedAt?: CrashWhere;
+      readonly busyOf?: BusySettleCause;
+    };
 
 /** One request of a list read a page made, and what became of its answer. */
 export type ListRead = { readonly page: TabWorkPage; readonly key: string } & ListAnswer;
@@ -752,12 +758,16 @@ export function listAnswerOf(text: string): ListAnswer {
 
 /** The answer of a list request that went unread, taken at the moment its read failed or was cut
  *  off, with `loss` the requesting page's first loss at that moment: a crash then is its cause,
- *  and a page still read, gone silent or stopped answering gives it none. So a crash that comes
- *  after an answer was lost is no cause of it. */
-export function unreadAnswer(loss: LostTab | undefined): ListAnswer {
-  return loss?.cause === "crash"
-    ? { crashedAt: loss.where, itemsAnswered: null }
-    : { itemsAnswered: null };
+ *  and a page gone silent or stopped answering gives it none. A page still read gives it none
+ *  either, unless `busy` names the busy settle that stopped the run at that cutoff: that settle is
+ *  then its cause. So a crash or a busy settle that comes after an answer was lost is no cause of
+ *  it. */
+export function unreadAnswer(loss: LostTab | undefined, busy?: BusySettleCause): ListAnswer {
+  if (loss?.cause === "crash") return { crashedAt: loss.where, itemsAnswered: null };
+  if (loss === undefined && busy !== undefined) {
+    return { busyOf: busyCause(busy), itemsAnswered: null };
+  }
+  return { itemsAnswered: null };
 }
 
 /** What `judgeLists` holds of one page's read of a list family. */
@@ -770,6 +780,8 @@ interface ListTally {
   uncounted: number;
   /** Where the page's renderer crashed, or undefined for no crash, for each uncounted answer. */
   readonly causes: Set<CrashWhere | undefined>;
+  /** The busy settle that stopped the run, for each uncounted answer it cut off unread. */
+  readonly busy: BusySettleCause[];
 }
 
 /** The `lists` group: each read of a list family carries a `limit` of at most 200 and answers at
@@ -777,8 +789,9 @@ interface ListTally {
  *  and the most items one answer held. A read with any answer left uncounted is UNKNOWN for its
  *  page, naming the read, however many of its other answers were counted, since an uncounted
  *  answer may have held more than 200 items: its cause is the page's renderer crash only where
- *  that crash kept every uncounted answer of the read unread. UNKNOWN where no page read any of
- *  the families. */
+ *  that crash kept every uncounted answer of the read unread, and the busy settle that stopped the
+ *  run only where that stop cut off every uncounted answer of the read. UNKNOWN where no page read
+ *  any of the families. */
 export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
@@ -787,6 +800,7 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
     if (listFamilyOf(read.key) === undefined) continue;
     const id = `${read.page} ${read.key}`;
     const seen: ListTally = byRead.get(id) ?? {
+      busy: [],
       causes: new Set<CrashWhere | undefined>(),
       most: null,
       read,
@@ -797,12 +811,13 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
     if (read.itemsAnswered === null) {
       seen.uncounted += 1;
       seen.causes.add(read.crashedAt);
+      if (read.busyOf !== undefined) seen.busy.push(read.busyOf);
     } else {
       seen.most = Math.max(seen.most ?? 0, read.itemsAnswered);
     }
     byRead.set(id, seen);
   }
-  for (const { causes, most, read, requests, uncounted } of byRead.values()) {
+  for (const { busy, causes, most, read, requests, uncounted } of byRead.values()) {
     const family = listFamilyOf(read.key);
     const limit = parseReadKey(read.key).url.searchParams.get("limit");
     const asked = limit === null ? Number.NaN : Number(limit);
@@ -829,18 +844,31 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
     if (uncounted > 0) {
       const [cause] = causes;
       const crashedAt = causes.size === 1 ? cause : undefined;
+      const [busyOf] = busy;
       const why = `${family}: ${uncounted} of ${requests} answers to ${read.key} went uncounted`;
-      unknowns.push(
-        crashedAt === undefined
-          ? { classType: null, group: "lists", page: read.page, why }
-          : {
-              classType: null,
-              crashOf: { page: read.page, where: crashedAt },
-              group: "lists",
-              page: read.page,
-              why: `${why}: the renderer crashed at ${crashedAt} before they were read`,
-            }
-      );
+      if (crashedAt !== undefined) {
+        unknowns.push({
+          classType: null,
+          crashOf: { page: read.page, where: crashedAt },
+          group: "lists",
+          page: read.page,
+          why: `${why}: the renderer crashed at ${crashedAt} before they were read`,
+        });
+      } else if (
+        busyOf !== undefined &&
+        busy.length === uncounted &&
+        busy.every((item) => sameBusySettle(item, busyOf))
+      ) {
+        unknowns.push({
+          busyOf,
+          classType: null,
+          group: "lists",
+          page: read.page,
+          why: `${why}: a busy settle stopped the run at ${busyOf.where} during ${busyOf.what} before they were read`,
+        });
+      } else {
+        unknowns.push({ classType: null, group: "lists", page: read.page, why });
+      }
     }
   }
   if (byRead.size === 0) {
@@ -1127,6 +1155,22 @@ export interface BusySettleCause {
   readonly what: string;
   readonly where: CrashWhere;
   readonly pages: readonly TabWorkPage[];
+}
+
+/** `busy`'s identity alone, without the readings a `BusySettle` carries. */
+export function busyCause(busy: BusySettleCause): BusySettleCause {
+  return { pages: busy.pages, what: busy.what, where: busy.where };
+}
+
+/** Whether `a` and `b` name one busy settle: the same call at the same step or class window,
+ *  with the same stalled pages in any order. */
+export function sameBusySettle(a: BusySettleCause, b: BusySettleCause): boolean {
+  return (
+    a.what === b.what &&
+    a.where === b.where &&
+    a.pages.length === b.pages.length &&
+    a.pages.every((page) => b.pages.includes(page))
+  );
 }
 
 /** A stalled tab whose task-time change met the busy-settle threshold. */
@@ -1457,10 +1501,7 @@ export function judgeStop(
     stop.page === null ? "no page is attributed" : `the operation was on the ${stop.page} page`;
   const why = `the run stopped at ${stop.where}: ${stop.what}; ${onPage}: ${stop.error}`;
   const unmeasured = planned.filter((where) => !completion.has(where));
-  const busyOf: BusySettleCause | undefined =
-    stop.busy === undefined
-      ? undefined
-      : { pages: stop.busy.pages, what: stop.busy.what, where: stop.busy.where };
+  const busyOf = stop.busy === undefined ? undefined : busyCause(stop.busy);
   const unknown = (
     group: GroupUnknown["group"],
     page: TabWorkPage | null,

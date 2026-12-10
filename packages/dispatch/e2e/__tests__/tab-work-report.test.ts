@@ -498,6 +498,51 @@ test("a list answer that went uncounted for any cause but its own page's crash e
   expect(exitOf(hung)).toBe(2);
 });
 
+// A list answer of a tab still read when a busy settle stopped the run: where the stop cut it off
+// unread (`unreadAnswer`), the settle is its cause, as it is of every other UNKNOWN the stop makes,
+// and the run exits 1. An answer whose read failed before the stop has no cause: exit 2.
+const INBOX_READ = "GET /api/v1/inbox?limit=50";
+const ofInbox = (answer: ListAnswer): ListRead => ({ ...answer, key: INBOX_READ, page: "inbox" });
+/** An answer the inbox had not read when the busy settle stopped the run. */
+const cutOffByBusy = unreadAnswer(undefined, busySettle);
+
+test("a list answer a busy settle's stop cut off unread is that settle's UNKNOWN, naming the page and read, and the run exits 1, beside a crash whose answer keeps its own cause", () => {
+  const run = listsRun([ofInbox(cutOffByBusy), ofInbox({ itemsAnswered: 3 })], [busyStopped]);
+  const ofRead = run.unknowns.filter((item) => item.why.includes(INBOX_READ));
+  expect(ofRead.map((item) => [item.group, item.busyOf, item.crashOf])).toEqual([
+    ["lists", { pages: ["issue"], what: busySettle.what, where: "ask.answered" }, undefined],
+  ]);
+  expect(exitOf(run)).toBe(1);
+  const report = reportLines(run);
+  expect(report).toContain(
+    `UNKNOWN lists: inbox: the Inbox: 1 of 2 answers to ${INBOX_READ} went uncounted: a busy settle stopped the run at ask.answered during ${busySettle.what} before they were read`
+  );
+  expect(report.at(-1)).toBe(
+    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash or busy settle the run names (exit 1)"
+  );
+  expect(readVerdict(JSON.stringify(run))).toEqual(run);
+  // The board crashed before the stop: its answer keeps the crash as its one cause.
+  const both = listsRun([ofBoard(cutOffByCrash), ofInbox(cutOffByBusy)], [crashed, busyStopped]);
+  expect(
+    both.unknowns
+      .filter((item) => item.why.includes(BOARD_ISSUES))
+      .map((item) => [item.crashOf, item.busyOf])
+  ).toEqual([[{ page: "board", where: "architecture.sync_failed" }, undefined]]);
+  expect(exitOf(both)).toBe(1);
+});
+
+test("a list answer whose read failed before a busy settle stopped the run takes no cause, and the run exits 2", () => {
+  const failedBefore = ofInbox(unreadAnswer(undefined));
+  const alone = listsRun([failedBefore], [busyStopped]);
+  expect(
+    alone.unknowns.filter((item) => item.why.includes(INBOX_READ)).map((item) => item.busyOf)
+  ).toEqual([undefined]);
+  expect(exitOf(alone)).toBe(2);
+  expect(reportLines(alone).at(-1)).toBe("tab-work: UNKNOWN (exit 2)");
+  // Beside one the stop cut off, of the same read.
+  expect(exitOf(listsRun([failedBefore, ofInbox(cutOffByBusy)], [busyStopped]))).toBe(2);
+});
+
 test("the summary names each page's totals and each breach and UNKNOWN by name, then each checked group", () => {
   const summary = summaryBlock(
     [line("issue"), line("inbox")],
