@@ -56,7 +56,7 @@ import {
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
 } from "@milkdown/preset-commonmark";
-import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
+import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
 import { ParserState } from "@milkdown/transformer";
 import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
@@ -65,7 +65,6 @@ import {
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -99,6 +98,7 @@ import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { authoredTrackerPlugin } from "./authored-tracker";
 import {
   assertCreatable,
   type BlockSchema,
@@ -108,7 +108,9 @@ import {
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
+import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
@@ -152,11 +154,16 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
+import { outlinerControlsPlugin } from "./outliner-controls";
+import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -184,11 +191,13 @@ import {
 } from "./reference-picker";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
 import {
-  createEditorUndoManager,
-  type EditorUndoManager,
+  connectWithLocalUndo,
+  connectWithSharedUndo,
+  releaseSharedUndo,
   sharedUndoBatchPlugin,
-  sharedUndoBeforeInput,
-  sharedUndoKeyDown,
+  startSharedUndo,
+  withLocalUndoKeys,
+  withSharedUndoKeys,
 } from "./shared-undo";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
@@ -310,8 +319,8 @@ export interface CreateProofEditorOptions {
    *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
    *  quote - or only `'read'` it. Defaults to `'edit'`. */
   access?: ProofEditorAccess;
-  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes this editor's own
-   *  changes through Yjs after the live binding connects. */
+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes only this reader's
+   *  changes through Yjs from the first editable batch, including while more batches load. */
   undo?: "shared" | "local";
   /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
    *  selection bar (the editor has already applied the mark locally with a
@@ -460,11 +469,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
    *  bar. */
   defineSelection(): boolean;
-  /** Scrolls a mark's anchor into view and pulses it. Works for both the
-   *  unified marks system and dispatchAsk marks: both render `data-id`. */
-  focusMark(markId: string): void;
-  /** Scrolls a block into view by its stable `blockId` and pulses it. */
-  focusBlock(blockId: string): void;
+  /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
+   *  nothing, where the editor draws no such mark (yet). Works for both the
+   *  unified marks system and dispatchAsk marks: both render `data-id`.
+   *  It opens every fold that hides the mark first, unless `reveal` is false: then it opens
+   *  none, and a mark a fold hides is scrolled to at that fold. A host's refocus of a target an
+   *  earlier focus found passes `reveal: false`, so a fold the reader made since stays made. */
+  focusMark(markId: string, options?: { reveal?: boolean }): boolean;
+  /** Scrolls a block into view by its stable `blockId` and pulses it, opening the folds that
+   *  hide it unless `reveal` is false, and answers whether it found the block, as `focusMark`
+   *  does. */
+  focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
   /** Highlights the marks a host has selected without changing the document. */
   setActiveMarks(markIds: readonly string[]): void;
   setActiveBlocks(blockIds: readonly string[]): void;
@@ -769,7 +784,7 @@ const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.ha
 
 /** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
  *  (./table-editing.ts). */
-const gfmPreset = gfm
+const gfmPreset = outlinerGfm
   .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
   .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
 
@@ -785,7 +800,6 @@ async function theConstruction(
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
   const sharedUndo = opts.undo === "shared";
-  let undoManager: EditorUndoManager | undefined;
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -893,6 +907,8 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     // Enter acts at the caret the browser shows, also where it is handled before the keydown read
     .use(caretBeforeEnterPlugin)
+    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
+    .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
@@ -900,11 +916,17 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(outlinerFoldsPlugin)
+    .use(outlinerActionsPlugin(opts.blockSchema))
+    .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
+    // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
+    .use(cellLineWidthsPlugin)
     .use(insertMenuPlugin)
+    .use(linkBoxPlugin(opts.blockSchema))
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
@@ -935,23 +957,18 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
-  // take their keys first.
-  view.setProps({
-    ...brokenAskInputGuards,
-    handleKeyDown(view, event) {
-      if (menuKeyDown(view, event)) return true;
-      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
-      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
-    },
-    handleDOMEvents: {
-      ...brokenAskInputGuards.handleDOMEvents,
-      beforeinput(view, event) {
-        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
-        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
+  // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
+  // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
+  // (./shared-undo.ts).
+  view.setProps(
+    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
+      ...brokenAskInputGuards,
+      handleKeyDown(view, event) {
+        if (menuKeyDown(view, event)) return true;
+        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
       },
-    },
-  });
+    })
+  );
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -1070,7 +1087,8 @@ async function theConstruction(
       const rootTop = root.getBoundingClientRect().top;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id))
+          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
       }
       return offsets;
     },
@@ -1112,10 +1130,14 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return defineSelection(view);
     },
-    focusMark(markId: string): void {
+    focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
-      if (elements.length === 0) return;
+      if (elements.length === 0) return false;
+      // `reveal: false`, a host's refocus of a mark it has found, opens no fold: a mark a fold
+      // still hides is scrolled to at the fold's outermost hidden block (`foldAnchor`), whose box
+      // measures no hidden text.
+      if (reveal) revealFoldsAt(view, elements[0]);
       // The editor's own focus scroll, which does move the box carrying the document: it is the
       // Proof editor placing its own selection inside its own DOM, and a host that keeps a
       // reader's place records it as the page's own doing rather than as the reader taking that
@@ -1123,16 +1145,20 @@ async function theConstruction(
       // has run, records the box it moved as the page's own (`focusInEditor` in
       // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
       // `features/doc/refocus-when-settled.ts`).
-      elements[0].scrollIntoView(FOCUS_SCROLL);
+      foldAnchor(elements[0]).scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "mark", markId);
+      return true;
     },
-    focusBlock(blockId: string): void {
+    focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(blockId);
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
-      if (element === null) return;
-      // The editor's own focus scroll again, for a block.
-      element.scrollIntoView(FOCUS_SCROLL);
+      if (element === null) return false;
+      // `reveal: false` opens no fold, as for a mark.
+      if (reveal) revealFoldsAt(view, element);
+      // The editor's own focus scroll again, for a block, at its fold where one still hides it.
+      foldAnchor(element).scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "block", blockId);
+      return true;
     },
     setActiveMarks(markIds: readonly string[]): void {
       setActiveHighlights(view, "mark", markIds);
@@ -1201,7 +1227,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
-      undoManager?.release();
+      if (sharedUndo) releaseSharedUndo(view);
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1228,6 +1254,7 @@ async function theConstruction(
     // document - through the window onto the blocks already built until the last batch, through
     // the binding after it - so a test or a measurement can tell from the root when the editor's
     // first block is usable.
+    const fragment = opts.ydoc.getXmlFragment("prosemirror");
     try {
       await buildTheDocumentInBatches({
         adopt: (mapping) => {
@@ -1243,25 +1270,13 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
-          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
-          if (sharedUndo) {
-            undoManager = createEditorUndoManager(opts.ydoc.getXmlFragment("prosemirror"));
-            collabService.mergeOptions({ yUndoOpts: { undoManager } });
-          }
-          collabService.connect();
-          if (beforeConnect) {
-            // Write edits to Yjs before plugin views dispatch their own non-history updates.
-            const collabPlugins = view.state.plugins.filter(
-              (plugin) => !beforeConnect.includes(plugin)
-            );
-            const plugins = [...collabPlugins, ...beforeConnect];
-            editor.ctx.set(prosePluginsCtx, plugins);
-            view.updateState(view.state.reconfigure({ plugins }));
-          }
+          if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
+          else connectWithLocalUndo(collabService, fragment);
         },
         betweenBatches: opts.betweenBatches,
-        fragment: opts.ydoc.getXmlFragment("prosemirror"),
+        fragment,
         live: () => {
+          if (sharedUndo) startSharedUndo(view, fragment);
           // Only the root's own editor shows it or marks its write path (`rootsEditors`).
           if (holdsRoot(root, claim)) {
             show(root);

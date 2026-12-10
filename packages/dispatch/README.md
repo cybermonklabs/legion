@@ -13,6 +13,9 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The issue outline keeps held content when a source refresh fails.
+A source read that fails before its first answer shows its own Retry.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -26,12 +29,177 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
+Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
+After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
+
+While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
+A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
+A decision whose text changed is drawn with its new text.
+
+A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
+Its accessible name does not wait for the remaining document blocks to finish building.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
 Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
+
+## Document editing
+
+Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
+Use Alt+Shift+Up/Down on other systems.
+Ctrl+Shift+Up/Down still selects text.
+A text selection moves every block or item it touches, with each item's descendants.
+A heading moves with its whole section, whether folded or unfolded.
+You can also drag the left-gutter handle to the destination line.
+Each move is one undo step.
+Mod+Z undoes your own document edits without undoing another reader's changes.
+Mod+Shift+Z redoes them.
+Undo and Redo also work while the document's remaining blocks load.
+Moving the caret adds no Undo step and preserves Redo, including when the editor updates list numbering.
+In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
+Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
+So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
+
+Formatting shortcuts such as Mod+B use the text selected by Shift+Home or Shift+Arrow, even when pressed immediately after the selection key.
+
+One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
+Click its arrow to fold or unfold a block.
+Drag the same control to move it.
+Blocks that cannot fold show a Move block handle instead.
+A mouse or trackpad shows the control for the block under it, also on a device with a touch screen.
+Touch input shows the control only for the caret's block.
+On a device with a coarse pointer the control is 44 px tall.
+Its center aligns with the block's first rendered line, even when the text wraps.
+An empty text block shows no control.
+Read-only documents allow local folding, but the control cannot be dragged.
+
+A move cuts and pastes the moved unit in the shared document.
+Passed blocks retain their identity and peer edits.
+Later peer edits in the moved unit survive Undo and Redo.
+An edit made inside the moved unit before that peer receives the move can be lost.
+The mover's earlier Undo steps inside that unit need not reach past the move.
+
+Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
+`Mod` means Cmd on macOS and Ctrl elsewhere.
+A heading folds its section up to, but not including, the next heading of equal or higher level.
+Your own move keeps your folds, and a folded heading you move stays folded over the same section.
+A fold hides only the blocks its section held when you folded it, so a block you add, move or drop there later stays visible.
+While a long document is still loading, the blocks that arrive inside a folded section are hidden with it, and the fold stays closed.
+Another reader's change that takes away a folded heading, or adds or takes away a block anywhere inside a folded section or list item, opens that fold whole.
+Their move, deletion or Enter there opens it, even inside a nested list, but their typing inside a hidden block keeps it closed.
+A drop lands where its line shows, never among a fold's hidden blocks.
+Moving a block up past a fold's hidden blocks puts it before the visible block above them.
+A heading moved up instead crosses the preceding section of its own level.
+Moving a block down past a fold's hidden blocks puts it after the next visible block and its section.
+With no visible block below them, the block stays where it is.
+A list item folds the blocks after its first paragraph.
+Folds affect only your view, not the shared document or undo history.
+Browser Find can reveal folded text.
+Margin placements for blocks and marks inside a fold use the position of their outermost hidden block.
+Define's answer to a selection that starts or ends inside a fold stands beside the fold, not beside the folded text.
+Selecting a margin card whose text a fold hides opens that fold.
+Folding it again keeps it folded: the scroll corrections that follow as late content draws do not reopen it.
+The block-placement pass reads each hidden block's box once, without laying out its hidden descendants.
+A selection that starts outside a fold can end inside it without opening it.
+Keyboard scrolling places a hidden selection end at its fold.
+Formatting Markdown inside a fold does not move the page.
+Place-keeping resumes when the fold opens.
+
+Open the insert menu on an empty editor line with one of these controls:
+
+- The `+` beside the line.
+
+- `/` typed at the start of the line.
+
+- Ctrl+/ (Cmd+/ on a Mac).
+
+In a table, Ctrl+/ opens the table menu instead.
+
+The insert menu offers these items where the line permits them:
+
+- Table
+
+- Image
+
+- Bullet list
+
+- Numbered list
+
+- Task list
+
+- Heading 1, Heading 2 and Heading 3
+
+- Quote
+
+- Code block
+
+- Divider
+
+- Link
+
+Select an item with the pointer.
+Or type the start of its name to filter the list.
+Press Enter to select the filtered item.
+A letter typed into a menu opened with `+` or Ctrl+/ starts that query after `/`.
+Escape closes the menu.
+A `/` typed as text stays text.
+
+Each of these blocks replaces the empty line as typing its Markdown marker there would:
+
+- Bullet list: `- `
+
+- Numbered list: `1. `
+
+- Task list: `- [ ] `
+
+- Heading 1, Heading 2 and Heading 3: `# ` through `### `
+
+- Quote: `> `
+
+- Code block: three backticks and a space
+
+- Divider: `---`
+
+The stored Markdown is the same as typed content.
+Other readers see the block.
+Undo restores the document in one step.
+The caret is in the new block's text.
+
+Link opens the address box on the empty line.
+Press Enter to write a link whose text is the address.
+Press Escape to close the box.
+
+Select editable text and press Mod+K to enter a link address.
+The address box shows the existing link's address.
+Apply writes the link, and Escape or Cancel returns to the selected text without a change.
+With no editable selection, Mod+K still opens Dispatch search.
+
+A peer's edit keeps the address box open unless it removes or rewrites the selected text or the menu's empty line.
+This applies to Mod+K and the insert menu's Link action.
+The typed address stays in the open box.
+The link's place moves with the document text.
+
+Pasting a URL over selected text links those words instead of replacing them.
+
+Type `[ ] ` at the start of an existing list item to make a task.
+The same conversion happens when plain Enter follows `[ ]` there.
+Press Mod+Enter in a task's text to toggle its checkbox.
+Read-only and comment-only access permit local folds but no content changes through these actions.
+
+The editor marks each person's typed words with their authorship (`proofAuthored`).
+The document's Yjs state stores those marks.
+The editor draws them as `<span data-proof="authored" data-by="human:<login>">`.
+The server's Markdown writes no such span.
+
+Typing a Markdown marker on an empty line turns the line into that block.
+Examples are `## `, three backticks and a space, and `> `.
+Block conversion adds no author mark.
+The text around it keeps its authorship.
+Text typed into the new block carries the typist's mark.
 
 ## Code in Markdown
 
@@ -219,9 +387,10 @@ Verification document opened by its own row, whatever item the Inbox lists first
 read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
-layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
+does for anything but a code block, one picture wider than the box, a data table, a board's
+lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's
+text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing
+more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
@@ -410,6 +579,12 @@ The reader widens each cohort's reading by whole UTC days, up to seven. A row wi
 than 20 events gives its count only.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
+On the Inbox it times the first visible paint of the list or the open row's owner line.
+The credential requests heading supplies the target only when requests are the sole settled content, including beside a refused-thread line.
+It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
+A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
+The 15-second bound still applies while a load is pending.
+Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
@@ -660,7 +835,7 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 Run the fixtures and the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
