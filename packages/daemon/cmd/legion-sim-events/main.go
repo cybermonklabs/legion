@@ -160,16 +160,11 @@ func validate(o options, path string) result {
 			r.Incomplete = append(r.Incomplete, m)
 		}
 	}
+	incomplete, fail := len(r.Incomplete) > 0, false
 	for _, b := range r.Budgets {
-		if b.Verdict == "fail" {
-			r.Status = "fail"
-		}
-		if b.Verdict == "incomplete" {
-			r.Status = "incomplete"
-		}
+		incomplete = incomplete || b.Verdict == "incomplete"
+		fail = fail || b.Verdict == "fail"
 	}
-	if len(r.Incomplete) > 0 {
-		r.Status = "incomplete"
-	}
+	r.Status = verdict(incomplete, fail)
 	return r
 }

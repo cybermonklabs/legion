@@ -552,11 +552,11 @@ func (v *validator) settle(l *ledger) budgetResult {
 	return r
 }
 func verdict(missing, fail bool) string {
-	if missing {
-		return "incomplete"
-	}
 	if fail {
 		return "fail"
+	}
+	if missing {
+		return "incomplete"
 	}
 	return "pass"
 }

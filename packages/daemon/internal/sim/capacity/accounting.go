@@ -282,9 +282,11 @@ func (a *accountant) reach(k BudgetKey, m MissingContribution) bool {
 	if k.exclusive() {
 		return false
 	}
-	why := fmt.Sprintf("its budget names no rate resource, so any resource of %s %s may hold its charge", k.OwnerKind, k.OwnerID)
+	var why string
 	if k.OwnerKind == "unknown" {
 		why = fmt.Sprintf("its budget %s has no known owner, so any budget its job could reach may hold its charge", k)
+	} else {
+		why = fmt.Sprintf("its budget names no rate resource, so any resource of %s %s may hold its charge", k.OwnerKind, k.OwnerID)
 	}
 	if m.Reason != "" {
 		why = m.Reason + "; " + why
@@ -369,10 +371,11 @@ func (l *ledger) missContent(source, reason string) {
 // Account is one run's API accounting. Each traced request is taken in at its placed instant and
 // each bounded page as bounded units, each under its own budget key alone; each incomplete
 // contribution is named in the budgets it leaves incomplete, a job with no trace in every budget.
-// A traced request, bound or contribution gap whose key is not exclusive, an unknown owner or a
-// null rate resource, complete timing or not, is missing from each budget it may have charged
-// (reach): no unit of it moves to another budget. Each background caller is combined into its
-// budget (playBackground), the webhook canceller's caller aside, and each webhook cancel the run
+// A traced request, bound, contribution gap, background caller or webhook cancel whose key is not
+// exclusive, an unknown owner or a null rate resource, is missing from each budget it may have
+// charged (reach): no unit of it moves to another budget. Complete observations of a fixed caller
+// with no calls prove it contributes nothing. Each background caller is combined into its budget
+// (playBackground), the webhook canceller's caller aside, and each webhook cancel the run
 // requested gives its calls (playCancels). At target load the reader App's windows are read and
 // checked (ReaderWindows), and a traced request charged to the reader installation is counted only
 // through a result window. Each budget's peaks, limits and verdicts follow (settle).
@@ -421,7 +424,10 @@ func Account(in AccountingInputs) (Accounting, error) {
 		for _, b := range c.Bounds {
 			k := b.Request.Budget()
 			l := a.ledger(k)
-			source := fmt.Sprintf("the bounded pages of trace %s at %s (instance %s)", b.TraceID, stamp(b.At), c.Instance)
+			source := ""
+			if !k.exclusive() || b.Request.ContentCreation == nil {
+				source = fmt.Sprintf("the bounded pages of trace %s at %s (instance %s)", b.TraceID, stamp(b.At), c.Instance)
+			}
 			a.reach(k, MissingContribution{Source: source})
 			var content *int64
 			switch created := b.Request.ContentCreation; {
@@ -465,11 +471,13 @@ func Account(in AccountingInputs) (Accounting, error) {
 // fixed caller plays its observed events; an arrival-driven caller follows its arrival_mapping
 // (arrivalDriven); a bounded caller's bound is placed where it raises each peak most, its
 // content-creating units apart (an unknown count leaves the content comparison incomplete); and an
-// unknown caller leaves its budget incomplete. Coverage changes nothing at target load. The caller
-// whose per-call records the cancellation policy names as the webhook canceller's plays its
-// records, as cancellation calls, in recorded-schedule mode alone, whose cancels are the recorded
-// ones; in a simulated mode it is skipped, and its calls come from the cancels the run makes
-// (playCancels).
+// unknown caller leaves its budget incomplete. Coverage changes no target-load count. A caller
+// whose key is not exclusive is missing from every budget it may have charged, unless complete
+// observations over the replay span prove a fixed caller made no calls; a modeled zero proves
+// nothing about attribution. The caller whose per-call records the cancellation policy names as
+// the webhook canceller's plays its records, as cancellation calls, in recorded-schedule mode
+// alone, whose cancels are the recorded ones; in a simulated mode it is skipped, and its calls
+// come from the cancels the run makes (playCancels).
 func (a *accountant) playBackground(in AccountingInputs) {
 	m := in.Background
 	canceller := ""
@@ -482,12 +490,23 @@ func (a *accountant) playBackground(in AccountingInputs) {
 		if cancels && in.Mode != modeRecordedSchedule || reader && !in.Target {
 			continue
 		}
-		l := a.ledger(c.Budget())
+		k := c.Budget()
+		l := a.ledger(k)
 		source := "background caller " + c.CallerID
 		spans := c.CoverageOver(m.SourceDigest, in.From, in.End)
 		l.a.Callers = append(l.a.Callers, CallerCoverage{CallerID: c.CallerID, Spans: spans})
 		if c.LoadRelation == RelationUnknown {
 			l.miss(source, "its load_relation is unknown, which prevents a pass")
+		}
+		if !k.exclusive() {
+			provenZero := c.LoadRelation == RelationFixed && len(spans) > 0 &&
+				!slices.ContainsFunc(spans, func(s CoverageSpan) bool { return s.Status != CoverageStatusComplete }) &&
+				!slices.ContainsFunc(c.ObservedEvents, func(ev ObservedEvent) bool {
+					return ev.RequestCount > 0 && !ev.At.Before(in.From) && ev.At.Before(in.End)
+				})
+			if !provenZero {
+				a.reach(k, MissingContribution{Source: source})
+			}
 		}
 		if !in.Target {
 			a.play(l, source, c, cancels)
@@ -602,14 +621,15 @@ func Uncovered(spans []CoverageSpan) string {
 
 // playCancels gives each webhook cancel the run requested its calls under the cancellation
 // policy, which carries cybermonklabs/legion#7310's per-event bound, since v9 per-call records
-// carry no per-cancel grouping. The calls charge the budget of the caller the policy names
-// (canceller_caller) and the background manifest holds, and no other: where the policy names no
-// caller, or one the manifest does not hold, no declared input gives the budget they charge, so
-// they are charged to none and leave every budget of the run incomplete, named with the count of
-// cancels. In recorded-schedule mode the held caller's per-call records are the calls of the
-// recorded cancels (playBackground plays them at their recorded times) and the cancels add
-// nothing. Otherwise each cancel takes the per-event bound, all its calls (Calls) on that caller's
-// budget, bounded, never observed, with the basis WebhookCallsBasis, and placed inside that
+// carry no per-cancel grouping. The calls charge only the input budget of the caller the policy
+// names (canceller_caller) and the background manifest holds. A key that is not exclusive leaves
+// each budget it may have charged missing that cancel's contribution, whether bounded or not.
+// Where the policy names no caller, or one the manifest does not hold, no declared input gives the
+// budget they charge, so they are charged to none and leave every budget of the run incomplete,
+// named with the count of cancels. In recorded-schedule mode the held caller's per-call records
+// are the calls of the recorded cancels (playBackground plays them at their recorded times), and
+// the cancels add nothing. Otherwise each cancel takes the per-event bound, all its calls (Calls)
+// on that caller's budget, bounded, never observed, with the basis WebhookCallsBasis, inside that
 // cancel's own call interval, from its request to its effective stop, where it raises each peak
 // most; the bound states no count of content-creating calls, which leaves the content comparison
 // incomplete. An act whose calls are not bounded leaves that caller's budget incomplete. The
@@ -647,16 +667,21 @@ func (a *accountant) playCancels(in AccountingInputs) {
 	if i >= 0 {
 		calls = in.Cancellation.Acts[i].APICalls
 	}
-	l := a.ledger(caller.Budget())
+	k := caller.Budget()
+	l := a.ledger(k)
+	unboundedReason := ""
 	if calls.Status != CallsBounded || calls.Bound == nil {
-		l.miss("the webhook canceller's calls", fmt.Sprintf("the cancellation policy holds no bound of its act's calls, so the calls of %d cancels are not known",
-			len(cancels)))
-		return
+		unboundedReason = fmt.Sprintf("the cancellation policy holds no bound of its act's calls, so the calls of %d cancels are not known", len(cancels))
 	}
 	for _, c := range cancels {
+		source := fmt.Sprintf("the webhook canceller's calls for the cancel of %s at %s", c.Attempt, stamp(c.At))
+		a.reach(k, MissingContribution{Source: source})
+		if unboundedReason != "" {
+			l.miss(source, unboundedReason)
+			continue
+		}
 		event := webhookEvents[c.Reason]
 		j := slices.IndexFunc(calls.Bound.PerEvent, func(b EventBound) bool { return b.Event == event })
-		source := fmt.Sprintf("the webhook canceller's calls for the cancel of %s at %s", c.Attempt, stamp(c.At))
 		if j < 0 {
 			l.miss(source, fmt.Sprintf("the policy's bound names no %q event, so the cancel's calls are not bounded", event))
 			continue

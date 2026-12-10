@@ -1093,12 +1093,16 @@ Then it prints each budget's API accounting, each budget being an owner and a ra
 A budget fails where its busiest hour or a reset window uses more than 80% of its primary limit, or a content peak passes its limit.
 It fails even where a contribution is missing, since its peaks are then a lower bound that already fails.
 Otherwise a missing trace or contribution, an unknown charge or limit and an observation that is only a lower bound leave it incomplete, never a pass.
-Each traced request and bounded page counts under its own owner and rate resource alone, and no count or unit moves to another budget.
+The independent validator keeps a failing budget's run status `fail` (exit `4`) even when other budgets or run evidence are incomplete.
+Otherwise incomplete evidence keeps status `incomplete` (exit `3`), and neither result removes missing evidence, including the `product_accounting` marker.
+Counts and units from traced requests, bounded pages, background callers and webhook cancels stay under their input owner and rate resource alone, and none move to another budget.
 A request's own gap, such as a request with no offset, a request placed before its cause or a response before its request, leaves incomplete only the budgets that the request may have charged.
 Where the request's owner and rate resource are known, that is its own budget alone.
 Where its rate resource is null, it may have charged any resource of its owner, so each budget of that owner lists it as a missing contribution.
 Where its owner is unknown, no record shows which budgets its job could reach, so every budget lists it.
 A request of unknown owner or null rate resource is missing from those budgets even where its timing is complete.
+The same completeness rule applies to background callers and webhook cancels, named by caller or run attempt.
+Complete observation coverage of the whole replay span and no observed calls prove a `fixed` caller contributes zero, even with an unknown owner; partial or missing coverage cannot prove zero, nor can a modeled bound.
 A request placed before its cause and a response before its request also stay among the run's own reasons.
 A job with no trace, or with an incomplete trace, leaves every budget incomplete, and so does each other gap of the run's own play, since work the run did not play makes requests it does not know.
 A background caller plays its observed events at recorded load, whatever its `load_relation`; one of unknown relation, and one whose observation coverage of the span is not complete, named with its gaps, leave its budget incomplete.
@@ -1107,6 +1111,8 @@ An `arrival_driven` caller follows its `arrival_mapping` (API-contract v18): wit
 Such a caller is listed among the budget's modeled callers, and the run prints its line as a model, not a measured bound, with API-contract v18's envelope: "each open copy makes calls at no more than per_unit per hour of its open time at every moment it is open, whatever its age, identity or lifetime".
 With `cancellation_policy` nothing is placed from the mapping, since the cancellation policy plays the caller; one the policy does not name, and an `arrival_driven` caller whose mapping is missing or malformed, leave its budget incomplete, named.
 The caller the cancellation policy names as the webhook canceller's is not played as background in a simulated mode: each webhook cancel the run makes takes #7310's per-event bound, 16 calls of a replacement's `checks_requested` and 12 of a removal's `destroyed`, bounded with the basis "v9 per-call records carry no per-cancel grouping" and placed whole inside the cancel's own call interval, from its request to its effective stop, where it raises each peak most; in `recorded_schedule` mode the caller's recorded calls play at their recorded times and the cancels add none.
+If the held caller's owner is unknown or its rate resource is null, each budget its calls may have charged lists the cancel as missing, without taking its bounded units.
+The same rule holds when the policy supplies no bound or no bound for the cancel's event.
 
 A target-load run reads the reader App's windows, the `reader-app/reading/` and `reader-app/results/` callers of the background manifest, before its runs, and refuses a run with none of either, a window under another installation than the others or than the bindings' reader identity, a caller id whose suffix is not its interval's start, and a window outside the cohort week.
 A traced request charged to the reader installation then counts only through a result window that covers it.
