@@ -528,7 +528,9 @@ The job runs on ubuntu-24.04 alone, the runner envoy-go-build runs on, and its k
 envoy-go-build restores the entry into the same directory before any Bazel step runs, since rule 14 of .github/scripts/check-workflow-files.sh refuses a family that ci.yaml's run never restores.
 No step of envoy-go-build reads that directory yet: the linux vet step that sets it as its GOCACHE comes with that vet's Bazel unit, and until then the restore downloads an entry nothing reads.
 A job of its own, so neither this fill nor the envoy jobs' can stop the other.
-The entry's size is an estimate until its first fill (#the-cache-footprint-on-main-and-the-storage-limit).
+Measured in a 4-CPU build Job, with cgo off and Go 1.27.3, the vet step took 1,467 s from nothing and 105 s on the directory it left.
+That directory held 4,220,198,711 bytes in 46,548 files, the 46,546 entries (4,025 MB) `end` kept, and as a tar with `gzip -1` it came to 1,038,685,511 bytes.
+actions/cache stores it with zstd, which that Job could not run, so the gzip size is an estimate, and the stored size is not measured until the first save on `main` (#the-cache-footprint-on-main-and-the-storage-limit).
 
 ## Why the fills delete the module zips
 
@@ -979,8 +981,8 @@ What `main` holds against it:
 - The families that are not Bazel's come to about 18.6 GB in 114 entries (`gh cache list --ref refs/heads/main --limit 1000`).
   The largest are `buildkit-blob` (`worker-image.yaml`, about 4.7 GB), `go-envoy-infra`, `go-notices`, `go-envoy-test` and `go-daemon` (`ci-caches.yaml`, 1.8 to 2.9 GB each).
 
-- `go-envoy-linux-vet` (`ci-caches.yaml`'s `envoy-linux-vet`) adds one entry, not in that count: an estimate puts it at about the size of `go-envoy-darwin-vet`'s, 557,758,949 bytes on `main` at `843acbaa`, to be measured after its first fill.
-  At that estimate it adds about 0.56 GB to what `main` holds, and about 0.56 GB to what a push to `main` saves before `refill-superseded` deletes the entry it replaces.
+- `go-envoy-linux-vet` (`ci-caches.yaml`'s `envoy-linux-vet`) adds one entry, not in that count: an estimate of about 1 GB, from its directory's 1,038,685,511 bytes as a tar with `gzip -1` (#what-the-go-envoy-linux-vet-fill-builds); its stored size is not measured until the first save on `main`.
+  So it adds about 1 GB to what `main` holds, and about 1 GB to what a push to `main` saves before `refill-superseded` deletes the entry it replaces.
 
 - Bazel's families come to about 11.6 GB: one disk cache for each job and architecture and one repository cache for each OS and architecture, the 50 entries a cold fill of `ci-caches.yaml` saves, read from `gh cache list`.
   `actions/cache` compresses with `zstdmt`, level 3 and no long-distance matching, which keeps about 0.26 of a Bazel disk cache's `du` and about 0.84 of a repository cache's; an estimate from each job's `du` at those ratios gave 15 GB.

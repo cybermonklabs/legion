@@ -584,8 +584,9 @@ jobs:
   envoy-linux-vet:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
-    # envoy-darwin-vet's: from nothing, this vet too compiles the whole dependency graph.
-    timeout-minutes: 30
+    # From nothing its vet took 1,467 s in a 4-CPU build Job; a fill past its limit saves
+    # nothing, so every later fill would start from nothing too.
+    timeout-minutes: 45
     outputs:
       # Named as the other fills' are.
       go-envoy-linux-vet-x64: ${{ steps.saved.outputs.go-envoy-linux-vet-x64 }}
