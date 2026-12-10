@@ -1,6 +1,7 @@
 import { afterEach, test } from "bun:test";
 import { type Cleanup, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { observeAction } from "@legion/test-fixtures/action-observation";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { assertRoleToolsWorkload, observeRoleToolsWorkload } from "../test/role-tools-pane";
 
 // Acceptance 1 of LEGION-630, and LEGION-631's deletion of the tool_call hook, on the real Oh My
@@ -22,10 +23,11 @@ const { skip, setup } = ompNatsGuard();
 // Each case starts a cold Oh My Pi pane (a pinned binary spawning and registering over NATS, which
 // reads 5-6 s) and runs its turns, so it needs more than Bun's 5000 ms default in every mode:
 // `bun run test`'s workers declare 300000 ms (`test-timeout-preload.ts`), but a run of this file
-// alone takes no worker and keeps 5000 ms. Each case and the afterEach, whose cleanup kills a real
-// Oh My Pi, therefore take that same 300000 ms as a guard of their own, as the cases of
-// `legion-stall-watchdog-omp.test.ts` do; the pane's waits here are the harness's own, not the
-// shared wait, so no case sets a row guard for it.
+// alone takes no worker and keeps 5000 ms. Each case therefore takes a guard of its own, as the
+// cases of `legion-stall-watchdog-omp.test.ts` do: the case calls `useRowGuard` for the shared
+// wait's deadline, which the pane's settle (`runLegionPane`'s `settled`) gives up at, and passes
+// the same value as `test`'s third argument for Bun's row kill, and the afterEach, whose cleanup
+// kills a real Oh My Pi, passes it as its own hook timeout.
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
@@ -41,6 +43,7 @@ const THIS_FILE = "packages/pi-legion/extensions/legion-role-tools-omp.test.ts";
 test.skipIf(skip)(
   "a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
     const observation = await observeAction(
       {
@@ -57,6 +60,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a reviewer writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
     const observation = await observeAction(
       { file: THIS_FILE, name: "a reviewer writes, reads and edits a file; jj undo --help runs" },
@@ -70,6 +74,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a merger writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
     const observation = await observeAction(
       { file: THIS_FILE, name: "a merger writes, reads and edits a file; jj undo --help runs" },
