@@ -1,11 +1,5 @@
 package textcheck
 
-// The branch of dispatch://INFRA-2614 wrote this check in internal/workflow's role_for_test.go;
-// it moved here because it walks every .go file of the module, test files included, and a row
-// keyed on a file of internal/workflow would put every test file of packages/daemon - this
-// package's and the live tests' among them - on daemon-go's filter (dispatch://INFRA-1413).
-//ci:reads packages/daemon/**/*.go walks every .go file under packages/daemon (../..,) and TestEveryReaderOfRoleForLeavesTheArchitectUnchanged parses each one
-
 import (
 	"go/ast"
 	"go/parser"
@@ -16,15 +10,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// The list of every reader of phase.RoleFor stands here, and not beside the table of what RoleFor
-// answers (internal/workflow's role_for_test.go, TestRoleForAnswersEveryPhaseOfPhaseAll), because
-// the check reads every Go file of packages/daemon, test files included, for the test names the
-// list points at. A test of internal/workflow that read them would put every test file of the
-// module on the filter of the daemon's Go job, this package's and the live tests' among them, so
-// an edit to one of those would start that job's whole suite. This package's job already reads
-// that set for TestEveryCreatedDatabaseIsAFileCopy, and the check needs nothing a product package
-// compiles: it parses source.
 
 // readerSite is one function of the daemon that a reader list of this package holds - a reader of
 // phase.RoleFor or one of its forwarders (readsRoleFor), or a reader of an issue's pull request
@@ -137,7 +122,8 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role of the step at a task's place, of the phase's role on a run with no plan rows: what
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
-	// of admitted names no role (noticeFor), the role a return out of awaiting_children starts
+	// of admitted names no role (noticeFor), the role whose completion names the report and the commit
+	// that move's end takes (endOfTransition), the role a return out of awaiting_children starts
 	// (Engine.goBack), the role of the step a freed agent starts (Engine.handOn), the role a restart
 	// starts at a task's first step (Engine.startAtFirstStep) and the role of the first step of each
 	// task whose needs are done (Engine.startReady), none of which is admitted's, the role whose
@@ -148,10 +134,12 @@ var roleForReaders = map[readerSite]roleForReader{
 	// Engine.scopeOfRole and Engine.completionScope), which picks a task and starts nothing. At step
 	// it is the role of the deployment the plan names there, which the tests after the first hold:
 	// the move a step of such a role starts and reports (Engine.transition), the stop of its task
-	// (Engine.taskStopped), its start's agent (Engine.startAgent) and the row of its place that a
-	// start no start of this release counted reads (Engine.upgradedStart).
+	// (Engine.taskStopped), its start's agent (Engine.startAgent), the row of its place that a
+	// start no start of this release counted reads (Engine.upgradedStart), and the commit the end
+	// of a step of a role the plan defines takes from its completion (endOfTransition).
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, tests: []string{"TestParentWaitsHoldsEveryPhaseStart", "TestADeploymentRoleOfAnyTypeStartsAndReports",
-		"TestAnOwnersStopAtADeploymentStepNamesItsRole", "TestTheStartOfADeploymentStepNamesItsAgent", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
+		"TestAnOwnersStopAtADeploymentStepNamesItsRole", "TestTheStartOfADeploymentStepNamesItsAgent", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn",
+		"TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports"}},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:                       {calls: 2, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
@@ -166,7 +154,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
-	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

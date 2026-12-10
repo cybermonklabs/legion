@@ -1,0 +1,426 @@
+{
+  "get": {
+    "description": "Read one issue: its own fields, and artifacts, its documents, files and images in creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts out: the answer is then the issue's own fields and the members include= names, read with no statement on the issue's documents. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. include= adds, each as a member of its name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no artifact=, 0 when it holds none; progress, its spec's task-list items and its direct children, each null when it has none; open_asks, its open asks, oldest first, each as GET /api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null where the daemon said nothing, in step order; reach, where its route reaches now and what state the session holding its claim is in, read from the Envoy listener, each null where there is none; where the listener did not answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; referenced_by_count, how many references to it stand; and legion, its Legion state from what the Legion intake recorded of the daemon of its project, the body a /ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET /api/v1/issues/{key}/legion answers it, read is the newest read of the daemon or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no run, and grows with each write of a run that stores something new. A project that names no daemon is not refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "operationId": "getApiV2IssuesByKey",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "include",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "blocks",
+              "comment_count",
+              "open_asks",
+              "children",
+              "progress",
+              "design_gates",
+              "reach",
+              "referenced_by_count",
+              "legion"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "exclude",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "artifacts"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/IssueReadV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  },
+  "patch": {
+    "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside status-change options) or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND.",
+    "operationId": "patchApiV2IssuesByKey",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/PatchIssueV2Input"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/IssueWithWriteAdvice"
+                },
+                {
+                  "$ref": "#/components/schemas/StatusChangeAnswer"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "401": {
+        "description": "Unauthorized",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "403": {
+        "description": "Forbidden",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "404": {
+        "description": "Not Found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ForeignChildOpenError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ParentStatusConflictBody"
+                },
+                {
+                  "$ref": "#/components/schemas/StatusChangeConflict"
+                },
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "422": {
+        "description": "Unprocessable Entity",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "429": {
+        "description": "Too Many Requests",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "500": {
+        "description": "Internal Server Error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "503": {
+        "description": "Service Unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ADVANCES_INPUT": 400,
+      "ADVANCES_REVISION": 409,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "ASSIGNEE_NOT_ALLOWED": 400,
+      "BLOCKED_BY_INPUT": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "BROWSER_SIGN_IN_REQUIRED": 403,
+      "CAP_EXCEEDED": 400,
+      "COMPONENTS_INPUT": 400,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "DUE_DATE_INPUT": 400,
+      "EXTERNAL_LINK_TAKEN": 409,
+      "FOREIGN_CHILD_OPEN": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_ISSUE": 400,
+      "INVALID_JSON": 400,
+      "INVALID_PRIORITY": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_STATUS": 400,
+      "INVALID_URL": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CHANGED": 409,
+      "ISSUE_CLOSED": 409,
+      "ISSUE_CYCLE": 409,
+      "ISSUE_NOT_FOUND": 404,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LABELS_INPUT": 400,
+      "LEGION_STATUS_SCOPE_REQUIRED": 403,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PARENT_CONTENDED": 409,
+      "PARENT_INPUT": 400,
+      "PARENT_STATUS_CONFLICT": 409,
+      "PARENT_TOO_DEEP": 409,
+      "PROJECT_SCOPE": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RANK_INPUT": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "ROUTE_INVALID": 400,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STATUS_CHANGE_INPUT": 400,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

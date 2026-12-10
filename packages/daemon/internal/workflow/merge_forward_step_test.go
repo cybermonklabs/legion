@@ -207,8 +207,9 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim"), Entry: 1})
 			return pool
 		}
-		// Every push of an issue in the workflow asks the read (mergeStateOwed), at either place.
-		reads := []string{"LEGION-208"}
+		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
+		// named by its repository and number, at either place.
+		reads := []string{"sjawhar/legion#42"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {
 			pool := seed(t)
@@ -309,7 +310,7 @@ func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
 // toldOf is the merge-forward message step to role about conflictHead onto main, with the issue in
 // at, for why.
 func toldOf(role claim.Role, step record.MergeForwardStep, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
-	return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, PullRequest: 42, Why: why}
+	return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // A confirmed conflict asked of while the task stands at its implementation step asks the agent of

@@ -23,14 +23,14 @@
 // tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
 // plays, each answering with the model its launch's spec named.
 //
-// Dispatch's block schema is at version 15 in this release, which reads plan_role from version 13
-// and creates it only from version 16 (pmdoc/schema/blocks.json), so what ships is the daemon's
-// read of the roles a stored plan defines. The driver first has the owner's write of the role block
-// refused, through the CLI and through the route, then writes creatable_since 15, the version
-// Dispatch serves, on the plan_role node of Dispatch's database and waits until Dispatch serves
-// plan_role as creatable (makePlanRoleCreatable, plan_roles_test.go), and proves the daemon reads
-// the stored plan's role and runs it on that store. This models a store whose manifest creates
-// plan_role at its own version, not a real build that creates it.
+// Dispatch's block-schema manifest reads plan_role from version 13, its since, and creates it only
+// from its creatable_since, above the manifest's own version (pmdoc/schema/blocks.json), so what
+// ships is the daemon's read of the roles a stored plan defines. The driver first has the owner's
+// write of the role block refused, through the CLI and through the route, then writes
+// creatable_since at the version Dispatch serves, on the plan_role node of Dispatch's database and
+// waits until Dispatch serves plan_role as creatable (makePlanRoleCreatable, plan_roles_test.go),
+// and proves the daemon reads the stored plan's role and runs it on that store. This models a
+// store whose manifest creates plan_role at its own version, not a real build that creates it.
 package daemon
 
 import (

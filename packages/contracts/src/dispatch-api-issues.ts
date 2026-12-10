@@ -201,8 +201,9 @@ export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
 export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
 
 /** What an `issue.created`, `issue.updated` or `issue.closed` write changed, read in its own
- *  transaction. Each field is absent from every other `issue.*` type and from an event written
- *  before the fields existed, which a reader takes as "anything may have changed". */
+ *  transaction. `issue.claimed` and `issue.released` carry `ancestors` too, and each other field
+ *  is absent from every other `issue.*` type. Each is absent from an event written before the
+ *  fields existed, which a reader takes as "anything may have changed". */
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
@@ -219,7 +220,7 @@ export const issueEventChangesFields = {
   /** Present only when the status or the assignee moved: for a close or a reopen every login
    *  with a Replies row on one of the issue's open asks, for an assignee move the assignee the
    *  issue was taken from and the one it was given to - a side holding nobody named as the
-   *  project's default assignee, the person the issue's questions reach while nobody holds it -
+   *  project's default assignee, where questions without an explicit recipient go -
    *  for the two together the sorted union of both, and for any other status move `[]`. */
   thread_logins: z.array(z.string()).optional(),
   /** On an `issue.created` whose create went past the near-copy refusal with `force`: `past`
@@ -277,7 +278,9 @@ export const IssueEventPayloadSchema = z.object({
  * `issue.claimed` and `issue.released`: who is working the issue now, whose claim this one
  * replaced or cleared, and why. `previous_claim` is present on a takeover (the holder's
  * session was no longer live), a release, and a close; the previous claimant's own agent
- * topic receives the event so it learns it no longer holds the work.
+ * topic receives the event so it learns it no longer holds the work. `ancestors` is the issue's
+ * parent chain, as on `issue.created`, `issue.updated` and `issue.closed`, absent from an event
+ * written before it existed.
  */
 export const issueClaimEventPayloadFields = {
   key: z.string(),
@@ -287,6 +290,7 @@ export const issueClaimEventPayloadFields = {
   claim: IssueClaimSchema.nullable(),
   previous_claim: IssueClaimSchema.optional(),
   reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+  ancestors: issueEventChangesFields.ancestors,
 };
 
 export const IssueClaimEventPayloadSchema = z.strictObject(issueClaimEventPayloadFields).readonly();
@@ -318,12 +322,13 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
  * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
- * (Legion's six in workflow order, then each role the deployment defines by name); the event's
- * actor is the daemon's session and its `created_at` the time of the write, so the issue's log says
- * which session held each role at a past time. A publication that leaves the fold as it stands
- * appends none, and the log holds no change made before the release that writes the event. Quiet: it
- * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
- * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
+ * (Legion's six in workflow order, then each other role by name, a role the deployment or the
+ * issue's plan defines); the event's actor is the daemon's session and its `created_at` the time of
+ * the write, so the issue's log says which session held each role at a past time. A publication
+ * that leaves the fold as it stands appends none, and the log holds no change made before the
+ * release that writes the event. Quiet: it wakes nobody. Strict: the Go writer
+ * (`issueRoleHoldersChange` in `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits
+ * exactly these three fields.
  */
 export const IssueRoleHoldersChangedEventPayloadSchema = z
   .strictObject({

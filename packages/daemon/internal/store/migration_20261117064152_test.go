@@ -215,6 +215,14 @@ func (s rollBackStore) recordID(place string) string {
 // asks and queued messages these tests do not seed, besides deleting its version row. The
 // status-write way back only changes queued next-change-todo status rows, which these tests do
 // not seed, and keeps its table and version row.
+// The step commits' takes the keys startCommit and endCommit off the queued step records and the
+// kept starts and drops step_starts.start_commit and step_starts.end_commit and its version row;
+// no test here seeds a step record or a kept start that names a commit, or reads either column,
+// so left out it changes nothing they read.
+// The sign-off wake's takes afterSignOff off queued supervise rows, clears sign-off obligations
+// and reasons in step_starts and marks in claims, and deletes its version row while leaving its
+// five columns and their check standing. rollBackStore's tests seed no sign-off state or supervise
+// row and read none of those columns, so omitting it changes nothing they read.
 // The production check of each merge's touches production_checks and queued check_bound rows,
 // which the tests do not seed.
 // The claim launch failure times' takes the key readmission off queued supervise rows and the

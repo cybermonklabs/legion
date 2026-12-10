@@ -46,7 +46,7 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
 	reviewer := record.PhaseRow{Role: claim.RoleReviewer, Entry: 3}
 	standing := func(w Walk) Standing {
-		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows)
+		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows, "")
 		if err != nil {
 			t.Fatal(err)
 		}

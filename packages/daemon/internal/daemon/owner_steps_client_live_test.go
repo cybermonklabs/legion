@@ -409,7 +409,9 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 }
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
-// tree, report as the pane's handoff record answers it. It answers what the script printed.
+// tree, report as the pane's handoff record answers it. It answers what the script printed. The
+// run, and with it the client's requests to the daemon, ends at replyContext's moment, so a daemon
+// that never answers fails the test by name before Go's alarm.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -427,14 +429,16 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v; stdout %q; stderr %q", call, tree, err, out, stderr.String())
+		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (replyContext: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
 	}
 	var last string
 	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {

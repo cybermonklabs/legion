@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "below_first": {
+      "type": "boolean"
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "below_first"
+  ],
+  "type": "object"
+}

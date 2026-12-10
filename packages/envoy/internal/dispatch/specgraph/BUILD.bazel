@@ -97,7 +97,7 @@ go_test(
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     embed = [":specgraph"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -107,6 +107,7 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",

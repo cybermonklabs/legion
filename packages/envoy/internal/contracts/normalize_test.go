@@ -1,8 +1,5 @@
 package contracts
 
-//ci:reads packages/contracts/fixtures/github-envelopes/* TestGithubTopicKindsHoldEveryTokenAfterTheRepository
-//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold; githubFixture reads workflow-run-default-branch-schedule.json, workflow-run-default-branch-push.json, workflow-run-other-branch-dispatch.json and workflow-run-fork-pull-request.json for the TestGithubEnvelopesDefaultBranchWorkflow tests
-
 import (
 	"encoding/json"
 	"fmt"

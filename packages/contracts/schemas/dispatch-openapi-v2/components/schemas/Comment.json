@@ -1,0 +1,174 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Anchor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anchor_block": {
+      "$ref": "#/components/schemas/BlockPath"
+    },
+    "anchor_block_error": {
+      "type": "string"
+    },
+    "answers": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "body": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deleted_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/CommentDelivery"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "edited_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mentions": {
+      "items": {
+        "$ref": "#/components/schemas/CommentMention"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlock"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved": {
+      "type": "boolean"
+    },
+    "resolved_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "suggestion": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Suggestion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "turn": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "artifact_id",
+    "author",
+    "body",
+    "anchor",
+    "reply_to",
+    "answers",
+    "ask_id",
+    "turn",
+    "resolved",
+    "resolved_by",
+    "resolved_at",
+    "edited_at",
+    "deleted_at",
+    "deleted_by",
+    "suggestion",
+    "created_at",
+    "mentions",
+    "deliveries",
+    "reply_block"
+  ],
+  "type": "object"
+}

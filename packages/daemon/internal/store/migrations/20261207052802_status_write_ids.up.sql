@@ -40,7 +40,9 @@
 -- change's writes", as the step an operator runs. internal/textcheck's
 -- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
 -- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
--- with no error.
+-- with no error. Run 20261205150818_merge_forward_own first, then 20261205150814_plan_roles, where
+-- the rollback runs them. Then run 20261208143936_step_commits, where the rollback runs that newer
+-- release's way back, then this one.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')
 -- where kind = 'dispatch_status' and payload->>'kind' = 'next-change-todo'

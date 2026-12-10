@@ -65,7 +65,7 @@ func TestASlotOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.store.claims = append(g.store.claims, supervise.Claim{Token: token, Issue: testTree, Role: slot, Generation: 1})
+		g.store.claims = append(g.store.claims, supervise.Claim{Token: token, Project: testProject, Issue: testTree, Role: slot, Generation: 1})
 	}
 	g.store.mu.Unlock()
 	secrets := g.kube.CoreV1().Secrets(testNamespace)

@@ -2,7 +2,16 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "apitest",
-    srcs = ["multipart.go"],
+    srcs = [
+        "multipart.go",
+        "role_file.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/model",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )
