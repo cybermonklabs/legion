@@ -11,7 +11,7 @@
     "users": "Every other declaration of the package's test files that names the type; at least one is a test that constructs it, by a composite literal whose own type is the type.",
     "recorder": "For tie writes: the code at the pin that writes the span's writes diagnostic.",
     "variable_bodies": "For server by variable, exactly these bodies: each function whose body starts a span of a key the entry names, the key a string literal of that body; the function that reads the variable; the constant that names it; and each function on the path from that read to the connection the spans' statements run on, as the entry's path says. None of them may read any other environment variable: a Getenv or LookupEnv of anything but the variable's literal or, in the constant's package, the constant, or any Environ.",
-    "ruled_out": "For server by variable: every hit at the pin of the search the reader runs over every .go file of the repository (git grep at the pin's commit, or of the plain tree where the bound files are read from one): a Setenv( or Unsetenv( on a line that names the variable or its constant, any Clearenv(, and a line that names either with the word Env, a child's environment. Each is path:line, with why the entry's test binaries do not link it. A hit the entry does not list, or a listed one the search does not find, gives nothing.",
+    "ruled_out": "For server by variable: every hit at the pin of the search the reader runs over every .go file of the repository (git grep at the pin's commit, or of the plain tree where the bound files are read from one): a Setenv( or Unsetenv( on a line that names the variable or its constant, any Clearenv(, and a line that names either with the word Env, a child's environment. Each is its file, its line's text trimmed of surrounding whitespace, and the reason the entry's test binaries do not link it; no line number, so a hit an edit moves stays the same hit, and a file that holds the same line twice lists it twice. A hit the entry does not list, a listed one the search does not find, or a hit found a different number of times than it is listed, gives nothing.",
     "blobs": "For server by variable: the Git blob id at the pin of each file whose bodies the entry binds, for a reviewer to find that source. The reader checks the bodies' SHA-256, not the blob ids.",
     "derivation": "Every hash and every search hit was derived with git cat-file, git ls-tree and git grep from each pin's own Git objects, pin by pin, by a script kept outside the repository; none was written by hand."
   },
@@ -272,12 +272,28 @@
             "packages/envoy/internal/dispatch/store/testhooks.go": "d732b291815041ad33b96b938777e7e216e557f2",
             "packages/envoy/internal/testpg/testdb/testdb.go": "b143ac307494d92f09538c7a6d598392c32df789"
           },
-          "ruled_out": {
-            "packages/daemon/internal/launcher/volumetrim_test.go:1740": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
-            "packages/daemon/internal/launcher/volumetrim_test.go:1742": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
-            "packages/envoy/internal/dispatch/store/storetest/teardown_end_test.go:104": "a child process's environment (Env) that names DatabaseURLEnv in teardown_end_test.go, a _test.go file of package storetest (packages/envoy/internal/dispatch/store/storetest) of module github.com/sjawhar/envoy (packages/envoy/go.mod). api.test links package storetest, whose helpers record these spans, but not this file: a _test.go file is compiled only into its own package's test binary, here storetest's. It sets the variable in a child it starts, not in its own process.",
-            "tools/models/internal/runner/lean_test.go:321": "a Setenv of DISPATCH_TEST_DATABASE_URL in lean_test.go, a _test.go file of package runner (tools/models/internal/runner) of module github.com/sjawhar/legion/tools (tools/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
-          }
+          "ruled_out": [
+            {
+              "file": "packages/daemon/internal/launcher/volumetrim_test.go",
+              "text": "os.Clearenv()",
+              "reason": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+            },
+            {
+              "file": "packages/daemon/internal/launcher/volumetrim_test.go",
+              "text": "os.Clearenv()",
+              "reason": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+            },
+            {
+              "file": "packages/envoy/internal/dispatch/store/storetest/teardown_end_test.go",
+              "text": "child.Env = append(os.Environ(), DatabaseURLEnv+\"=\"+server.String(), teardownEndChildEnv+\"=1\")",
+              "reason": "a child process's environment (Env) that names DatabaseURLEnv in teardown_end_test.go, a _test.go file of package storetest (packages/envoy/internal/dispatch/store/storetest) of module github.com/sjawhar/envoy (packages/envoy/go.mod). api.test links package storetest, whose helpers record these spans, but not this file: a _test.go file is compiled only into its own package's test binary, here storetest's. It sets the variable in a child it starts, not in its own process."
+            },
+            {
+              "file": "tools/models/internal/runner/lean_test.go",
+              "text": "t.Setenv(\"DISPATCH_TEST_DATABASE_URL\", \"\")",
+              "reason": "a Setenv of DISPATCH_TEST_DATABASE_URL in lean_test.go, a _test.go file of package runner (tools/models/internal/runner) of module github.com/sjawhar/legion/tools (tools/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+            }
+          ]
         },
         "181946b206d5d1a7d4be53ddc86d0b152ea31437": {
           "bodies": {
@@ -330,12 +346,28 @@
             "packages/envoy/internal/dispatch/store/testhooks.go": "d732b291815041ad33b96b938777e7e216e557f2",
             "packages/envoy/internal/testpg/testdb/testdb.go": "78973e0f3bcb91d0e433276676af31cc5557c546"
           },
-          "ruled_out": {
-            "packages/daemon/internal/launcher/volumetrim_test.go:1740": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
-            "packages/daemon/internal/launcher/volumetrim_test.go:1742": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
-            "packages/envoy/internal/dispatch/store/storetest/teardown_end_test.go:104": "a child process's environment (Env) that names DatabaseURLEnv in teardown_end_test.go, a _test.go file of package storetest (packages/envoy/internal/dispatch/store/storetest) of module github.com/sjawhar/envoy (packages/envoy/go.mod). api.test links package storetest, whose helpers record these spans, but not this file: a _test.go file is compiled only into its own package's test binary, here storetest's. It sets the variable in a child it starts, not in its own process.",
-            "tools/models/internal/runner/lean_test.go:321": "a Setenv of DISPATCH_TEST_DATABASE_URL in lean_test.go, a _test.go file of package runner (tools/models/internal/runner) of module github.com/sjawhar/legion/tools (tools/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
-          }
+          "ruled_out": [
+            {
+              "file": "packages/daemon/internal/launcher/volumetrim_test.go",
+              "text": "os.Clearenv()",
+              "reason": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+            },
+            {
+              "file": "packages/daemon/internal/launcher/volumetrim_test.go",
+              "text": "os.Clearenv()",
+              "reason": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+            },
+            {
+              "file": "packages/envoy/internal/dispatch/store/storetest/teardown_end_test.go",
+              "text": "child.Env = append(os.Environ(), DatabaseURLEnv+\"=\"+server.String(), teardownEndChildEnv+\"=1\")",
+              "reason": "a child process's environment (Env) that names DatabaseURLEnv in teardown_end_test.go, a _test.go file of package storetest (packages/envoy/internal/dispatch/store/storetest) of module github.com/sjawhar/envoy (packages/envoy/go.mod). api.test links package storetest, whose helpers record these spans, but not this file: a _test.go file is compiled only into its own package's test binary, here storetest's. It sets the variable in a child it starts, not in its own process."
+            },
+            {
+              "file": "tools/models/internal/runner/lean_test.go",
+              "text": "t.Setenv(\"DISPATCH_TEST_DATABASE_URL\", \"\")",
+              "reason": "a Setenv of DISPATCH_TEST_DATABASE_URL in lean_test.go, a _test.go file of package runner (tools/models/internal/runner) of module github.com/sjawhar/legion/tools (tools/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+            }
+          ]
         }
       },
       "path": "On the admin pool. storetest.dropThenForce: goDrop starts each span, and dropThenForce runs each of its statements through teardownExec on shared.admin. storetest.clone: createTestDatabase starts each span, for the test's database that clone asks for, and runs its create through createFrom on adminExec, which runs it through adminExecUntil on a connection that acquireAdminUntil takes from shared.admin. storetest.makeTemplate: makeTemplate starts each span and runs its create through createFrom on adminExecUntil, on the same pool. Only openAdmin sets shared.admin and shared.server, from raw: ready passes it what serverFromEnv answers, and makeEagerly what eagerServer, which reads serverFromEnv, answers through runPackage. openAdmin parses raw, keeps it as shared.server and opens the pool on databaseURL(shared.server, \"postgres\") through testdb.OpenAdminPoolConfiguredForTest, which keeps the URL but its connect_timeout (otherPairs) and whose AdminPool.Pool answers the pool. The pool's configuration changes only by openAdmin's own settings (application_name, the pool's sizes, the connect timeout and raw's dialer) and by shared.pools, which only harness.setCopyPolicy sets, through SetCopyPolicy, which runPackage calls with store.PingEveryAcquireForTest, a ShouldPing alone; none of them sets a host. On the template connection. storetest.invalidTemplate: templateConn.buildUnderLock starts each span and runs its statement on c.conn. storetest.serverTemplate: serverTemplate starts the span of a template it finds, which runs no statement; templateConn.makeBuild the span of the build's create, which it runs on c.conn; and templateConn.buildUnderLock the rename that ends the build, which it runs on c.conn. serverTemplate calls buildUnderLock, which calls makeBuild, and findOrMakeOpen calls serverTemplate with the connection templateConnection answers on the server it parses from what serverFromEnv answers. templateConnection opens that connection through openTemplateConn, and templateConn.reconnectWhereLost opens it again on the same c.server, each through connectTemplate on databaseURL(server, \"postgres\") as testdb.WithConnectEnd gives it, which sets only its connect_timeout (otherPairs, connectTimeout). serverFromEnv reads only DatabaseURLEnv, the constant that names DISPATCH_TEST_DATABASE_URL. In storetest's non-test files every write of shared.admin, shared.server, shared.pools, openConn.conn and a templateConn's conn and server, and every call of the functions that open or hand over these connections, lies in a bound body, and every literal of a key lies in a bound body that starts that key's spans.",

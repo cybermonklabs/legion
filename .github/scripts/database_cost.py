@@ -3010,13 +3010,14 @@ def variable_reads(text: str, code: str, start: int, end: int, entry: dict, own_
     return own, other
 
 
-def setter_hits(repo: Repo, head: str, entry: dict) -> set[str] | None:
-    """Each line, as path:line, of a .go file of the repository at the run's pin that may set the entry's
-    variable in a process: a Setenv( or Unsetenv( on a line that names the variable or its constant, any
-    Clearenv(, and a line that names either with the word Env (a child's environment). It reads the pin as
-    pin_source does: git grep at the pin's commit where the git repository at --repo holds it, else git grep
-    of the plain tree at --repo, every file, only where every run the invocation reads has that head_sha.
-    None where neither reads the pin."""
+def setter_hits(repo: Repo, head: str, entry: dict) -> list[tuple[str, str]] | None:
+    """Each line of a .go file of the repository at the run's pin that may set the entry's variable in a
+    process, as its path and its text trimmed of surrounding whitespace, sorted: a Setenv( or Unsetenv( on
+    a line that names the variable or its constant, any Clearenv(, and a line that names either with the
+    word Env (a child's environment). A hit holds no line number, so an edit that moves it changes nothing,
+    and two equal lines of one file are two hits. It reads the pin as pin_source does: git grep at the pin's
+    commit where the git repository at --repo holds it, else git grep of the plain tree at --repo, every
+    file, only where every run the invocation reads has that head_sha. None where neither reads the pin."""
     names = (entry["variable"], entry["constant"])
     search = ["grep", "-z", "-n", "-I", "--no-color", "--no-column", "-F",
               "-e", names[0], "-e", names[1], "-e", "Clearenv("]
@@ -3031,13 +3032,13 @@ def setter_hits(repo: Repo, head: str, entry: dict) -> set[str] | None:
     if done.returncode not in (0, 1):
         return None
     named = re.compile("|".join(rf"\b{re.escape(name)}\b" for name in names))
-    hits = set()
+    hits = []
     for record in done.stdout.decode("utf-8", "replace").split("\n"):
         path, _, rest = record.partition("\0")
-        number, _, line = rest.partition("\0")
+        _, _, line = rest.partition("\0")
         if "Clearenv(" in line or (named.search(line) and GO_SETTER.search(line)):
-            hits.add(f"{path.removeprefix(prefix)}:{number}")
-    return hits
+            hits.append((path.removeprefix(prefix), line.strip()))
+    return sorted(hits)
 
 
 def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
@@ -3046,7 +3047,8 @@ def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     variable's literal; some bound body reads the variable, and none reads any other part of the
     environment (variable_reads); each key the entry names is a string literal of a bound body, the one
     that starts its spans; and the search for an in-process setter of the variable (setter_hits) finds at
-    the pin exactly the hits the entry rules out there."""
+    the pin exactly the hits the entry rules out there, each as many times as the entry lists it, matched
+    by file and line text."""
     bodies = bound_bodies(repo, head, binding["bodies"])
     if bodies is None:
         return False
@@ -3065,7 +3067,8 @@ def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
                 return False
             reads += own
             keys |= {key for key in entry["keys"] if go_literal(text, code, start, end, key)}
-    return reads > 0 and keys == set(entry["keys"]) and setter_hits(repo, head, entry) == set(binding["ruled_out"])
+    ruled_out = sorted((hit["file"], hit["text"]) for hit in binding["ruled_out"])
+    return reads > 0 and keys == set(entry["keys"]) and setter_hits(repo, head, entry) == ruled_out
 
 
 def variable_service(row: dict | None, variable: str) -> str | None:
