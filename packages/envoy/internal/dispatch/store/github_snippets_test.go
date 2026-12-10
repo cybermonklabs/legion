@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -180,6 +181,63 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	a, err = cache.Authority(t.Context(), repo, reader)
 	if err != nil || a.Proof != nil {
 		t.Fatalf("old token writer supplied a new-token proof: %+v %v", a, err)
+	}
+}
+
+// A proof's publication deletes the same reader's proofs of that repository at older generations,
+// which no read judges any more, and every proof past githubauthority.ProofLifetime, so the table
+// keeps no more than the proofs a read can still use. It deletes neither the proof it writes nor
+// another reader's current proof.
+func TestGitHubAuthorityProofPublicationDeletesSupersededAndExpiredProofs(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	_, reader := githubAuthorityConnection(t, database)
+	cache := GitHubSnippets{Pool: database.Pool}
+	const repo = "acme/widgets"
+	publishProof := func(key string) {
+		t.Helper()
+		claim, won, err := cache.Claim(t.Context(), repo, key)
+		if err != nil || !won {
+			t.Fatalf("claim: %v %v", won, err)
+		}
+		proofKey := reader.Key
+		result := GitHubPublication{RepositoryID: 3130,
+			Decision: &githubauthority.Decision{Visibility: githubauthority.Private, DecidedAt: claim.StartedAt},
+			Reader:   &proofKey, Proof: &githubauthority.Proof{Granted: true, MadeAt: claim.StartedAt}}
+		if ok, err := cache.Publish(t.Context(), claim, result); err != nil || !ok {
+			t.Fatalf("publish the proof at token generation %d: %v %v", proofKey.TokenGeneration, ok, err)
+		}
+	}
+	publishProof("proof at token 3")
+	// A refresh moves the connection to its next token generation.
+	githubAuthorityExec(t, database, `update github_connections set token_generation = token_generation + 1 where subject = $1`, reader.Key.Subject)
+	reader.Key.TokenGeneration++
+	// Another reader's current proof of the same repository, at generations below alice's, and its
+	// proof of another repository, made longer ago than the lifetime.
+	githubAuthorityExec(t, database, `insert into github_reader_proofs
+		(issuer,subject,github_user_id,connection_generation,token_generation,repository,repository_generation,granted,validated_at)
+		values ($1,'bob',20,1,1,$2,0,true,clock_timestamp()),
+		($1,'bob',20,1,1,'acme/other',0,true,clock_timestamp() - make_interval(secs => $3))`,
+		reader.Key.Issuer, repo, (githubauthority.ProofLifetime + time.Second).Seconds())
+	publishProof("proof at token 4")
+	var aliceTokens []int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(token_generation order by token_generation), '{}')
+		from github_reader_proofs where subject = 'alice' and repository = $1`, repo).Scan(&aliceTokens); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(aliceTokens, []int64{reader.Key.TokenGeneration}) {
+		t.Errorf("alice's proofs of %s are at token generations %v, want the current %d alone", repo, aliceTokens, reader.Key.TokenGeneration)
+	}
+	var bobCurrent, bobExpired int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where repository = $1),
+		count(*) filter (where repository = 'acme/other') from github_reader_proofs where subject = 'bob'`, repo).Scan(&bobCurrent, &bobExpired); err != nil {
+		t.Fatal(err)
+	}
+	if bobExpired != 0 {
+		t.Errorf("a proof past its lifetime outlived another publication: %d left", bobExpired)
+	}
+	if bobCurrent != 1 {
+		t.Errorf("another reader's current proof is gone: %d left", bobCurrent)
 	}
 }
 

@@ -294,34 +294,15 @@ func gitHubSnippetUnreadable(err error) bool {
 		errors.Is(err, errGitHubSnippetUndrawable)
 }
 
+// The bounds of the kept files and branch answers are the store's, which bound the copy every
+// process shares as well as this process's own; each one's comment is on its store constant.
 const (
-	// gitHubSnippetFilesBytes bounds what the kept files are charged together, per process. Each is
-	// charged its bytes, its key's and gitHubSnippetEntryBytes; the least recently read leaves first
-	// (bytelru). A file is at most notes.MaxFileSize, 1 MiB, so at least 32 of the largest files
-	// fit, and a few hundred of the tens of kilobytes a source file usually holds.
-	gitHubSnippetFilesBytes = 32 << 20
-	// gitHubSnippetUndrawableBytes bounds the keys of the paths kept as holding no lines to draw at
-	// their commit, each charged its key's bytes and gitHubSnippetEntryBytes: some two thousand.
-	gitHubSnippetUndrawableBytes = 256 << 10
-	// gitHubSnippetEntryBytes is what one kept entry costs beside its key and its bytes: the
-	// cache's list element, its entry and its map slot.
-	gitHubSnippetEntryBytes = 128
-	// gitHubSnippetBranchFresh is how long the commit and path a link at a branch or a tag was read
-	// at stand for that link: fifteen seconds, as long as the GitHub proxy takes a pull request's
-	// answer as fresh (githubapi's proxyFreshWindow). Draws within the window reuse the resolved
-	// commit even after the shared read finishes. The first draw after the window resolves the
-	// branch again.
-	gitHubSnippetBranchFresh = 15 * time.Second
-	// gitHubSnippetBranchesMax bounds the answers kept of links at a branch or a tag: a key, a
-	// commit, a path and a time each. The limit counts entries, not bytes. At capacity, a new
-	// answer first drops every expired answer, then one fresh answer if needed. Evicting a fresh
-	// answer costs that link one more read.
-	gitHubSnippetBranchesMax = 4096
-	// gitHubSnippetReadTimeout ends a shared read whatever its waiters do, since no one waiter's
-	// cancellation ends it: thirty seconds, the web app's request deadline, past the client's own
-	// bound on each GitHub call (githubapp.RequestTimeout), as the GitHub proxy's shared reads end
-	// (githubapi's proxySharedReadTimeout).
-	gitHubSnippetReadTimeout = 30 * time.Second
+	gitHubSnippetFilesBytes      = store.GitHubSnippetFilesBytes
+	gitHubSnippetUndrawableBytes = store.GitHubSnippetUndrawableBytes
+	gitHubSnippetEntryBytes      = store.GitHubSnippetEntryBytes
+	gitHubSnippetBranchFresh     = store.GitHubSnippetBranchFresh
+	gitHubSnippetBranchesMax     = store.GitHubSnippetBranchesMax
+	gitHubSnippetReadTimeout     = store.GitHubSnippetReadTimeout
 )
 
 // gitHubSnippetFile is one file a snippet is read from: the commit it was read at, its path, and

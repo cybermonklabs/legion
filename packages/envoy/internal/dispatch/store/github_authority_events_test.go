@@ -100,6 +100,38 @@ func TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead(t *testing.T) {
 	}
 }
 
+// An App's definitive absence names no repository id, so the denial it publishes leaves the
+// repository's id unknown, even where an earlier answer named one. An event that names
+// repositories by id alone (installation, installation_repositories) then moves that repository's
+// generation, as it moves every other repository whose id is unknown.
+func TestGitHubAuthorityEventRepositoryIDsMoveARepositoryAfterAnAppDenial(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	cache := GitHubSnippets{Pool: database.Pool}
+	const repo = "acme/widgets"
+	for _, publication := range []GitHubPublication{
+		{RepositoryID: 31, Decision: &githubauthority.Decision{Visibility: githubauthority.Public}},
+		{Decision: &githubauthority.Decision{}},
+	} {
+		claim, won, err := cache.Claim(t.Context(), repo, "visibility")
+		if err != nil || !won {
+			t.Fatalf("claim: %v %v", won, err)
+		}
+		publication.Decision.DecidedAt = claim.StartedAt
+		if ok, err := cache.Publish(t.Context(), claim, publication); err != nil || !ok {
+			t.Fatalf("publish the decision of repository id %d: %v %v", publication.RepositoryID, ok, err)
+		}
+	}
+	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{RepositoryIDs: []int64{44}})
+	generations, err := cache.Generations(t.Context(), []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended.Repositories != 1 || generations[repo] != 1 {
+		t.Fatalf("ended %+v generations %v: an event naming ids alone left the App-denied repository's generation", ended, generations)
+	}
+}
+
 func TestGitHubAuthorityEventRepositoryIDsInvalidateAliasesOnly(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
