@@ -152,7 +152,7 @@ func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload i
 	if err := payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload); err != nil {
 		return err
 	}
-	return relayFrameTooLarge(size, topic, maxPayload)
+	return nil
 }
 
 // relayFrameTooLarge is the ErrTooLarge of a message of data bytes stored on subject whose relay
