@@ -16,18 +16,13 @@ This checkout supplies three complete controls:
 | `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
 | `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
 
-The other fixed-path forward labels have no committed manifest in this checkout.
+The other forward control labels, `ctl-thread` among them, have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
-An absent manifest makes `rig.sh label-tree` fail.
-`scored-job.sh` reports `UNKNOWN` and exits 3 before it profiles or launches an agent.
+`scored-job.sh` takes each forward control label's manifest from `controls/forward-<name>.txt`, where `<name>` is the label without `ctl-`, and finds no commit by its subject: a squash merge leaves none of a pull request's own commits on `main`.
+An absent manifest makes `scored-job.sh` print `UNKNOWN: <label> at <commit>: no committed manifest controls/forward-<name>.txt` and exit 3 before it builds a tree.
+A manifest line that does not apply makes `rig.sh label-tree` fail, and `scored-job.sh` reports `UNKNOWN` and exits 3.
+Either way it profiles and launches no agent.
 An empty manifest, a no-op patch or a partial recipe is not a replacement control.
-
-`ctl-thread` uses the existing commit-based route instead of a committed manifest.
-`scored-job.sh` finds its named subject in the last 400 commits of the label checkout's first-parent history.
-It requires exactly one base-subject match and selects every exact `fixup! <subject>` match.
-It writes those commits newest first as `revert <commit>` lines.
-`rig.sh label-tree` applies them with `git revert --no-commit` in a fresh worktree.
-A missing or duplicate subject, or a failed revert, refuses the label before a run starts.
 A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
 
 ### Retained drop inputs

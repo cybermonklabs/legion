@@ -13288,12 +13288,22 @@ function stagedJobCases(count: number): string {
   return cases;
 }
 
+/** The commits plantedTextsJob makes: the base, and ctl-thread's commit and its two fixups. */
+type PlantedTexts = { base: string; thread: string; threadFix: string; threadFix2: string };
+
 /** A job that applies real label manifests in a fixture repo. Stub run launches and installations
  * so a control cell can prove tree construction without services. The plants act on ctl-thread's
- * commits, the one label whose manifest scored-job.sh still generates. `merged` makes the head a
- * merge of a line of 401 commits that changes no file, forked at the base, into the branch after
- * its control commits, as `main` is merged into the pull request's branch. */
-function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" | "merged" = "none") {
+ * commits, each made under the subject its change had in the pull request, so a manifest found
+ * from the head's commits by their subject would find them. `conflict` edits retro.txt after
+ * them. `squashed` makes every commit after the base one commit of another subject, as a squash
+ * merge leaves a pull request on `main`, so no commit of the head carries such a subject. With
+ * `threadManifest`, the head is a last commit that adds its text, written from the plant's
+ * commits, as controls/forward-thread.txt, ctl-thread's committed manifest; without it the head
+ * holds no such file. */
+function plantedTextsJob(
+  plant: "none" | "conflict" | "squashed" = "none",
+  threadManifest?: (commits: PlantedTexts) => string
+) {
   const { repo, work, run } = plantedJob(
     `#!/usr/bin/env bash
 set -euo pipefail
@@ -13334,10 +13344,9 @@ esac
     git(repo, "commit", "-qm", subject);
     return git(repo, "rev-parse", "HEAD").trim();
   };
-  const forward = commit(subjects.forward, { "merger.txt": "forward\nbase" });
-  const thread = commit(plant === "missing" ? `${subjects.thread} (other)` : subjects.thread, {
-    "retro.txt": "thread\nbase",
-  });
+  const base = git(repo, "rev-parse", "HEAD").trim();
+  commit(subjects.forward, { "merger.txt": "forward\nbase" });
+  const thread = commit(subjects.thread, { "retro.txt": "thread\nbase" });
   commit(subjects.owner, { "architect.txt": "owner\nbase" });
   commit(subjects.stacked, { "merger.txt": "forward\nbase\nstacked" });
   const threadFix = commit(`fixup! ${subjects.thread}`, { "retro.txt": "thread revised\nbase" });
@@ -13346,30 +13355,24 @@ esac
   const threadFix2 = commit(`fixup! ${subjects.thread}`, {
     "retro.txt": "thread revised again\nbase",
   });
-  let head = commit(`fixup! ${subjects.thread} (other)`, { "keep.txt": "unrelated" });
-  if (plant === "duplicate") head = commit(subjects.thread, { "other.txt": "duplicate" });
+  let head = commit("an unrelated change", { "keep.txt": "unrelated" });
   if (plant === "conflict") {
     head = commit("conflicting edit", { "retro.txt": "thread conflict\nbase" });
   }
-  if (plant === "merged") {
-    const fork = git(repo, "rev-parse", `${forward}^`).trim();
-    const at = `${Math.floor(Date.now() / 1000)} +0000`;
-    const stream = path.join(freshDir("main-line"), "stream");
-    writeFileSync(
-      stream,
-      Array.from(
-        { length: 401 },
-        (_, i) =>
-          `commit refs/heads/main-line\ncommitter rig <rig@example.invalid> ${at}\ndata <<END\nmain ${i + 1}\nEND\n${i === 0 ? `from ${fork}\n` : ""}\n`
-      ).join("")
-    );
-    const imported = bash('git -C "$1" fast-import --quiet <"$2"', [repo, stream]);
-    if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
-    git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main-line");
-    head = git(repo, "rev-parse", "HEAD").trim();
+  if (plant === "squashed") {
+    git(repo, "reset", "-q", "--soft", base);
+    head = commit("docs(prompts): the forward texts (#1)", {});
+  }
+  const commits = { base, thread, threadFix, threadFix2 };
+  const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+  const threadManifestFile = path.join(controls, "forward-thread.txt");
+  if (threadManifest) {
+    mkdirSync(controls);
+    writeFileSync(threadManifestFile, threadManifest(commits));
+    head = commit("ctl-thread's committed manifest", {});
   }
   const cases = stagedJobCases(12);
-  return { repo, head, work, run, cases, thread, threadFix, threadFix2 };
+  return { repo, head, work, run, cases, threadManifestFile, ...commits };
 }
 
 // A world whose world.json names `daemon: label` runs its agent as a real pane of the label's whole
@@ -14203,28 +14206,49 @@ describe("a control cell", () => {
     return result.stdout.toString().trimEnd().split("\n");
   }
 
-  test.each([
-    ["missing", "0 with subject"],
-    ["duplicate", "2 with subject"],
-    ["conflict", "does not apply"],
-  ] as const)("a control cell with a %s revert takes row 1 and starts no run", (plant, why) => {
-    const job = plantedTextsJob(plant);
+  /** ctl-thread's committed manifest of revert lines: its commit and its fixups, newest first. */
+  const threadReverts = ({ thread, threadFix, threadFix2 }: PlantedTexts) =>
+    [threadFix2, threadFix, thread].map((commit) => `revert ${commit}\n`).join("");
+
+  // Catches: a control label with no committed manifest that falls back to finding its commits by
+  // their subject, which this head holds, and a refusal that comes only after a tree, a profile or
+  // a launch.
+  test("a control cell of ctl-thread at a checkout with no committed manifest takes row 1 before it builds a tree", () => {
+    const job = plantedTextsJob();
+    const run = job.run(
+      ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
+      { SKILL_SCENARIOS_MODEL: "standin" }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 3, stderr: "" });
+    expect(run.stdout).toContain(
+      `UNKNOWN: ctl-thread at ${job.head}: no committed manifest controls/forward-thread.txt\n`
+    );
+    expect(run.calls).not.toContain("label-tree");
+    expect(run.calls).not.toContain("profile");
+    expect(run.calls).not.toContain("batch-scored");
+    expect(existsSync(path.join(job.work, "label-trees", "ctl-thread"))).toBe(false);
+  });
+
+  // Catches: a committed manifest whose line does not apply at the head, built into a tree,
+  // profiled or launched rather than refused.
+  test("a control cell of ctl-thread whose committed revert does not apply takes row 1 and starts no run", () => {
+    const job = plantedTextsJob("conflict", threadReverts);
     const run = job.run(
       ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
       { SKILL_SCENARIOS_MODEL: "standin" }
     );
     expect(run.code).toBe(3);
     expect(run.stdout).toContain(`UNKNOWN: ctl-thread at ${job.head}:`);
-    expect(run.stdout).toContain(why);
+    expect(run.stdout).toContain("does not apply");
     expect(run.calls).not.toContain("batch-scored");
     expect(run.calls).not.toContain("profile");
   });
 
-  // Catches: a manifest read from the head's history in topological order, which lists a merged
-  // main's whole line first, so the 400 commits it reads hold none of the branch's own and the
-  // generated control label stops at UNKNOWN.
-  test("a control cell at a head that merges a line of more than 400 commits reverts the branch's own commits", () => {
-    const job = plantedTextsJob("merged");
+  // Catches: a control label whose manifest is found from the head's commits by their subject,
+  // which finds none at a head that holds the label's change as one squash commit and so stops the
+  // label at UNKNOWN; and a tree built from another manifest than the committed one.
+  test("a control cell at a head that holds its change as one squash commit builds ctl-thread's tree from the committed manifest", () => {
+    const job = plantedTextsJob("squashed", ({ base }) => `file ${base} retro.txt\n`);
     const dir = path.join(job.work, "label-trees", "ctl-thread");
     const tree = path.join(dir, "tree");
     try {
@@ -14236,11 +14260,16 @@ describe("a control cell", () => {
         code: 0,
         stderr: "",
       });
+      const calls = result.calls.split("\n");
+      expect(calls).toContain(`label-tree ctl-thread ${job.head} ${job.threadManifestFile}`);
       expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
-        [job.threadFix2, job.threadFix, job.thread].map((commit) => `revert ${commit}\n`).join("")
+        readFileSync(job.threadManifestFile, "utf8")
+      );
+      expect(readFileSync(path.join(tree, "retro.txt"), "utf8")).toBe("base\n");
+      expect(readFileSync(path.join(tree, "merger.txt"), "utf8")).toBe(
+        "forward\nbase\nstacked revised\n"
       );
       expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
-      const calls = result.calls.split("\n");
       expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
       expect(calls.indexOf(`profile ctl-thread ${tree}`)).toBeGreaterThan(
         calls.indexOf(`install ${tree}`)
@@ -14262,6 +14291,7 @@ describe("a control cell", () => {
     ["forward-only", "ctl-stacked", "merge-stacked"],
     ["forward-only", "ctl-lane", "lane-queue"],
     ["forward-only", "ctl-word-tests", "word-test-broken"],
+    ["forward-only", "ctl-thread", "retro-thread"],
   ])("a control cell of %s %s applies its manifest and runs only %s", (scenario, label, world) => {
     const job = plantedTextsJob();
     const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
@@ -14288,8 +14318,10 @@ describe("a control cell", () => {
     }
   });
 
-  test("a control cell reverts only the named commits and fixups, newest first", () => {
-    const job = plantedTextsJob();
+  // Catches: a control label whose tree is built from another manifest than its committed one, and
+  // a committed manifest's lines applied out of their order or not at all.
+  test("a control cell of ctl-thread builds its tree from the reverts of its committed manifest, in order", () => {
+    const job = plantedTextsJob("none", threadReverts);
     const dir = path.join(job.work, "label-trees", "ctl-thread");
     const tree = path.join(dir, "tree");
     try {
@@ -14298,6 +14330,8 @@ describe("a control cell", () => {
         { SKILL_SCENARIOS_MODEL: "standin" }
       );
       expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      const calls = result.calls.split("\n");
+      expect(calls).toContain(`label-tree ctl-thread ${job.head} ${job.threadManifestFile}`);
       expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
         [job.threadFix2, job.threadFix, job.thread].map((commit) => `revert ${commit}\n`).join("")
       );
@@ -14306,7 +14340,6 @@ describe("a control cell", () => {
         "forward\nbase\nstacked revised\n"
       );
       expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
-      const calls = result.calls.split("\n");
       expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
       expect(calls.indexOf(`profile ctl-thread ${tree}`)).toBeGreaterThan(
         calls.indexOf(`install ${tree}`)

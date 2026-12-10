@@ -36,8 +36,6 @@
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
 #                                                  manifest applied (cmd_label_tree)
-#                                                  (only ctl-thread's generated manifest uses
-#                                                  `revert` lines)
 #   rig.sh unpatch-holds <name> [<base>] <patch>   the label tree <name> differs from its commit,
 #                                                  or label tree <base> when given, in the
 #                                                  patch's lines alone, reversed

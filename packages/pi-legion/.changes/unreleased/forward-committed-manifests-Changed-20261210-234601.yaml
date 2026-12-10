@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Every forward control label of `scored-job.sh`, `ctl-thread` included, builds its tree from its committed manifest, `controls/forward-<the label without ctl->.txt`, and finds no commit by its subject: a squash merge leaves none of a pull request's own commits on `main`.
+  A label whose manifest the checkout lacks prints `UNKNOWN: <label> at <commit>: no committed manifest controls/forward-<name>.txt` and exits 3 before it builds a tree.
+time: 2026-12-10T23:46:01Z
+custom:
+  Issue: forward-committed-manifests

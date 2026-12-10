@@ -50,10 +50,11 @@
 # both labels at --count, or the case's count from that list. It captures no plans.
 #
 # A forward Job runs one world over its c staged version-1 case bundles on each of
-# claude-opus-5-5 and gpt-6.2-sol, for 2c runs. A control label applies a manifest in a fresh worktree
-# (rig.sh label-tree). Revert manifests take each named commit and its fixups, newest first.
-# A missing or duplicate subject or a manifest line that does not apply makes the Job print
-# `UNKNOWN: <why>`, start no run, and exit 3.
+# claude-opus-5-5 and gpt-6.2-sol, for 2c runs. A control label applies its committed manifest,
+# controls/forward-<the label without ctl->.txt of this checkout, in a fresh worktree (rig.sh
+# label-tree), and finds no commit by its subject: a squash merge leaves none of a pull request's
+# own commits on `main`. An absent manifest or a manifest line that does not apply makes the Job
+# print `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
 # decision of the control or head cell, and whether the head Job of the world may start.
 # SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude or gpt, on a --cases Job alone, runs that family's c runs
@@ -304,15 +305,6 @@ label_worlds() {
   esac
 }
 
-# forward_subjects LABEL prints each base subject exactly as it occurs in the pull request. Only
-# ctl-thread reverts its commits.
-forward_subjects() {
-  case $1 in
-  ctl-thread) printf '%s\n' 'docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back' ;;
-  *) return 1 ;;
-  esac
-}
-
 # Restore before installing or profiling. Restored launches and scored rows count toward the Job.
 restore_stored() {
   if [ -n "${RT_STORE:-}" ]; then
@@ -320,57 +312,17 @@ restore_stored() {
   fi
 }
 
-# forward_manifest LABEL CHECKOUT HEAD writes revert lines, newest first, from the head's last 400
-# first-parent commits: a head that merges `main` lists main's line first in topological order.
-# Count only exact base subjects. A base can have any number of exact fixup subjects.
-forward_manifest() {
-  local subjects history
-  subjects=$(forward_subjects "$1") || return 1
-  history=$(git -C "$2" log --first-parent --format='%H%x09%s' -n 400 "$3") || return 1
-  awk -v subjects="$subjects" '
-    BEGIN {
-      n = split(subjects, wanted, "\n")
-      for (i = 1; i <= n; i++) base[wanted[i]] = 0
-    }
-    {
-      tab = index($0, "\t")
-      subject = substr($0, tab + 1)
-      if (subject in base) {
-        base[subject]++
-      } else if (!(substr(subject, 1, 7) == "fixup! " && substr(subject, 8) in base)) {
-        next
-      }
-      commits[++found] = substr($0, 1, tab - 1)
-    }
-    END {
-      for (i = 1; i <= n; i++) {
-        subject = wanted[i]
-        if (base[subject] != 1) {
-          printf "the last 400 first-parent commits hold %d with subject \"%s\" (expected exactly one)\n", base[subject], subject
-          exit 1
-        }
-      }
-      for (i = 1; i <= found; i++) print "revert " commits[i]
-    }
-  ' <<<"$history"
-}
-
-# Builds a control label's worktree from a committed or generated manifest.
+# forward_label_tree LABEL COMMIT builds the control label's worktree of COMMIT from its committed
+# manifest (the header) and prints rig.sh label-tree's record. A label whose manifest this checkout
+# lacks prints its UNKNOWN line and returns 3 before any tree is built.
 forward_label_tree() {
-  local label=$1 checkout=$2 commit=$3 manifest why
-  case $label in
-  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names | ctl-main-texts | ctl-forward-only | ctl-owner | ctl-stacked | ctl-lane | ctl-word-tests)
-    manifest=$here/controls/forward-${label#ctl-}.txt
-    ;;
-  *)
-    manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
-    if ! why=$(forward_manifest "$label" "$checkout" "$commit" 2>&1); then
-      printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
-      return 3
-    fi
-    printf '%s\n' "$why" >"$manifest" || return 1
-    ;;
-  esac
+  local label=$1 commit=$2 name manifest why
+  name=forward-${label#ctl-}.txt
+  manifest=$here/controls/$name
+  if [ ! -f "$manifest" ]; then
+    printf 'UNKNOWN: %s at %s: no committed manifest controls/%s\n' "$label" "$commit" "$name"
+    return 3
+  fi
   if ! why=$(bash "$rig" label-tree "$label" "$commit" "$manifest" 2>&1); then
     printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
     return 3
@@ -446,7 +398,7 @@ forward_job() {
   bun_install
   tree=$checkout
   if [ "$label" != head ]; then
-    forward_label_tree "$label" "$checkout" "$commit"
+    forward_label_tree "$label" "$commit"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     install_label_tree "$label" "$tree"
   fi
