@@ -2636,10 +2636,6 @@ This section is a file of its own: [`docs/rollbacks/20261115060739_claim_suspend
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md`](rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md#rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write).
 
-#### Rolling back the release that reports a permanent boundary refusal
-
-This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-reports-a-permanent-boundary-refusal.md`](rollbacks/sections/rolling-back-the-release-that-reports-a-permanent-boundary-refusal.md#rolling-back-the-release-that-reports-a-permanent-boundary-refusal).
-
 #### Rolling back the release that merges a conflicting head forward in its phase
 
 This section is a file of its own: [`docs/rollbacks/20261119003157_conflict_reads_and_merge_forward.md`](rollbacks/20261119003157_conflict_reads_and_merge_forward.md#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase).
@@ -11574,6 +11570,7 @@ It asks a broker that does not answer again from 15 s, doubling to 5 minutes, an
 Only a call that finds no token good for that long trades for one itself.
 After a `503` with `Retry-After`, which the broker answers while it cannot read the key set of the cluster's token issuer, no trade goes before that wait, read as at most a minute, has passed: the renewal waits the longer of its own step and the wait, and a call with no unexpired token in hand waits the wait out within its own deadline.
 A refusal that no retry cures stops the renewal, logged at Error as `legion daemon's broker credential renewal stopped` with the `session` and the `error`, and told to the project's controller as a `boundary_refused` notice once the daemon's store is open; each call then trades for itself.
+A rollback below the release that writes `boundary_refused` notices deletes the pending ones first ([its page](rollbacks/sections/rolling-back-the-release-that-reports-a-permanent-boundary-refusal.md#rolling-back-the-release-that-reports-a-permanent-boundary-refusal)).
 After a Dispatch answer of `401 BROKER_TOKEN_NOT_ACTIVE` the daemon drops that token, so the next call trades again.
 After the boot, a failed trade is a failed Dispatch call that sent nothing, and the outbox waits it out as it waits out a Dispatch outage.
 The boot refuses, in words that name the cause:
