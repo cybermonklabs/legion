@@ -703,6 +703,59 @@ test("the card's send key sends nothing while a picture pasted into the answer u
   }
 });
 
+// `b` and the menu's Ask back wait for a picture pasted into the box as the card's send does: a
+// question back sent before the upload lands goes without the picture, whose link then lands in
+// the box after it. While it uploads the menu's item says so, and neither sends; once it lands
+// `b` sends the words and the picture's link together.
+test("b and the menu's Ask back send nothing while a picture pasted into the box uploads", async () => {
+  const user = userEvent.setup();
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const ask = openAsk();
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    const ship = await card().findByRole("radio", { name: /^Ship/ });
+    await user.click(ship);
+    const box = card().getByLabelText("Your answer") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Which region?");
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await card().findByText("Uploading file…");
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await user.click(card().getByRole("button", { name: "More actions" }));
+    const item = await screen.findByRole("menuitem", { name: "Ask back" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("A picture is still uploading");
+    await user.click(item);
+    await user.keyboard("{Escape}");
+    // Nothing went out: a send would have been made before these lines.
+    await Bun.sleep(20);
+    expect(posted).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = "Which region? ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+    await waitFor(() => expect(box.value).toBe(withPicture));
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: ask.id, body: withPicture });
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 // While the reader changes an answered ask's recorded answer, the card draws the ask's thread and
 // its reply box inside itself. A picture pasted into the reply box holds that box's send until
 // the picture lands, and the press that box refuses is the reply's: the card's own send key must

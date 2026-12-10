@@ -2044,8 +2044,10 @@ test("a later refused Retry of an older question back does not inherit an Answer
     });
     const alert = await card.findByRole("alert");
     expect(alert).toHaveTextContent("Could not send your clarification.");
-    // Picking an option makes the action Answer.
+    // Picking an option makes the action Answer. The box still holds the refused question back's
+    // words, which Answer refuses as an answer, so the reader clears them: the pick is the answer.
     await user.click(card.getByRole("radio", { name: "Ship" }));
+    await user.clear(card.getByLabelText("Your answer"));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {

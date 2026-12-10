@@ -143,9 +143,11 @@ export function clearAnswerDraft(askId: string, sent: string): void {
   }
 }
 
-/** Drops an ask's draft whole, its words and its pick: what an answer of the ask leaves behind
- *  once no card of this form draws it (`useAskAnswerForm`'s `landedOn`). */
-export function dropAnswerDraft(askId: string): void {
+/** Drops an ask's draft whole, its words and its pick: what an answer of the ask leaves behind.
+ *  Given `sent`, the words the answer carried, only while the box still holds them: words the
+ *  reader typed there since are theirs, and stay with their pick. */
+export function dropAnswerDraft(askId: string, sent?: string): void {
+  if (sent !== undefined && store.read(askId).text.trim() !== sent.trim()) return;
   store.set(askId, EMPTY_ANSWER_DRAFT);
 }
 

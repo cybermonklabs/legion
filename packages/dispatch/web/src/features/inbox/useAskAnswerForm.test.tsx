@@ -13,6 +13,7 @@ import { ApiError, NetworkError } from "../../api/client";
 import type { Ask, Comment } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -722,6 +723,39 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
   }
 });
 
+// A kept answer whose Retry lands is the ask's answer now: its draft goes whole, words and pick,
+// so the tab keeps nothing of the answered ask.
+test("a kept answer's landing lets the answered ask's draft go, words and pick", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  const answerAsk = answerAskAnswers();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(answerPage(client, open));
+  try {
+    const note = await screen.findByText(S3_ANSWER);
+    expect(window.sessionStorage.getItem(`dispatch.draft:answer:${open.id}`)).not.toBeNull();
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => retried.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      retried.resolve({
+        ...open,
+        answer: { ...firstAnswer, text: "Ship it today." },
+        state: "answered",
+      });
+    });
+    await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
+    expect(window.sessionStorage.getItem(`dispatch.draft:answer:${open.id}`)).toBeNull();
+  } finally {
+    writes.clear();
+    page.unmount();
+  }
+});
+
 // A kept answer that lands with no answer to give is read back from the request it was kept as:
 // the box still holds the words it sent, so they go, as a landing's do.
 test("a kept answer that lands with no answer to give lets the box's words go while they are the ones it sent", async () => {
@@ -841,6 +875,239 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
   } finally {
     writes.clear();
     page.unmount();
+  }
+});
+
+/** The card for `open` under the keymap its keys register with, beside Pending changes, over
+ *  `client`: where `b`, the card's key, sends a question back. */
+function keyedPage(client: QueryClient, open: Ask) {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <PendingWritesIndicator />
+          <AskCard
+            ask={open}
+            getAskThread={async () => thread(open, [])}
+            initialThread={thread(open, [])}
+          />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Picks `pick`, when given, writes `words` in the box and presses `b` with the card in hand: on
+ *  the picked radio, or on the action where nothing is picked. */
+async function askBackWithB(pick: string | undefined, words: string): Promise<void> {
+  const user = userEvent.setup();
+  const card = within(await screen.findByTestId("ask-ask-1"));
+  if (pick !== undefined) await user.click(await card.findByRole("radio", { name: pick }));
+  await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+  await user.paste(words);
+  const hand =
+    pick === undefined
+      ? card.getByRole("button", { name: ASK_FORM_WORDS.answer })
+      : card.getByRole("radio", { name: pick });
+  act(() => hand.focus());
+  await user.keyboard("b");
+}
+
+/** That the card holds Answer, refused, over the words of a question back that did not go out:
+ *  the box still holds them and is the answer's, `pick` (when given) is still picked, and neither
+ *  a press of Answer nor Ctrl+Enter in the box sends anything. */
+async function answerHeldOverQuestionBack(
+  answerAsk: ReturnType<typeof answerAskAnswers>,
+  pick: string | undefined,
+  words: string
+): Promise<void> {
+  const user = userEvent.setup();
+  const card = within(screen.getByTestId("ask-ask-1"));
+  const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+  expect(box).toHaveValue(words);
+  if (pick !== undefined) expect(card.getByRole("radio", { name: pick })).toBeChecked();
+  const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+  expect(answer).toHaveAttribute("aria-disabled", "true");
+  await user.click(answer);
+  act(() => box.focus());
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  expect(answerAsk).not.toHaveBeenCalled();
+}
+
+// A question back Dispatch refused leaves its words in the box, where they are still a question:
+// Answer refuses them, pick or not, so one press or Ctrl+Enter never sends them as the answer and
+// closes the ask. Retry sends the question back again; an edit of the words makes them the
+// reader's again, and Answer takes them.
+for (const { name, open, pick, words } of [
+  {
+    name: "over a picked option",
+    open: answeredAsk({ answer: null, state: "open" }),
+    pick: "Ship",
+    words: "Which region?",
+  },
+  {
+    name: "on an ask with no options",
+    open: answeredAsk({ answer: null, options: [], state: "open" }),
+    pick: undefined,
+    words: "Ship it to the EU region first",
+  },
+]) {
+  test(`a question back from b that Dispatch refused, ${name}, holds Answer until Retry lands or the words change`, async () => {
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const posted = answerIssueComments().mockRejectedValueOnce(
+      new ApiError(400, { error: "Dispatch refused this comment." })
+    );
+    const client = signedInClient();
+    const page = render(keyedPage(client, open));
+    try {
+      const user = userEvent.setup();
+      await askBackWithB(pick, words);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(ASK_FORM_WORDS.clarification_failed);
+      await answerHeldOverQuestionBack(answerAsk, pick, words);
+
+      // Retry sends the question back again, under its own key.
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: words });
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() =>
+        expect(screen.getByLabelText<HTMLTextAreaElement>(/^(Your answer|Ask a question back)$/))
+      );
+      expect(answerAsk).not.toHaveBeenCalled();
+    } finally {
+      act(() => writesOf(client).clear());
+      page.unmount();
+    }
+  });
+
+  test(`an edit of the words of a refused question back from b, ${name}, lets Answer take them`, async () => {
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const posted = answerIssueComments().mockRejectedValueOnce(
+      new ApiError(400, { error: "Dispatch refused this comment." })
+    );
+    const client = signedInClient();
+    const page = render(keyedPage(client, open));
+    try {
+      const user = userEvent.setup();
+      await askBackWithB(pick, words);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await screen.findByRole("alert");
+      const card = within(screen.getByTestId("ask-ask-1"));
+      const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+      await user.click(box);
+      await user.keyboard(" now");
+      const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+      expect(answer).not.toHaveAttribute("aria-disabled");
+      await user.click(answer);
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      expect(answerAsk.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ text: `${words} now` })
+      );
+    } finally {
+      act(() => writesOf(client).clear());
+      page.unmount();
+    }
+  });
+
+  // A question back a reload kept from before it went out comes back with its words in the box,
+  // and its pick: the card holds Answer over them as over a refused one, until its Retry lands.
+  test(`a question back from b a reload kept, ${name}, holds Answer until its Retry lands`, async () => {
+    answerDraftsSignedIn("alice");
+    const posted = answerIssueComments();
+    const before = signedInClient();
+    const beforeWrites = writesOf(before);
+    // Another tab's sign-out holds alice's writes: the question back keeps its request.
+    beforeWrites.holdFor("alice");
+    const first = render(keyedPage(before, open));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await askBackWithB(pick, words);
+      await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+      expect(posted).not.toHaveBeenCalled();
+      key = beforeWrites.rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      beforeWrites.clear();
+    }
+    reloadAnswerDrafts();
+    answerDraftsSignedIn("alice");
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { client, writes } = reloadWith(key, kept);
+    const second = render(keyedPage(client, open));
+    try {
+      const note = await screen.findByText(S4_CLARIFICATION);
+      await answerHeldOverQuestionBack(answerAsk, pick, words);
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await userEvent
+        .setup()
+        .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: words });
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(screen.queryByText(S4_CLARIFICATION)).toBeNull());
+      expect(answerAsk).not.toHaveBeenCalled();
+    } finally {
+      act(() => writes.clear());
+      second.unmount();
+    }
+  });
+}
+
+// A question back from `b` that the reader stopped past SEND_DEADLINE_MS may have been sent:
+// while the box still holds its words they are that question back's, and Answer refuses them
+// over the pick, until its Retry lands, under the question back's own key.
+test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answer over the pick until its Retry lands", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const firstAttempt = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockImplementation(() => firstAttempt.promise);
+  const client = signedInClient();
+  const page = render(keyedPage(client, open));
+  let faked = true;
+  try {
+    const card = within(await screen.findByTestId("ask-ask-1"));
+    const ship = await card.findByRole("radio", { name: "Ship" });
+    await user.click(ship);
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.paste("Which region?");
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    const key = posted.mock.calls[0]?.[2].key;
+    await tick(SEND_DEADLINE_MS);
+    // The card draws no Stop trying of a question back: Pending changes holds it.
+    await user.click(
+      within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" })
+    );
+    await act(async () => firstAttempt.reject(dropped()));
+    await tick(0);
+    const alert = await card.findByRole("alert");
+    expect(alert).toHaveTextContent("Dispatch has not confirmed your clarification");
+    realClock();
+    faked = false;
+    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({} as Comment));
+    await waitFor(() => expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue(""));
+    expect(answerAsk).not.toHaveBeenCalled();
+  } finally {
+    act(() => writesOf(client).clear());
+    page.unmount();
+    if (faked) realClock();
   }
 });
 

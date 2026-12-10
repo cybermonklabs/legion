@@ -137,8 +137,9 @@ export function useAskCardMenu({
   // implicit Ask back that sends the box in one press: over words whose pick the card cannot know,
   // until the reader picks or edits, and on an ask whose answer landed, until the card leaves or
   // the Inbox adopts its read after that answer. A question back out - a kept one's Retry, or the
-  // Inbox's of a card drawn before this one - is read by this same rule, since it was sent where
-  // nothing was picked, and says so as "Sending…" (`questionBackOut`, below).
+  // Inbox's of a card drawn before this one - reads "Sending…" on the action only where this rule
+  // makes the action Ask back, where nothing is picked (`questionBackOut`, below); `b` and the
+  // menu's Ask back leave the action as it was, over a pick or on an ask with no options.
   const asksBack =
     isOpen &&
     !changing &&
@@ -148,11 +149,14 @@ export function useAskCardMenu({
     !answerOut &&
     !pickHeld;
   // `b` and the menu's Ask back: what the box holds goes as a question back now, through the
-  // action's own send, and an empty box is refused as the action refuses it. The menu item names
-  // that refusal, so the menu never runs it; `b` answers it through the reason the host draws
-  // under the box (`askBackRefused`).
+  // action's own send. An empty box is refused as the action refuses it, and a picture pasted
+  // into the box holds it as the card's send key is held (`uploading`): a question back sent
+  // before the upload lands goes without the picture; and while the form holds its sends
+  // (`refusing`) nothing goes. The menu item names those refusals, so the menu never runs it; `b`
+  // answers an empty box through the reason the host draws under the box (`askBackRefused`), and
+  // says nothing of an upload, which the line under the box already says.
   const askBackNow = () => {
-    if (refusing) return;
+    if (refusing || uploading) return;
     if (clarificationRefusal !== null) {
       askBackRefused?.();
       return;
@@ -250,7 +254,11 @@ export function useAskCardMenu({
                   hotkey: "b",
                   id: "ask-back",
                   label: ASK_MENU_WORDS.ask_back,
-                  refused: clarificationRefusal ?? undefined,
+                  refused: refusing
+                    ? ASK_MENU_WORDS.ask_back_held
+                    : uploading
+                      ? ASK_MENU_WORDS.ask_back_uploading
+                      : (clarificationRefusal ?? undefined),
                   run: askBackNow,
                 },
               ]),

@@ -512,6 +512,7 @@ Everywhere else — on an ask with no options, and on an ask with options once y
 Your question is posted as a reply on the ask.
 The ask stays open and waits on the agent until it replies.
 With the box empty, **Ask back** sends nothing and says why.
+If Dispatch refuses your question back, or it was not confirmed, its words stay in the box and **Answer** refuses them until **Retry** sends the question back or you change the words, so they never go out as your answer by mistake.
 
 On an ask with no options, if you type a question and choose **Answer**, Dispatch checks first. It
 offers **Ask back instead** and **Answer with it anyway**.

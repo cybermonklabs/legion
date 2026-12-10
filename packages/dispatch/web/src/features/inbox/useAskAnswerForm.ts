@@ -470,10 +470,10 @@ export function useAskAnswerForm({
       setChanging(false);
       setJustAnswered(updatedAsk);
       // The words the kept answer carried - Dispatch's record of them, else the request it was
-      // kept as - leave the box only while the box still holds them: words the reader typed
-      // there while its Retry was out are theirs, and stay.
+      // kept as - and the pick beside them leave the draft only while the box still holds them:
+      // words the reader typed there while its Retry was out are theirs, and stay.
       const sentText = updatedAsk === null ? keptAnswerText(body) : (updatedAsk.answer?.text ?? "");
-      if (sentText !== undefined) clearAnswerDraft(ask.id, sentText);
+      if (sentText !== undefined) dropAnswerDraft(ask.id, sentText);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       onAnswered?.(ask.id);
@@ -766,9 +766,27 @@ export function useAskAnswerForm({
     reasonRequired && trimmedAnswer === ""
       ? `${ASK_FORM_WORDS.reason_hint} ${reasonRequiredFor}`
       : undefined;
+  // The words of a question back that did not go out as far as this card knows: one Dispatch
+  // refused or the reader stopped (`clarification.error`), or one a reload kept (`kept`). While
+  // the box still holds them they are a question, not an answer, whatever is picked: Answer
+  // refuses them, so neither a press nor Ctrl+Enter sends them as the answer and closes the ask.
+  // Retry landing empties the box, Discard lets the kept one go, and an edit of the words makes
+  // them the reader's again.
+  const failedQuestionBack =
+    clarification.kept !== undefined
+      ? keptClarificationText(clarification.kept.body)
+      : clarification.error !== null && clarification.variables?.ask.id === ask.id
+        ? clarification.variables.text
+        : undefined;
+  const holdsFailedQuestionBack =
+    failedQuestionBack !== undefined &&
+    failedQuestionBack.trim() !== "" &&
+    answerText.trim() === failedQuestionBack.trim();
   /** Why Answer refuses the draft as it stands, or null while it would take it. An approval
    *  whose choice demands a reason keeps its own words; the rest is a draft nothing can send. */
-  const answerRefusal = submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+  const answerRefusal = holdsFailedQuestionBack
+    ? ASK_FORM_WORDS.refused.question_back
+    : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   /** Why Ask back refuses it: it posts what the box holds, and the box is empty. */
   const clarificationRefusal = emptyDraftRefusal(answerText);
   const answerPlaceholder = reasonRequired

@@ -125,6 +125,8 @@ export const ASK_FORM_WORDS = Object.freeze({
   refused: Object.freeze({
     answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
+    question_back:
+      "Your question back was not sent. Retry it, or change the words to send them as your answer.",
   } as const),
   reason_required: "Reason (required)",
   save_answer: "Save answer",
@@ -161,6 +163,12 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
  *  button itself presses, each item's key, and why an item cannot run now. */
 export const ASK_MENU_WORDS = Object.freeze({
   ask_back: "Ask back",
+  /** Why Ask back waits: the card's answer or question back is still out, which holds every send
+   *  of the card. */
+  ask_back_held: "The card is still sending",
+  /** Why Ask back waits: a picture pasted into the box is still uploading, which the line under
+   *  the box says too (`ArtifactUpload`'s status). */
+  ask_back_uploading: "A picture is still uploading",
   decline: "Decline to answer",
   define: "Define selected words",
   /** Why Define cannot run: no words of the question are selected. */
