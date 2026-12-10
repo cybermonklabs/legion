@@ -26,9 +26,11 @@ import {
   ompNatsGuard,
   ompRoot,
   type RelayConnection,
+  type RelaySettlement,
   type Request,
   relayFirstAnswers,
   sendRelayFrame,
+  sendRelayFrameSettled,
   serveStandin,
   spawnInteractive,
   spawnRpc,
@@ -896,6 +898,8 @@ interface StoredMessage {
    * cannot decode at 0.
    */
   deliver(sid: string, delivered?: number): Promise<unknown>;
+  /** Relays the same stored frame and observes its final `done` or `nak`, not only `received`. */
+  deliverSettled(sid: string, delivered?: number): Promise<RelaySettlement>;
 }
 
 /**
@@ -957,8 +961,13 @@ interface ControllerInbound {
    * One completed run of a workflow, stored and not relayed, on `subject`, the default-branch
    * topic Envoy publishes such a run's copy on (`githubDefaultBranchWorkflowSubject`), which names
    * the run's event last.
+   * `conclusion` defaults to failure. A supplied `payload` replaces its JSON independently of
+   * the summary, so a case can exercise an unreadable or uncertain payload.
    */
-  storeWorkflowRun(subject: string): StoredMessage;
+  storeWorkflowRun(
+    subject: string,
+    options?: { readonly conclusion?: string; readonly payload?: string }
+  ): StoredMessage;
 }
 
 async function controllerInbound(nats: string): Promise<ControllerInbound> {
@@ -1014,6 +1023,16 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
     return {
       summary,
       deliver: (sid, delivered = 1) => relay(sid, subject, frame, { ...stored, delivered }),
+      deliverSettled: (sid, delivered = 1) =>
+        sendRelayFrameSettled({
+          connection,
+          newHeaders: natsHeaders,
+          sessionID: sid,
+          subject,
+          payload: frame,
+          ...stored,
+          delivered,
+        }),
     };
   };
   const storeNotice = (): StoredMessage =>
@@ -1040,20 +1059,29 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
         trace_id: randomUUID(),
       }
     );
-  const storeWorkflowRun = (subject: string): StoredMessage =>
-    store(subject, `workflow run RUN-${randomUUID().slice(0, 8)} completed: failure`, {
-      event_id: randomUUID(),
-      source: "github",
-      source_event_id: `github-${randomUUID()}`,
-      dedupe_key: `github:workflow_run:${randomUUID()}`,
-      issued_at: Date.now(),
-      payload: JSON.stringify({
-        conclusion: "failure",
-        event: subject.split(".").at(-1),
-        branch: "main",
-      }),
-      trace_id: randomUUID(),
-    });
+  const storeWorkflowRun = (
+    subject: string,
+    options: { readonly conclusion?: string; readonly payload?: string } = {}
+  ): StoredMessage =>
+    store(
+      subject,
+      `workflow run RUN-${randomUUID().slice(0, 8)} completed: ${options.conclusion ?? "failure"}`,
+      {
+        event_id: randomUUID(),
+        source: "github",
+        source_event_id: `github-${randomUUID()}`,
+        dedupe_key: `github:workflow_run:${randomUUID()}`,
+        issued_at: Date.now(),
+        payload:
+          options.payload ??
+          JSON.stringify({
+            conclusion: options.conclusion ?? "failure",
+            event: subject.split(".").at(-1),
+            branch: "main",
+          }),
+        trace_id: randomUUID(),
+      }
+    );
   return {
     noticeSubject,
     card(sid, label) {
@@ -3238,13 +3266,37 @@ interface WatchedTopics {
   readonly withheldWhenTaken: number;
   /** The start turn's model request. */
   readonly start: Request;
-  /** The transcript lines that hold the scheduled run, read once the session settled having read
-   * it. */
+  /** How many Messages requests the session had made when the green scheduled run was stored. */
+  readonly turnsBeforeGreen: number;
+  /** The green run's relay, observed to its final answer. */
+  readonly greenSettlement: RelaySettlement;
+  /** Whether the session was settled right after that answer. */
+  readonly settledAfterGreen: boolean;
+  /** How many Messages requests it had made at that same point. */
+  readonly turnsAfterGreen: number;
+  /** The transcript lines that hold the green run, read right after. */
+  readonly greenWrittenWhenSettled: readonly string[];
+  /** The failed scheduled run's relay, observed to its final answer once the session settled
+   * having read the run. */
+  readonly runSettlement: RelaySettlement;
+  /** The run with unreadable JSON and then the run with an unknown conclusion, each with its
+   * relay observed to its final answer once the session settled having read it, and the
+   * transcript lines that hold it, read right after. */
+  readonly uncertain: readonly {
+    readonly settlement: RelaySettlement;
+    readonly written: readonly string[];
+  }[];
+  /** The transcript lines that hold the failed scheduled run, read once both uncertain runs were
+   * read. */
   readonly runWritten: readonly string[];
   /** The summary of the run on the event the entry does not name. */
   readonly unnamedSummary: string;
   /** The transcript lines that hold that run, read right after. */
   readonly unnamedWritten: readonly string[];
+  /** The summary of the green run. */
+  readonly greenSummary: string;
+  /** The transcript lines that hold the green run, read right after. */
+  readonly greenWritten: readonly string[];
   /** Every Messages request at that same point. */
   readonly turns: readonly Request[];
   /** Every topic a removal from the registry named, at that same point. */
@@ -3257,10 +3309,14 @@ interface WatchedTopics {
  * The whole action of the case: starts the daemon's controller with two watched workflows in its
  * registration from `fixture`, one of whose topics the stand-in refuses and one it withholds
  * once, waits for the registration that takes the withheld topic and reads both counts, delivers
- * the start prompt and answers every request until the session settles, relays a run on an event
- * the entry does not name and a scheduled run behind it until the scheduled run is read, and
- * reads the transcript lines of both runs, every request, every removal from the registry and
- * every accepted registration. It asserts nothing.
+ * the start prompt and answers every request until the session settles, relays a green scheduled
+ * run to its final answer and reads the session's state, its request count and that run's
+ * transcript lines, relays a run on an event the entry does not name and a failed scheduled run
+ * behind it until the failed run is read and its relay answered, relays a scheduled run with
+ * unreadable JSON and one with an unknown conclusion, each until it is read and its relay
+ * answered, and reads its transcript lines, then reads the transcript lines of the failed, the
+ * unnamed and the green run, every request, every removal from the registry and every accepted
+ * registration. It asserts nothing.
  */
 async function observeWatchedTopics(
   inbound: ControllerInbound,
@@ -3346,28 +3402,60 @@ async function observeWatchedTopics(
   };
   await settled("the session settled after the start turn");
 
+  /** Every transcript line that holds `text`: what a reader of the session sees of it. */
+  const written = async (text: string): Promise<string[]> =>
+    (await session.transcriptLines()).filter((line) => line.includes(text));
+
+  // This is a subscribed topic in a real controller with both plugins loaded. Its final `done`
+  // must arrive without a card or a new POST to the stand-in's /anthropic/v1/messages route.
+  const turnsBeforeGreen = session.turns.length;
+  const green = inbound.storeWorkflowRun(scheduled, { conclusion: "success" });
+  const greenSettlement = await green.deliverSettled(claimed);
+  const settledAfterGreen = (await session.state()).isSettled;
+  const turnsAfterGreen = session.turns.length;
+  const greenWrittenWhenSettled = await written(green.summary);
+
   // The copy on the topic of an event the entry does not name goes first, and the scheduled
   // run's copy behind it: once the second is read, the first had its turn at the session.
   const unnamed = inbound.storeWorkflowRun(unnamedEvent);
   await unnamed.deliver(claimed);
   const run = inbound.storeWorkflowRun(scheduled);
-  await run.deliver(claimed);
-  await settled("the session settled having read the scheduled run", () =>
+  const runSettling = run.deliverSettled(claimed);
+  await settled("the session settled having read the failed scheduled run", () =>
     session.turns.some(({ request }) => conversation(request).includes(run.summary))
   );
+  const runSettlement = await runSettling;
 
-  /** Every transcript line that holds `text`: what a reader of the session sees of it. */
-  const written = async (text: string): Promise<string[]> =>
-    (await session.transcriptLines()).filter((line) => line.includes(text));
+  // Neither unreadable JSON nor a future conclusion is evidence of success.
+  const uncertain: { settlement: RelaySettlement; written: string[] }[] = [];
+  for (const options of [{ payload: "{not-json" }, { conclusion: "unknown_future_conclusion" }]) {
+    const uncertainRun = inbound.storeWorkflowRun(scheduled, options);
+    const settling = uncertainRun.deliverSettled(claimed);
+    await settled("the session settled having read the uncertain scheduled run", () =>
+      session.turns.some(({ request }) => conversation(request).includes(uncertainRun.summary))
+    );
+    uncertain.push({ settlement: await settling, written: await written(uncertainRun.summary) });
+  }
+
   const runWritten = await written(run.summary);
   const unnamedWritten = await written(unnamed.summary);
+  const greenWritten = await written(green.summary);
   return {
     refusedWhenTaken,
     withheldWhenTaken,
     start: start.request,
+    turnsBeforeGreen,
+    greenSettlement,
+    settledAfterGreen,
+    turnsAfterGreen,
+    greenWrittenWhenSettled,
+    runSettlement,
+    uncertain,
     runWritten,
     unnamedSummary: unnamed.summary,
     unnamedWritten,
+    greenSummary: green.summary,
+    greenWritten,
     turns: session.turns.map(({ request }) => request),
     unregistered: [...unregistered],
     accepted: [...accepted],
@@ -3387,8 +3475,10 @@ async function observeWatchedTopics(
 // and is told of, and the topic of the other it withholds once (503 `repositories_unknown`), which
 // the controller registers again after a wait and the edge then takes. The role, the notice lane
 // and the first entry's topic stay through both.
+// An explicit success settles done without a card or model request. A failure, unreadable JSON
+// or an unknown conclusion still reaches the model and settles done after the card is written.
 test.skipIf(skip)(
-  "the controller's watched topics reach the session through its consumer, a run of an event its entry does not name does not, and a refused or withheld topic leaves its claim",
+  "the controller's watched topics suppress green runs before cards or model turns, deliver failures and unreadable or unknown runs, exclude unnamed events, and keep the claim through refused or withheld topics",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const lane = legionControllerNoticeSubject(PROJECT);
@@ -3434,16 +3524,25 @@ test.skipIf(skip)(
       refusedWhenTaken,
       withheldWhenTaken,
       start,
+      turnsBeforeGreen,
+      greenSettlement,
+      settledAfterGreen,
+      turnsAfterGreen,
+      greenWrittenWhenSettled,
+      runSettlement,
+      uncertain,
       runWritten,
       unnamedSummary,
       unnamedWritten,
+      greenSummary,
+      greenWritten,
       turns,
       unregistered,
       accepted,
     } = await observeAction(
       {
         file: THIS_FILE,
-        name: "the controller's watched topics reach the session through its consumer, a run of an event its entry does not name does not, and a refused or withheld topic leaves its claim",
+        name: "the controller's watched topics suppress green runs before cards or model turns, deliver failures and unreadable or unknown runs, exclude unnamed events, and keep the claim through refused or withheld topics",
       },
       () =>
         observeWatchedTopics(inbound, fixture, {
@@ -3458,11 +3557,29 @@ test.skipIf(skip)(
 
     expect(newestMessage(start.body)).toContain(START_MESSAGE_JSON);
 
+    // The green run's final `done` arrived with no card and no new model request.
+    expect(greenSettlement).toMatchObject({ first: "received", final: "done" });
+    expect(settledAfterGreen).toBe(true);
+    expect(turnsAfterGreen).toBe(turnsBeforeGreen);
+    expect(greenWrittenWhenSettled).toEqual([]);
+
+    expect(runSettlement).toMatchObject({ first: "received", final: "done" });
+
+    // Neither unreadable JSON nor a future conclusion is evidence of success.
+    expect(uncertain).toHaveLength(2);
+    for (const { settlement, written } of uncertain) {
+      expect(settlement).toMatchObject({ first: "received", final: "done" });
+      expect(written).toHaveLength(1);
+      expect(written[0]).toContain('"custom_message"');
+    }
+
     expect(runWritten).toHaveLength(1);
     expect(runWritten[0]).toContain('"custom_message"');
     expect(unnamedWritten).toEqual([]);
+    expect(greenWritten).toEqual([]);
     for (const request of turns) {
       expect(conversation(request)).not.toContain(unnamedSummary);
+      expect(conversation(request)).not.toContain(greenSummary);
     }
 
     // The claim stands: nothing of the role was handed back, no accepted registration carries the

@@ -22,7 +22,7 @@ import (
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
 	ctx := context.Background()
-	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
 	if err != nil || len(holds) != 1 {
 		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
 	}
@@ -140,7 +140,7 @@ func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T)
 					t.Error(err)
 				}
 			})
-			holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{tc.waiting})
+			holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{tc.waiting}, nil)
 			if err != nil || len(holds) != 1 {
 				t.Fatalf("read the ended pause's one standing hold: %+v, %v", holds, err)
 			}
@@ -341,7 +341,7 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 	laterEnded := pausedAt.Add(3 * time.Minute)
 	check := func(wantUnused bool) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
 		if err != nil || len(holds) != 1 {
 			t.Fatalf("holds = %+v, %v, want the original hold", holds, err)
 		}
