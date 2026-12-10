@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `gcp:Dispatch` gains `canonicalWorkflowsEnabled`, off by default, which renders `DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true` on the app's `envoy-dispatch` container, in every mode that runs Dispatch, and so permits Dispatch's canonical-workflow writes.
+    Unset or `false`, it renders the same pods as before, and Dispatch refuses those writes with 409 `CANONICAL_WORKFLOWS_DISABLED`.
+    Set it only once the reader release and every Legion daemon that writes to this Dispatch are deployed; `clusterOnly` refuses it.
+time: 2026-12-10T19:17:29Z
+custom:
+    Issue: pr8702

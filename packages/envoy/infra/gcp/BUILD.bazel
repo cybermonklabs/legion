@@ -100,6 +100,7 @@ go_test(
         "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
+        "dispatch_canonical_workflows_test.go",
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",

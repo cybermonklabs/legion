@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -687,6 +688,34 @@ func TestConstructRendersTheAPIV1End(t *testing.T) {
 				require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
 			}
 		})
+	}
+}
+
+// canonicalWorkflowsEnabled reaches Dispatch as DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true on the
+// app's envoy-dispatch container, and nothing else in the app's, the listener's or the front
+// door's pods changes. Unset, no such variable renders. A deployment reaches the input only
+// through Construct, by its schema name, so this holds the pulumi:"canonicalWorkflowsEnabled" tag,
+// which the tests that build DispatchArgs in Go never read. The variable is not the container's
+// last: it renders right before DISPATCH_LISTEN_HOST where no other switch input is set, as here.
+func TestConstructRendersCanonicalWorkflowsEnabled(t *testing.T) {
+	t.Parallel()
+	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, unset), "DISPATCH_CANONICAL_WORKFLOWS_ENABLED")
+	inputs := dispatchConstructBaseInputs()
+	inputs["canonicalWorkflowsEnabled"] = property.New(true)
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	require.Equal(t, "true", appEnv(t, m)["DISPATCH_CANONICAL_WORKFLOWS_ENABLED"])
+	want := deploymentPodTemplate(t, unset, "example-dispatch")
+	app := podContainer(t, want, "envoy-dispatch")
+	env := app["env"].([]any)
+	at := slices.IndexFunc(env, func(item any) bool { return item.(map[string]any)["name"] == "DISPATCH_LISTEN_HOST" })
+	require.GreaterOrEqual(t, at, 0, "the app carries DISPATCH_LISTEN_HOST")
+	app["env"] = slices.Insert(env, at, any(map[string]any{"name": "DISPATCH_CANONICAL_WORKFLOWS_ENABLED", "value": "true"}))
+	require.Equal(t, want, deploymentPodTemplate(t, m, "example-dispatch"))
+	for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
+		require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
 	}
 }
 

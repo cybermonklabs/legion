@@ -1888,6 +1888,26 @@ ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings
 does not list. Setting or unsetting it replaces the app's pods as any change to its pod
 template does.
 
+`canonicalWorkflowsEnabled`, `false` by default, permits Dispatch's canonical-workflow writes:
+`true` renders `DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true` on the `envoy-dispatch` container alone,
+in every mode that runs Dispatch,
+right after `DISPATCH_LEGION_STATUS_SCOPE` (or where that variable would be).
+The value is `true`, not `on`:
+Dispatch refuses to start on any value but `true`, `false` or unset.
+With it Dispatch takes new canonical work bindings, selections, reservations and management transitions.
+Without it Dispatch refuses those writes with 409 `CANONICAL_WORKFLOWS_DISABLED` and changes no canonical work;
+its reads of canonical work answer either way.
+Set it only once the reader release and every Legion daemon that writes to this Dispatch are deployed, readers before the writes:
+a daemon from before the reader release drops a workflow binding or runs the local default task in its place.
+Turning it off later removes no binding and returns no bound work to independent execution.
+The setting's row in `packages/envoy/cmd/dispatch/settings_canonical_workflows.go`,
+which `envoy-dispatch settings` prints, describes the setting.
+Unset, nothing is rendered, so a deployment that leaves it unset renders the pod it always had.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it,
+as it ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
+`clusterOnly` refuses it, as it refuses every input that configures Dispatch.
+Setting or unsetting it replaces the app's pods as any change to its pod template does.
+
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.

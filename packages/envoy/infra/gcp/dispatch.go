@@ -320,6 +320,17 @@ type DispatchArgs struct {
 	// (packages/envoy/cmd/dispatch/settings_legion.go). Unset renders nothing, so a deployment that
 	// leaves it unset renders what it always rendered.
 	LegionStatusScope bool `pulumi:"legionStatusScope,optional"`
+	// CanonicalWorkflowsEnabled renders DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true, which permits
+	// Dispatch's new canonical work bindings, selections, reservations and management transitions.
+	// It is off by default. Unset or false renders nothing, so a deployment that leaves it unset
+	// renders what it always rendered, and Dispatch then refuses those writes with 409
+	// CANONICAL_WORKFLOWS_DISABLED without changing canonical work; its reads of canonical work
+	// answer either way. The value is true, not on, since Dispatch refuses to start on any value
+	// but true, false or unset. Set it only once the reader release and every Legion daemon that
+	// writes to this Dispatch are deployed, readers before the writes: a daemon from before the
+	// reader release drops a workflow binding or runs the local default task in its place.
+	// Turning it off later removes no binding and returns no bound work to independent execution.
+	CanonicalWorkflowsEnabled bool `pulumi:"canonicalWorkflowsEnabled,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
@@ -1119,6 +1130,7 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	legionStatusScope                           bool
+	canonicalWorkflowsEnabled                   bool
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
@@ -1489,6 +1501,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"legionStatusScope", args.LegionStatusScope},
+		{"canonicalWorkflowsEnabled", args.CanonicalWorkflowsEnabled},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
 		{"formerOrigins", len(args.FormerOrigins) > 0},
@@ -2591,6 +2604,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.legionStatusScope = args.LegionStatusScope
+	s.canonicalWorkflowsEnabled = args.CanonicalWorkflowsEnabled
 	s.outsideOrigin = outsideOrigin
 	s.signInPasskey = args.SignInPasskey
 	if len(args.SignInWorkspaceDomains) > 0 {

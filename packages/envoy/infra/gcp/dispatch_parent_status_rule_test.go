@@ -21,13 +21,13 @@ var dispatchSwitchModes = []struct {
 	{"sandbox", dispatchSandboxArgs, false},
 }
 
-// requireSwitchInputRendersOn holds an on-or-off input of gcp:Dispatch to one rule, in each mode
+// requireSwitchInputRenders holds an on-or-off input of gcp:Dispatch to one rule, in each mode
 // of dispatchSwitchModes. Unset, the app carries no variable, so a deployment that leaves it unset
 // renders the pod it always had: each committed golden of the app's pod renders byte for byte
-// (TestDispatchPodWithoutOutsideInputsIsUnchanged). Set (set turns it on), it renders variable=on
-// on the app's container, right after DISPATCH_SERVER_URL. Only envoy-dispatch reads the setting,
-// so the listener's and the front door's pods are the defaults' own.
-func requireSwitchInputRendersOn(t *testing.T, variable string, set func(*gcp.DispatchArgs)) {
+// (TestDispatchPodWithoutOutsideInputsIsUnchanged). Set (set turns it on), it renders
+// variable=value on the app's container, right after DISPATCH_SERVER_URL. Only envoy-dispatch
+// reads the setting, so the listener's and the front door's pods are the defaults' own.
+func requireSwitchInputRenders(t *testing.T, variable, value string, set func(*gcp.DispatchArgs)) {
 	t.Helper()
 	for _, mode := range dispatchSwitchModes {
 		t.Run(mode.name, func(t *testing.T) {
@@ -39,7 +39,7 @@ func requireSwitchInputRendersOn(t *testing.T, variable string, set func(*gcp.Di
 			set(args)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
-			require.Equal(t, "on", appEnv(t, m)[variable])
+			require.Equal(t, value, appEnv(t, m)[variable])
 			requireRightAfter(t, m, "DISPATCH_SERVER_URL", variable)
 			if mode.defaults {
 				requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
@@ -51,8 +51,8 @@ func requireSwitchInputRendersOn(t *testing.T, variable string, set func(*gcp.Di
 
 // parentStatusRule true renders DISPATCH_PARENT_STATUS_RULE=on on the app's container, right
 // after DISPATCH_SERVER_URL, in each mode that runs Dispatch, and unset renders the pod it always
-// had (requireSwitchInputRendersOn).
+// had (requireSwitchInputRenders).
 func TestTheParentStatusRuleInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
-	requireSwitchInputRendersOn(t, "DISPATCH_PARENT_STATUS_RULE", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true })
+	requireSwitchInputRenders(t, "DISPATCH_PARENT_STATUS_RULE", "on", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true })
 }

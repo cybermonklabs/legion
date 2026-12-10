@@ -10,11 +10,11 @@ import (
 
 // legionStatusScope true renders DISPATCH_LEGION_STATUS_SCOPE=on on the app's container, right
 // after DISPATCH_SERVER_URL, in each mode that runs Dispatch, and unset renders the pod it always
-// had (requireSwitchInputRendersOn). With parentStatusRule set too, it comes right after
+// had (requireSwitchInputRenders). With parentStatusRule set too, it comes right after
 // DISPATCH_PARENT_STATUS_RULE, in each mode.
 func TestTheLegionStatusScopeInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
-	requireSwitchInputRendersOn(t, "DISPATCH_LEGION_STATUS_SCOPE", func(a *gcp.DispatchArgs) { a.LegionStatusScope = true })
+	requireSwitchInputRenders(t, "DISPATCH_LEGION_STATUS_SCOPE", "on", func(a *gcp.DispatchArgs) { a.LegionStatusScope = true })
 	for _, mode := range dispatchSwitchModes {
 		t.Run(mode.name+" beside parentStatusRule", func(t *testing.T) {
 			both := mode.args()
