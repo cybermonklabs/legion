@@ -7,8 +7,9 @@
 -- 20261210003351's index finds, counted up to contracts.SessionWritesSinceHumanMax. The index
 -- holds each session's event of those three types on an issue by (issue_key, session id, id), so
 -- the read is one walk back from the session's newest write on the issue under the id bound,
--- which stops at the cap: what it reads does not grow with the events the issue holds. Without
--- it, the read takes every event of the issue and tests its actor and its type.
+-- which stops after the cap's live writes: the rows it answers do not grow with the events the
+-- issue holds. Without it, the read takes every event of the issue and tests its actor and its
+-- type.
 --
 -- The predicate is the read's own conditions, written as the read writes them: the actor's kind,
 -- and the type list, which is sessionWriteTypes in its order and which the read writes into its

@@ -2,11 +2,10 @@
 // (sessionWritesSinceHumanQuery) to what it answers and to what it reads. It answers the calling
 // session's messages, comments and asks on the issue since the issue's last event by a person,
 // counted up to contracts.SessionWritesSinceHumanMax. It reads the person's last event through
-// events_issue_person_events and the session's writes after it, newest first and no more than
-// the cap, through events_issue_session_writes
-// (store/migrations/20261210003351_events_issue_person_events.up.sql and
-// 20261210003352_events_issue_session_writes.up.sql), so what it reads does not grow with the
-// events the issue holds.
+// events_issue_person_events and the session's writes after it, newest first, through
+// events_issue_session_writes (store/migrations/20261210003351_events_issue_person_events.up.sql
+// and 20261210003352_events_issue_session_writes.up.sql), and stops after the cap's live writes,
+// so the rows it answers do not grow with the events the issue holds.
 package api
 
 import (
