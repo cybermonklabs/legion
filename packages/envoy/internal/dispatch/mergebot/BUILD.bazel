@@ -103,6 +103,7 @@ go_test(
         "staging_resume_test.go",
         "staging_stalled_test.go",
         "staging_test.go",
+        "staging_unreadable_jobs_test.go",
         "tells_issue_test.go",
         "tree_check_budget_test.go",
         "tree_check_convergence_test.go",

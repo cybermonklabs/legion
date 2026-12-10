@@ -296,7 +296,15 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		// RunJobs, FailedTargets and AttemptStarted always read that original attempt.
 		for _, run := range runs {
 			if n, ok := stagingRefOf(s.ID, run.Branch); ok && n == push.N && run.ID > 0 {
-				return b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run.ID)
+				bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run.ID)
+				if err != nil {
+					return bound, err
+				}
+				if run.Completed {
+					stamped, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, run.ID)
+					return bound || stamped, err
+				}
+				return bound, nil
 			}
 		}
 		if dbNow.Sub(push.SentAt) > StagingRunGrace {
@@ -304,26 +312,28 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return false, nil
 	}
+	// Completion is independent evidence: a jobs-read error must not prevent
+	// its database-time deadline from starting.
+	var completionErr error
+	if push.CompletedAt.IsZero() {
+		var runs []StagingRun
+		runs, completionErr = b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
+		if completionErr == nil && slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
+			if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
-		return false, err
+		return false, errors.Join(completionErr, err)
 	}
 	if recovery := recoveryOf(jobs); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() {
-		runs, err := b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
-		if err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
-			return false, nil
-		}
-		if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
-			return false, err
-		}
-		// Re-read the persisted observation before any verdict or first-failure write.
-		return true, nil
+		return false, completionErr
 	}
 	state := judgeRun(jobs)
 	if state == RunIncomplete {
