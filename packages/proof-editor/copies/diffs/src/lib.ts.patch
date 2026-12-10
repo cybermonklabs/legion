@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,194 @@
+@@ -21,83 +21,201 @@
   * any app-shell singleton.
   */
  
@@ -55,7 +55,7 @@
 +  remarkMarker,
 +  remarkPreserveEmptyLinePlugin,
 +} from "@milkdown/preset-commonmark";
-+import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
++import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
  import { nord } from "@milkdown/theme-nord";
 -import { yCursorPlugin, yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 -import type { Awareness } from "y-protocols/awareness";
@@ -94,7 +94,6 @@
 +  agentCursorPlugin,
 +} from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 +import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-+import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 +import {
 +  collabCursorBuilder,
 +  collabSelectionBuilder,
@@ -133,6 +132,7 @@
 +import type * as Y from "yjs";
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
++import { authoredTrackerPlugin } from "./authored-tracker";
  import {
 -  dispatchMarkPlugins,
 -  remarkDispatchMarksPlugin,
@@ -197,11 +197,16 @@
 +  resolvePendingPicture,
 +  setEditorInsertHost,
 +} from "./file-insertion";
++import { foldAnchor } from "./fold-anchor";
 +import { hardBreakHandlers } from "./hard-break-before-html";
 +import { insertMenuPlugin } from "./insert-menu";
++import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
++import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
++import { outlinerControlsPlugin } from "./outliner-controls";
++import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
 +import {
 +  afterTheComposition,
 +  buildTheDocumentInBatches,
@@ -230,11 +235,13 @@
 +import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
 +import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 +import {
-+  createEditorUndoManager,
-+  type EditorUndoManager,
++  connectWithLocalUndo,
++  connectWithSharedUndo,
++  releaseSharedUndo,
 +  sharedUndoBatchPlugin,
-+  sharedUndoBeforeInput,
-+  sharedUndoKeyDown,
++  startSharedUndo,
++  withLocalUndoKeys,
++  withSharedUndoKeys,
 +} from "./shared-undo";
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 +import { tableMenuPlugin } from "./table-menu";
@@ -257,7 +264,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +216,82 @@ export type {
+@@ -105,22 +223,82 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -344,7 +351,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +308,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +315,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -355,8 +362,8 @@
 +   *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
 +   *  quote - or only `'read'` it. Defaults to `'edit'`. */
 +  access?: ProofEditorAccess;
-+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes this editor's own
-+   *  changes through Yjs after the live binding connects. */
++  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes only this reader's
++   *  changes through Yjs from the first editable batch, including while more batches load. */
 +  undo?: "shared" | "local";
    /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
     *  selection bar (the editor has already applied the mark locally with a
@@ -375,7 +382,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +340,94 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +347,94 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -473,7 +480,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +436,96 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +443,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -484,6 +491,11 @@
 +   *  is never an undo step, and it leaves no tombstone and touches no metadata the way upstream's
 +   *  `deleteMark` does; it is not for a recorded mark. See ./record-mark-retype.ts. */
    removeMark(markId: string): void;
+-  /** Scrolls a mark's anchor into view and pulses it. Works for both the
+-   *  unified marks system and dispatchAsk marks: both render `data-id`. */
+-  focusMark(markId: string): void;
+-  /** Scrolls a block into view by its stable `blockId` and pulses it. */
+-  focusBlock(blockId: string): void;
 +  /** Replaces a provisional record mark with a fresh one of `kind` over the same text, as the
 +   *  margin composer's kind switch needs; a refusal names why nothing changed. */
 +  retypeMark(markId: string, kind: SelectionBarActionKind): RetypeOutcome;
@@ -509,11 +521,17 @@
 +   *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
 +   *  bar. */
 +  defineSelection(): boolean;
-   /** Scrolls a mark's anchor into view and pulses it. Works for both the
-    *  unified marks system and dispatchAsk marks: both render `data-id`. */
-   focusMark(markId: string): void;
-   /** Scrolls a block into view by its stable `blockId` and pulses it. */
-   focusBlock(blockId: string): void;
++  /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
++   *  nothing, where the editor draws no such mark (yet). Works for both the
++   *  unified marks system and dispatchAsk marks: both render `data-id`.
++   *  It opens every fold that hides the mark first, unless `reveal` is false: then it opens
++   *  none, and a mark a fold hides is scrolled to at that fold. A host's refocus of a target an
++   *  earlier focus found passes `reveal: false`, so a fold the reader made since stays made. */
++  focusMark(markId: string, options?: { reveal?: boolean }): boolean;
++  /** Scrolls a block into view by its stable `blockId` and pulses it, opening the folds that
++   *  hide it unless `reveal` is false, and answers whether it found the block, as `focusMark`
++   *  does. */
++  focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
 +  /** Highlights the marks a host has selected without changing the document. */
 +  setActiveMarks(markIds: readonly string[]): void;
 +  setActiveBlocks(blockIds: readonly string[]): void;
@@ -574,7 +592,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +541,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +554,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -588,7 +606,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +572,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +585,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -605,7 +623,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +586,277 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +599,276 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -803,7 +821,7 @@
 +
 +/** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
 + *  (./table-editing.ts). */
-+const gfmPreset = gfm
++const gfmPreset = outlinerGfm
 +  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
 +  .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
 +
@@ -819,7 +837,6 @@
    const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
 +  const proofMarks = opts.proofMarks ?? true;
 +  const sharedUndo = opts.undo === "shared";
-+  let undoManager: EditorUndoManager | undefined;
  
    const builder = Editor.make()
      .config((ctx) => {
@@ -902,7 +919,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +866,56 @@ export async function createProofEditor(
+@@ -304,24 +878,60 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -955,17 +972,21 @@
 +    .use(referenceDecorationsPlugin)
 +    .use(referencePickerPlugin)
 +    .use(listTabPlugin)
++    .use(outlinerFoldsPlugin)
++    .use(outlinerActionsPlugin(opts.blockSchema))
++    .use(outlinerControlsPlugin)
      .use(placeholderPlugin)
 +    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
 +    .use(tableRepairPlugin)
 +    .use(tableMenuPlugin)
 +    .use(insertMenuPlugin)
++    .use(linkBoxPlugin(opts.blockSchema))
 +    .use(fileIntakePlugin)
 +    .use(sharedUndo ? sharedUndoBatchPlugin : [])
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -329,24 +923,55 @@ export async function createProofEditor(
+@@ -329,24 +939,50 @@ export async function createProofEditor(
            ...(prev.handlers ?? {}),
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
@@ -995,23 +1016,18 @@
 -  const setReadOnly = (readOnly: boolean) => {
 -    currentReadOnly = readOnly;
 -    view.setProps({ editable: () => !currentReadOnly });
-+  // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
-+  // take their keys first.
-+  view.setProps({
-+    ...brokenAskInputGuards,
-+    handleKeyDown(view, event) {
-+      if (menuKeyDown(view, event)) return true;
-+      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
-+      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
-+    },
-+    handleDOMEvents: {
-+      ...brokenAskInputGuards.handleDOMEvents,
-+      beforeinput(view, event) {
-+        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
-+        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
++  // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
++  // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
++  // (./shared-undo.ts).
++  view.setProps(
++    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
++      ...brokenAskInputGuards,
++      handleKeyDown(view, event) {
++        if (menuKeyDown(view, event)) return true;
++        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
 +      },
-+    },
-+  });
++    })
++  );
 +  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
 +  const applyAccess = (access: ProofEditorAccess) => {
 +    currentAccess = access;
@@ -1026,7 +1042,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +979,100 @@ export async function createProofEditor(
+@@ -354,91 +990,215 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1154,7 +1170,12 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1083,102 @@ export async function createProofEditor(
+       const rootTop = root.getBoundingClientRect().top;
+       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
+         const id = span.dataset.id;
+-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
++        if (id && !offsets.has(id))
++          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
        }
        return offsets;
      },
@@ -1190,7 +1211,8 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
@@ -1198,16 +1220,21 @@
 +    defineSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return defineSelection(view);
-     },
-     focusMark(markId: string): void {
++    },
++    focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
        const escaped = cssEscapeAttrValue(markId);
        const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
-       if (elements.length === 0) return;
+-      if (elements.length === 0) return;
 -      elements[0].scrollIntoView({ behavior: "smooth", block: "center" });
 -      for (const element of elements) {
 -        element.classList.add(PULSE_CLASS);
 -        window.setTimeout(() => element.classList.remove(PULSE_CLASS), PULSE_DURATION_MS);
 -      }
++      if (elements.length === 0) return false;
++      // `reveal: false`, a host's refocus of a mark it has found, opens no fold: a mark a fold
++      // still hides is scrolled to at the fold's outermost hidden block (`foldAnchor`), whose box
++      // measures no hidden text.
++      if (reveal) revealFoldsAt(view, elements[0]);
 +      // The editor's own focus scroll, which does move the box carrying the document: it is the
 +      // Proof editor placing its own selection inside its own DOM, and a host that keeps a
 +      // reader's place records it as the page's own doing rather than as the reader taking that
@@ -1215,19 +1242,25 @@
 +      // has run, records the box it moved as the page's own (`focusInEditor` in
 +      // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
 +      // `features/doc/refocus-when-settled.ts`).
-+      elements[0].scrollIntoView(FOCUS_SCROLL);
++      foldAnchor(elements[0]).scrollIntoView(FOCUS_SCROLL);
 +      pulseHighlight(view, "mark", markId);
++      return true;
      },
-     focusBlock(blockId: string): void {
+-    focusBlock(blockId: string): void {
++    focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
        const escaped = cssEscapeAttrValue(blockId);
        const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
-       if (element === null) return;
+-      if (element === null) return;
 -      element.scrollIntoView({ behavior: "smooth", block: "center" });
 -      element.classList.add(PULSE_CLASS);
 -      window.setTimeout(() => element.classList.remove(PULSE_CLASS), PULSE_DURATION_MS);
-+      // The editor's own focus scroll again, for a block.
-+      element.scrollIntoView(FOCUS_SCROLL);
++      if (element === null) return false;
++      // `reveal: false` opens no fold, as for a mark.
++      if (reveal) revealFoldsAt(view, element);
++      // The editor's own focus scroll again, for a block, at its fold where one still hides it.
++      foldAnchor(element).scrollIntoView(FOCUS_SCROLL);
 +      pulseHighlight(view, "block", blockId);
++      return true;
 +    },
 +    setActiveMarks(markIds: readonly string[]): void {
 +      setActiveHighlights(view, "mark", markIds);
@@ -1268,7 +1301,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1188,158 @@ export async function createProofEditor(
+@@ -448,16 +1208,147 @@ export async function createProofEditor(
        }
        return null;
      },
@@ -1296,7 +1329,7 @@
          collabService.disconnect();
        });
 -      void editor.destroy();
-+      undoManager?.release();
++      if (sharedUndo) releaseSharedUndo(view);
 +      // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
 +      // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
 +      // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1323,6 +1356,7 @@
 +    // document - through the window onto the blocks already built until the last batch, through
 +    // the binding after it - so a test or a measurement can tell from the root when the editor's
 +    // first block is usable.
++    const fragment = opts.ydoc.getXmlFragment("prosemirror");
 +    try {
 +      await buildTheDocumentInBatches({
 +        adopt: (mapping) => {
@@ -1338,25 +1372,13 @@
 +          // CollabService passes the whole object through to the plugin (`#createPlugins`).
 +          const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
 +          collabService.mergeOptions({ ySyncOpts });
-+          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
-+          if (sharedUndo) {
-+            undoManager = createEditorUndoManager(opts.ydoc.getXmlFragment("prosemirror"));
-+            collabService.mergeOptions({ yUndoOpts: { undoManager } });
-+          }
-+          collabService.connect();
-+          if (beforeConnect) {
-+            // Write edits to Yjs before plugin views dispatch their own non-history updates.
-+            const collabPlugins = view.state.plugins.filter(
-+              (plugin) => !beforeConnect.includes(plugin)
-+            );
-+            const plugins = [...collabPlugins, ...beforeConnect];
-+            editor.ctx.set(prosePluginsCtx, plugins);
-+            view.updateState(view.state.reconfigure({ plugins }));
-+          }
++          if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
++          else connectWithLocalUndo(collabService, fragment);
 +        },
 +        betweenBatches: opts.betweenBatches,
-+        fragment: opts.ydoc.getXmlFragment("prosemirror"),
++        fragment,
 +        live: () => {
++          if (sharedUndo) startSharedUndo(view, fragment);
 +          // Only the root's own editor shows it or marks its write path (`rootsEditors`).
 +          if (holdsRoot(root, claim)) {
 +            show(root);
