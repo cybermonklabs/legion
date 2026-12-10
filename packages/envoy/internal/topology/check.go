@@ -27,7 +27,8 @@ type Difference struct {
 	// Consumer is the consumer's name, "" for the stream itself.
 	Consumer string
 	// Field is the key by its name in the JetStream API (max_bytes; metadata.<key> for a
-	// metadata key), "" for a stream or a consumer the hub lacks.
+	// metadata key, the name raw as the hub holds it, which String shows through showField), ""
+	// for a stream or a consumer the hub lacks.
 	Field string
 	// Declared and Deployed are the row's value, or the server's default, and the hub's, as a
 	// person reads them.
@@ -39,7 +40,7 @@ func (d Difference) String() string {
 	if d.Field == "" {
 		return named(d.Stream, d.Consumer) + " is missing"
 	}
-	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), d.Field, d.Deployed, d.Declared)
+	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
 }
 
 // named names a stream, or a consumer on it, as a line names it.
@@ -48,6 +49,23 @@ func named(stream, consumer string) string {
 		return "stream " + stream
 	}
 	return "consumer " + consumer + " on stream " + stream
+}
+
+// showField is field as a line shows it. A metadata key's name, which the hub may hold with any
+// byte, follows "metadata." quoted (strconv.QuoteToASCII) where it holds a byte outside printable
+// ASCII, a space, a quote or a backslash, so that no byte of it reaches the line unescaped and no
+// name can make the line two; every other field, and every other name, shows as it is.
+func showField(field string) string {
+	name, ok := strings.CutPrefix(field, metadataPrefix)
+	if !ok {
+		return field
+	}
+	for i := range len(name) {
+		if b := name[i]; b < '!' || b > '~' || b == '"' || b == '\\' {
+			return metadataPrefix + strconv.QuoteToASCII(name)
+		}
+	}
+	return field
 }
 
 // Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh

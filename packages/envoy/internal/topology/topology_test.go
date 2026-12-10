@@ -330,10 +330,10 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	}
 }
 
-// The configurations of ENVOY_MEASURE and KV_legion_tasks that their owner's declared set gives:
-// KV_legion_tasks is the stream of the bucket legion_tasks, history 1 on file storage at 3
-// replicas. That declared set is not on main, so the test below compares with these copies of its
-// values.
+// The configurations of ENVOY_MEASURE and KV_legion_tasks that the declared set of the package
+// internal/streamset gives, as each row's Source names it: KV_legion_tasks is the stream of the
+// bucket legion_tasks, history 1 on file storage at 3 replicas. internal/streamset is not on main,
+// so the test below compares with these copies of the values of its declared set.
 var (
 	measureAsDeclared = nats.StreamConfig{
 		Name: "ENVOY_MEASURE", Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
@@ -348,11 +348,12 @@ var (
 )
 
 // declaredDrift is each setting in which got, a deployed stream, differs from want as the drift
-// check of that declared set reads them: the copies below want's; a source, a mirror, a republish
-// or a subject transform; a sealed stream or a per-message TTL; the storage and retention; and, for
-// a bucket's stream, its subjects, age, per-subject, byte, size and message limits, roll-ups,
-// deletes, purges, direct gets and discard, and for another stream its subjects and byte limit. A
-// message schedule, which that check also reads, is a setting nats.go v1.55.0 does not decode.
+// check of the declared set of internal/streamset reads them: the copies below want's; a source, a
+// mirror, a republish or a subject transform; a sealed stream or a per-message TTL; the storage and
+// retention; and, for a bucket's stream, its subjects, age, per-subject, byte, size and message
+// limits, roll-ups, deletes, purges, direct gets and discard, and for another stream its subjects
+// and byte limit. A message schedule, which that check also reads, is a setting nats.go v1.55.0
+// does not decode.
 func declaredDrift(want, got nats.StreamConfig, bucket bool) []string {
 	var drift []string
 	add := func(setting string, wantValue, gotValue any) {
@@ -407,9 +408,10 @@ func declaredDrift(want, got nats.StreamConfig, bucket bool) []string {
 	return drift
 }
 
-// After the apply, ENVOY_MEASURE and KV_legion_tasks are as their owner's declared set gives them,
-// read as its drift check reads them, so its streams check finds no difference on either. The
-// configurations are copies of that set's values (measureAsDeclared, legionTasksAsDeclared).
+// After the apply, ENVOY_MEASURE and KV_legion_tasks are as the declared set of internal/streamset
+// gives them, read as that package's drift check reads them, so its streams check finds no
+// difference on either. The configurations are copies of that set's values (measureAsDeclared,
+// legionTasksAsDeclared).
 func TestApplyMakesTheStoresOf6707sDeclaredSetAsItDeclaresThem(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -419,7 +421,7 @@ func TestApplyMakesTheStoresOf6707sDeclaredSetAsItDeclaresThem(t *testing.T) {
 		bucket bool
 	}{{measureAsDeclared, false}, {legionTasksAsDeclared, true}} {
 		if drift := declaredDrift(row.want, h.stream(t, row.want.Name), row.bucket); len(drift) > 0 {
-			t.Errorf("%s differs from its owner's declared stream: %s", row.want.Name, strings.Join(drift, "; "))
+			t.Errorf("%s differs from the declared set of internal/streamset: %s", row.want.Name, strings.Join(drift, "; "))
 		}
 	}
 }
@@ -707,6 +709,14 @@ func durableRemade(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	}
 }
 
+// forgedMetadataKey is the name of a metadata key no row declares that holds a newline, which a
+// line that printed the name raw would split into a second, forged line; forgedMetadataField is
+// the field as a line shows it, the name escaped.
+const (
+	forgedMetadataKey   = "envoy.test\nforged"
+	forgedMetadataField = `metadata."envoy.test\nforged"`
+)
+
 // Each field Check compares, changed alone after an apply, is the one difference Check returns,
 // naming its store and field, and Check sends no write. A change of the server's own metadata is
 // none; a deleted store is named missing; a store just made differs in nothing. nats-server keeps
@@ -716,6 +726,8 @@ func durableRemade(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 // No row of the table declares a consumer's metadata, so the rows of a durable's declared metadata
 // key, held at another value or lacked, apply and check the table with Dispatch's durable declaring
 // one (withDurableMetadata).
+// A metadata key no row declares whose name holds a newline is one difference too, and the line
+// that names it shows the name escaped, on one line.
 // A consumer of another kind than the declared pull durable also holds a key the declared durable
 // holds at its default, which Check names beside the field: a consumer that is not durable carries
 // an inactive threshold, past which the server deletes it, and a push consumer no waiting-request
@@ -774,6 +786,13 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		limited.Retention = nats.LimitsPolicy
 		stores[0].Stream = &limited
 		runCheckRow(t, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
+	})
+	t.Run("an undeclared metadata key whose name holds a newline", func(t *testing.T) {
+		t.Parallel()
+		got := runCheckRow(t, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
+		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
+			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
+		}
 	})
 	for _, row := range []checkRow{
 		{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), revisions, durable, "metadata." + durableMetadataKey, true},
@@ -844,9 +863,10 @@ func TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged(t *testing.T)
 	}
 }
 
-// runCheckRow applies stores to a hub of its own, makes row's change, and requires Check of stores
-// to name row's difference alone and send no write.
-func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
+// runCheckRow applies stores to a hub of its own, makes row's change, requires Check of stores to
+// name row's difference alone and send no write, and returns that difference, the zero Difference
+// where row wants none.
+func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) reconcile.Difference {
 	t.Helper()
 	h := startHub(t)
 	h.applied(t, stores)
@@ -858,7 +878,7 @@ func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
 		if len(differences) > 0 {
 			t.Fatalf("Check returned %v, want nothing", differences)
 		}
-		return
+		return reconcile.Difference{}
 	}
 	if len(differences) != 1 {
 		t.Fatalf("Check returned %d differences %v, want exactly one, %s of %s", len(differences), differences, row.field, describe(row.stream, row.consumer))
@@ -867,6 +887,7 @@ func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
 	if got.Stream != row.stream || got.Consumer != row.consumer || got.Field != row.field {
 		t.Fatalf("Check returned %v, naming field %q of %s, want field %q of %s", got, got.Field, describe(got.Stream, got.Consumer), row.field, describe(row.stream, row.consumer))
 	}
+	return got
 }
 
 // describe names a stream, or a consumer on it, as a failure names it.
@@ -1276,10 +1297,12 @@ func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topolog
 // that omits it is a difference Check names, and Apply moves each such key back to that default,
 // one change for each, after which Check names nothing: a stream's atomic and batched publish and a
 // durable's pinned-client priority policy with its groups and pinned TTL, which nats.go's legacy
-// configuration types have no field for; no publish acknowledgement on the revisions stream; and
-// the durable's inactive threshold and headers only. nats-server v2.15.1 turns a stream's
-// per-message TTLs on in place but never off (configUpdateCheckLocked, server/stream.go:2607-2609),
-// so Apply refuses that key with the server's reason, sends nothing, and Check still names it.
+// configuration types have no field for; no publish acknowledgement on the revisions stream; the
+// durable's inactive threshold and headers only; and a metadata key of the revisions stream whose
+// name holds a newline, which the line of Apply's change shows escaped, on one line. nats-server
+// v2.15.1 turns a stream's per-message TTLs on in place but never off (configUpdateCheckLocked,
+// server/stream.go:2607-2609), so Apply refuses that key with the server's reason, sends nothing,
+// and Check still names it.
 func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1320,6 +1343,8 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 			durable, []string{"inactive_threshold"}, ""},
 		{"headers only", revisionsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true })),
 			durable, []string{"headers_only"}, ""},
+		{"a metadata key whose name holds a newline", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" })),
+			"", []string{"metadata." + forgedMetadataKey}, ""},
 		{"per-message TTLs", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.AllowMsgTTL = true })),
 			"", []string{"allow_msg_ttl"}, "message TTL status can not be disabled"},
 	} {
@@ -1360,6 +1385,9 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 			for _, change := range changes {
 				if change.To != "absent" {
 					t.Fatalf("apply set %s to %s, want it removed, its server default", change.Field, change.To)
+				}
+				if line := change.String(); strings.Contains(line, "\n") || (change.Field == "metadata."+forgedMetadataKey && !strings.Contains(line, forgedMetadataField)) {
+					t.Fatalf("apply printed %q, want one line, a metadata key %q shown as %s", line, forgedMetadataKey, forgedMetadataField)
 				}
 			}
 			h.settle(t, stores)

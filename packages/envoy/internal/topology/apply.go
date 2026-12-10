@@ -32,7 +32,7 @@ func (c Change) String() string {
 	if c.Field == "" {
 		return "made " + named(c.Stream, c.Consumer)
 	}
-	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), c.Field, c.From, c.To)
+	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, c.To)
 }
 
 // Refusal is a difference Apply leaves as the hub holds it, sending no request for it, and the
