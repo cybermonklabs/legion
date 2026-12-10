@@ -49,7 +49,9 @@
 # a later install of Debian's tar package off that path; gh; trixie's socat,
 # which carries a connection over `kubectl exec` to a
 # loopback port inside the pod, trixie's xz-utils, bzip2, pigz and zstd, which a repository's
-# binary-scan tests and farm-shipping script call, trixie's unzip, which model-gateway/apply_test.sh
+# binary-scan tests and farm-shipping script call, trixie's zip, which the cybermonklabs/oh-my-pi
+# fork's packages/browser-relay/scripts/build-extension.ts packs the relay extension's release
+# with, trixie's unzip, which model-gateway/apply_test.sh
 # of example-org/deployment calls, trixie's busybox, which that repository's broker tests run their
 # scripts under, trixie's tmux, which the skill-scenario rig's panes and the tmux runtime's tests
 # need, trixie's patch, GNU patch, which packages/envoy/scripts/forced-order.sh and approve-check.sh
@@ -1380,6 +1382,16 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # unzip: model-gateway/apply_test.sh of example-org/deployment calls `unzip`, and no package
 # runner in the image reaches it. A role cannot install it in the pod either: its /usr/local/bin and
 # /opt are read-only, and apt-get cannot take dpkg's lock.
+# zip: the cybermonklabs/oh-my-pi fork's packages/browser-relay/scripts/build-extension.ts, which
+# regenerates the relay extension's embedded assets under
+# packages/coding-agent/src/tools/browser/relay/extension-assets/, packs the release file
+# dist/omp-browser-relay-extension.zip with `zip -qr ../omp-browser-relay-extension.zip .`, and
+# when that fails it prints `zip failed:` and exits 1 before it writes any embedded asset: in an
+# issue pod without zip it stops there with `bun: command not found: zip`. No package runner in the
+# image reaches a `zip` command, and unzip, above, only reads archives. A role cannot install it in
+# the pod either: its /usr/local/bin and /opt are read-only, and apt-get cannot take dpkg's lock.
+# trixie's package is zip 3.0-15+deb13u1 (read 2026-12-10) and installs /usr/bin/zip; the
+# toolchain step prints its version.
 # patch: GNU patch. packages/envoy/scripts/forced-order.sh applies its nats-server hooks with
 # `patch --batch --forward --fuzz=0 --no-backup-if-mismatch`, and approve-check.sh makes its two
 # control builds with `patch -s -p1`; each refuses to run when `command -v patch` finds nothing, and
@@ -1480,7 +1492,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
       libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
       postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
-      tmux unzip util-linux wget xz-utils zstd \
+      tmux unzip util-linux wget xz-utils zip zstd \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
@@ -2139,7 +2151,11 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # `DiG 9.20.30-1~deb13u1-Debian`, `dig -v 2>&1 >/dev/null` prints nothing), so the step takes it as
 # it comes. `unzip -v` prints its banner and exits 0, while yq is checked with `--version`, not
 # `-v`, which is mikefarah's verbose flag: it emits `level=DEBUG` lines and reads stdin rather than
-# printing a version. Read from trixie's sources: `xz --version` prints `xz (XZ Utils) 5.8.1` and
+# printing a version. Read from trixie's sources: zip 3.0-15+deb13u1's `zip -v` prints its version
+# banner on stdout and exits 0, since with neither stdin nor stdout a terminal, as in a RUN, zip.c
+# skips its early `-v` branch (lines 2673-2680) and reaches the option switch (lines 3245-3255),
+# which calls version_info() and returns finish(ZE_OK); `xz --version` prints
+# `xz (XZ Utils) 5.8.1` and
 # `liblzma 5.8.1` on stdout and exits 0; pigz 2.8's `--version` is `puts(VERSION); exit(0)`, so it
 # prints `pigz 2.8` on stdout and exits 0; zstd 1.5.7's `--version`, in programs/zstdcli.c, is
 # `printVersion(); CLEAN_RETURN(0);`, so it exits 0 after printing on stdout, through DISPLAYOUT,
@@ -2211,7 +2227,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     tmux -V; busybox --help > "$scratch/busybox-help"; sed -n 1p "$scratch/busybox-help"; \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     flock --version; \
-    psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
+    psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; zip -v; \
     xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
     grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
     legion-testpg check; \
