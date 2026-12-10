@@ -160,10 +160,9 @@ func writeDocumentWindows(t *testing.T, database *store.Store, document, markdow
 // (scanPending), the window writer's drop of a window and its change of a window's covers
 // (refs.WriteDocumentWindows, embeddings_enqueue_window), an embedder's change of identity
 // (dropForeignVectors, then commitEmbeddings), the coverage pass's other steps, a deleted comment's
-// tombstone (refs.TombstoneItem), a document's removal, the seed's vector writes, the project_key
-// fill and a truncate - the current set's tables equal what embeddings says they should hold, with
-// no fold, fill or recount between: every write keeps them in its own transaction, through the
-// triggers.
+// tombstone (refs.TombstoneItem), a document's removal and a truncate - the current set's tables
+// equal what embeddings says they should hold, with no fold, fill or recount between: every write
+// keeps them in its own transaction, through the triggers.
 //
 // Negative control: with meaning_codes_b_update disabled, the embed of a window leaves a
 // difference the comparison reports.
@@ -222,19 +221,6 @@ func TestMeaningCodesFollowEveryVectorWrite(t *testing.T) {
 	}
 	requireCodesTrue(t, database, "a deleted comment's tombstone of its windows (refs.TombstoneItem)", 1)
 
-	mustExec(t, database.Pool, `
-		update embeddings e
-		   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
-		       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
-		  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
-		 where e.kind = v.kind and e.id = v.id`, "seed-embed-v1", "2026-12-10T05:00:00Z",
-		[]string{"document_block"}, []string{fixture.document + "#h1"}, []string{embed.Literal(textVector("the seed's"))})
-	requireCodesTrue(t, database, "the seed's vector writes (cmd/dispatch-seed)", 1)
-
-	mustExec(t, database.Pool, `update embeddings e set project_key = null where kind = 'document_block'`)
-	mustExec(t, database.Pool, `update embeddings e set project_key = embeddings_owner_project_key(e.kind, e.id) where e.project_key is null`)
-	requireCodesTrue(t, database, "the project_key fill (store.FillEmbeddingProjectKeys)", 1)
-
 	for _, table := range []string{"artifact_versions", "doc_updates", "doc_snapshots", "doc_checkpoints", "document_search",
 		"doc_compaction_owed", "search_term_queue", "user_threads"} {
 		mustExec(t, database.Pool, `delete from `+table+` where artifact_id = $1`, fixture.document)
@@ -269,6 +255,125 @@ func TestMeaningCodesFollowEveryVectorWrite(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_codes_comment) + (select count(*) from meaning_codes_document) + (select count(*) from meaning_halfvecs)`).Scan(&codes); err != nil || codes != 0 {
 		t.Errorf("after a truncate of embeddings the code tables hold %d rows (%v); want none", codes, err)
 	}
+}
+
+// The coverage pass's issue-only writes and the project-key fill must not rewrite window codes.
+// Each runs over work it can do, while both comment and document codes already exist.
+func TestNonWindowWritersLeaveMeaningCodesAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	fixture := seedMeaningFixture(t, database, "NWIN")
+	embedder := newTextEmbedder(configuredIdentity)
+	embedAllPending(t, database, embedder)
+	requireCodesTrue(t, database, "the initial window embeds", 4)
+
+	xmins := func() string {
+		t.Helper()
+		var value string
+		if err := database.Pool.QueryRow(ctx, `
+			select string_agg(x, ',' order by x) from (
+				select 'comment ' || id || ' ' || xmin::text as x from meaning_codes_comment
+				union all select 'document ' || id || ' ' || xmin::text from meaning_codes_document
+				union all select 'half ' || kind || ' ' || id || ' ' || xmin::text from meaning_halfvecs
+			) rows`).Scan(&value); err != nil {
+			t.Fatalf("read coded row xmins: %v", err)
+		}
+		if value == "" {
+			t.Fatal("no coded rows to check")
+		}
+		return value
+	}
+	unchanged := func(after, before string) {
+		t.Helper()
+		requireCodesTrue(t, database, after, 4)
+		if got := xmins(); got != before {
+			t.Errorf("%s rewrote coded rows:\nbefore %s\nafter  %s", after, before, got)
+		} else {
+			t.Logf("%s: mirror truth and xmins unchanged", after)
+		}
+	}
+
+	// Removing only the issue embedding gives the insert step a missing issue to restore.
+	tag, err := database.Pool.Exec(ctx, `delete from embeddings where kind = 'issue' and id = $1`, fixture.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the issue embedding: %d rows, %v", tag.RowsAffected(), err)
+	}
+	before := xmins()
+	requireCodesTrue(t, database, "preparing the missing issue", 4)
+	var added int64
+	if err := (coverStep{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}}).run(ctx, Deps{Store: database}, issueKind); err != nil {
+		t.Fatalf("insertMissingIssues: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("insertMissingIssues added %d rows, want 1", added)
+	}
+	unchanged("insertMissingIssues", before)
+
+	// Simulate a restored issue whose embedding still has its old title.
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'A restored title' where key = $1`, fixture.issue)
+	})
+	before = xmins()
+	requireCodesTrue(t, database, "preparing the stale issue", 4)
+	var repaired int64
+	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}).run(ctx, Deps{Store: database}, issueKind); err != nil {
+		t.Fatalf("repairStaleIssues: %v", err)
+	}
+	if repaired != 1 {
+		t.Fatalf("repairStaleIssues repaired %d rows, want 1", repaired)
+	}
+	unchanged("repairStaleIssues", before)
+
+	// Give the real fill one coded window of each kind to label.
+	tag, err = database.Pool.Exec(ctx, `update embeddings set project_key = null
+		where (kind = 'comment_block' and id = $1) or (kind = 'document_block' and id = $2)`,
+		"comment/"+fixture.comments[0]+"#b1", fixture.document+"#h1")
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("unlabel the two windows: %d rows, %v", tag.RowsAffected(), err)
+	}
+	mustExec(t, database.Pool, `update embeddings_project_key_backfill set kind = '', id = '', done = false`)
+	before = xmins()
+	requireCodesTrue(t, database, "preparing the project-key fill", 4)
+	labelled, err := database.FillEmbeddingProjectKeys(ctx)
+	if err != nil || labelled != 2 {
+		t.Fatalf("FillEmbeddingProjectKeys labelled %d rows, want 2: %v", labelled, err)
+	}
+	var correctlyLabelled int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings
+		where project_key = $3 and ((kind = 'comment_block' and id = $1) or (kind = 'document_block' and id = $2))`,
+		"comment/"+fixture.comments[0]+"#b1", fixture.document+"#h1", fixture.project).Scan(&correctlyLabelled); err != nil || correctlyLabelled != 2 {
+		t.Fatalf("fill labelled %d of the two windows with their project: %v", correctlyLabelled, err)
+	}
+	unchanged("FillEmbeddingProjectKeys", before)
+
+	// A real vector write must change the coded xmins and keep the mirror true. This controls
+	// the xmin comparison above, rather than suggesting those no-op paths use a trigger branch.
+	enqueueWindow(t, database.Pool, "comment_block", "comment/"+fixture.comments[0], "b1", "A new vector for the control", "b1")
+	before = xmins()
+	embedAllPending(t, database, embedder)
+	requireCodesTrue(t, database, "the control's new vector", 4)
+	if after := xmins(); after == before {
+		t.Error("the control's vector write did not move any coded row's xmin")
+	} else {
+		t.Log("control: the real vector write moved a coded row's xmin")
+	}
+
+	// The same real vector writer with the update trigger disabled must be detected as a
+	// mirror difference; this controls the truth comparison, not the issue or project writers.
+	enqueueWindow(t, database.Pool, "comment_block", "comment/"+fixture.comments[0], "b1", "A different vector with the trigger disabled", "b1")
+	mustExec(t, database.Pool, `alter table embeddings disable trigger meaning_codes_b_update`)
+	embedAllPending(t, database, embedder)
+	differences, err := database.MeaningCodesDifferences(ctx, currentCodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(differences) != 1 || !strings.Contains(differences[0], fixture.comments[0]) || !strings.Contains(differences[0], "embedding") {
+		t.Errorf("disabled-trigger vector control reported %v, want the changed comment window's embedding", differences)
+	} else {
+		t.Logf("control: disabled-trigger vector write: %v", differences)
+	}
+	mustExec(t, database.Pool, `alter table embeddings enable trigger meaning_codes_b_update`)
 }
 
 // T2. The queue's claims and retries move a row's next_attempt_at, attempt_count and failure

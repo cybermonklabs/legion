@@ -193,6 +193,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the meaning codes equal the seeded windows' vectors", func(t *testing.T) {
 		assertMeaningCodesEqualTheSeededVectors(t, first, second)
 	})
+	t.Run("the embedding writer codes its comment and document windows", func(t *testing.T) {
+		assertEmbeddingWriterCodesWindows(t, runs[0], runs[1])
+	})
 }
 
 // assertMeaningCodesEqualTheSeededVectors holds the seed's database to what migration
@@ -228,6 +231,85 @@ func assertMeaningCodesEqualTheSeededVectors(t *testing.T, database, control *st
 		t.Errorf("control: a code deleted by hand reads as %v (%v); want it reported", differences, err)
 	} else {
 		t.Logf("control: a code deleted by hand reads as %v", differences)
+	}
+}
+
+// assertEmbeddingWriterCodesWindows reruns the real embedding writer on the two seeded
+// databases. Clearing the vectors with the trigger enabled first removes their codes, so the
+// writer must create them again. With the update trigger disabled on the control, the same
+// writer must leave exactly the newly embedded comment and document windows missing.
+func assertEmbeddingWriterCodesWindows(t *testing.T, seeded, control *seedRun) {
+	t.Helper()
+	ctx := context.Background()
+	current := store.MeaningCodeSet{Store: store.MeaningCodeStoreEmbeddings, Dimension: embeddingDimensions}
+
+	for _, run := range []*seedRun{seeded, control} {
+		tag, err := run.database.Pool.Exec(ctx, `
+			update embeddings set embedding = null
+			 where kind in ('comment_block', 'document_block') and embedding is not null`)
+		if err != nil {
+			t.Fatalf("clear seeded window vectors: %v", err)
+		}
+		if tag.RowsAffected() == 0 {
+			t.Fatal("the seed wrote no comment or document window vectors to clear")
+		}
+		differences, err := run.database.MeaningCodesDifferences(ctx, current)
+		if err != nil || len(differences) != 0 {
+			t.Fatalf("after clearing vectors, meaning code differences = %v (%v); want none", differences, err)
+		}
+	}
+	if _, err := control.database.Pool.Exec(ctx,
+		`alter table embeddings disable trigger meaning_codes_b_update`); err != nil {
+		t.Fatalf("disable the control's meaning code update trigger: %v", err)
+	}
+
+	writeAndCheck := func(name string, run *seedRun, missing bool) [2]int {
+		t.Helper()
+		if err := run.writeEmbeddings(ctx); err != nil {
+			t.Fatalf("%s: write embeddings: %v", name, err)
+		}
+		rows, err := run.database.Pool.Query(ctx, `
+			select kind, id from embeddings
+			 where kind in ('comment_block', 'document_block') and embedding is not null`)
+		if err != nil {
+			t.Fatalf("%s: read window vectors: %v", name, err)
+		}
+		var kind, id string
+		var counts [2]int
+		var expected []string
+		if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+			if kind == store.MeaningCodeComment {
+				counts[0]++
+			} else {
+				counts[1]++
+			}
+			if missing {
+				expected = append(expected, kind+" "+id+": missing")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: read window vectors: %v", name, err)
+		}
+		if counts[0] == 0 || counts[1] == 0 {
+			t.Fatalf("%s: comment and document vector counts = %v; want both nonzero", name, counts)
+		}
+		differences, err := run.database.MeaningCodesDifferences(ctx, current)
+		if err != nil {
+			t.Fatalf("%s: compare meaning codes: %v", name, err)
+		}
+		slices.Sort(expected)
+		slices.Sort(differences)
+		if !slices.Equal(differences, expected) {
+			t.Fatalf("%s: meaning code differences = %v; want %v", name, differences, expected)
+		}
+		t.Logf("%s: comment and document vector counts %v, meaning code differences %d", name, counts, len(differences))
+		return counts
+	}
+
+	controlCounts := writeAndCheck("disabled-trigger control", control, true)
+	seededCounts := writeAndCheck("enabled trigger", seeded, false)
+	if seededCounts != controlCounts {
+		t.Fatalf("vector counts differ: enabled trigger %v, disabled-trigger control %v", seededCounts, controlCounts)
 	}
 }
 

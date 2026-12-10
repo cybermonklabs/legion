@@ -1546,6 +1546,155 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	}
 }
 
+// Retirement deletes whole-text rows, not windows. It must leave both kinds of window's
+// meaning codes and half vectors true and must not rewrite any of their mirror rows.
+// Disabling a meaning trigger during retirement cannot test this: no meaning-trigger branch
+// should act on a whole-text row. Instead, the control disables the update trigger while changing
+// a window vector, and requires the same truth check to detect the resulting stale mirrors.
+func TestRetirementLeavesWindowMeaningCodesUntouched(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+
+	var document, comment string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('CORE-1', 'CORE', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text`).Scan(&document); err != nil {
+		t.Fatalf("create the document: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'A comment')
+		returning id::text`).Scan(&comment); err != nil {
+		t.Fatalf("create the comment: %v", err)
+	}
+	commentWindow, documentWindow := "comment/"+comment+"#b1", document+"#b1"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		values
+		  ('comment_block', $1, 'A comment', md5('A comment'), md5('A comment'), 'dev:words-v1',
+		   array_fill(0.1::real, array[1536])::vector, now(), array['b1']),
+		  ('document_block', $2, 'A document', md5('A document'), md5('A document'), 'dev:words-v1',
+		   array_fill(0.1::real, array[1536])::vector, now(), array['b1'])`,
+		commentWindow, documentWindow); err != nil {
+		t.Fatalf("seed the current windows: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		select embeddings_enqueue('comment', $1, 'An older comment'),
+		       embeddings_enqueue('document', $2, 'An older document')`, comment, document); err != nil {
+		t.Fatalf("seed the older whole-text rows: %v", err)
+	}
+	var windows, wholeTexts int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where (kind = 'comment_block' and id = $1 or kind = 'document_block' and id = $2)
+		                              and embedding is not null),
+		       count(*) filter (where kind = 'comment' and id = $3 or kind = 'document' and id = $4)
+		from embeddings`, commentWindow, documentWindow, comment, document).Scan(&windows, &wholeTexts); err != nil {
+		t.Fatalf("count the fixture's windows and whole-text rows: %v", err)
+	}
+	if windows != 2 || wholeTexts != 2 {
+		t.Fatalf("fixture has %d window vectors and %d whole-text rows, want two of each", windows, wholeTexts)
+	}
+
+	set, err := database.MeaningCodeSetFor(ctx, nil)
+	if err != nil {
+		t.Fatalf("read the current meaning code set: %v", err)
+	}
+	requireTruth := func(stage string) {
+		t.Helper()
+		differences, err := database.MeaningCodesDifferences(ctx, set)
+		if err != nil || len(differences) != 0 {
+			t.Fatalf("%s: meaning codes differ from their source: %v (%v)", stage, differences, err)
+		}
+	}
+	// Read each key with its xmin, not just the count: a rewrite with identical values still
+	// changes xmin, and replacing one mirror row with another must not appear unchanged.
+	mirrorRows := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select 'comment ' || id || ' ' || xmin::text from meaning_codes_comment
+			union all
+			select 'document ' || id || ' ' || xmin::text from meaning_codes_document
+			union all
+			select kind || ' ' || id || ' ' || xmin::text from meaning_halfvecs
+			order by 1`)
+		if err != nil {
+			t.Fatalf("read the mirror rows: %v", err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the mirror rows: %v", err)
+		}
+		return got
+	}
+	requireTruth("before the control")
+	if rows := mirrorRows(); len(rows) != 4 {
+		t.Fatalf("the two window vectors have %d mirror rows, want two codes and two half vectors: %v", len(rows), rows)
+	}
+
+	// Commit the disabled-trigger write with the trigger re-enabled in the same transaction:
+	// the checker reads the committed source, and an error rolls the trigger change back.
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the control: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `alter table embeddings disable trigger meaning_codes_b_update`); err != nil {
+		t.Fatalf("disable the update trigger for the control: %v", err)
+	}
+	tag, err := tx.Exec(ctx, `update embeddings set embedding = array_fill(-0.1::real, array[1536])::vector
+		where kind = 'comment_block' and id = $1`, commentWindow)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the control vector: %d rows (%v), want one", tag.RowsAffected(), err)
+	}
+	if _, err := tx.Exec(ctx, `alter table embeddings enable trigger meaning_codes_b_update`); err != nil {
+		t.Fatalf("restore the update trigger: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the control: %v", err)
+	}
+	differences, err := database.MeaningCodesDifferences(ctx, set)
+	if err != nil {
+		t.Fatalf("check the control: %v", err)
+	}
+	if len(differences) != 1 || !strings.Contains(differences[0], "comment_block "+commentWindow+":") ||
+		!strings.Contains(differences[0], "bits") || !strings.Contains(differences[0], "embedding") {
+		t.Fatalf("the disabled-trigger vector update produced differences %v, want its stale code and half vector", differences)
+	}
+	t.Logf("control: disabled-trigger vector update: %v", differences)
+	tag, err = database.Pool.Exec(ctx, `update embeddings set embedding = array_fill(0.1::real, array[1536])::vector
+		where kind = 'comment_block' and id = $1`, commentWindow)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restore the control vector: %d rows (%v), want one", tag.RowsAffected(), err)
+	}
+	requireTruth("after restoring the control")
+	before := mirrorRows()
+	if len(before) != 4 {
+		t.Fatalf("after the control there are %d mirror rows, want four: %v", len(before), before)
+	}
+
+	var tick BlockIndexTick
+	if err := service.retireWholeText(ctx, nil, &tick); err != nil {
+		t.Fatalf("retire the whole-text rows: %v", err)
+	}
+	if tick.Retired != 2 {
+		t.Fatalf("retired %d whole-text rows, want the comment and document", tick.Retired)
+	}
+	var remaining int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from embeddings
+		where (kind = 'comment' and id = $1) or (kind = 'document' and id = $2)`,
+		comment, document).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("whole-text rows remaining = %d (%v), want none", remaining, err)
+	}
+	requireTruth("after retirement")
+	if after := mirrorRows(); !slices.Equal(after, before) {
+		t.Fatalf("retirement changed mirror keys or xmins:\nbefore %v\nafter  %v", before, after)
+	}
+	t.Logf("retireWholeText retired %d rows; mirror truth and xmins unchanged", tick.Retired)
+}
+
 // retireVector is a window's vector, as the seeding below writes one.
 const retireVector = "array_fill(0.1::real, array[1536])::vector"
 
