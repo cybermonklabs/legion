@@ -211,6 +211,14 @@ const tables = [
   // delivery of the same key a repeat, or a run of the same id one already called.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  // Dispatch's copy of the CI evidence intake publishes, and each difference a results read found
+  // between that copy and GitHub (migration 20261209213309_ci_head_checks). ci_head_checks and
+  // ci_head_statuses are reached from ci_heads by their foreign keys (`on delete cascade`), so the
+  // closure below finds them; ci_parity_mismatches carries no foreign key, so it is named here. A
+  // row a scenario left would answer the next scenario's comparison from a copy it never received,
+  // or keep a difference it never recorded.
+  "ci_heads",
+  "ci_parity_mismatches",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
