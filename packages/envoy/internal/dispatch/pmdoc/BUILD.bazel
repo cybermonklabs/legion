@@ -244,6 +244,7 @@ go_test(
         "whole_addresses_test.go",
         "work_test.go",
         "writer_spelling_test.go",
+        "writers_keep_tree_test.go",
         "ytext_ranges_test.go",
     ],
     args = [

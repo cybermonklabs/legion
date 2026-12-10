@@ -1,0 +1,630 @@
+package pmdoc
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"unicode"
+)
+
+// Both of Dispatch's Markdown writers, Go's Render and the live Proof editor's serializer (gen.ts's
+// `serialize`, the one a person's browser runs), write each editor state below as Markdown that
+// both readers, Go's Parse and the browser editor's engine, read back as the tree the editor held,
+// as far as Markdown can hold it (asMarkdownHoldsIt). The states are the inputs of a measurement of
+// the live editor, each a seed and one edit, built here in Go as the editor held them: the seed
+// parsed, then the edit made on the tree. They are an empty item that Enter leaves at the third or
+// fourth list level, or under an item it empties, where a line of list markers alone must read as
+// neither a rule nor code and each sublist must stay under its item; a line feed typed at the end
+// of a paragraph in a quote, whose empty line must keep the quote's marker so that the quote does
+// not end there; Shift+Enter at the end of a paragraph, a hard break no Markdown can end a block
+// with, which is written as nothing; a block after a quote, a sublist ending in words or a table in
+// a tight item, which must stay a block of the item rather than read as part of the block before
+// it; and the grid of block pairs in an item: a table, a quote, a sublist and a code block, each
+// followed by each kind of block, in a tight and a spread item whose first paragraph holds words or
+// is empty, at the top level and in a quote. A few rows also give the exact Markdown each writer
+// writes.
+//
+// Spread is left out of the compared tree, since Markdown holds an item's spread only as blank lines
+// between its blocks, and the editor can hold spread true on an item of one block, as Enter leaves
+// it. A block that would read as part of a quote, a sublist or a table right before it in a tight
+// item is written after a blank line, which both readers read as the item's spread, so the rows
+// that hold one assert that item's spread (writerTreeRow.goSpread).
+func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
+	t.Parallel()
+	for _, row := range writerTreeRows(t) {
+		t.Run(row.name, func(t *testing.T) {
+			want := asMarkdownHoldsIt(row.doc)
+			encoded, err := row.doc.JSON()
+			if err != nil {
+				t.Fatalf("the JSON of the tree: %v", err)
+			}
+			var writings []treeWriting
+			if rendered, err := Render(row.doc); err != nil {
+				t.Errorf("Go does not render the tree: %v", err)
+			} else {
+				writings = append(writings, treeWriting{"Go", rendered, row.goWrites, row.goSpread})
+			}
+			live := liveProofWritings(t, []string{string(encoded)})[0]
+			writings = append(writings, treeWriting{"the Proof editor", live, row.proofWrites, row.proofSpread})
+			markdowns := make([]string, len(writings))
+			for index, writing := range writings {
+				markdowns[index] = writing.markdown
+				if writing.exact != "" && writing.markdown != writing.exact {
+					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
+				}
+				if back, err := Parse(writing.markdown); err != nil {
+					t.Errorf("%s writes the tree as %q, which Go does not read: %v", writing.writer, writing.markdown, err)
+				} else {
+					writing.check(t, "Go", back, want)
+				}
+			}
+			for index, engine := range engineReadings(t, markdowns) {
+				writing := writings[index]
+				if engine == nil {
+					t.Errorf("%s writes the tree as %q, which the engine does not read", writing.writer, writing.markdown)
+				} else {
+					writing.check(t, "the engine", engine, want)
+				}
+			}
+		})
+	}
+}
+
+// spreadWant is what a test asserts of the spread one item reads back with (r5Item).
+type spreadWant int
+
+const (
+	// spreadUnasserted asserts nothing.
+	spreadUnasserted spreadWant = iota
+	// readsSpread asserts that the item reads back spread: its writer writes a blank line between
+	// the block and the one after it, which both readers read as spread.
+	readsSpread
+	// readsTight asserts that the item reads back tight.
+	readsTight
+)
+
+// writerTreeRow is one editor state of TestBothWritersKeepTheEditorsTreeForBothReaders.
+type writerTreeRow struct {
+	name string
+	// doc is the tree the editor held.
+	doc *Node
+	// goWrites and proofWrites are the exact Markdown Go's Render and the Proof editor write for
+	// doc, compared where set.
+	goWrites, proofWrites string
+	// goSpread and proofSpread are the spread the item r5Item finds reads back with from Go's and
+	// from the Proof editor's Markdown.
+	goSpread, proofSpread spreadWant
+}
+
+// treeWriting is the Markdown one writer writes for a row's tree, with what the row asserts of it.
+type treeWriting struct {
+	writer, markdown, exact string
+	spread                  spreadWant
+}
+
+// check asserts that reader reads writing back as want, which is the tree its writer wrote as
+// Markdown holds it, and that the item r5Item finds reads back with the spread the row asserts.
+func (writing treeWriting) check(t *testing.T, reader string, reading, want *Node) {
+	t.Helper()
+	for _, kind := range []string{"hr", "code_block"} {
+		if read, held := countNodes(reading, kind), countNodes(want, kind); read > held {
+			t.Errorf("%s writes the tree as %q, which %s reads back with %d %s nodes where the tree holds %d", writing.writer, writing.markdown, reader, read, kind, held)
+		}
+	}
+	if got, wantTree := itemTreeOf(reading), itemTreeOf(want); !reflect.DeepEqual(got, wantTree) {
+		t.Errorf("%s writes the tree as %q, which %s reads back as\n\t%s\nwant\n\t%s", writing.writer, writing.markdown, reader, got, wantTree)
+	}
+	if got, wantLanguages := codeLanguages(reading), codeLanguages(want); !slices.Equal(got, wantLanguages) {
+		t.Errorf("%s writes the tree as %q, which %s reads back with code languages %q, want %q", writing.writer, writing.markdown, reader, got, wantLanguages)
+	}
+	if writing.spread == spreadUnasserted {
+		return
+	}
+	item := r5Item(reading)
+	if item == nil {
+		t.Errorf("%s writes the tree as %q, which %s reads back with no item holding a table, a quote or a list before another block", writing.writer, writing.markdown, reader)
+		return
+	}
+	if spread, wantSpread := listSpread(item).Value(), writing.spread == readsSpread; spread != wantSpread {
+		t.Errorf("%s writes the tree as %q, which %s reads back with the item holding a block after a table, a quote or a list spread %v, want %v", writing.writer, writing.markdown, reader, spread, wantSpread)
+	}
+}
+
+// countNodes is the number of nodes of type kind at or under node.
+func countNodes(node *Node, kind string) int {
+	count := 0
+	Walk(node, func(each *Node) bool {
+		if each.Type == kind {
+			count++
+		}
+		return true
+	})
+	return count
+}
+
+// codeLanguages is the language of each code block at or under node, in document order, with an
+// absent or null language as the empty one: the attribute itemTree leaves out.
+func codeLanguages(node *Node) []string {
+	var languages []string
+	Walk(node, func(each *Node) bool {
+		if each.Type == "code_block" {
+			language, _ := attrsOf[CodeBlockAttrs](each.Attrs.Core).Language.Get()
+			languages = append(languages, language)
+		}
+		return true
+	})
+	return languages
+}
+
+// r5Item is the first list item at or under node, in document order, that holds a table, a quote or
+// a list followed by another block: the item whose spread a blank line between the two decides.
+func r5Item(node *Node) *Node {
+	if node.Type == "list_item" {
+		for _, child := range node.Children[:max(len(node.Children)-1, 0)] {
+			if child.Type == "table" || child.Type == "blockquote" || isList(child) {
+				return node
+			}
+		}
+	}
+	for _, child := range node.Children {
+		if item := r5Item(child); item != nil {
+			return item
+		}
+	}
+	return nil
+}
+
+// asMarkdownHoldsIt is doc as Markdown can hold it, which is the tree both readers read back from
+// either writer's Markdown. CommonMark has no form for a hard break at the end of a block, and takes
+// the whitespace off a paragraph's end, so each paragraph loses its trailing hard breaks, then the
+// whitespace at the end of its last text (a line feed typed as text), and that text where nothing
+// is left of it. An empty paragraph is written as nothing, so it reads back only as a list item's
+// first child, which both readers fill in where an item opens with another block or with nothing.
+// doc is left as it is: each node above a change is a copy.
+func asMarkdownHoldsIt(doc *Node) *Node {
+	if len(doc.Children) == 0 {
+		return doc
+	}
+	children := make([]*Node, 0, len(doc.Children))
+	for _, child := range doc.Children {
+		children = append(children, asMarkdownHoldsIt(child))
+	}
+	if doc.Type == "paragraph" {
+		for len(children) > 0 && children[len(children)-1].Type == "hardbreak" {
+			children = children[:len(children)-1]
+		}
+		if last := len(children) - 1; last >= 0 && children[last].Type == "text" {
+			trimmed := *children[last]
+			trimmed.Text = strings.TrimRightFunc(trimmed.Text, unicode.IsSpace)
+			if trimmed.Text == "" {
+				children = children[:last]
+			} else {
+				children[last] = &trimmed
+			}
+		}
+	}
+	kept := children[:0]
+	for index, child := range children {
+		if child.Type != "paragraph" || len(child.Children) > 0 || doc.Type == "list_item" && index == 0 {
+			kept = append(kept, child)
+		}
+	}
+	copied := *doc
+	copied.Children = kept
+	return &copied
+}
+
+// treeEdit is one edit the live editor made to a seed's tree, made here on Go's parse of the seed.
+type treeEdit func(t *testing.T, doc *Node)
+
+// wordPath is the path from doc down to the first text under it, in document order, that holds
+// word, as the editor found the word it edited: doc, each node between, and the text.
+func wordPath(t *testing.T, doc *Node, word string) []*Node {
+	t.Helper()
+	var find func(node *Node) []*Node
+	find = func(node *Node) []*Node {
+		if node.Type == "text" && strings.Contains(node.Text, word) {
+			return []*Node{node}
+		}
+		for _, child := range node.Children {
+			if path := find(child); path != nil {
+				return append([]*Node{node}, path...)
+			}
+		}
+		return nil
+	}
+	path := find(doc)
+	if path == nil {
+		t.Fatalf("no text holds %q", word)
+	}
+	return path
+}
+
+// deleting deletes word from the first text that holds it, and that text where nothing else is
+// left of it, as the editor's deletion of the word did: deleting a paragraph's only word leaves the
+// paragraph empty.
+func deleting(word string) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, word)
+		text, parent := path[len(path)-1], path[len(path)-2]
+		text.Text = strings.Replace(text.Text, word, "", 1)
+		if text.Text == "" {
+			parent.Children = slices.DeleteFunc(parent.Children, func(child *Node) bool { return child == text })
+			if len(parent.Children) == 0 {
+				parent.Children = nil
+			}
+		}
+	}
+}
+
+// typing inserts typed right after the first word in document order, as typing it there did.
+func typing(word, typed string) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, word)
+		text := path[len(path)-1]
+		end := strings.Index(text.Text, word) + len(word)
+		text.Text = text.Text[:end] + typed + text.Text[end:]
+	}
+}
+
+// breaking puts count hard breaks right after the first word in document order, splitting its text
+// there, as pressing Shift+Enter there did; each is a hard break as Parse makes one.
+func breaking(word string, count int) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, word)
+		text, parent := path[len(path)-1], path[len(path)-2]
+		end := strings.Index(text.Text, word) + len(word)
+		inserted := make([]*Node, 0, count+1)
+		for range count {
+			inserted = append(inserted, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+		}
+		if rest := text.Text[end:]; rest != "" {
+			inserted = append(inserted, &Node{Type: "text", Text: rest, Marks: text.Marks})
+		}
+		text.Text = text.Text[:end]
+		parent.Children = slices.Insert(parent.Children, slices.Index(parent.Children, text)+1, inserted...)
+	}
+}
+
+// spreadingFrom sets spread true on the list item whose paragraph holds the first word in document
+// order and on the item after it, as Enter at the end of a spread item's words leaves the two items
+// it splits that item into.
+func spreadingFrom(word string) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, word)
+		at := 0
+		for index, node := range path {
+			if node.Type == "list_item" {
+				at = index
+			}
+		}
+		if at == 0 {
+			t.Fatalf("no list item holds %q", word)
+		}
+		list := path[at-1]
+		index := slices.Index(list.Children, path[at])
+		if index+1 >= len(list.Children) {
+			t.Fatalf("no list item follows the one holding %q", word)
+		}
+		setListSpread(list.Children[index], Some(true))
+		setListSpread(list.Children[index+1], Some(true))
+	}
+}
+
+// tightening sets spread false on every list and list item, as the measurement made a row tight.
+func tightening(t *testing.T, doc *Node) {
+	Walk(doc, func(node *Node) bool {
+		if isList(node) || node.Type == "list_item" {
+			setListSpread(node, Some(false))
+		}
+		return true
+	})
+}
+
+// quoted is markdown inside a quote, each line behind `> `, or `>` where it is empty.
+func quoted(markdown string) string {
+	lines := strings.Split(markdown, "\n")
+	for index, line := range lines {
+		switch {
+		case index == len(lines)-1 && line == "":
+		case line == "":
+			lines[index] = ">"
+		default:
+			lines[index] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// indented is block with each line that is not empty behind width spaces.
+func indented(block string, width int) string {
+	lines := strings.Split(block, "\n")
+	for index, line := range lines {
+		if line != "" {
+			lines[index] = strings.Repeat(" ", width) + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// bareDashAfterTable is what Go's Render writes, as it does at main, by the item's marker, for a
+// tight item whose first paragraph is empty and which holds a table and then a list whose only item
+// is empty: the bare `-` on the line right after the table's last row, which both readers read as
+// an empty item there, and the item tight. The Proof editor writes a blank line before that list.
+var bareDashAfterTable = map[string]string{
+	"- ":  "- | a |\n  | --- |\n  | b |\n  - \n",
+	"1. ": "1. | a |\n   | --- |\n   | b |\n   - \n",
+}
+
+// writerTreeRows is the rows of TestBothWritersKeepTheEditorsTreeForBothReaders, named as the
+// measurement names its inputs: each built from a seed that Parse reads as the tree the editor's
+// seed made, then edited as the editor edited it.
+func writerTreeRows(t *testing.T) []writerTreeRow {
+	t.Helper()
+	var rows []writerTreeRow
+	add := func(row writerTreeRow, seed string, edits ...treeEdit) {
+		t.Helper()
+		doc, err := ParseWithBlockIDs(seed, counterBlockIDs())
+		if err != nil {
+			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, seed, err)
+		}
+		for _, edit := range edits {
+			edit(t, doc)
+		}
+		row.doc = doc
+		rows = append(rows, row)
+	}
+
+	// Enter at the start of Bravo leaves an empty item right before it, at its level: the seed's X,
+	// deleted.
+	for _, bravo := range []struct{ name, seed string }{
+		{"two markers", "- Alpha\n- - X\n  - Bravo\n"},
+		{"three markers", "- Alpha\n- - - X\n    - Bravo\n"},
+		{"four markers", "- Alpha\n- - - - X\n      - Bravo\n"},
+		{"three markers, the outer list after a bullet list (its writer's other bullet)", "- One\n\n* Alpha\n* - - X\n    - Bravo\n"},
+		{"four markers, the outer list after a bullet list (its writer's other bullet)", "- One\n\n* Alpha\n* - - - X\n      - Bravo\n"},
+		{"three bullet markers under an ordered item", "1. Alpha\n2. - - - X\n       - Bravo\n"},
+		{"three markers under a task", "- [ ] Alpha\n- - - X\n    - Bravo\n"},
+	} {
+		add(writerTreeRow{name: "Enter before Bravo, " + bravo.name}, bravo.seed, deleting("X"))
+		add(writerTreeRow{name: "Enter before Bravo, " + bravo.name + ", in a quote"}, quoted(bravo.seed), deleting("X"))
+	}
+
+	// Each tight row whose item holds a table and then a block that would read as one more row of
+	// it, on the line right after its last row, asserts that item's spread.
+	for _, deleted := range []struct {
+		name, seed            string
+		goSpread, proofSpread spreadWant
+	}{
+		{"two markers right after an item's words", "- P\n  - - X\n", spreadUnasserted, spreadUnasserted},
+		{"three markers right after an item's words", "- P\n  - - - X\n", spreadUnasserted, spreadUnasserted},
+		{"two markers, the inner an ordered list past 1, right after an item's words", "- P\n\n  - 2. X\n", spreadUnasserted, spreadUnasserted},
+		{"an empty sub-item over a sublist past 1 as the first item", "- 2. X\n", spreadUnasserted, spreadUnasserted},
+		{"an item over an ordered sublist past 1 that holds words, right after an item's words (BX made B)", "- P\n\n  - 2. BX\n", spreadUnasserted, spreadUnasserted},
+		// Both writers write the list on its first item's marker line, `- - ` and `1. - `, which
+		// interrupts the table, with no blank line before it.
+		{"two markers right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * - X\n", spreadUnasserted, spreadUnasserted},
+		{"two markers right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. - X\n", spreadUnasserted, spreadUnasserted},
+		// Go writes the bare `-` there (bareDashAfterTable).
+		{"an empty item right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * X\n", readsTight, readsSpread},
+		{"an empty item right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. X\n", readsSpread, readsSpread},
+		// Both writers write the code block's fence on the item's marker line.
+		{"an empty paragraph and a code block right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  * X\n    ```\n    c\n    ```\n", spreadUnasserted, spreadUnasserted},
+		{"a paragraph right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  X Y\n", readsSpread, readsSpread},
+	} {
+		name := "X deleted (Backspace) from " + deleted.name
+		add(writerTreeRow{name: name}, deleted.seed, deleting("X"))
+		if strings.Contains(deleted.seed, "\n\n") {
+			add(writerTreeRow{name: name + ", every list made tight", goSpread: deleted.goSpread, proofSpread: deleted.proofSpread}, deleted.seed, deleting("X"), tightening)
+		}
+		add(writerTreeRow{name: name + ", in a quote"}, quoted(deleted.seed), deleting("X"))
+	}
+
+	for _, opening := range []struct{ name, seed string }{
+		{"an item whose empty first paragraph is followed by a table and then a list", "- | a |\n  | - |\n  | b |\n\n  - c\n"},
+		{"an item whose empty first paragraph is followed by a fenced code block and then a list", "- ```\n  x\n  ```\n\n  - c\n"},
+	} {
+		add(writerTreeRow{name: opening.name + ", spread"}, opening.seed)
+		add(writerTreeRow{name: opening.name + ", tight"}, opening.seed, tightening)
+		add(writerTreeRow{name: opening.name + ", spread, in a quote"}, quoted(opening.seed))
+		add(writerTreeRow{name: opening.name + ", tight, in a quote"}, quoted(opening.seed), tightening)
+	}
+
+	// `y` after a quote or a sublist that ends in a paragraph would read as a lazy line of that
+	// paragraph, so both writers write a blank line before it, and the item holding it reads back
+	// spread. Inside a quote, a sublist's item followed by that blank line reads back tight in both
+	// readers, from every writer's Markdown, main's too: neither reads the line `>` there as a
+	// blank line between the outer item's blocks.
+	for _, after := range []struct{ name, seed string }{
+		{"a quote and then y in a tight sub-item whose first paragraph is empty, bullet sublist under a bullet list", "- P\n  - > q\n\n    y\n  - b\n- Q\n"},
+		{"a quote and then y in a tight sub-item whose first paragraph is empty, ordered sublist under a bullet list", "- P\n  1. > q\n\n     y\n  2. b\n- Q\n"},
+		{"a quote and then y in a tight sub-item whose first paragraph is empty, bullet sublist under an ordered list", "1. P\n   - > q\n\n     y\n   - b\n2. Q\n"},
+		{"a quote and then y in a tight sub-item whose first paragraph is empty, ordered sublist under an ordered list", "1. P\n   1. > q\n\n      y\n   2. b\n2. Q\n"},
+		{"a quote and then y in a tight item whose first paragraph holds words", "- x\n  > q\n\n  y\n"},
+		{"a sublist whose last item holds a, then y, in a tight item that holds x", "- x\n  - a\n\n  y\n"},
+	} {
+		add(writerTreeRow{name: after.name, goSpread: readsSpread, proofSpread: readsSpread}, after.seed, tightening)
+		inQuote := readsSpread
+		if strings.HasPrefix(after.name, "a sublist") {
+			inQuote = readsTight
+		}
+		add(writerTreeRow{name: after.name + ", in a quote", goSpread: inQuote, proofSpread: inQuote}, quoted(after.seed), tightening)
+	}
+
+	// Shift+Enter puts a hard break at the caret; a second one at the end of a paragraph splits
+	// it, leaving an empty paragraph after it, which a third one breaks.
+	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a top-level paragraph"}, "Zed\n", breaking("Zed", 1))
+	add(writerTreeRow{name: "Shift+Enter twice at the end of Zed: a top-level paragraph"}, "Zed\n\nX\n", deleting("X"))
+	add(writerTreeRow{name: "Shift+Enter three times at the end of Zed: a top-level paragraph"}, "Zed\n\nX\n", breaking("X", 1), deleting("X"))
+	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a list item's paragraph"}, "- Alpha\n- Zed\n", breaking("Zed", 1))
+	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a quote's paragraph"}, "> Zed\n", breaking("Zed", 1))
+	add(writerTreeRow{name: "Shift+Enter in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", breaking("X", 1), deleting("X"))
+	add(writerTreeRow{name: "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", deleting("X"))
+	add(writerTreeRow{name: "Shift+Enter between Zed and More in one paragraph (the space deleted first; the control)"}, "Zed More\n", deleting(" "), breaking("Zed", 1))
+
+	for _, typed := range []struct{ name, seed string }{
+		{"a quote's paragraph before another paragraph of the quote", "> Zed\n>\n> More\n"},
+		{"a quote's last paragraph before a paragraph outside it", "> Zed\n\nOutside\n"},
+		{"a quoted list's last item before a paragraph outside the quote", "> - Alpha\n> - Zed\n\nOutside\n"},
+		{"a quoted list's item before the next item", "> - Zed\n> - Bravo\n"},
+		{"a top-level list's item before the next item", "- Zed\n- Bravo\n"},
+	} {
+		add(writerTreeRow{name: "a line feed typed at the end of Zed: " + typed.name}, typed.seed, typing("Zed", "\n"))
+	}
+	// Typed at the start of the outer item of the Bravo line, whose first paragraph is empty.
+	for _, typed := range []struct{ where, seed string }{
+		{"in a quote", "> - Alpha\n> - Zed\n>   - Bravo\n> - Charlie\n"},
+		{"top level", "- Alpha\n- Zed\n  - Bravo\n- Charlie\n"},
+		{"three markers, in a quote", "> - Alpha\n> - Zed\n>   - - Bravo\n"},
+	} {
+		add(writerTreeRow{name: `"Zed\n" typed as one text at the start of the outer item of the Bravo line, ` + typed.where}, typed.seed, typing("Zed", "\n"))
+	}
+	for _, broken := range []struct{ where, seed string }{
+		{"top level", "- Alpha\n- Zed\n  - Bravo\n"},
+		{"in a quote", "> - Alpha\n> - Zed\n>   - Bravo\n"},
+	} {
+		add(writerTreeRow{name: "Zed and a line break at the start of the outer item of `- - Bravo`, " + broken.where}, broken.seed, breaking("Zed", 1))
+	}
+
+	// Enter at the end of Zed, in a spread item that holds a sublist, splits the item in two, the
+	// new one holding an empty paragraph and the sublist, and both spread.
+	for _, over := range []struct {
+		name, seed string
+		edits      []treeEdit
+	}{
+		{"an empty sub-item", "- Zed\n- - X\n", []treeEdit{deleting("X"), spreadingFrom("Zed")}},
+		{"`2. Kid`", "- Zed\n- 2. Kid\n", []treeEdit{spreadingFrom("Zed")}},
+		{"an empty sub-item, the list after a bullet list (its writer's other bullet)", "- One\n\n* Zed\n* - X\n", []treeEdit{deleting("X"), spreadingFrom("Zed")}},
+	} {
+		add(writerTreeRow{name: "Enter at the end of Zed over " + over.name}, over.seed, over.edits...)
+		add(writerTreeRow{name: "Enter at the end of Zed over " + over.name + ", in a quote"}, quoted(over.seed), over.edits...)
+	}
+
+	// The grid: a block after another block in a list item, each first block followed by each
+	// second, in a tight and a spread item whose first paragraph holds words or is empty (X
+	// deleted), at the top level and in a quote. A second block named as an empty item, or as an
+	// item opening with an empty paragraph, has its word Z deleted.
+	firsts := []struct{ name, block string }{
+		{"a table", "| a |\n| - |\n| b |"},
+		{"a quote", "> q"},
+		{"a sublist ending in words", "- a"},
+		{"a code block", "```\nc\n```"},
+	}
+	seconds := []struct {
+		name, block string
+		deleted     []string
+	}{
+		{"a paragraph", "y", nil},
+		{"a table", "| t |\n| - |\n| u |", nil},
+		{"an empty item, `-`", "- Z", []string{"Z"}},
+		{"an empty item, `*`", "* Z", []string{"Z"}},
+		{"an empty item, ordered", "1. Z", []string{"Z"}},
+		{"an item with words, `+`", "+ w", nil},
+		{"an item with words, ordered", "1. w", nil},
+		{"an item with words, ordered past 1", "2. w", nil},
+		{"a quote", "> r", nil},
+		{"a code block", "```\nd\n```", nil},
+		{"a heading", "# h", nil},
+		{"a rule", "***", nil},
+		{"an item opening with an empty paragraph over a list, `-`", "- - Z", []string{"Z"}},
+		{"an item opening with an empty paragraph over a list, `*`", "* * Z", []string{"Z"}},
+		{"an item opening with an empty paragraph over a list, ordered", "1. 1. Z", []string{"Z"}},
+		{"an item opening with an empty paragraph over a code block", "- Z\n  ```\n  d\n  ```", []string{"Z"}},
+		{"an item opening with an empty paragraph over a quote", "- Z\n  > r", []string{"Z"}},
+	}
+	// The pairs whose second block, on the line right after the first, would read as part of it:
+	// as a row of the table, or as a lazy line of the paragraph the quote or the sublist ends in.
+	// In a tight item, each writer writes a blank line between the two, but for the two exceptions
+	// below.
+	keptApart := map[string]bool{
+		"a table then a paragraph":                        true,
+		"a table then a table":                            true,
+		"a table then an empty item, `-`":                 true,
+		"a table then an empty item, `*`":                 true,
+		"a table then an empty item, ordered":             true,
+		"a table then an item with words, ordered past 1": true,
+		"a quote then a paragraph":                        true,
+		"a quote then a table":                            true,
+		"a quote then a quote":                            true,
+		"a sublist ending in words then a paragraph":      true,
+		"a sublist ending in words then a table":          true,
+	}
+	for _, first := range firsts {
+		for _, second := range seconds {
+			for _, outer := range []string{"- ", "1. "} {
+				for _, words := range []string{"P", "X"} {
+					for _, tight := range []bool{true, false} {
+						for _, inQuote := range []bool{false, true} {
+							seed := outer + words + "\n" + indented(first.block, len(outer)) + "\n\n" + indented(second.block, len(outer)) + "\n"
+							kind, opening, spread, where := "bullet", "with words", "tight", ""
+							if outer == "1. " {
+								kind = "ordered"
+							}
+							var edits []treeEdit
+							if words == "X" {
+								opening = "with an empty first paragraph"
+								edits = append(edits, deleting("X"))
+							}
+							for _, word := range second.deleted {
+								edits = append(edits, deleting(word))
+							}
+							if tight {
+								edits = append(edits, tightening)
+							} else {
+								spread = "spread"
+							}
+							if inQuote {
+								seed, where = quoted(seed), ", in a quote"
+							}
+							row := writerTreeRow{name: fmt.Sprintf("grid: %s then %s, %s item %s, %s%s", first.name, second.name, kind, opening, spread, where)}
+							if tight && keptApart[first.name+" then "+second.name] {
+								row.goSpread, row.proofSpread = readsSpread, readsSpread
+								switch {
+								case first.name == "a sublist ending in words" && inQuote:
+									// As for `y` after a sublist in a quote, above.
+									row.goSpread, row.proofSpread = readsTight, readsTight
+								case first.name == "a table" && words == "X" && strings.HasPrefix(second.name, "an empty item, `"):
+									row.goSpread, row.goWrites = readsTight, bareDashAfterTable[outer]
+									if inQuote {
+										row.goWrites = quoted(row.goWrites)
+									}
+								}
+							}
+							add(row, seed, edits...)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// The exact Markdown of a few rows, as the measurement recorded each writer's: the markers of an
+	// empty item each on a line of their own, the quote's marker on the line a line feed opens, and
+	// the blank line after a table. Its editor held each table cell aligned left, where Parse reads
+	// `| - |` as no alignment, so a table's delimiter row here is `| --- |` and `| - |` rather than
+	// the recorded `| :--- |` and `| :- |`.
+	written := map[string]struct{ goWrites, proofWrites string }{
+		"Enter before Bravo, three markers": {"- Alpha\n- \n  - \n    - \n    - Bravo\n", "* Alpha\n*\n  *\n    *\n    * Bravo\n"},
+		`"Zed\n" typed as one text at the start of the outer item of the Bravo line, in a quote`:                      {"> - Alpha\n> - Zed\n>\n>   - Bravo\n> - Charlie\n", ""},
+		"Enter at the end of Zed over an empty sub-item":                                                              {"- Zed\n- \n  - \n", "* Zed\n*\n  *\n"},
+		"X deleted (Backspace) from an empty item right after a table in an item (`*` marker), every list made tight": {bareDashAfterTable["- "], ""},
+		"grid: a table then a paragraph, bullet item with words, tight":                                               {"- P\n  | a |\n  | --- |\n  | b |\n\n  y\n", "* P\n  | a |\n  | - |\n  | b |\n\n  y\n"},
+		"grid: a table then an empty item, ordered, bullet item with words, tight":                                    {"- P\n  | a |\n  | --- |\n  | b |\n\n  1. \n", "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n"},
+	}
+	for index := range rows {
+		if exact, held := written[rows[index].name]; held {
+			rows[index].goWrites, rows[index].proofWrites = exact.goWrites, exact.proofWrites
+			delete(written, rows[index].name)
+		}
+	}
+	for name := range written {
+		t.Errorf("no row is named %q", name)
+	}
+	return rows
+}
