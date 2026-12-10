@@ -7,8 +7,10 @@ package graphstore
 
 import (
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,6 +44,7 @@ const (
 	mapTraceStackCap    = 1 << 16
 	mapTraceIDCap       = 1 << 20
 	mapTraceDistinctCap = 1 << 18
+	mapTraceCopyKeyCap  = 1 << 20
 	mapTraceTableCap    = 4096
 	mapTraceStateCap    = 1 << 17
 	mapTraceEdgeCap     = 64
@@ -138,6 +141,18 @@ const (
 	traceCCopyCandidates
 	traceCCopyCandidatesOwnCell
 	traceCCopyClassSaturated
+	traceCCopyRequests
+	traceCCopyLookups
+	traceCCopyLookupsPresent
+	traceCCopyBasesMax
+	traceCCopyValuesMax
+	traceCCopyRepeatRequests
+	traceCCopyRepeatLookups
+	traceCCopyRepeatAbsent
+	traceCCopyRepeatEffects
+	traceCCopyRepeatMerges
+	traceCCopyGuardVariants
+	traceCCopyKeysSaturated
 	traceCCount
 )
 
@@ -228,6 +243,18 @@ var mapTraceCounterNames = [traceCCount]string{
 	traceCCopyCandidates:         "applyOnce.copy_candidates_no_input_no_cell",
 	traceCCopyCandidatesOwnCell:  "applyOnce.copy_candidates_no_input_no_callee_cell",
 	traceCCopyClassSaturated:     "applyOnce.copy_class_saturated",
+	traceCCopyRequests:           "copy.requests",
+	traceCCopyLookups:            "copy.lookups",
+	traceCCopyLookupsPresent:     "copy.lookups_present",
+	traceCCopyBasesMax:           "copy.bases_max",
+	traceCCopyValuesMax:          "copy.values_max",
+	traceCCopyRepeatRequests:     "copy.repeat_requests",
+	traceCCopyRepeatLookups:      "copy.repeat_lookups",
+	traceCCopyRepeatAbsent:       "copy.repeat_lookups_absent",
+	traceCCopyRepeatEffects:      "copy.repeat_effects_added",
+	traceCCopyRepeatMerges:       "copy.repeat_effect_merges",
+	traceCCopyGuardVariants:      "copy.guard_variants",
+	traceCCopyKeysSaturated:      "copy.keys_saturated",
 }
 
 // The causes of a summary's growth: each site that sets summary.changed.
@@ -358,16 +385,19 @@ const (
 	traceHLoadPathSegments
 	traceHLoadBaseDepth
 	traceHGrowthDepth
+	traceHCopyCrossProduct
 	traceHCount
 )
 
-// A histogram's bucket is its value, and its last bucket every value of 32 or more.
+// A histogram's bucket is its value, and its last bucket every value of 32 or
+// more; copy.cross_product's bucket is its value's bit length (histogramLog2).
 var mapTraceHistogramNames = [traceHCount]string{
 	traceHInvocationInput0Depth: "invocation.input0_max_chain_depth",
 	traceHInvocationSamePair:    "invocation.active_same_function_heap",
 	traceHLoadPathSegments:      "loadAt.path_segments",
 	traceHLoadBaseDepth:         "loadAt.base_chain_depth",
 	traceHGrowthDepth:           "growth.new_fact_chain_depth",
+	traceHCopyCrossProduct:      "copy.cross_product",
 }
 
 type mapTraceClass int
@@ -601,6 +631,40 @@ type mapTraceOnceSeen struct {
 	heapStores, heapEscapes, calleeStores, calleeEffects int
 }
 
+// mapTraceCopy is the callee-store copy applyOnce is making, if any: the
+// addStores lookups made while it is active are its, repeat says its heap
+// took the same request before, and effects is how many effects its heap held
+// as it began.
+type mapTraceCopy struct {
+	active, repeat bool
+	heap           *mapSummary
+	effects        int
+}
+
+// mapTraceCopyKey is one copy request: the interned sorted id lists of its
+// bases and values (copyList), its path, the guard it stores under and the
+// call it copies at.
+type mapTraceCopyKey struct {
+	bases, values int32
+	path          string
+	guard         *mapGuard
+	site          ssa.CallInstruction
+}
+
+// mapTraceTriple is a store's base, path and value, without its guard.
+type mapTraceTriple struct {
+	base  *mapFact
+	path  string
+	value *mapFact
+}
+
+// mapTraceCopyHeap is what one summary took while it is built: the copy
+// requests made into it, and the triple of each store it holds.
+type mapTraceCopyHeap struct {
+	requests map[mapTraceCopyKey]struct{}
+	triples  map[mapTraceTriple]struct{}
+}
+
 type mapTraceContentsKey struct {
 	summary *mapSummary
 	base    *mapFact
@@ -718,6 +782,17 @@ type mapTrace struct {
 	copyClasses   map[*mapStore]uint8
 	lastGrowth    [traceGrowCount]mapTraceMoment
 
+	// The copy probe's state: the copy in progress; the requests and store
+	// triples of each summary still being built, mapTraceCopyKeyCap entries
+	// in all, dropped as it is finalized; the id lists the requests name, up
+	// to mapTraceDistinctCap; and the scratch of a list's key.
+	inCopy    mapTraceCopy
+	copyHeaps map[*mapSummary]*mapTraceCopyHeap
+	copyKeys  int
+	copyLists map[string]int32
+	copyIDs   []int
+	copyBytes []byte
+
 	// The watchdog reads only these, the immutable snapshot bytes and the
 	// strings set before it starts.
 	begun        atomic.Int64
@@ -807,6 +882,7 @@ func newMapTrace(dir, fixture string) (*mapTrace, error) {
 		loadKeys:  mapTraceSet[mapLoadKey]{seen: map[mapLoadKey]struct{}{}},
 		samePair:  map[[2]*ssa.Function]int{}, states: map[*mapSummary]*mapTraceSummary{},
 		contentsStats: map[mapTraceContentsKey]*mapTraceContentsStat{}, onceSeen: map[mapTraceOnceKey]*mapTraceOnceSeen{},
+		copyHeaps: map[*mapSummary]*mapTraceCopyHeap{}, copyLists: map[string]int32{},
 		copyClasses: map[*mapStore]uint8{},
 		done:        make(chan struct{}),
 	}
@@ -997,6 +1073,13 @@ func (tr *mapTrace) record(record mapTraceRecord) {
 
 func (tr *mapTrace) histogram(id mapTraceHistogramID, value int) {
 	tr.histograms[id][min(max(value, 0), 32)]++
+}
+
+// histogramLog2 counts value in the bucket of its bit length: bucket 0 holds
+// 0, bucket k the values from 2^(k-1) to 2^k-1, and the last every value of
+// 2^31 or more.
+func (tr *mapTrace) histogramLog2(id mapTraceHistogramID, value int) {
+	tr.histograms[id][min(bits.Len(uint(max(value, 0))), 32)]++
 }
 
 func (tr *mapTrace) push(frame mapTraceFrame) int {
@@ -1546,6 +1629,7 @@ func (tr *mapTrace) finalize(root *mapSummary, members []*mapSummary) {
 	low := root.index
 	var lowMember *mapSummary
 	for _, member := range members {
+		tr.copyForget(member)
 		state := tr.state(member)
 		if state == nil {
 			continue
@@ -1619,6 +1703,11 @@ func (tr *mapTrace) finalize(root *mapSummary, members []*mapSummary) {
 func (tr *mapTrace) grow(summary *mapSummary, cause uint8, fact *mapFact) {
 	if tr.off() {
 		return
+	}
+	// A merge that changed an effect of the heap a repeat copy stores into
+	// is that repeat's: copyEnd counts only the effects it appended.
+	if cause == traceGrowEffectMerge && tr.inCopy.repeat && summary == tr.inCopy.heap {
+		tr.counters[traceCCopyRepeatMerges]++
 	}
 	tr.seq++
 	tr.grows[cause]++
@@ -1900,6 +1989,142 @@ func (tr *mapTrace) copyClass(callee *mapSummary, stored *mapStore) uint8 {
 		tr.counters[traceCCopyClassSaturated]++
 	}
 	return class
+}
+
+// copyBegin opens one store copy applyOnce makes: the storeThrough of values
+// at path through bases into heap, under guard, for the call at site. It
+// returns the copy it replaces, for copyEnd. The copy is a repeat when heap
+// took the same request before: the same sorted base and value ids, path,
+// guard and site. storeLookups and storeNew count its lookups in addStores,
+// and copyEnd the effects a repeat added to heap.
+func (tr *mapTrace) copyBegin(heap *mapSummary, bases []*mapFact, path string, values []*mapFact, guard *mapGuard, site ssa.CallInstruction) mapTraceCopy {
+	if tr.off() {
+		return mapTraceCopy{}
+	}
+	prior := tr.inCopy
+	tr.inCopy = mapTraceCopy{active: true, heap: heap, effects: len(heap.effects)}
+	tr.counters[traceCCopyRequests]++
+	tr.counters[traceCCopyBasesMax] = max(tr.counters[traceCCopyBasesMax], int64(len(bases)))
+	tr.counters[traceCCopyValuesMax] = max(tr.counters[traceCCopyValuesMax], int64(len(values)))
+	tr.histogramLog2(traceHCopyCrossProduct, len(bases)*len(values))
+	key := mapTraceCopyKey{bases: tr.copyList(bases), values: tr.copyList(values), path: path, guard: guard, site: site}
+	if key.bases < 0 || key.values < 0 {
+		tr.counters[traceCCopyKeysSaturated]++
+		return prior
+	}
+	known := tr.copyHeap(heap)
+	if _, seen := known.requests[key]; seen {
+		tr.inCopy.repeat = true
+		tr.counters[traceCCopyRepeatRequests]++
+	} else if tr.copyKeys < mapTraceCopyKeyCap {
+		known.requests[key] = struct{}{}
+		tr.copyKeys++
+	} else {
+		tr.counters[traceCCopyKeysSaturated]++
+	}
+	return prior
+}
+
+// copyEnd closes the copy copyBegin opened. Only storeThrough runs between
+// them, and addEffect adds its effects to the copy's heap alone, by appending,
+// so what heap's effects grew by is what the copy added; an effect merged into
+// one heap already holds adds none.
+func (tr *mapTrace) copyEnd(prior mapTraceCopy) {
+	if tr.off() {
+		return
+	}
+	if tr.inCopy.repeat {
+		tr.counters[traceCCopyRepeatEffects] += int64(len(tr.inCopy.heap.effects) - tr.inCopy.effects)
+	}
+	tr.inCopy = prior
+}
+
+// storeLookups counts the lookups an addStores of the copy in progress makes,
+// one per value, each as present until storeNew finds it new.
+func (tr *mapTrace) storeLookups(values int) {
+	if tr.off() || !tr.inCopy.active {
+		return
+	}
+	tr.counters[traceCCopyLookups] += int64(values)
+	tr.counters[traceCCopyLookupsPresent] += int64(values)
+	if tr.inCopy.repeat {
+		tr.counters[traceCCopyRepeatLookups] += int64(values)
+	}
+}
+
+// storeNew notes the base, path and value of each store addStores adds to
+// summary, copied or not, and takes a lookup of the copy in progress off the
+// present ones; a repeat's is absent. The store is new, so a triple summary
+// already holds is held under another guard: a guard variant.
+func (tr *mapTrace) storeNew(summary *mapSummary, base *mapFact, path string, value *mapFact) {
+	if tr.off() {
+		return
+	}
+	known := tr.copyHeap(summary)
+	triple := mapTraceTriple{base: base, path: path, value: value}
+	_, variant := known.triples[triple]
+	switch {
+	case variant:
+	case tr.copyKeys < mapTraceCopyKeyCap:
+		known.triples[triple] = struct{}{}
+		tr.copyKeys++
+	default:
+		tr.counters[traceCCopyKeysSaturated]++
+	}
+	if !tr.inCopy.active {
+		return
+	}
+	tr.counters[traceCCopyLookupsPresent]--
+	if tr.inCopy.repeat {
+		tr.counters[traceCCopyRepeatAbsent]++
+	}
+	if variant {
+		tr.counters[traceCCopyGuardVariants]++
+	}
+}
+
+// copyHeap is what the trace saw summary take while it is built.
+func (tr *mapTrace) copyHeap(summary *mapSummary) *mapTraceCopyHeap {
+	known := tr.copyHeaps[summary]
+	if known == nil {
+		known = &mapTraceCopyHeap{requests: map[mapTraceCopyKey]struct{}{}, triples: map[mapTraceTriple]struct{}{}}
+		tr.copyHeaps[summary] = known
+	}
+	return known
+}
+
+// copyForget drops what the trace saw summary take once it is finalized: a
+// finalized summary is applied, never built, so it takes no copy or store.
+func (tr *mapTrace) copyForget(summary *mapSummary) {
+	if known := tr.copyHeaps[summary]; known != nil {
+		tr.copyKeys -= len(known.requests) + len(known.triples)
+		delete(tr.copyHeaps, summary)
+	}
+}
+
+// copyList is the number of facts' sorted id list, interned up to
+// mapTraceDistinctCap lists, or -1 past it. A list's key is its ids as
+// uvarints, which delimit themselves; the lookup of a known list allocates
+// nothing.
+func (tr *mapTrace) copyList(facts []*mapFact) int32 {
+	tr.copyIDs = tr.copyIDs[:0]
+	for _, fact := range facts {
+		tr.copyIDs = append(tr.copyIDs, fact.id)
+	}
+	slices.Sort(tr.copyIDs)
+	tr.copyBytes = tr.copyBytes[:0]
+	for _, id := range tr.copyIDs {
+		tr.copyBytes = binary.AppendUvarint(tr.copyBytes, uint64(id))
+	}
+	if list, known := tr.copyLists[string(tr.copyBytes)]; known {
+		return list
+	}
+	if len(tr.copyLists) >= mapTraceDistinctCap {
+		return -1
+	}
+	list := int32(len(tr.copyLists))
+	tr.copyLists[string(tr.copyBytes)] = list
+	return list
 }
 
 func mapTraceEscapes(summary *mapSummary) int {
@@ -2324,7 +2549,8 @@ func (tr *mapTrace) taint(base *mapFact, path string, readers map[*mapSummary]bo
 }
 
 // restart follows a sweep that a taint makes run again; the shadow states
-// name the summaries it forgets, so they go too.
+// and the copy probe's summaries name the summaries it forgets, so they go
+// too.
 func (tr *mapTrace) restart() {
 	if tr.off() {
 		return
@@ -2340,6 +2566,8 @@ func (tr *mapTrace) restart() {
 		})
 	}
 	clear(tr.states)
+	clear(tr.copyHeaps)
+	tr.copyKeys = 0
 	tr.evaluating = tr.evaluating[:0]
 	tr.edgeTotal = 0
 }
@@ -2597,6 +2825,7 @@ func (tr *mapTrace) probeState(outcome string) map[string]any {
 	}
 	probe := map[string]any{
 		"contents_keys": len(tr.contentsStats), "apply_once_keys": len(tr.onceSeen), "copy_classes": len(tr.copyClasses),
+		"copy_heaps": len(tr.copyHeaps), "copy_keys": tr.copyKeys, "copy_lists": len(tr.copyLists),
 		"contents_top_by_nanoseconds": show(func(x, y keyed) int { return cmp.Compare(y.stat.nanos, x.stat.nanos) }),
 		"contents_top_by_calls":       show(func(x, y keyed) int { return cmp.Compare(y.stat.calls, x.stat.calls) }),
 		"last_growth":                 growth,

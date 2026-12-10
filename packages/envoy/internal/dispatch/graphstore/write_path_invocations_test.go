@@ -2318,6 +2318,7 @@ func (resolver *mapDependencyInvocations) reportStores(fn *ssa.Function) {
 }
 
 func (resolver *mapDependencyInvocations) addStores(summary *mapSummary, base *mapFact, path string, values []*mapFact, guard *mapGuard) {
+	resolver.trace.storeLookups(len(values))
 	throughGlobal := mapThroughGlobal(base)
 	for _, value := range values {
 		// key stays a value for the lookup; only a new store is allocated,
@@ -2340,6 +2341,7 @@ func (resolver *mapDependencyInvocations) addStores(summary *mapSummary, base *m
 		summary.changed = true
 		resolver.counts.updates++
 		resolver.trace.grow(summary, traceGrowStore, value)
+		resolver.trace.storeNew(summary, base, path, value)
 	}
 }
 
@@ -3774,7 +3776,10 @@ func (resolver *mapDependencyInvocations) applyOnce(ctx *mapApply, callee *mapSu
 			// the callee's own summary; this copy adds nothing to it.
 			bases, values := sub.of(stored.base), sub.of(stored.value)
 			resolver.copying = mapThroughGlobal(stored.base)
-			resolver.storeThrough(ctx.summary, bases, stored.path, values, resolver.both(ctx.guard, guard), ctx.inner)
+			combined := resolver.both(ctx.guard, guard)
+			copied := resolver.trace.copyBegin(ctx.summary, bases, stored.path, values, combined, ctx.inner)
+			resolver.storeThrough(ctx.summary, bases, stored.path, values, combined, ctx.inner)
+			resolver.trace.copyEnd(copied)
 			resolver.copying = false
 		}
 	}
