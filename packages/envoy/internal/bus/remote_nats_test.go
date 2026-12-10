@@ -185,7 +185,13 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 // A proxy chooses the server a connection reaches, so with one set a loopback URL no longer names
 // this machine's NATS: Connect, ConnectOwningStream and Dial refuse it unless the run says it means
 // another machine's, naming both variables, and nothing dials while they refuse. Said, the same
-// connect goes through the proxy.
+// connect goes through the proxy: while each connection is up the proxy relays exactly one open
+// tunnel, of a request it received since that connect began, and none once it is closed; every
+// request names the server as its URL spells it; and from a connect's return to its close the
+// proxy receives no request. The row counts open tunnels and not requests, since a 5 s bound of the
+// real clock can add a request on correct code (waitForTunnels says why it cannot change an open
+// tunnel), so a client that hands the proxy a request it does not need, drops it at once and
+// connects over the next passes the row, as a correct retry does.
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -193,31 +199,36 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 		t.Fatalf("the test server's URL %s is not a loopback URL", uri)
 	}
 	fake := testsocks5.Start(t, hostOf(t, uri))
-	connects := map[string]func(func(string) (string, bool)) error{
-		"Connect": func(environment func(string) (string, bool)) error {
+	// Each connect calls up once it has connected, then closes the connection, also when up ends
+	// the row.
+	connects := map[string]func(environment func(string) (string, bool), up func()) error{
+		"Connect": func(environment func(string) (string, bool), up func()) error {
 			client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 			if err == nil {
-				client.Close()
+				defer client.Close()
+				up()
 			}
 			return err
 		},
-		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
+		"ConnectOwningStream": func(environment func(string) (string, bool), up func()) error {
 			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 			if err == nil {
-				client.Close()
+				defer client.Close()
+				up()
 			}
 			return err
 		},
-		"Dial": func(environment func(string) (string, bool)) error {
+		"Dial": func(environment func(string) (string, bool), up func()) error {
 			conn, err := bus.Dial("proxied", []string{uri}, environment)
 			if err == nil {
-				conn.Close()
+				defer conn.Close()
+				up()
 			}
 			return err
 		},
 	}
 	for name, connect := range connects {
-		err := connect(lookupOf(map[string]string{bus.SOCKS5ProxyEnvVar: fake.Addr}))
+		err := connect(lookupOf(map[string]string{bus.SOCKS5ProxyEnvVar: fake.Addr}), func() {})
 		if !errors.Is(err, bus.ErrRemoteNATS) {
 			t.Fatalf("%s to %s through a proxy, no opt-in: %v, want a %v", name, uri, err, bus.ErrRemoteNATS)
 		}
@@ -229,13 +240,17 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 		t.Fatalf("the proxy accepted %d connections while every connect was refused, want none", accepted)
 	}
 
+	want := requestFor(hostOf(t, uri))
 	for name, connect := range connects {
-		if err := connect(proxied(fake.Addr)); err != nil {
+		from, connected := len(fake.Requests()), 0
+		if err := connect(proxied(fake.Addr), func() {
+			connected = len(fake.Requests())
+			waitForTunnels(t, fake, want, 1, from, nil)
+		}); err != nil {
 			t.Fatalf("%s to %s through a proxy with %s=1: %v", name, uri, bus.AllowRemoteEnvVar, err)
 		}
-	}
-	if got := len(fake.Requests()); got != len(connects) {
-		t.Fatalf("the proxy received %d requests, want one for each of the %d connects", got, len(connects))
+		waitForTunnels(t, fake, want, 0, from, nil)
+		requireNoRequestSince(t, fake, connected, name+" returned")
 	}
 	// The count the refusals above read as zero counts these connects, so a refusal that dialled the
 	// proxy first would have shown there.
