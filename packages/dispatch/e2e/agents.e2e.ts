@@ -2,6 +2,7 @@
  *  reload; needs a session reply delivered live */
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import {
   agentFilter,
@@ -12,12 +13,15 @@ import {
   type FakeSession,
   getSentMessages,
   isBroadcastInput,
+  listedSession,
   openAgentFilter,
   openAgentFilters,
   pickAgentFilter,
+  plannerSession,
   postedBroadcasts,
   QUEUED,
   refuseBroadcasts,
+  reviewerSession,
   seedAgents,
   setLiveSessions,
   setSessionLive,
@@ -44,8 +48,9 @@ import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
-import { byDeadline, listFrames } from "./list-views";
+import { byDeadline, gateListFrames, listFrames, reportedListViews } from "./list-views";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
+import { pauseClock } from "./page-clock";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -2488,14 +2493,56 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
 });
 
 // @pr: The first roster is selectable only in its answered groups, so a grouping read cannot move a row through a click.
-// SLOW(>=2s): three page loads, two holding a session-count answer until the roster has painted
-// (one behind a 500 and the 500 ms its retry waits), and two returns to the page in one tab.
+// SLOW(>=2s): four page loads, two holding a session-count answer until the roster has painted
+// (one behind a 500 and the 500 ms its retry waits), and three returns to the page in two tabs,
+// two of them holding the counts' new answer and one of those the roster's frame too.
 test("Agents first draw waits for grouping and keeps the first tick after it answers @pr", async ({
   browser,
 }) => {
   const issueKey = await seedAgents();
   const context = await asUser(browser, "alice");
   const holds: ReturnType<typeof Promise.withResolvers<void>>[] = [];
+  // The tab's navigation, by which a step leaves the Agents page and comes back to it.
+  const navigation = (page: Page) =>
+    page.getByRole("navigation", { exact: true, name: "Navigation" });
+  // Leaves for Settings and waits until Settings has replaced the Agents page, so that the
+  // return mounts the page again: a return made as soon as the address changed did not.
+  const leave = async (page: Page) => {
+    await navigation(page).getByRole("link", { exact: true, name: "Settings" }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toHaveCount(0);
+  };
+  // Forgets what the init script recorded of the page's draws, then comes back to the page.
+  const goBack = async (page: Page) => {
+    await page.evaluate(() => {
+      Reflect.deleteProperty(window, "__agentsLoadingAt");
+      Reflect.deleteProperty(window, "__agentsRowsAt");
+      (Reflect.get(window, "__agentsGroupingHistory") as Set<string>).clear();
+    });
+    await navigation(page)
+      .getByRole("link", { name: /^Agents(?: |$)/ })
+      .click();
+    await expect(page).toHaveURL(/\/agents$/);
+  };
+  // Each session and the group it was drawn in, since the load or the last return.
+  const drawnGroups = (page: Page) =>
+    page.evaluate(() =>
+      [...(Reflect.get(window, "__agentsGroupingHistory") as Set<string>)].sort()
+    );
+  const times = (page: Page) =>
+    page.evaluate(() => ({
+      loadingAt: Reflect.get(window, "__agentsLoadingAt") as number | undefined,
+      now: performance.now(),
+      rowsAt: Reflect.get(window, "__agentsRowsAt") as number | undefined,
+    }));
+  // Lets the browser paint what the page holds, if the page permits it.
+  const paint = (page: Page) =>
+    page.evaluate(() => {
+      const painted = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
+      return painted.promise;
+    });
   try {
     await context.addInitScript(() => {
       const history = new Set<string>();
@@ -2570,11 +2617,7 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
           .toBe(true);
         // The real roster has reached the page. Let the browser paint it if the page permits it,
         // while the grouping response remains held; no elapsed-time margin decides this check.
-        await page.evaluate(() => {
-          const painted = Promise.withResolvers<void>();
-          requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
-          return painted.promise;
-        });
+        await paint(page);
         expect
           .soft(await shownAgentRows(page).count(), "rows drawn before their grouping answered")
           .toBe(0);
@@ -2610,9 +2653,7 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
         await expect(page.getByRole("region", { name: "Broadcast", exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "Send to 1", exact: true })).toBeVisible();
         expect(
-          await page.evaluate(() =>
-            [...(Reflect.get(window, "__agentsGroupingHistory") as Set<string>)].sort()
-          ),
+          await drawnGroups(page),
           "each session's first draw and every draw before the first tick must name its answered group"
         ).toEqual([`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:active`].sort());
         await page.close();
@@ -2643,15 +2684,6 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
         }
         await route.continue();
       });
-      const navigation = page.getByRole("navigation", { exact: true, name: "Navigation" });
-      // Leaves for Settings and waits until Settings has replaced the Agents page, so that the
-      // return mounts the page again: a return made as soon as the address changed did not.
-      const leave = async () => {
-        await navigation.getByRole("link", { exact: true, name: "Settings" }).click();
-        await expect(page).toHaveURL(/\/settings$/);
-        await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-        await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toHaveCount(0);
-      };
       // The roster's frames: its first answer on a load is a snapshot, and its answer to a return,
       // which resumes the view from the body the tab still holds, is a delta.
       const rosterFrames = () =>
@@ -2666,28 +2698,12 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
           ).length;
       // Comes back to the page and waits for the roster's answer to reach it.
       const comeBack = async () => {
-        await page.evaluate(() => {
-          Reflect.deleteProperty(window, "__agentsLoadingAt");
-          Reflect.deleteProperty(window, "__agentsRowsAt");
-          (Reflect.get(window, "__agentsGroupingHistory") as Set<string>).clear();
-        });
         const before = rosterFrames();
-        await navigation.getByRole("link", { name: /^Agents(?: |$)/ }).click();
-        await expect(page).toHaveURL(/\/agents$/);
+        await goBack(page);
         await expect
           .poll(rosterFrames, "the roster's view answers the return with a frame")
           .toBeGreaterThan(before);
       };
-      const drawnGroups = () =>
-        page.evaluate(() =>
-          [...(Reflect.get(window, "__agentsGroupingHistory") as Set<string>)].sort()
-        );
-      const times = () =>
-        page.evaluate(() => ({
-          loadingAt: Reflect.get(window, "__agentsLoadingAt") as number | undefined,
-          now: performance.now(),
-          rowsAt: Reflect.get(window, "__agentsRowsAt") as number | undefined,
-        }));
       await page.goto("/agents");
       await expect(agentRow(page, sessionIds.planner)).toHaveAttribute(
         "data-agent-section",
@@ -2702,27 +2718,28 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
       // Fresh: the counts answered moments ago, and no event has moved them since. A count read
       // the return sent would be held here, and a hold for it would keep the rows back until the
       // page's 2 s limit.
-      await leave();
+      await leave(page);
       holding = freshHeld.promise;
       await comeBack();
       await expect(shownAgentRows(page)).toHaveCount(2);
-      const fresh = await times();
+      const fresh = await times(page);
       expect(fresh.loadingAt, "the return drew its loading state for the roster").toBeDefined();
       expect(
         (fresh.rowsAt ?? fresh.now) - (fresh.loadingAt ?? 0),
         "a return with fresh counts held its rows for them"
       ).toBeLessThan(1_900);
       expect(countReads, "a return with fresh counts asks them again").toBe(1);
-      expect(await drawnGroups(), "a return with fresh counts drew a row out of its group").toEqual(
-        [`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:active`].sort()
-      );
+      expect(
+        await drawnGroups(page),
+        "a return with fresh counts drew a row out of its group"
+      ).toEqual([`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:active`].sort());
       holding = undefined;
       freshHeld.resolve();
 
       // Stale: an ask by the Reviewer puts it in Needs you. Its event marks the cached counts
       // stale while the page is away. The sidebar's Inbox count, which the same event refreshes
       // under the same key, shows the event has reached the tab.
-      await leave();
+      await leave(page);
       const waiting = Number(
         /\d+/.exec((await inboxCountBadge(page).textContent()) ?? "")?.[0] ?? 0
       );
@@ -2737,15 +2754,11 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
       await expect.poll(() => heldReads, "the return asks the stale counts again").toBe(1);
       // The roster has reached the page again. Let the browser paint it if the page permits it,
       // while the counts' new answer remains held.
-      await page.evaluate(() => {
-        const painted = Promise.withResolvers<void>();
-        requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
-        return painted.promise;
-      });
+      await paint(page);
       expect
         .soft(await shownAgentRows(page).count(), "rows drawn from stale cached counts")
         .toBe(0);
-      const stale = await times();
+      const stale = await times(page);
       expect(stale.loadingAt, "the return drew its loading state").toBeDefined();
       expect(
         stale.now - (stale.loadingAt ?? stale.now),
@@ -2762,9 +2775,169 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
         "needs-you"
       );
       expect(
-        await drawnGroups(),
+        await drawnGroups(page),
         "each row's first draw on the return must name the group the new answer gives it"
       ).toEqual([`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:needs-you`].sort());
+      await page.close();
+    });
+    // A return whose counts are fresh does not ask them again, so at its mount no grouping read
+    // is out. An ask that reaches the tab while the roster's own frame is still on its way starts
+    // a count read then, before any row is drawn, and that read holds the rows as one sent at the
+    // mount does: the counts the tab kept would draw the asker in a group the answer moves it out
+    // of, under the reader's click. The page's clock is held from before the return's mount until
+    // that read is let go, so the page's 2 s limit cannot end the hold on a slow machine: the step
+    // spends page time only through `runFor`, a few hundred milliseconds in all.
+    await test.step("an ask reaches the tab on a return before the roster's frame", async () => {
+      const held = Promise.withResolvers<void>();
+      holds.push(held);
+      // A session the registry heard from, with no Dispatch activity, is Idle until it asks.
+      const asker = listedSession(sessionIds.silent, "Silent");
+      await setLiveSessions([plannerSession, reviewerSession, asker]);
+      let countReads = 0;
+      let heldReads = 0;
+      // A count read sent while this is set waits on `held`.
+      let holding = false;
+      const page = await context.newPage();
+      await page.clock.install();
+      const gate = await gateListFrames(page, "agents");
+      const frames = listFrames(page);
+      await page.route("**/api/v1/me/asks/by-session", async (route) => {
+        countReads += 1;
+        if (holding) {
+          heldReads += 1;
+          await held.promise;
+        }
+        await route.continue();
+      });
+      // Runs what falls due in the next 16 ms of page time, then lets React finish what that
+      // queued: its scheduler posts each task through a MessageChannel, so a message posted after
+      // them arrives once they have run. Three turns cover a render, its effects and theirs.
+      const settle = async () => {
+        for (let turn = 0; turn < 3; turn += 1) {
+          await page.clock.runFor(16);
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                const channel = new MessageChannel();
+                channel.port1.onmessage = () => resolve();
+                channel.port2.postMessage(undefined);
+              })
+          );
+        }
+      };
+      await page.goto("/agents");
+      await expect(agentRow(page, asker.session_id)).toHaveAttribute("data-agent-section", "idle");
+      await expect(agentRow(page, sessionIds.planner)).toHaveAttribute(
+        "data-agent-section",
+        "needs-you"
+      );
+      // The Reviewer asked in the step before.
+      await expect(agentRow(page, sessionIds.reviewer)).toHaveAttribute(
+        "data-agent-section",
+        "needs-you"
+      );
+      expect(countReads, "the first visit reads the counts once").toBe(1);
+
+      await leave(page);
+      // On Settings no hold of the Agents page is armed, so the second of page time that
+      // `pauseClock` runs fires none, and it puts the counts' last fetch more than a second behind
+      // the page's clock.
+      await pauseClock(page);
+      holding = true;
+      gate.hold();
+      const subscribed = gate.subscribes.length;
+      // The frames of the roster's view on the return: the page's every agents view is held from
+      // here, so each one the row hears is one the gate keeps. The roster names every session and
+      // the ones seen; the page's other agents views are not what this step holds.
+      const rosterFrames = () => {
+        const subs = new Set(gate.subscribes.slice(subscribed).map(({ sub }) => sub));
+        return frames
+          .of("agents", { all: true, seen: true })
+          .filter(({ frame }) => frame.sub !== undefined && subs.has(frame.sub));
+      };
+      await goBack(page);
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(1);
+            return rosterFrames().length;
+          },
+          { intervals: [10], message: "the roster's answer to the return is held" }
+        )
+        .toBeGreaterThan(0);
+      expect(countReads, "a return with fresh counts asks them again").toBe(1);
+      const ask = await createAsk(
+        issueKey,
+        { question: "Which archive?" },
+        { actor: { id: asker.session_id, kind: "session" }, as: "agent" }
+      );
+      // The ask's event reaches the tab, and the event feed holds it for its batch window on the
+      // page's clock before it asks the counts again.
+      await expect
+        .poll(
+          () => frames.events.some((event) => JSON.stringify(event).includes(ask.id)),
+          "the ask's event reaches the tab"
+        )
+        .toBe(true);
+      await page.clock.runFor(BATCH_WINDOW_MS + 1);
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(5);
+            return heldReads;
+          },
+          { intervals: [10], message: "the ask's event asks the counts again" }
+        )
+        .toBe(1);
+      // The roster's frames reach the page now, while the counts' new answer is held: at least
+      // one, so a gate that kept nothing cannot pass.
+      const roster = rosterFrames();
+      gate.release();
+      expect(roster.length, "the roster's frames handed to the page").toBeGreaterThan(0);
+      // The view's later frames pass the gate as they come, so the page's seq can pass the last
+      // one kept: what counts is that it has reached it.
+      const last = roster.at(-1)?.frame;
+      const lastSeq = last !== undefined && "seq" in last ? Number(last.seq) : Number.NaN;
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(1);
+            return (await reportedListViews(page))["agents all seen"]?.seq ?? 0;
+          },
+          { intervals: [10], message: "the page takes the roster's last kept frame" }
+        )
+        .toBeGreaterThanOrEqual(lastSeq);
+      await settle();
+      expect
+        .soft(await shownAgentRows(page).count(), "rows drawn before the ask's count read answered")
+        .toBe(0);
+      const asked = await times(page);
+      expect(asked.loadingAt, "the return drew its loading state").toBeDefined();
+      expect(
+        asked.now - (asked.loadingAt ?? asked.now),
+        "the rows were counted inside the 2 s the page holds an unanswered grouping read, on its clock"
+      ).toBeLessThan(1_900);
+      const answered = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/v1/me/asks/by-session"
+      );
+      holding = false;
+      held.resolve();
+      expect((await answered).status()).toBe(200);
+      await page.clock.resume();
+      await expect(agentRow(page, asker.session_id)).toHaveAttribute(
+        "data-agent-section",
+        "needs-you"
+      );
+      expect(
+        await drawnGroups(page),
+        "each row's first draw on the return must name the group the ask's answer gives it"
+      ).toEqual(
+        [
+          `${sessionIds.planner}:needs-you`,
+          `${sessionIds.reviewer}:needs-you`,
+          `${asker.session_id}:needs-you`,
+        ].sort()
+      );
       await page.close();
     });
   } finally {
