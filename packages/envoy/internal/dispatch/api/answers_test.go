@@ -48,6 +48,28 @@ type myAnswersRead struct {
 	Offset int               `json:"offset"`
 }
 
+// myAnswerV1OnlyKeys are the keys a GET /api/v1/me/answers row (displaymodel.MyAnswerRow) adds to
+// the frozen v2 row (displaymodel.MyAnswerItem): the ask's issue context and what the Inbox
+// narrows an ask by. The v2 schema MyAnswerRow is closed (additionalProperties: false), so a
+// reader of GET /api/v2/me/answers that refuses an unknown property refuses a row with any of them.
+var myAnswerV1OnlyKeys = []string{
+	"project", "root",
+	"priority", "resolved_priority", "priority_from", "urgency", "waiting_on_person", "block_id",
+}
+
+// requireNoV1OnlyAnswerKeys fails the test for each key of myAnswerV1OnlyKeys that an item of a
+// GET /api/v2/me/answers page carries; body is that page, printed with each failure.
+func requireNoV1OnlyAnswerKeys(t *testing.T, items []map[string]any, body string) {
+	t.Helper()
+	for _, item := range items {
+		for _, key := range myAnswerV1OnlyKeys {
+			if _, present := item[key]; present {
+				t.Errorf("the v2 row of ask %v carries v1's %q, which the closed v2 MyAnswerRow refuses: v2=%s", item["ask_id"], key, body)
+			}
+		}
+	}
+}
+
 func createAnswerListAsk(t *testing.T, handler http.Handler, issueKey, question string) model.Ask {
 	t.Helper()
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
@@ -355,12 +377,13 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 }
 
 // TestListMyAnswersCarriesWhatTheInboxNarrowsAnAskBy holds each answer row to what the Inbox's
-// Done narrows an answered ask by (INFRA-6758, the panels design's 6.8), read as the Inbox's own
-// read reads an ask row: the priority the ask's issue resolves to through its parents, with the
-// issue's own priority and the issue the resolved one comes from; the ask's urgency; and the
-// person it waits on, whoever it was handed to. A reply row carries the same, since it is a row of
-// the same ask. An ask on an issue that resolves no priority leaves the three priority fields
-// out, and an ask in no decision block leaves its block out.
+// Done narrows an answered ask by (the panels design's 6.8), read as the Inbox's own read reads an
+// ask row: the priority the ask's issue resolves to through its parents, with the issue's own
+// priority and the issue the resolved one comes from; the ask's urgency; and the person it waits
+// on, whoever it was handed to. A reply row carries the same, since it is a row of the same ask.
+// An ask on an issue that resolves no priority leaves the three priority fields out, and an ask in
+// no decision block leaves its block out. GET /api/v2/me/answers lists the same rows with none of
+// these keys, since its row is the frozen v2 row, which a strict v2 reader reads.
 func TestListMyAnswersCarriesWhatTheInboxNarrowsAnAskBy(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -424,6 +447,22 @@ func TestListMyAnswersCarriesWhatTheInboxNarrowsAnAskBy(t *testing.T) {
 			t.Errorf("row %#v names an ask this test did not answer", row)
 		}
 	}
+	// The v1 rows above carry resolved_priority, priority_from, urgency and waiting_on_person, so a
+	// v2 row that shared the v1 fields would carry those keys too.
+	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	if v2.Code != http.StatusOK {
+		t.Fatalf("list my answers in v2: status=%d body=%s", v2.Code, v2.Body.String())
+	}
+	var frozen struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(v2.Body.Bytes(), &frozen); err != nil {
+		t.Fatal(err)
+	}
+	if len(frozen.Items) != len(answers.Rows) {
+		t.Fatalf("v2 answer page = %s, want the %d rows v1 lists", v2.Body, len(answers.Rows))
+	}
+	requireNoV1OnlyAnswerKeys(t, frozen.Items, v2.Body.String())
 }
 
 // TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes holds the one canonicalisation of who a
@@ -595,9 +634,13 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
+	// Each key the projection drops from a v1 row is one the v2 row must not carry, so the
+	// comparison below still sees every difference in a field both rows share.
+	requireNoV1OnlyAnswerKeys(t, old.Items, v2.Body.String())
 	for _, row := range current.Rows {
-		delete(row, "project")
-		delete(row, "root")
+		for _, key := range myAnswerV1OnlyKeys {
+			delete(row, key)
+		}
 	}
 	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
 		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
