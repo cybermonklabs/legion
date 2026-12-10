@@ -119,6 +119,7 @@ func (b RunBuild) Spec() BuildSpec {
 		Digest:          b.Digest,
 		Baseline:        b.Baseline,
 		Tags:            slices.Clone(b.Tags),
+		LDFlags:         slices.Clone(b.LDFlags),
 		Flags:           maps.Clone(b.Flags),
 		Controls:        slices.Clone(b.Controls),
 		Settings:        maps.Clone(b.Settings),
