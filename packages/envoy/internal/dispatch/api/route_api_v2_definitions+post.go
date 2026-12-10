@@ -17,7 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"version of the document the page draws, a whole number from 1 to 2147483647 (the largest version number the store " +
 			"holds), set where it draws a past one; with a decision block's ask_id, the block's question and options are read " +
 			"at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 " +
-			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. Answers 201 at once " +
+			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
+			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
+			"deleted it and when, before any model call, and no definition is stored. Answers 201 at once " +
 			"with the definition read from Dispatch's record, of every selection: {id, person, ask_id, artifact_id, version, " +
 			"words, inputs, definitions, failure?, agent, calls, created_at}, definitions each {words, meaning, links} and " +
 			"failure why the model gave none. The selections the ask's own text holds also send the session that asked it one " +
@@ -44,7 +46,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeSession,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal,
 		},
 	}
 })

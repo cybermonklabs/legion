@@ -172,3 +172,81 @@ func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 		created(t, "once D is restored, "+write.name, rig.post(write.path, write.body, "alice"))
 	}
 }
+
+// A write on a node that stands on a deleted document is refused 410 ARTIFACT_DELETED, naming who
+// deleted the document and when, by each of the three routes that write a node that exists - its
+// state, its settle and a pointer out of it - and writes no tuple; once the document is restored
+// the same write is made (refuseDeletedStandingDocument). On reasoningRig's issue alice uploads a
+// document D, invokes a trade-off analysis LD on it, writes both proposed and deletes D. Each row
+// is one route, sent on D's own node and on LD: while D is deleted each write is refused 410 with
+// alice's mark, the store holds no more tuples out of the node than before it, and the node still
+// reads proposed. After alice restores D the settle settles both, the state route moves both to
+// overtaken, and the pointer route retargets LD's has_kind; a pointer out of D's own node then
+// answers what it answers for a live document, the store's 400 INVALID_POINTER, since no pointer
+// goes out of a document.
+func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	d := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
+	awaitSettled(t, rig.database, d.ID)
+	address := "dispatch://" + rig.issue + "/artifact/" + d.Slug
+	ld := rig.invoke(address, "trade-off", "alice", nil)
+	nodes := []struct{ name, address string }{{"D's own node", address}, {"LD, invoked on D before its delete", ld.Address}}
+	for _, node := range nodes {
+		rig.writeState(node.address, graphstore.StateProposed)
+	}
+	// tuplesOut is how many tuples the store holds out of the node address names.
+	tuplesOut := func(address string) int64 {
+		t.Helper()
+		kind, id, _ := decodeNodeAddress(address)
+		return countRows(t, rig.database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
+	}
+	// write is one route's body for a node, and the status and the code the route answers it with
+	// once D is restored ("" for none).
+	type write struct {
+		body   map[string]any
+		status int
+		code   string
+	}
+	routes := []struct {
+		route string
+		on    [2]write // D's own node, then LD
+	}{
+		{"settle", [2]write{{map[string]any{}, http.StatusOK, ""}, {map[string]any{}, http.StatusOK, ""}}},
+		{"state", [2]write{
+			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
+			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
+		}},
+		{"pointers", [2]write{
+			{map[string]any{"kind": graphstore.TupleHasKind, "action": pointerAppend, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"},
+			{map[string]any{"kind": graphstore.TupleHasKind, "action": pointerRetarget, "from": "trade-off", "to": "botec"}, http.StatusOK, ""},
+		}},
+	}
+
+	removedDocument(t, rig.handler, d.ID)
+	for _, route := range routes {
+		for index, node := range nodes {
+			what := "while D is deleted, POST .../nodes/{id}/" + route.route + " on " + node.name
+			before := tuplesOut(node.address)
+			requireDeletedAnswer(t, what, rig.post(nodePath(node.address, route.route), route.on[index].body, "alice"))
+			if after := tuplesOut(node.address); after != before {
+				t.Errorf("%s moved the tuples out of it from %d to %d", what, before, after)
+			}
+			if state := storedNodeOf(t, rig.database, node.address).State; state != graphstore.StateProposed {
+				t.Errorf("%s left it %s, want proposed", what, state)
+			}
+		}
+	}
+
+	restoredDocument(t, rig.handler, d.ID)
+	for _, route := range routes {
+		for index, node := range nodes {
+			want := route.on[index]
+			response := rig.post(nodePath(node.address, route.route), want.body, "alice")
+			if response.Code != want.status || (want.code != "" && responseCode(t, response) != want.code) {
+				t.Errorf("once D is restored, POST .../nodes/{id}/%s on %s: status=%d body=%s, want %d %s",
+					route.route, node.name, response.Code, response.Body.String(), want.status, want.code)
+			}
+		}
+	}
+}

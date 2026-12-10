@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,10 +135,15 @@ func edgeFrom(edge model.GraphEdge, id string) bool {
 }
 
 // newDeletedFixture builds the fixture on a server of its own, named by key, every document
-// settled and every link indexed, nothing deleted yet.
+// settled and every link indexed, nothing deleted yet. The server holds a stand-in model group for
+// Rewrite and Define that answers nothing, so a Define the walk sends reaches the route's own
+// refusal of a deleted document rather than the refusal of a server with no model group.
 func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	stand := modeltest.New(t)
+	handler, database, deps := newTestServer(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
 	issue := createInteractionIssue(t, handler, key, "Documents a delete takes", "The spec.\n")
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
 	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/"+key
@@ -492,10 +499,17 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
-	// A Rewrite is refused for the deleted document before the server reads whether it holds a
-	// model for one (startAskRewrite), so the fixture's server, which holds none, answers it 410.
+	// A Rewrite is refused for the deleted document before its run starts (startAskRewrite).
 	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
+	// A Define is refused for the deleted document before its model call (defineSubject): of the
+	// document named by its id at /api/v1, and of its block ask at /api/v2.
+	"POST /api/v1/definitions": sentAt(bothDocuments, constant("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
+	}),
+	"POST /api/v2/definitions": sentAt(bothDocuments, constant("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"ask_id": s.ask, "words": []string{"store"}}
+	}),
 	// The ask transitions are sent to the document's block ask, which the delete withdrew: each is
 	// refused for the deleted document before the ask's state is read (transitionAskTx).
 	"POST /api/v1/asks/{id}/answer": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/answer" },
@@ -521,6 +535,19 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/issues/{key}/risks": sentAt(issueDocument, issueTarget("v1", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
 	}),
+	// The state and the settle of the deleted document's own node, and a pointer out of the
+	// pre-mortem alice invoked on it before its delete (refuseDeletedStandingDocument): the settle
+	// is refused before it reads that the node is not proposed, and the pointer before the store
+	// holds a pre-mortem's kind to pre-mortem.
+	"POST /api/v1/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v1/issues/" + f.issue + nodePath(s.ref, "state")
+	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
+	"POST /api/v1/issues/{key}/nodes/{id}/settle": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v1/issues/" + f.issue + nodePath(s.ref, "settle")
+	}, fixed(map[string]any{})),
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v1/issues/" + f.issue + nodePath(s.lens, "pointers")
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": pointerRetarget, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 }
 
 // The search routes' targets, which deletedRoutes names by a placeholder: each reads the

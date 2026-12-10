@@ -108,7 +108,11 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 // route. For an append or a retarget of a prevented_by it takes the issue's owner lock and the
 // owner lock of the document of the check at to before it reads a node (its race with a
 // retirement or an index pass: lockReasoningOwners); any other write takes the issue's owner lock
-// at the write (writeReasoningPointer).
+// at the write (writeReasoningPointer). Under that lock, before anything is written, a node {id}
+// that stands on a deleted document - its own node, or a lens, a finding or a risk on it - is 410
+// ARTIFACT_DELETED (refuseDeletedStandingDocument). A far end is no node the write writes on, so
+// one that stands on a deleted document takes no such refusal, as a gone one answers 404 and not
+// 409 NODE_GONE.
 func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	var input pointerInput
 	if err := decodeJSON(r, &input); err != nil {

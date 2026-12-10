@@ -1082,6 +1082,139 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}
 }
 
+// askAt opens the rig's question at path as the writer session, with extra's fields beside its
+// question, options and actor, and answers its id.
+func (rig *rewriteRig) askAt(path string, extra map[string]any) string {
+	rig.t.Helper()
+	body := map[string]any{
+		"question": rewriteQuestion,
+		"options": []map[string]string{
+			{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+		},
+		"actor": map[string]any{"kind": "session", "id": askWriter},
+	}
+	for key, value := range extra {
+		body[key] = value
+	}
+	response := agentRequest(rig.t, rig.handler, http.MethodPost, path, body, "agent-token")
+	if response.Code != http.StatusCreated {
+		rig.t.Fatalf("the writer's ask at %s: %d %s", path, response.Code, response.Body.String())
+	}
+	return decodeBody[struct {
+		ID string `json:"id"`
+	}](rig.t, response).ID
+}
+
+// deletedAskSubject is an ask whose document a test deletes: what it is, the document, and the ask.
+type deletedAskSubject struct{ name, document, ask string }
+
+// asksOfDeletableDocuments are two asks of documents a delete can mark: the decision block of
+// rollout.md, an issue's document, which the delete withdraws, and a question of brief.md, a
+// document of the rig's project, whose owner the delete marks.
+func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
+	rig.t.Helper()
+	block := rig.uploadBlock(rewriteDocument("Wait."))
+	rollout, _ := rig.blockDocument(block)
+	brief := uploadDocument(rig.t, rig.handler, "/api/v1/projects/RWD", "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
+	return []deletedAskSubject{
+		{"the decision block of an issue's document", rollout, block},
+		{"a question of a project's document", brief.ID, rig.askAt("/api/v1/artifacts/"+brief.ID+"/asks", nil)},
+	}
+}
+
+// A Rewrite refused for a deleted document is recorded, as every request for an ask that exists
+// is: the Rewrite of the decision block of a deleted issue document, and of a question of a
+// deleted project document, each answers 410 ARTIFACT_DELETED naming who deleted the document and
+// when, starts no run, and writes one rewrite_requested row.
+func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		removedDocument(t, rig.handler, subject.document)
+		requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+		before := countRows(t, rig.database, requested)
+		requireDeletedAnswer(t, "a Rewrite of "+subject.name+", deleted",
+			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+subject.ask+"/rewrites", nil, "alice"))
+		if after := countRows(t, rig.database, requested); after != before+1 {
+			t.Errorf("the refused Rewrite of %s moved the rewrite_requested rows from %d to %d, want one more", subject.name, before, after)
+		}
+		if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, subject.ask); runs != 0 {
+			t.Errorf("the refused Rewrite of %s started %d runs, want none", subject.name, runs)
+		}
+	}
+}
+
+// A Rewrite whose document is deleted while its model call runs fails with the delete's 410 as
+// its reason (askRewriteRefusal), so the person reads why it was not written rather than
+// Dispatch's own failure: the decision block of an issue's document, which the delete withdraws,
+// and a question of a project's document, whose owner the delete marks. Each run fails with the
+// words GET /api/v1/artifacts/{id} answers the deleted document with, and the ask keeps its
+// wording.
+func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second},
+	})
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		calls := len(rig.rewriteRequests())
+		original := rig.question(subject.ask)
+		rig.rewrite(subject.ask)
+		pollUntil(t, 10*time.Second, "the model call of the Rewrite of "+subject.name, func() bool { return len(rig.rewriteRequests()) > calls })
+		removedDocument(t, rig.handler, subject.document)
+		read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+subject.document, nil, "alice")
+		requireDeletedAnswer(t, "the read of the document of "+subject.name, read)
+		words := decodeBody[refusalAnswer](t, read).Error
+		if reason := rig.waitRewrite(subject.ask, model.RewriteFailed); reason != words {
+			t.Errorf("the Rewrite of %s, whose document was deleted during its run, failed with %q, want the delete's %q", subject.name, reason, words)
+		}
+		if question := rig.question(subject.ask); question != original {
+			t.Errorf("%s asks %q after its failed Rewrite, want %q", subject.name, question, original)
+		}
+	}
+}
+
+// A Define of words in a deleted document is refused 410 ARTIFACT_DELETED, naming who deleted the
+// document and when, at /api/v1 and /api/v2, before any model call and with no definition stored
+// (defineSubject): the document named by its id, and an ask whose record reads the document - the
+// decision block it holds, a question of the issue anchored to its words, and a question of a
+// project document, its owner. Each is defined once the document is restored.
+func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	// Each row is a Define's body, beside what it defines words of and the document it reads.
+	type defineRow struct {
+		name, document string
+		body           map[string]any
+	}
+	rows := []defineRow{
+		{"the document named by its id", notes.ID, map[string]any{"document": notes.ID, "words": []string{"store"}}},
+		{"a question anchored to the document's words", notes.ID, map[string]any{"ask_id": anchored, "words": []string{"store"}}},
+	}
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		rows = append(rows, defineRow{subject.name, subject.document, map[string]any{"ask_id": subject.ask, "words": []string{"store"}}})
+	}
+	for _, row := range rows {
+		removedDocument(t, rig.handler, row.document)
+		calls, definitions := len(rig.stand.Requests()), countRows(t, rig.database, `select count(*) from definitions`)
+		for _, version := range []string{"v1", "v2"} {
+			requireDeletedAnswer(t, "a Define at /api/"+version+" of "+row.name+", deleted",
+				dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/definitions", row.body, "alice"))
+		}
+		if after := len(rig.stand.Requests()); after != calls {
+			t.Errorf("the refused Defines of %s made %d model calls, want none", row.name, after-calls)
+		}
+		if after := countRows(t, rig.database, `select count(*) from definitions`); after != definitions {
+			t.Errorf("the refused Defines of %s moved the definitions from %d to %d", row.name, definitions, after)
+		}
+		restoredDocument(t, rig.handler, row.document)
+		rig.define("alice", row.body)
+	}
+}
+
 // A Rewrite decides on the ask as it stands under the ask's owner's lock: an answer that commits
 // while the request waits for that lock refuses it 409 ASK_NOT_OPEN, and it starts no run. The test
 // holds the issue's owner lock as an answer's write does and commits the answer while the request

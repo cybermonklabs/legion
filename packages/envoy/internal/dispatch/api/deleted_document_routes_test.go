@@ -124,7 +124,8 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	// The routes keyed by something else that reach a document. A suggestion's accept or reject
 	// writes its document. A reader's mark of a document is the document's: PATCH /api/v2/me/marks
 	// answers 410 for an entry that names a deleted one. GET /api/v1/references/questions reads the
-	// text of the document's latest version.
+	// text of the document's latest version, and a Define the text of the document it names or of
+	// the one its ask is held in, anchored to or owned by (defineSubject).
 	"POST /api/v1/comments/{id}/accept":                   answer410,
 	"POST /api/v1/comments/{id}/reject":                   answer410,
 	"PUT /api/v2/comments/{id}/state":                     answer410,
@@ -138,6 +139,8 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/me/marks":                                answerListed,
 	"PATCH /api/v2/me/marks":                              answer410,
 	"GET /api/v1/references/questions":                    answer410,
+	"POST /api/v1/definitions":                            answer410,
+	"POST /api/v2/definitions":                            answer410,
 	"GET /api/v1/references":                              answerLive,
 	"GET /api/v2/references":                              answerLive,
 	"GET /api/v1/issues/{key}/references":                 answerLive,
@@ -168,7 +171,9 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	// create or an ask create whose anchor names a document writes its mark into that document
 	// (resolveAnchor). A lens invoked on a document, and a finding or a risk under a lens that
 	// stands on one or on one of its blocks, is a node written under that document
-	// (refuseDeletedDocumentParents).
+	// (refuseDeletedDocumentParents); the state, the settle and a pointer out of the document's own
+	// node, or of a node whose part_of walk ends at it, write on that document
+	// (refuseDeletedStandingDocument).
 	"POST /api/v1/asks/{id}/answer":                 answer410,
 	"POST /api/v1/asks/{id}/decline":                answer410,
 	"POST /api/v1/asks/{id}/resolve":                answer410,
@@ -184,16 +189,20 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/issues/{key}/lenses":              answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": answer410,
 	"POST /api/v1/issues/{key}/risks":               answer410,
+	"POST /api/v1/issues/{key}/nodes/{id}/state":    answer410,
+	"POST /api/v1/issues/{key}/nodes/{id}/settle":   answer410,
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers": answer410,
 }
 
 // documentReachingRoutes is every route whose pattern names no document, by its id or its slug,
 // though its answer reaches one: the lists and the uploads of an issue's and a project's
 // documents, the issue reads that list them, a suggestion's settlement, the decision reads and a
-// decision's state, a reader's mark of a document, the reference reads, an issue's comment, ask
-// and check lists, the search and related reads, an ask's transitions, its reword and its
-// Rewrite, an issue's comment and ask creates, whose anchor can name a document, and the writes
-// of a lens, a finding and a risk, which can stand on one. The walk takes each of them as it takes
-// a route keyedByADocument.
+// decision's state, a reader's mark of a document, the reference reads and a Define, an issue's
+// comment, ask and check lists, the search and related reads, an ask's transitions, its reword
+// and its Rewrite, an issue's comment and ask creates, whose anchor can name a document, the
+// writes of a lens, a finding and a risk, which can stand on one, and the writes of a node's
+// state, its settle and a pointer out of it, which can be the document's own node or stand on it.
+// The walk takes each of them as it takes a route keyedByADocument.
 //
 // GET /ws/doc/{room}, which server.go mounts beside the table rather than in it, is left out, and
 // so are the duplicate reads, which are the near-copy gate an issue create runs (duplicateGate)
@@ -223,6 +232,8 @@ var documentReachingRoutes = []string{
 	"GET /api/v2/me/marks",
 	"PATCH /api/v2/me/marks",
 	"GET /api/v1/references/questions",
+	"POST /api/v1/definitions",
+	"POST /api/v2/definitions",
 	"GET /api/v1/references",
 	"GET /api/v2/references",
 	"GET /api/v1/issues/{key}/references",
@@ -260,6 +271,9 @@ var documentReachingRoutes = []string{
 	"POST /api/v1/issues/{key}/lenses",
 	"POST /api/v1/issues/{key}/nodes/{id}/findings",
 	"POST /api/v1/issues/{key}/risks",
+	"POST /api/v1/issues/{key}/nodes/{id}/state",
+	"POST /api/v1/issues/{key}/nodes/{id}/settle",
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers",
 }
 
 // keyedByADocument reports whether a route, written "<method> <pattern>", names a document by its

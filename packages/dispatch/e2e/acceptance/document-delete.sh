@@ -12,11 +12,13 @@
 #           document and a role document, 409 ARTIFACT_NOT_DELETABLE), the answer of every route of
 #           the route table (410 ARTIFACT_DELETED naming who and when, or the route's live
 #           answer), among them a new lens on the document, a finding and a risk under the
-#           pre-mortem lens that stands on it, its pre-mortem conversion and the Rewrite of its
-#           block ask, the lists with and without include_deleted=true, the issue read, the keyword
-#           and the meaning search, a read at a past time, the reference targets, the events, an upload
-#           under the deleted name, a second delete and a second restore, and the restore by the
-#           API and by the command, which brings the document back whole.
+#           pre-mortem lens that stands on it, the state, the settle and a pointer of the
+#           document's own node and of that lens, its pre-mortem conversion, the Rewrite of its
+#           block ask, and a Define of its words and of its block ask's, the lists with and without
+#           include_deleted=true, the issue read, the keyword and the meaning search, a read at a
+#           past time, the reference targets, the events, an upload under the deleted name, a
+#           second delete and a second restore, and the restore by the API and by the command,
+#           which brings the document back whole.
 #   asks    c-asks: what the delete and the restore do to the asks: the delete withdraws the
 #           document's open block asks and open approval requests (resolution kind
 #           document_deleted) and leaves an answered ask answered; a copy of a block ask in
@@ -686,9 +688,10 @@ route_gone() {
 }
 
 # live_answer LABEL: the live twin's answer reached the route (not "no route") and is not the
-# deleted answer, a server error or no answer. The harness's server holds a Rewrite model (the
-# stand-in run-server.sh names with FAKE_MODEL_PORT), so the twin's Rewrite of an ask is answered
-# 202 like any other write that reaches its route.
+# deleted answer, a server error or no answer. The harness's server holds a Rewrite and Define
+# model (the stand-in run-server.sh names with FAKE_MODEL_PORT), so the twin's Rewrite of an ask is
+# answered 202 like any other write that reaches its route, and its Define 201, the stand-in's
+# answer to a Define no row scripts being the definition's failure.
 live_answer() {
   local code
   code="$(jq -r '.code? // ""' "$work/body" 2>/dev/null)"
@@ -792,12 +795,13 @@ walk() {
 
 # walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION LENS: the routes that are
 # keyed by something else and reach the document ID of issue KEY: a suggestion's accept and reject
-# (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword and the Rewrite of
-# its ask ASK (of block BLOCK), the reader's own marks of it, the reference reads of its text and
-# blocks, a new lens on it, a finding and a risk under LENS (a pre-mortem lens on it, which
-# walk_fixture invoked), and its pre-mortem conversion.
+# (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword, the Rewrite and
+# the Define of its ask ASK (of block BLOCK), a Define of its words, the reader's own marks of it,
+# the reference reads of its text and blocks, a new lens on it, a finding and a risk under LENS (a
+# pre-mortem lens on it, which walk_fixture invoked), the state, the settle and a pointer of its
+# own node and of LENS, and its pre-mortem conversion.
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" w ref block_ref
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" w ref block_ref node version
   w="$(writer)"
   ref="dispatch://$key/artifact/$slug"
   # A block id's `_` is written %5F in a reference (block-graph.sh's block_ref).
@@ -817,6 +821,13 @@ walk_reaching() {
   # The Rewrite is a person's: the shared bearer proves none (actingPerson).
   route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
+  # A Define is a person's, as the Rewrite is.
+  for version in v1 v2; do
+    route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
+      "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
+    route "POST /api/$version/definitions of its block ask" person POST "/api/$version/definitions" \
+      "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
+  done
   route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
@@ -837,6 +848,23 @@ walk_reaching() {
   route "POST /api/v1/issues/{key}/risks under its lens" agent POST "/api/v1/issues/$key/risks" \
     "$(jq -cn --arg l "$lens" --argjson w "$w" \
       '{lens: $l, heading: "The walk stalls.", early_warning: "Rows stop.", prevention: "Batch it.", actor: $w}')"
+  # The state, the settle and a pointer of the document's own node and of LENS, each address one
+  # percent-encoded path segment. The state route moves the twin's nodes to overtaken, so its
+  # settles reach the route's 409 NODE_NOT_PROPOSED; no pointer goes out of a document, so the
+  # twin's own node answers the store's 400 INVALID_POINTER, and a pre-mortem keeps its kind, so
+  # the twin's lens answers 409 POINTER_ALREADY_ASSERTED.
+  for node in "own node|$ref" "lens|$lens"; do
+    route "POST /api/v1/issues/{key}/nodes/{id}/state on its ${node%%|*}" agent POST \
+      "/api/v1/issues/$key/nodes/$(q "${node#*|}")/state" "$(jq -cn --argjson w "$w" '{state: "overtaken", actor: $w}')"
+    route "POST /api/v1/issues/{key}/nodes/{id}/settle on its ${node%%|*}" person POST \
+      "/api/v1/issues/$key/nodes/$(q "${node#*|}")/settle" '{}'
+  done
+  route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its own node" agent POST \
+    "/api/v1/issues/$key/nodes/$(q "$ref")/pointers" \
+    "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "append", to: "trade-off", actor: $w}')"
+  route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
+    "/api/v1/issues/$key/nodes/$(q "$lens")/pointers" \
+    "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "retarget", from: "pre-mortem", to: "trade-off", actor: $w}')"
   # A dry run, which writes nothing should the conversion take the document; neither the twin nor
   # design.md is a pre-mortem document, and the deleted document's refusal comes before its text
   # is read.

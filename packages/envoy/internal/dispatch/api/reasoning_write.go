@@ -332,23 +332,36 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 			continue
 		}
 		read[parent] = true
-		var document model.Artifact
-		var deletedAt *time.Time
-		var deletedBy []byte
-		err := tx.QueryRow(ctx, deletedStandingDocumentQuery, parent.kind, parent.id).
-			Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
+		if err := refuseDeletedStandingDocument(ctx, tx, parent); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("read whether %s %s stands on a deleted document: %w", parent.kind, parent.id, err)
-		}
-		if document.DeletedAt, document.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return fmt.Errorf("decode the actor that deleted the document %s stands on: %w", parent.id, err)
-		}
-		return artifactDeletedError(document)
 	}
 	return nil
+}
+
+// refuseDeletedStandingDocument is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write on
+// or under the node the store keys as end, where that node stands on a document its delete marked
+// (deletedStandingDocumentQuery): the document's own node, and a lens, a finding, a risk or any
+// node whose part_of walk ends at the document or at one of its blocks, whenever it was written;
+// nil where the node stands on no document or on a live one. Its caller holds the issue's owner
+// lock, which the delete and the restore of an issue's document take too (beginDocumentMarkWrite),
+// so the mark read is the one that stands when the write commits.
+func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd) error {
+	var document model.Artifact
+	var deletedAt *time.Time
+	var deletedBy []byte
+	err := tx.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
+		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read whether %s %s stands on a deleted document: %w", end.kind, end.id, err)
+	}
+	if document.DeletedAt, document.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+		return fmt.Errorf("decode the actor that deleted the document %s stands on: %w", end.id, err)
+	}
+	return artifactDeletedError(document)
 }
 
 // refuseGoneNode is the 409 NODE_GONE of a write on the node the store keys as end, where its row
@@ -446,8 +459,12 @@ type reasoningPointer struct {
 // transaction. It takes the issue's owner lock first (lockIssueOwner), which a caller that asserts
 // a prevented_by holds already (lockReasoningOwners), and reads the node the tuple goes out of
 // again under it: one a write took gone since the route found it is 409 NODE_GONE
-// (refuseGoneNode), as a gone parent is for writeReasoningNodes, and a far end of farEnds a write
-// took gone is the route's 404 (refuseGoneFarEnds). Then it writes through the store, which holds
+// (refuseGoneNode), as a gone parent is for writeReasoningNodes; one that stands on a document its
+// delete marked - the document's own node, a block of it, or a lens, a finding or a risk whose
+// part_of walk ends at it, whenever it was written - is 410 ARTIFACT_DELETED
+// (refuseDeletedStandingDocument), as such a parent is; and a far end of farEnds a write took gone
+// is the route's 404 (refuseGoneFarEnds), while one that stands on a deleted document is no node
+// the write writes on and takes no 410. Then it writes through the store, which holds
 // the tuple to its type rule (graphstore's pointerRules) and takes the node rows that rule names
 // after the owner lock: an append and a retraction through graphstore.Write, one batch of their
 // own, a retarget through graphstore.Retarget, whose read phase takes the node's row and reads its
@@ -467,7 +484,11 @@ func writeReasoningPointer(ctx context.Context, tx pgx.Tx, write reasoningPointe
 	if _, err := lockIssueOwner(ctx, tx, write.issue); err != nil {
 		return err
 	}
-	if err := refuseGoneNode(ctx, tx, storedEnd{kind: write.pointer.FromKind, id: write.pointer.FromID}.stored()); err != nil {
+	from := storedEnd{kind: write.pointer.FromKind, id: write.pointer.FromID}.stored()
+	if err := refuseGoneNode(ctx, tx, from); err != nil {
+		return err
+	}
+	if err := refuseDeletedStandingDocument(ctx, tx, from); err != nil {
 		return err
 	}
 	if err := refuseGoneFarEnds(ctx, tx, write.issue, write.farEnds); err != nil {
@@ -553,6 +574,13 @@ var errNodeNotHeld = errors.New("the store holds no row of the node")
 // nothing. A write that moves it marks the node changed (graphstore.Node's Changed), so one made
 // for a run names the node as changed by that run.
 //
+// A node that stands on a document its delete marked - the document's own node, or a lens, a
+// finding or a risk whose part_of walk ends at it, whenever it was written - is 410
+// ARTIFACT_DELETED (refuseDeletedStandingDocument), read under the issue's owner lock once the
+// node is found not gone and before the route's rule. The delete and the restore of an issue's
+// document take that lock too, so no write stores a state on a deleted document, and its restore
+// brings the node back as it stood at the delete.
+//
 // The write that takes a node to gone - a lens, a finding, a risk or a constraint, the route's
 // only nodes that take gone (stateRefusal) - takes its whole current part_of subtree that is not
 // gone yet to gone in the same graphstore.Write, each node the same way, at every depth and
@@ -580,6 +608,9 @@ func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graph
 		return graphstore.Node{}, "", err
 	} else if gone {
 		return graphstore.Node{}, "", nodeGone(write.target.kind, write.target.address)
+	}
+	if err := refuseDeletedStandingDocument(ctx, tx, write.target.end); err != nil {
+		return graphstore.Node{}, "", err
 	}
 	if err := write.allowed(node); err != nil {
 		return graphstore.Node{}, "", err

@@ -98,8 +98,8 @@ func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string
 // store keys it by, and the ref_key its id names before the `#` where it is a block of one
 // (`<ref_key>#<block id>`); an issue, an ask, a comment, a message and a block of one of those
 // answer null. It reads no artifacts row, so it answers the address a removed document held too.
-// api's write of a lens, a finding or a risk reads the row at that address for its deleted mark
-// (refuseDeletedDocumentParents).
+// api's writes read the row at that address for its deleted mark (refuseDeletedStandingDocument):
+// a new lens, finding or risk, and the state, the settle and a pointer of a node that exists.
 func StandingDocumentSQL(kindExpr, idExpr string) string {
 	address := graphstore.AddressKindSQL(`standing_document.kind`, `standing_document.id`)
 	return `(` + standingWalkSQL(`standing_document`, kindExpr, idExpr, nil) + `
