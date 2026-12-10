@@ -140,16 +140,19 @@ func showEnvironmentArgv(socket string, table envTable) []string {
 // unsetEnvironmentArgv removes an entry from a table outright (-u), so no pane opened afterwards
 // inherits it (tmux.ts:149-163).
 func unsetEnvironmentArgv(socket string, table envTable, name string) []string {
-	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), "-u", nameToken(name))...)
+	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), "-u", argToken(name))...)
 }
 
-// nameToken is a variable name as a tmux argv token: tmux strips a trailing `;` from a token (its
-// command separator), so `HOME;` would collapse onto `HOME`; `\;` is the literal (tmux.ts:142-147).
-func nameToken(name string) string {
-	if strings.HasSuffix(name, ";") {
-		return strings.TrimSuffix(name, ";") + `\;`
+// argToken is word as a tmux argv token. tmux takes a token that ends in `;` as the end of its
+// command and strips that `;`, so a variable name `HOME;` would collapse onto `HOME`
+// (tmux.ts:142-147), and every word after such a token would start a command of its own. A token
+// that ends in `\;` is the literal: tmux strips the `;` and turns the `\` before it into `;`, so a
+// word that itself ends in `\;` goes as `\\;` and reads back unchanged.
+func argToken(word string) string {
+	if strings.HasSuffix(word, ";") {
+		return strings.TrimSuffix(word, ";") + `\;`
 	}
-	return name
+	return word
 }
 
 // disableEnvironmentUpdatesArgv empties an existing session's `update-environment`, so an
@@ -165,7 +168,14 @@ func disableEnvironmentUpdates(session string) []string {
 
 // paneCommand is what follows new-window's or split-window's own flags: the pane's -e pairs, then
 // its shell command under `sh -c`. Passed as separate words, tmux executes them directly rather
-// than handing one word to the default shell.
+// than handing one word to the default shell. Every word goes through argToken: a pair's value can
+// end in `;`, as a review clone's error can (workspace.ReviewCloneErrorEnv), and tmux would read
+// that word as the end of new-window and the words after it as a command of their own. The pairs
+// panePairs builds stay plain, since PaneVariables hands them to processes no tmux reads them for.
 func paneCommand(pairs []string, shellCommand string) []string {
-	return append(append([]string{}, pairs...), shell, "-c", shellCommand)
+	words := append(append(make([]string, 0, len(pairs)+3), pairs...), shell, "-c", shellCommand)
+	for i, word := range words {
+		words[i] = argToken(word)
+	}
+	return words
 }

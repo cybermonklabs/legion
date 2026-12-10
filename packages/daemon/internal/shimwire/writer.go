@@ -46,24 +46,13 @@ func NewWriter(dst io.Writer) *Writer {
 	return w
 }
 
-// newFrameEncoder is the encoder every frame line is encoded with, the Writer's, FrameLen's and
-// MarshalFrameJSON's: JSON.stringify does not escape <, > or &, and a prompt message is arbitrary
-// task text, so a Go peer writes the same bytes the shipped one does.
+// newFrameEncoder is the encoder every frame line is encoded with, the Writer's and FrameLen's:
+// JSON.stringify does not escape <, > or &, and a prompt message is arbitrary task text, so a Go
+// peer writes the same bytes the shipped one does.
 func newFrameEncoder(dst io.Writer) *json.Encoder {
 	encoder := json.NewEncoder(dst)
 	encoder.SetEscapeHTML(false)
 	return encoder
-}
-
-// MarshalFrameJSON is v encoded as a frame line encodes it (newFrameEncoder), <, > and & as they
-// are, with no newline after it: for a caller that writes a frame line, or a member of one, other
-// than through a Writer, as the shim writes a prompt again with a note before its message.
-func MarshalFrameJSON(v any) ([]byte, error) {
-	var out bytes.Buffer
-	if err := newFrameEncoder(&out).Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
 // FrameLen is the length of the line WriteFrame writes for f, its newline included, which a peer

@@ -1559,7 +1559,7 @@ moves the working copy to the head: jj keeps each shallow root it imported as a 
 and would neither show the history a refresh fetched below it nor find a common ancestor there.
 It then runs `jj workspace update-stale` before `jj new <head>`: a provision cut off after its jj
 recorded an operation and before it updated the working copy leaves that working copy stale, and
-jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
+jj refuses `jj new` there, so no later provision would bring the clone to the head. Where jj cannot update
 it, as where @ was moved to a commit whose files the clone lacks, which jj never fetches, the clone
 is made again beside it, with a log line, and replaces it once whole.
 The head is the head of the issue's pull request that the daemon records; a head the shared
@@ -1573,8 +1573,19 @@ URL as a promisor remote in the clone's configuration at that fetch, and the pro
 after, so the shared clone stays the clone's one promisor remote: no later read of a tree or blob
 the clone lacks goes to GitHub, and none needs a network or a credential. Where the
 daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
-or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
-in the clone is not that head. Every git command the reviewer runs reads no global or system
+or else the default branch. The provision fails, naming both commits, where `git rev-parse HEAD`
+in the clone is not that head. A provision that fails refuses no launch, since the reviewer can
+repair a clone or make its own: the daemon logs a warning naming the claim, the clone's directory
+and the whole error, makes that directory where the failed provision left none
+(`workspace.MakeReviewDir`), and starts the reviewer's pane all the same in what stands there, the
+clone as it was or that empty directory. The pane is told the error in `LEGION_REVIEW_CLONE_ERROR`
+(`workspace.ReviewCloneError`: the URL credentials removed, then cut to 2 KiB, since every pair of
+the launch goes on one `tmux new-window` command line, which tmux refuses at about 16 KiB), and
+the reviewer's shim puts the error in a fenced code block, with the directory, before the message
+of the reviewer's first task, or of the next task where the note would make the first one's line
+longer than the 1 MiB a frame may be. Only a provision cut off because the launch is stopping, and
+a directory reached through a link, which `workspace.MakeReviewDir` refuses, still fail the launch.
+Every git command the reviewer runs reads no global or system
 configuration, runs with `core.fsmonitor` off, `core.hooksPath=/dev/null`, `gc.auto=0` and
 `maintenance.auto=false`, and a diff, log, show, format-patch, whatchanged, blame, annotate or
 `reflog show` runs with `--no-ext-diff --no-textconv`; a command that names `--ext-diff` or

@@ -5,11 +5,13 @@ body: >-
   A review clone whose refresh fails in a way the provision does not name, such as a
   configuration git cannot read, is made again beside it, as the named cases already were. Where
   the clone still cannot be made, the error is logged, the reviewer starts in what stands at its
-  workspace (the old clone, or an empty directory made for it), and its first task begins with a
-  note that names the clone's directory and the error, so it can repair the clone or make its own
-  there. The shim answers the working-copy adoption of such a reviewer's empty workspace without
-  running jj, so that first task is sent. A provision cut off because the launch is stopping still
-  fails the start.
+  workspace (the old clone, or an empty directory made for it), and its first task, or the next
+  where the note would make the first one longer than a frame may be, begins with a note that
+  names the clone's directory and holds the error in a fenced block it reads as data, so it can
+  repair the clone or make its own there. The shim answers the working-copy adoption of such a
+  reviewer's empty workspace without running jj, so that first task is sent. A provision cut off
+  because the launch is stopping still fails the start. On tmux, a pane variable whose value ends
+  in `;`, as such an error can, no longer ends the command that opens the pane.
 time: 2026-12-10T00:42:15Z
 custom:
     Issue: review-clone-recovers

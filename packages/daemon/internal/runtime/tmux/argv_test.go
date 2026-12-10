@@ -13,7 +13,8 @@ import (
 // command>` rather than one word tmux hands to the default shell; and the session is not marked
 // with @legion_owner (tmux.ts:298) — a window's `#{@legion_owner}` falls back to its session's, so
 // that marker made a human's window in the session read as the daemon's
-// (TestRealTmuxReconcileOrphans).
+// (TestRealTmuxReconcileOrphans). The rows of a pane's command whose words end in `;` cite no
+// shipped line: they hold argToken's rule for every word of that command.
 func TestArgvMatchesTheShippedStrings(t *testing.T) {
 	const socket = "legion-omp"
 	pane := []string{"-e", "LEGION_TREE=LEGION-42", "/bin/sh", "-c", "cd /w && exec omp"}
@@ -153,6 +154,21 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			name: "the pane's command",
 			got:  paneCommand([]string{"-e", "A=1"}, "cd /w && exec omp"),
 			want: []string{"-e", "A=1", "/bin/sh", "-c", "cd /w && exec omp"},
+		},
+		{
+			// tmux takes a word that ends in `;` as the end of new-window, so the value of a pair,
+			// such as a review clone's error, that ends in `;` goes as tmux's literal `\;`, as does a
+			// shell command that ends in `;`. A plain pair goes as it is.
+			name: "the pane's command, a value ending in ;",
+			got:  paneCommand([]string{"-e", "A=1", "-e", "LEGION_REVIEW_CLONE_ERROR=git fetch failed;"}, "exec omp;"),
+			want: []string{"-e", "A=1", "-e", `LEGION_REVIEW_CLONE_ERROR=git fetch failed\;`, "/bin/sh", "-c", `exec omp\;`},
+		},
+		{
+			// tmux strips the word's trailing `;`, then turns the `\` that ends what is left into
+			// `;`: the value that ends in `\;` itself goes as `\\;`, which tmux reads back as `\;`.
+			name: "the pane's command, a value ending in \\;",
+			got:  paneCommand([]string{"-e", `B=a\;`}, "exec omp"),
+			want: []string{"-e", `B=a\\;`, "/bin/sh", "-c", "exec omp"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

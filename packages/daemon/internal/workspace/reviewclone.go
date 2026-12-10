@@ -33,9 +33,9 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 // the shim with (internal/launcher), and the tmux daemon sets it in the reviewer's launch
 // (internal/daemon's specs). The reviewer starts all the same, in what stands at its
 // LEGION_WORKSPACE: the clone as it was before the provision, or an empty directory where there was
-// none. The shim puts the error and that directory before the first task it hands the agent, so
-// the reviewer can repair the clone or make its own there (internal/shim). It is unset where the
-// clone stands on the head.
+// none. The shim puts the error and that directory before the first task it hands the agent whose
+// line can carry them, so the reviewer can repair the clone or make its own there (internal/shim).
+// It is unset where the clone stands on the head.
 const ReviewCloneErrorEnv = "LEGION_REVIEW_CLONE_ERROR"
 
 // reviewCloneErrorBytes is the most bytes of a provision's error ReviewCloneErrorEnv carries
