@@ -93,14 +93,14 @@ func (s *Store) clk() clock.Clock {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
-// poolSizeParam is the connection-string parameter Open refuses. Open fixes MaxConns at
-// sharedPoolSize, so a connection string that asks for a pool size is asking for something
-// that will not happen, and ignoring it silently would leave the operator tuning a number
-// nobody reads.
+// poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
+// ceiling from production's sizes or a test budget, not the connection string. Silently
+// ignoring a connection string's pool size would leave the operator tuning a number nobody
+// reads.
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
-// keeps whatever minimums the connection string sets, and only the rooms and health pools
-// override them, deliberately and per pool (Pool.separate).
+// keeps whatever minimums the connection string sets, and every separate pool resets both
+// minimums to zero (Pool.openSeparateLocked).
 const poolSizeParam = "pool_max_conns"
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
@@ -186,8 +186,8 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
+			poolSizeParam, sizes.Shared)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {

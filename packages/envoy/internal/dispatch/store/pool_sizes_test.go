@@ -59,10 +59,10 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
-// WithPoolBudget opens each pool PoolSizes names at the size its budget gives, keeps the idle time
-// and health-check period the URL sets, else pgxpool's 30m and 1m, when WithMaxConnIdleTime is
-// omitted, and still holds the lease pool's callers to LeasePoolSize, the wiring a deployment runs,
-// whatever connections the budget left them.
+// WithPoolBudget opens each pool PoolSizes names at the size its budget gives, keeps the URL's
+// nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
+// holds the lease pool's callers to LeasePoolSize, the wiring a deployment runs, whatever
+// connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 20
@@ -75,11 +75,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
 		}
 	}
-	databaseURL := testDatabaseURL(t)
-	defaults, err := PoolConfig(databaseURL)
-	if err != nil {
-		t.Fatalf("parse default pool config: %v", err)
-	}
+	databaseURL := withPoolTestSettings(testDatabaseURL(t), "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	database, err := Open(context.Background(), databaseURL, WithPoolBudget(budget))
 	if err != nil {
 		t.Fatalf("open with budget %d: %v", budget, err)
@@ -137,9 +133,9 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"shared": pool.Config(),
 		"rooms":  rooms.Config(),
 	} {
-		if cfg.MaxConnIdleTime != defaults.MaxConnIdleTime || cfg.HealthCheckPeriod != defaults.HealthCheckPeriod {
-			t.Errorf("omitted idle option on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's parsed %v and %v",
-				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod, defaults.MaxConnIdleTime, defaults.HealthCheckPeriod)
+		if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
+			t.Errorf("omitted idle option on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's 7m and 13s",
+				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)
 		}
 	}
 
@@ -149,11 +145,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	}
 }
 
-// WithMaxConnIdleTime refuses non-positive durations, keeps the idle time and health-check period
-// the URL sets, else pgxpool's 30m and 1m, when omitted, propagates MaxConnIdleTime and
-// HealthCheckPeriod=max(idle/5,1s) to the shared pool and every copied separate pool independently
-// of or alongside WithPoolBudget, and observably retires idle connections and opens fresh ones for
-// subsequent queries.
+// WithMaxConnIdleTime refuses non-positive durations, keeps the URL's nondefault idle time and
+// health-check period when omitted, propagates MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
+// to the shared pool and every copied separate pool independently of or alongside WithPoolBudget,
+// and observably retires idle connections and opens fresh ones for subsequent queries.
 func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testing.T) {
 	t.Parallel()
 	for _, invalid := range []time.Duration{0, -time.Second} {
@@ -162,15 +157,11 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	databaseURL := testDatabaseURL(t)
-	defaults, err := PoolConfig(databaseURL)
-	if err != nil {
-		t.Fatalf("parse default pool config: %v", err)
-	}
+	databaseURL := withPoolTestSettings(testDatabaseURL(t), "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
 
-	// Omitted option keeps the idle time and health-check period the URL sets, else pgxpool's 30m
-	// and 1m, on the shared pool and copied separate pools.
+	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
+	// pool and copied separate pools.
 	plain, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open with default options: %v", err)
@@ -184,9 +175,9 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		"shared": plain.Pool.Config(),
 		"rooms":  plainRooms.Config(),
 	} {
-		if cfg.MaxConnIdleTime != defaults.MaxConnIdleTime || cfg.HealthCheckPeriod != defaults.HealthCheckPeriod {
-			t.Errorf("default Open on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want %v and %v",
-				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod, defaults.MaxConnIdleTime, defaults.HealthCheckPeriod)
+		if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
+			t.Errorf("default Open on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's 7m and 13s",
+				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)
 		}
 	}
 
@@ -262,7 +253,9 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	both, err := Open(ctx, databaseURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))
+	// This store must retire to zero even when the input DSN asks to retain idle connections.
+	retirementURL := withPoolTestSettings(databaseURL, "pool_min_conns=0", "pool_min_idle_conns=0")
+	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))
 	if err != nil {
 		t.Fatalf("open with budget %d and idle %v: %v", budget, shortIdle, err)
 	}
@@ -342,4 +335,23 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 			roomsAfterRetire, rooms.Stat().NewConnsCount(),
 			outboxAfterRetire, outbox.Stat().NewConnsCount())
 	}
+}
+
+// withPoolTestSettings appends raw settings, which pgx reads after any existing values of the same
+// keys. Like testdb's raw query-pair mutations, it leaves other settings and their escapes intact;
+// keyword DSNs keep their form too.
+func withPoolTestSettings(databaseURL string, settings ...string) string {
+	if strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://") {
+		// Open accepts a literal '@' only in userinfo, whose password may also hold '?'.
+		afterUserinfo := databaseURL[strings.LastIndexByte(databaseURL, '@')+1:]
+		separator := "?"
+		if _, query, hasQuery := strings.Cut(afterUserinfo, "?"); hasQuery {
+			separator = "&"
+			if query == "" || strings.HasSuffix(query, "&") {
+				separator = ""
+			}
+		}
+		return databaseURL + separator + strings.Join(settings, "&")
+	}
+	return databaseURL + " " + strings.Join(settings, " ")
 }

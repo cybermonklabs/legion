@@ -226,6 +226,21 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
+	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
+	// production's size.
+	const budget = 20
+	scaled, err := ScaledPoolSizes(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBudget, err := Open(context.Background(), withPoolSize.String(), WithPoolBudget(budget))
+	if err == nil {
+		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
+	}
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), strconv.Itoa(int(scaled.Shared))) {
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
+	}
+
 	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
