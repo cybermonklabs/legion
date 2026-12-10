@@ -63,6 +63,7 @@ type bridgeRig struct {
 	store    *Store
 	writer   *Writer
 	evidence jetstream.KeyValue
+	handle   bus.KeyValue
 	fake     *clocktest.Fake
 }
 
@@ -88,10 +89,17 @@ func newBridgeRig(t *testing.T) *bridgeRig {
 	}
 	fake := clocktest.New(mainBuildStart)
 	return &bridgeRig{
-		conn: conn, js: js, evidence: kv, fake: fake,
+		conn: conn, js: js, evidence: kv, handle: handle, fake: fake,
 		store:  openStore(t, conn, WithEvidenceBucket(handle), WithClock(stampsOn(fake))),
 		writer: dispatchWriter(t, conn, WithWriterEvidenceBucket(handle), WithWriterClock(stampsOn(fake))),
 	}
+}
+
+// verifyingStore is another listener's store of the rig's buckets with ENVOY_CI_VERIFY on, stamping
+// on the rig's fake, as openVerifyingStore opens one.
+func (r *bridgeRig) verifyingStore(t *testing.T) *Store {
+	t.Helper()
+	return openStore(t, r.conn, WithEvidenceBucket(r.handle), WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(r.fake)))
 }
 
 // mainFold is a store of the same CI bucket with no evidence bucket: its writes fold observations
@@ -1264,7 +1272,7 @@ func TestARecordOutOfStepWithItsHeadRecordIsNotSettledHere(t *testing.T) {
 		}
 		r.expireEvidence(t)
 		pub := &recPub{}
-		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Hash(), 0, now)
+		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, *claimed.Claim, 0, now)
 		value := evidenceOf(t, r.store, o)
 		if len(value.Record.CheckRuns) != 1 || value.Record.CheckRuns[0].ID != 100 || !value.Record.CheckRuns[0].Held {
 			t.Fatalf("the publish did not bridge the record into the evidence record first: %+v", value)
@@ -1336,7 +1344,7 @@ func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 			t.Fatal(err)
 		}
 		pub := &recPub{}
-		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Hash(), 0, now)
+		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, *claimed.Claim, 0, now)
 		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
 		if pub.count() != 0 || st.SettledEmitted || st.EmittedCount != 0 {
 			t.Fatalf("this build published %d settlements for a claim main's write replaced, or marked it: %+v", pub.count(), st)

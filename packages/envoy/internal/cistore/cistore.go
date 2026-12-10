@@ -296,6 +296,86 @@ type RecordExt struct {
 	EvidenceSeq uint64 `json:"evidence_seq,omitempty"`
 	// Listing is the listing that named this pull request as one carrying its head.
 	Listing *Listing `json:"listing,omitempty"`
+	// Publishing is the publishing mark of the record's generation and snapshot (markPublishing):
+	// written, with verify on, by a claim's holder once the authorization point approved its
+	// settlement and just before it publishes it, and cleared when the settlement is marked
+	// (MarkSettled), or with the claim where it is let go with a new generation. While it stands
+	// for the record's generation and snapshot, that generation's settlement may have left the
+	// listener: a stale claim it counts for is renewed at its generation, never reclaimed
+	// (RenewSettlement, ReclaimSettlement); a give-up of the claim's request and a release after a
+	// failed publish keep the generation and the mark (stopVerify, ReleaseClaim); and a re-arm moves
+	// the generation even with no claim (rearm). It is no field of the evidence record: a write from
+	// the evidence record that re-arms nothing keeps it, one that re-arms drops it (settlementFrom),
+	// the snapshot (Hash) leaves it out, and the build before drops it with Ext at its next write.
+	Publishing *PublishingMark `json:"publishing,omitempty"`
+}
+
+// PublishingMark names the settlement a publishing mark commits to: the record's generation and
+// snapshot, and the id of the claim it was written under where the record holds one (this build
+// mints no claim id and keeps the one it finds, D1). It names no moment of a claim, so it counts
+// for any claim of that generation, snapshot and id (State.markCounts): a renewal or a refresh of
+// the claim's claimed_at keeps it counting.
+type PublishingMark struct {
+	ClaimID    string `json:"claim_id,omitempty"`
+	Generation uint64 `json:"generation"`
+	Snapshot   string `json:"snapshot"`
+}
+
+// markStands reports whether s's Ext holds a publishing mark of s's own generation and of hash,
+// s's snapshot: that generation's settlement may have left the listener, whatever claim s carries.
+func (s State) markStands(hash string) bool {
+	return s.Ext != nil && s.Ext.Publishing != nil && s.Ext.Publishing.Generation == s.Generation && s.Ext.Publishing.Snapshot == hash
+}
+
+// markCounts reports whether s's publishing mark counts for the claim s carries: the mark stands
+// for s's generation and snapshot hash (markStands), and the claim is of that generation and
+// snapshot, with the mark's claim id.
+func (s State) markCounts(hash string) bool {
+	return s.Claim != nil && s.markStands(hash) && s.Claim.Generation == s.Generation && s.Claim.Hash == hash &&
+		s.Ext.Publishing.ClaimID == s.Claim.ID
+}
+
+// publishingMarked is markCounts of s's own snapshot: whether a stale claim of s is renewed rather
+// than reclaimed (RenewSettlement, ReclaimSettlement). A record that re-armed after the mark holds a
+// newer generation, and the mark no longer counts.
+func (s State) publishingMarked() bool {
+	return s.markCounts(s.Hash())
+}
+
+// sameClaim reports whether a and b are one claim, as its holder knows it: the same id, generation,
+// snapshot and claimed_at. A claim another listener renewed (RenewSettlement) or refreshed is of
+// the same generation and snapshot, but not of the same claimed_at.
+func sameClaim(a, b SettlementClaim) bool {
+	return a.ID == b.ID && a.Generation == b.Generation && a.Hash == b.Hash && a.ClaimedAt == b.ClaimedAt
+}
+
+// derivedExt is ext, a record's Ext, as this build derives it from the head's evidence record: nil
+// where ext holds a publishing mark and nothing else, which is the mark of a claim of a record the
+// build before wrote last (markPublishing), so that record still reads as the build before's.
+func derivedExt(ext *RecordExt) *RecordExt {
+	if ext == nil || (ext.Publishing != nil && markOnly(ext)) {
+		return nil
+	}
+	return ext
+}
+
+// markOnly reports whether ext holds no field but Publishing: a record this build derived holds the
+// sequence of the evidence record it was derived from, which is never zero.
+func markOnly(ext *RecordExt) bool {
+	return len(ext.OtherRuns) == 0 && len(ext.AllStatuses) == 0 && ext.EvidenceSeq == 0 && ext.Listing == nil
+}
+
+// clearPublishing removes st's publishing mark, and Ext with it where the mark was all Ext held, so
+// a record the build before wrote last is left as it was before the mark.
+func clearPublishing(st *State) {
+	if st.Ext == nil || st.Ext.Publishing == nil {
+		return
+	}
+	if markOnly(st.Ext) {
+		st.Ext = nil
+		return
+	}
+	st.Ext.Publishing = nil
 }
 
 // NewestStatus is a context's newest commit status in any state as a pull request's record keeps
@@ -590,6 +670,12 @@ type Store struct {
 	// its compare-and-swap (write): a test makes another write land there, so the attempt loses
 	// its compare-and-swap and retries. Nil in every store but a test's.
 	casHook func(key string)
+	// markHook, when set, runs in each publication of a claim taken with verify on (publish): with
+	// false after the authorization point approved it and before its publishing mark is written
+	// (markPublishing), and with true once the mark has committed, before the authorization point
+	// reads the record again. A test stands the holder still at either point, past its claim's
+	// life or while another listener writes. Nil in every store but a test's.
+	markHook func(committed bool)
 	// queueHook, when set, runs with a record's key after each place where a caller may have
 	// joined or left that record's queue of callers waiting to be written (update, leave,
 	// writeBatch), once combineMu is let go. It runs where the queue did not change too: leave runs
@@ -1512,8 +1598,13 @@ func statusMayReplace(incomingAt, storedAt string) bool {
 	return observationMayReplace(incomingAt, storedAt, "completed", "completed")
 }
 
+// rearm moves st's generation where a change of its snapshot invalidates a settlement of it: one
+// published and marked (SettledEmitted), one a claim of the current generation holds, or one whose
+// generation st's Ext marks publishing (RecordExt.Publishing), which may have left the listener
+// with no claim standing, as a give-up of a marked claim's request leaves it (stopVerify).
 func rearm(st *State) {
-	if !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation) {
+	marked := st.Ext != nil && st.Ext.Publishing != nil && st.Ext.Publishing.Generation == st.Generation
+	if !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation) && !marked {
 		return
 	}
 	bumpGeneration(st)
@@ -1753,15 +1844,22 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 
 // ReclaimSettlement releases a claim from a replica that died before publish.
 // The caller determines the stale threshold from its configured debounce and
-// the claim's kind (claimWindow).
+// the claim's kind (claimWindow). Its compare-and-swap refuses a claim marked
+// publishing for the record's generation and snapshot (State.publishingMarked):
+// that claim's settlement may have left the listener, so it is renewed at its
+// generation (RenewSettlement), and a reclaim racing its mark never makes the
+// next generation beside the holder's publication. A claim whose record
+// re-armed after its mark is reclaimed as any other.
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
 			state.Claim.Generation != generation ||
-			(state.Generation == generation && state.Claim.ClaimedAt >= staleBefore) {
+			(state.Generation == generation && state.Claim.ClaimedAt >= staleBefore) ||
+			state.publishingMarked() {
 			return false, nil
 		}
 		state.Claim = nil
+		clearPublishing(state)
 		bumpGeneration(state)
 		return true, nil
 	})
@@ -1770,28 +1868,36 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 
 // RenewSettlement takes over a stale claim whose holder could have published its settlement before
 // it died, keeping its generation: the claim was taken with verify off (Claim.Verify false), so its
-// holder published as soon as it claimed, with no answer to wait for; it is of the record's
-// generation and of the snapshot hash, which the record still hashes to; it was claimed before
-// staleBefore; and the record is still due at now. It stamps the claim taken now, with this store's
-// verify setting, and answers the record, so the caller publishes the same settlement the claim's
-// holder may have published, with the same generation, snapshot and dedupe key: the stream's
-// duplicate window drops a second copy, and every reader sees one identity. A settlement keeps its
-// identity across a crash between its publish and its mark.
+// holder published as soon as it claimed, with no answer to wait for, or the record's Ext marks it
+// publishing for the record's generation and snapshot (State.publishingMarked), which its holder
+// writes only once the authorization point approved its settlement, just before it publishes
+// (markPublishing). The claim is of the record's generation and of the snapshot hash, which the
+// record still hashes to; it was claimed before staleBefore; and the record is still due at now.
+// The record then carries a new claim of that generation and snapshot, with the claim's id, stamped
+// taken now, with this store's verify setting, and answers it, so the caller settles it as any
+// claim it took (publishClaim). With verify on that claim asks a verify request of its own and
+// publishes only on the answer to it, never on an answer to the dead holder's request, whose claim
+// is no longer the record's (sameClaim). The mark keeps counting for it, since it names no
+// claimed_at, and a claim taken with verify off that this store renews with verify on is marked
+// here, since its holder may have published already: a holder of the new claim that dies too
+// leaves it to be renewed again rather than reclaimed. The settlement it publishes has the same
+// generation, snapshot and dedupe key as the one the dead holder may have published. The envelope
+// carries no Nats-Msg-Id, so the stream stores both copies, and each reader drops the second by its
+// dedupe key and generation: every reader sees one identity across a crash between a publish and
+// its mark.
 //
-// A claim taken with verify on is never renewed here, answered or not: its holder published only
-// on an answer to its own request while the claim was live, and a stale claim's old request
-// authorizes nothing (ClaimStillHeld's claimLive), so the claim is reclaimed with a new generation
-// (ReclaimSettlement) and the record's next claim asks again. A claim kept at its generation would
-// be live again, and the answer to its old request would publish through the wait its holder kept.
+// A claim taken with verify on and not marked is never renewed here, answered or not: its holder
+// published nothing, since it publishes only once its mark has committed, so the claim is reclaimed
+// with a new generation (ReclaimSettlement) and the record's next claim asks again.
 //
 // The rule is this build's. The build before reclaims every stale claim with a new generation, and
-// keeps doing so during this build's rolling deploy; a claim whose record moved after it was
-// claimed is reclaimed that way here too, and the record settles again at the next generation. The
-// generation only ever grows.
+// keeps doing so during this build's rolling deploy: it drops Ext, the mark with it, at its next
+// write. A claim whose record moved after it was claimed is reclaimed that way here too, and the
+// record settles again at the next generation. The generation only ever grows.
 func (s *Store) RenewSettlement(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
 	state, renewed, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Verify || state.Claim.Generation != generation || state.Generation != generation ||
-			state.Claim.Hash != hash || state.Claim.ClaimedAt >= staleBefore {
+		if state.Claim == nil || (state.Claim.Verify && !state.publishingMarked()) || state.Claim.Generation != generation ||
+			state.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt >= staleBefore {
 			return false, nil
 		}
 		current := cachedOf(*state, 0)
@@ -1800,6 +1906,9 @@ func (s *Store) RenewSettlement(key string, generation uint64, hash string, stal
 		}
 		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
 		state.Claim.Verify = s.verify
+		if s.verify && !state.publishingMarked() {
+			setPublishing(state)
+		}
 		return true, nil
 	})
 	if err != nil || !renewed {
@@ -1808,22 +1917,74 @@ func (s *Store) RenewSettlement(key string, generation uint64, hash string, stal
 	return state, true, nil
 }
 
-// ReleaseClaim clears this generation's claim after a failed publication.
+// markPublishing writes the publishing mark of own's settlement into key's record
+// (RecordExt.Publishing), which own's holder does with verify on once the authorization point
+// (ClaimStillHeld) approved the claim's settlement, just before it publishes it (publish): a crash
+// between that publish and its mark (MarkSettled) leaves the mark standing, and the process that
+// finds the claim stale renews it at its generation (RenewSettlement) rather than reclaiming it.
+// The compare-and-swap lands only while the record still carries own itself (sameClaim: its id,
+// generation, snapshot and claimed_at), unsettled, at own's generation and snapshot; a reclaim or
+// a renewal that landed first leaves nothing of own's to mark. It does not ask whether the claim is
+// still live: a mark that commits after the claim ran out is caught by the authorization point the
+// holder reads again after it, which refuses, so the holder publishes nothing, and the claim it
+// marked is renewed with a verify request of its own. A record whose mark already counts for the
+// claim is not written again, and answers true. The mark is no change of evidence: the snapshot
+// (Hash) leaves it out, so it moves no generation and re-arms nothing.
+func (s *Store) markPublishing(key string, own SettlementClaim) (bool, error) {
+	var held bool
+	_, marked, err := s.casState(key, func(state *State) (bool, error) {
+		held = false
+		if state.SettledEmitted || state.Claim == nil || !sameClaim(*state.Claim, own) ||
+			state.Generation != own.Generation || state.Hash() != own.Hash {
+			return false, nil
+		}
+		if state.publishingMarked() {
+			held = true
+			return false, nil
+		}
+		setPublishing(state)
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return marked || held, nil
+}
+
+// setPublishing writes the publishing mark of the settlement of the claim st carries
+// (RecordExt.Publishing), making Ext for a record the build before wrote last, which holds none.
+func setPublishing(st *State) {
+	if st.Ext == nil {
+		st.Ext = &RecordExt{}
+	}
+	st.Ext.Publishing = &PublishingMark{ClaimID: st.Claim.ID, Generation: st.Claim.Generation, Snapshot: st.Claim.Hash}
+}
+
+// ReleaseClaim clears this generation's claim after a failed publication. A claim the record marks
+// publishing (State.publishingMarked) keeps its generation and the mark: its publish that errored
+// may have reached the stream, since a timeout is an unknown outcome, not proof of no commit (D3),
+// so the record's next claim takes the same generation and publishes the same identity on a fresh
+// answer, and a re-arm moves the generation (rearm). Any other claim's release moves the
+// generation, as the build before's does.
 func (s *Store) ReleaseClaim(key string, generation uint64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil || state.Claim.Generation != generation {
 			return false, nil
 		}
+		if !state.publishingMarked() {
+			clearPublishing(state)
+			bumpGeneration(state)
+		}
 		state.Claim = nil
-		bumpGeneration(state)
 		return true, nil
 	})
 	return released, err
 }
 
 // MarkSettled records a successfully published claim without changing its
-// generation. A re-arm that happened after publication keeps its newer snapshot
-// unsettled, but it must not erase the fact that the obsolete snapshot emitted.
+// generation, and clears its publishing mark (markPublishing). A re-arm that
+// happened after publication keeps its newer snapshot unsettled, but it must
+// not erase the fact that the obsolete snapshot emitted.
 func (s *Store) MarkSettled(key string, generation uint64) (bool, error) {
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil || state.Claim.Generation != generation {
@@ -1834,6 +1995,7 @@ func (s *Store) MarkSettled(key string, generation uint64) (bool, error) {
 			state.SettledEmitted = true
 		}
 		state.Claim = nil
+		clearPublishing(state)
 		return true, nil
 	})
 	return marked, err

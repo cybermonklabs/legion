@@ -43,6 +43,10 @@ type cachedRecord struct {
 	// stopped says the record's VerifyStopped is its own snapshot: the summary loop gave up the
 	// episode of that snapshot, and no observation has changed the record since (verifyStopped).
 	stopped bool
+	// publishing says the record's Ext marks publishing the generation and snapshot of the claim it
+	// carries (State.markCounts): the claim's settlement may have left the listener, so a stale
+	// claim is renewed with its generation rather than reclaimed (RenewSettlement).
+	publishing bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
@@ -64,6 +68,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		ready:          settlementReady(st),
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
 		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		publishing:     st.markCounts(hex.EncodeToString(snapshot[:])),
 		snapshot:       snapshot,
 	}
 }

@@ -469,9 +469,9 @@ func (value evidenceValue) pullFields(current State, now int64) pullFields {
 		fields.ext.AllStatuses = make(map[string]NewestStatus, len(value.Record.Statuses))
 		for _, status := range value.Record.Statuses {
 			kept, ok := current.Statuses[status.Context]
-			if current.Ext != nil {
+			if ext := derivedExt(current.Ext); ext != nil {
 				var newest NewestStatus
-				newest, ok = current.Ext.AllStatuses[status.Context]
+				newest, ok = ext.AllStatuses[status.Context]
 				kept = newest.Status
 			}
 			fields.ext.AllStatuses[status.Context] = NewestStatus{Status: statusEntry(status, kept, ok, now), CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID}
@@ -519,11 +519,11 @@ func formatEvidenceTime(t time.Time) string {
 // heldListing is the listing st keeps (State.Ext's Listing): for a record the build before wrote,
 // which keeps none, the record itself, named by its mark's time, else its last event.
 func heldListing(st State) *Listing {
-	if st.Ext != nil {
-		if st.Ext.Listing == nil {
+	if ext := derivedExt(st.Ext); ext != nil {
+		if ext.Listing == nil {
 			return nil
 		}
-		listing := *st.Ext.Listing
+		listing := *ext.Listing
 		return &listing
 	}
 	at := st.WebhookAt
@@ -560,10 +560,15 @@ func heldListing(st State) *Listing {
 // The listing a write names the pull request by (listing, nil for none) replaces the record's own
 // where it comes from another source, or where the record is written anyway. No claim id, merge
 // window mark or settled hash is made: each is kept as found, and SettledHash cleared only by a
-// re-arm. A record that holds nothing, of a head value holds nothing of, is not made.
+// re-arm. The publishing mark of the record's generation and snapshot (RecordExt.Publishing) is
+// kept while the write re-arms nothing, whether or not a claim stands, and dropped by a re-arm,
+// which moves the generation it marked (rearm); a record whose Ext holds the mark alone is one the
+// build before wrote last (derivedExt). A record that holds nothing, of a head value holds nothing
+// of, is not made.
 func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *bool) func(*State) bool {
 	return func(st *State) bool {
-		if st.Ext != nil && st.Ext.EvidenceSeq > value.Seq {
+		held := derivedExt(st.Ext)
+		if held != nil && held.EvidenceSeq > value.Seq {
 			return false
 		}
 		if !value.accountsFor(*st) {
@@ -573,7 +578,7 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		now := s.clock.Now().UnixMilli()
 		next := value.pullFields(*st, now)
 		if len(next.checks) == 0 && len(next.suites) == 0 && len(next.statuses) == 0 && len(next.ext.AllStatuses) == 0 &&
-			st.Ext == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
+			held == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
 			return false
 		}
 		next.ext.Listing = heldListing(*st)
@@ -583,7 +588,7 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		checksRearm, checksWrite := diffChecks(st.Checks, next.checks)
 		suitesRearm, suitesWrite := diffSuites(st.Suites, next.suites)
 		statusesRearm, statusesWrite := diffStatuses(st.Statuses, next.statuses)
-		extRearm, extWrite := diffExt(st.Ext, next.ext)
+		extRearm, extWrite := diffExt(held, next.ext)
 		rearms := checksRearm || suitesRearm || statusesRearm || extRearm
 		if !rearms && !checksWrite && !suitesWrite && !statusesWrite && !extWrite {
 			return false
@@ -591,20 +596,25 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		if listing != nil {
 			next.ext.Listing = listing
 		}
-		restoring := st.Ext == nil
+		restoring := held == nil
 		published := *st
 		st.Checks, st.Suites, st.Statuses = next.checks, next.suites, next.statuses
 		ext := next.ext
+		if published.Ext != nil && published.Ext.Publishing != nil && published.markStands(published.Hash()) {
+			ext.Publishing = published.Ext.Publishing
+		}
 		st.Ext = &ext
 		switch {
 		case rearms:
 			rearm(st)
 			st.SettledHash = ""
 			st.LastEventAt = now
+			st.Ext.Publishing = nil
 			st.restored = false
 		case restoring && published.SettledEmitted && buildBeforesGroupsDiffer(published, *st):
 			rearm(st)
 			st.SettledHash = ""
+			st.Ext.Publishing = nil
 			st.restored = false
 		case restoring:
 			st.restored = true
