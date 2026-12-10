@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  Declare v1 answer-history filters, optional issue context and the direct-review
+  history route, while preserving the closed v2 answer row shape.
