@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -128,7 +129,7 @@ type ciRun struct {
 // A pass or fail at a head adds a derived result to the check's results, newest first. The
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
 // own read and a pass in one repository cannot hide a fail at the same commit in another.
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []model.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
@@ -259,7 +260,7 @@ func ciInRepo(repo string) string {
 // reads. With no named commit it returns the first head's read. Otherwise it returns the first
 // matching head's read, or not_derived_at with the named commit and a list of the heads read and
 // no other.
-func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
+func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
 	if at == noCommitNamed {
 		return atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
 	}
@@ -461,7 +462,7 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, n
 
 // newestResultsFirst orders results as the read of the stored ones does (loadCheckResults), by
 // newerResultFirst.
-func newestResultsFirst(results []model.CheckResult) []model.CheckResult {
+func newestResultsFirst(results []displaymodel.CheckResult) []displaymodel.CheckResult {
 	slices.SortStableFunc(results, newerResultFirst)
 	return results
 }
@@ -471,7 +472,7 @@ func newestResultsFirst(results []model.CheckResult) []model.CheckResult {
 // where a comes before b, so a was recorded after b. Every choice of "the newest" result among
 // several reads it (newestResultsFirst, subjectState), so the list and the results that decide a
 // state never disagree on which result is newer.
-func newerResultFirst(a, b model.CheckResult) int {
+func newerResultFirst(a, b displaymodel.CheckResult) int {
 	if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
 		return order
 	}
@@ -486,7 +487,7 @@ func newerResultFirst(a, b model.CheckResult) int {
 // reason its comparison gave where its comparison selected them, and unordered whether Dispatch
 // could not order the merges of its scope and so selected none.
 type provedCI struct {
-	check     *model.CheckBlock
+	check     *displaymodel.CheckBlock
 	name      string
 	repo      string
 	scope     string
@@ -501,7 +502,7 @@ type provedCI struct {
 // (ciScopes) before it compares any check, so the `ci_repo` of an ordinary check, one whose
 // `ci_check` is missing or breaks a rule of a check CI proves, scopes nothing, and a check is
 // compared within one scope whether deriveCIResults or answer asks for its comparison.
-func (c *comparisonReader) ciRepoScope(check model.CheckBlock) string {
+func (c *comparisonReader) ciRepoScope(check displaymodel.CheckBlock) string {
 	return c.ciScopes[check.BlockID]
 }
 
@@ -671,7 +672,7 @@ func ciRunOf(id int64, name string, object map[string]any) *ciRun {
 // carries none: the `ci` member, which names head and, for a pass or a fail, the id of the result
 // derived from run, and that derived result, nil for every other case. words controls how the
 // pull-request body line displays the run's name and the check's words.
-func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, run *ciRun, words lineWords) (*model.CheckCI, *model.CheckResult) {
+func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 	switch {
 	case run == nil:
@@ -691,7 +692,7 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at), words), nil
 	}
 	verdict := proof.Verdict
-	result := model.CheckResult{
+	result := displaymodel.CheckResult{
 		ID:       ciResultIDPrefix + strconv.FormatInt(run.id, 10),
 		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -712,7 +713,7 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 
 // ciUnconcluded is the `ci` member of a check its run, the one named name, did not decide, for
 // the case given, at head, nil where Dispatch read no head.
-func ciUnconcluded(check model.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
+func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
 	ci := &model.CheckCI{
 		Run: name, State: state, Case: ciCase, Detail: detail,
 		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name, words), ciCase),
@@ -751,7 +752,7 @@ func ciRunOfLine(name string, words lineWords) string {
 // mark here, while a dispatch:// address, which blockWords keeps, does. A check of whose words
 // only marks or nothing remain after the cut ends the line at the run, as a check with no words
 // does.
-func ciVerdictLine(check model.CheckBlock, name, verdict, sha string, words lineWords) string {
+func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, words lineWords) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
 	tail := words.cut(words.keepThrough(check.Text, checkResultReadingRunes))
 	if tail == "" {

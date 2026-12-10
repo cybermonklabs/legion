@@ -140,7 +140,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	}
 	answer.Children = children
 	if results.VerificationArtifactID != "" {
-		approval, err := r.readCheckApproval(ctx, results.VerificationArtifactID)
+		approval, err := r.readCheckApproval(ctx, issue.Key, results.VerificationArtifactID)
 		if err != nil {
 			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
 		}
@@ -215,10 +215,12 @@ func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	return false
 }
 
-// readCheckApproval reads the Verification document artifactID's newest approved version and its
-// latest version, with the blocks of each: Version 0 and no approved blocks where no version is
-// approved.
-func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (record.CheckApproval, error) {
+// readCheckApproval reads the Verification document artifactID of issue: its newest version a
+// person approved and its latest version, with the blocks of each: Version 0 and no approved blocks
+// where no person approved a version. Each approval Dispatch does not record as a person's, which
+// the read passed over, is logged right after the read (intake.NotAPersonsApprovalLine), with read
+// `close_checks`.
+func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {
 	approval, err := r.dispatch.Approval(ctx, artifactID)
 	if err != nil {
 		return record.CheckApproval{}, err
@@ -226,7 +228,10 @@ func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (reco
 	if approval.LatestVersion < 1 {
 		return record.CheckApproval{}, fmt.Errorf("Dispatch names no latest version of %s", artifactID)
 	}
-	approved, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	approved, passed, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	for _, review := range passed {
+		intake.LogRefusedReview(r.log, issue, artifactID, review, "read", "close_checks")
+	}
 	if err != nil {
 		return record.CheckApproval{}, err
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -53,7 +54,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
-func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock, scope string) comparison {
+func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
@@ -98,7 +99,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 }
 
 // learnPartBranches parses each check's scope once for this results read and collects it per issue.
-func (c *comparisonReader) learnPartBranches(checks []model.CheckBlock) {
+func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
 	for i := range checks {
 		check := &checks[i]
 		if len(check.Branches) == 0 {
@@ -148,7 +149,7 @@ func (c *comparisonReader) canonicalBranchScope(scope model.CheckBranchSet) mode
 // when they have no matching head, and a check CI proves that names a repository in `ci_repo`
 // (scope, ciRepoScope) out of the entry of a check that names none or another. Branch names
 // contain no whitespace after parsing.
-func comparisonKeyFor(check model.CheckBlock, scope string) comparisonKey {
+func comparisonKeyFor(check displaymodel.CheckBlock, scope string) comparisonKey {
 	key := comparisonKey{issue: check.IssueKey, when: check.When}
 	if check.When == docs.CheckWhenBeforeMerge {
 		key.branches = strings.Join(check.Branches, " ")

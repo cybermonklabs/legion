@@ -12,19 +12,8 @@ body: |-
   `check.ci_repo` from 16 to 17; it runs after `20261201193844_graph_supertags_version_15` and
   `20261203111020_graph_supertags_ask_waits_on_person`, preserving `ask.waits_on_person: true`
   in the whole attributes literal and the waiting-type tuple that the earlier migration wrote.
-  Apply a release holding every existing migration through
-  `20261206140100_refs_forms_store_relay_trigger` before this release, including
-  `20261130181700_artifact_reviews_carries_version`. The prerequisite is not limited to the
-  question-map triggers on `graph_nodes` and `graph_tuples`: the whole-migration proof for
-  `graph_tuples` refuses every earlier pending create or replace of a view, function, procedure
-  or trigger, or enable or disable of a trigger or rule, even on another table.
-  After `20261203165025` the required code-changing migrations are `20261203165026`,
-  `20261203165027`, `20261203183106`, `20261203200310`, `20261204124951`, `20261205103100`,
-  `20261205103101`, `20261206010000`, `20261206010001`, `20261206010100`, `20261206010101`
-  and `20261206140100`. The earlier prerequisite `20261202010918_pull_request_link_reads`
-  remains: its `create sequence` takes the census's size exemptions while it is pending.
-  A pending prerequisite can therefore make the pre-deploy census refuse this release's
-  type migration where `graph_nodes` or `graph_tuples` is above 1 GiB.
+  It uses the runner's lock and statement timeouts and CI's migration lint.
+  There is no pre-deploy migration census or separate release prerequisite for its admission.
   A `before_merge` check that names branches compares only with matching pull request heads.
   A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches
   only in that repository, under its new name if Dispatch records a rename.

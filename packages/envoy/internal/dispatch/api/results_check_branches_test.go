@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +33,7 @@ func writeBranchCheckHead(t *testing.T, rig headRuleRig, number int, branch, com
 	}
 }
 
-func requireBranchCheck(t *testing.T, phase string, check model.CheckBlock, bases, subjects []string, answer, reason string) {
+func requireBranchCheck(t *testing.T, phase string, check displaymodel.CheckBlock, bases, subjects []string, answer, reason string) {
 	t.Helper()
 	var compared, tested []string
 	for _, basis := range check.ComparedWith {
