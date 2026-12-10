@@ -1,20 +1,12 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import type { BlockSchema } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema as manifest } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
-
-/** The document schema manifest the document service embeds and serves. */
-const manifest = JSON.parse(
-  readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
-    "utf8"
-  )
-) as BlockSchema;
 
 function names(entries: readonly { name: string }[] | undefined): string[] {
   return (entries ?? []).map(({ name }) => name).sort();
@@ -248,5 +240,44 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
       expect(uncreatable(view.state.doc)).toEqual(everyUncreatable);
     },
     { blockSchema: laterManifest }
+  );
+});
+
+test("stored target selectors survive editor and markdown reads without enabling creation", async () => {
+  const markdown =
+    ':::check{#target ci_target="@@//example:checks_test" ci_test="TestA/sub" ci_config="natslive race"}\nThe exact case passes.\n:::\n';
+  const selectors = {
+    ci_target: "@@//example:checks_test",
+    ci_test: "TestA/sub",
+    ci_config: "natslive race",
+  };
+  const reader = await createHeadlessProof({ blockSchema: manifest, readOnly: true });
+  const stored = reader.parseMarkdown(markdown);
+  const attrs = (doc: ProseMirrorNode) => {
+    const block = blockOfType(doc, "check");
+    return Object.fromEntries(Object.keys(selectors).map((name) => [name, block.attrs[name]]));
+  };
+  expect(attrs(reader.parseMarkdown(reader.serializeMarkdown(stored)))).toEqual(selectors);
+
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(attrs(view.state.doc)).toEqual(selectors);
+      expect(attrs(reader.parseMarkdown(handle.getMarkdown()))).toEqual(selectors);
+      expect(() => handle.setMarkdown(markdown)).toThrow();
+      expect(handle.insertTypedBlock("check")).toBe(true);
+      let fresh: ProseMirrorNode | undefined;
+      view.state.doc.descendants((node) => {
+        if (node.type.name === "check" && node.attrs.blockId !== "target") fresh = node;
+      });
+      if (fresh === undefined) throw new Error("the editor inserted no check");
+      const blockId = fresh.attrs.blockId;
+      const before = handle.getMarkdown();
+      for (const [name, value] of Object.entries(selectors)) {
+        expect(() => handle.setBlockAttributes(blockId, { [name]: value })).toThrow();
+      }
+      expect(handle.getMarkdown()).toBe(before);
+    },
+    { blockSchema: manifest }
   );
 });

@@ -1,0 +1,58 @@
+{
+  "post": {
+    "description": "Append one atomic batch of Bazel target observations. A verified GitHub Actions run supplies repository, head, tested tree, job, run, attempt and check-run identity. The body supplies unit, Bazel configuration, invocation, raw result identities, status, execution kind, graph tags, exact cases and completed Bazel summaries. This route does not read .dispatch/spec and never derives a target verdict from a job conclusion. Contradictory immutable invocation identities and malformed or oversized batches are refused without storing a partial report. Reports remain append-only on binary rollback.",
+    "operationId": "postApiV1ProjectsByKeyCiTargets",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/TargetReportInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CiReportStored"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "project"
+  }
+}

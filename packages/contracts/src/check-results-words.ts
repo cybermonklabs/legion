@@ -37,6 +37,33 @@ export function derivedResult(
 }
 
 /**
+ * A target check's selectors and evidence, for the CLI and web readers. Target and case come
+ * from the derived read; configuration comes from the check, since the read has no configuration
+ * member. A plain configuration adds no words. A base pass names its immediate base and, when
+ * different, its terminal source. Job metadata names the reporting job, never its conclusion.
+ * A job-only read returns undefined so its existing presentation stays unchanged.
+ */
+export function ciTargetSourceWords(check: CheckBlock): string | undefined {
+  const ci = check.ci;
+  if (ci?.target === undefined) return undefined;
+  const parts = [`${ci.target}${ci.test === undefined ? "" : ` case ${JSON.stringify(ci.test)}`}`];
+  const configuration = check.ci_config?.trim();
+  if (configuration) parts.push(`configuration ${configuration}`);
+  if (ci.selection_base !== undefined) parts.push(`selection base ${ci.selection_base}`);
+  if (
+    ci.source_commit !== undefined &&
+    ci.source_commit !== ci.commit &&
+    ci.source_commit !== ci.selection_base
+  ) {
+    parts.push(`terminal source ${ci.source_commit}`);
+  }
+  if (ci.execution?.length) parts.push(ci.execution.join(", "));
+  if (ci.job_name !== undefined) parts.push(`job ${ci.job_name}`);
+  if (ci.job_url !== undefined) parts.push(ci.job_url);
+  return parts.join("; ");
+}
+
+/**
  * A head's place, as its line names it: `#<number>` for an open pull request's head, and
  * `#<number> (merged)` for a merged one's final head. A pull request in another repository than
  * the issue's, whose basis names that repository, is `<owner>/<repo>#<number>`, since a number

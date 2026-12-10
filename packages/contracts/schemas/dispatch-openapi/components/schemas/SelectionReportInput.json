@@ -1,0 +1,56 @@
+{
+  "properties": {
+    "base": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "comparison_head": {
+      "type": "string"
+    },
+    "configuration": {
+      "type": "string"
+    },
+    "not_selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reached": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "tested_tree": {
+      "type": "string"
+    },
+    "universe": {
+      "items": {
+        "$ref": "#/components/schemas/SelectedTarget"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "commit",
+    "tested_tree",
+    "base",
+    "configuration",
+    "universe",
+    "reached",
+    "not_selected"
+  ],
+  "type": "object"
+}

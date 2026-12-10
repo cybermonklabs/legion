@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "label": {
+      "type": "string"
+    },
+    "selected": {
+      "type": "boolean"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

@@ -9,6 +9,7 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import {
+  ciTargetSourceWords,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -430,9 +431,10 @@ function ciCheckLines(
   const pullRequestLine =
     perHead || ci.case === "no_head" ? [] : [`  Pull request line: ${ci.line}`];
   const heads = subjectLines(check);
+  const targetSource = ciTargetSourceWords(check);
   if (derived === undefined) {
     return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      `- ${check.block_id} (${check.when}): no result: ${targetSource === undefined ? "" : `Bazel target ${targetSource}; `}${ci.detail} ${check.text}`,
       passStandsLine,
       ...heads,
       ...pullRequestLine,
@@ -440,9 +442,8 @@ function ciCheckLines(
     ];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
-  const source = ci.target === undefined
-    ? `CI run ${ci.run}, ${ci.case}`
-    : `Bazel target ${ci.target}${ci.test === undefined ? "" : ` case ${ci.test}`}; ${ci.detail}`;
+  const source =
+    targetSource === undefined ? `CI run ${ci.run}, ${ci.case}` : `Bazel target ${targetSource}`;
   return [
     `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${source}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,

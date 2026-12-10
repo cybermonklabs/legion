@@ -1,0 +1,58 @@
+{
+  "post": {
+    "description": "Append a complete selection snapshot: the tested graph's target universe and tags, the selector's reached targets, their explicit not_selected complement and the compared base. The verified GitHub Actions run supplies reporting identity and head; Dispatch validates the tested tree and base using the run's event and default-branch guards. Overlap, duplicates, nonmembers, incomplete complements and batches over the named bound are refused atomically. Missing reports or lane-held selected targets never authorize a base pass. Conflicting explicit bases are retained and establish no pass.",
+    "operationId": "postApiV1ProjectsByKeyCiSelections",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/SelectionReportInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CiReportStored"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "project"
+  }
+}

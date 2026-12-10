@@ -1,4 +1,5 @@
 import {
+  ciTargetSourceWords,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -363,6 +364,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
+  const targetSource = ciTargetSourceWords(check);
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -403,9 +405,11 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           {check.run}
         </Fact>
         {check.ci === undefined ? null : (
-          <Fact label={check.ci.target === undefined ? "CI check" : "Bazel target"} testId="verification-check-ci">
-            {check.ci.target ?? check.ci.run}
-            {check.ci.test === undefined ? null : ` · ${check.ci.test}`}
+          <Fact
+            label={targetSource === undefined ? "CI check" : "Bazel target"}
+            testId="verification-check-ci"
+          >
+            {targetSource ?? check.ci.run}
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">

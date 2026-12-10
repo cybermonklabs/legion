@@ -12,7 +12,16 @@
     "ci_check": {
       "type": "string"
     },
+    "ci_config": {
+      "type": "string"
+    },
     "ci_repo": {
+      "type": "string"
+    },
+    "ci_target": {
+      "type": "string"
+    },
+    "ci_test": {
       "type": "string"
     },
     "compared_nothing": {

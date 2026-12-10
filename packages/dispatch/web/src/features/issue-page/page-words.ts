@@ -1280,6 +1280,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   ci_check: "CI check",
   ci_target: "Bazel target",
   ci_test: "test case",
+  ci_config: "configuration",
   /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
    *  block schema version 14). */
   ci_repo: "CI repository",

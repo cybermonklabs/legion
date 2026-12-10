@@ -44,6 +44,27 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       check: "Typecheck",
       verdict: "pass",
     }),
+  // The method chooses between two declared routes; the census reaches both.
+  recordCIReport: (client) =>
+    Promise.all([
+      client.recordCIReport("DSP", "ci-targets", {
+        commit: "1".repeat(40),
+        unit: "checks",
+        configuration: "",
+        invocation: "invocation-1",
+        records: [],
+        summaries: [],
+      }),
+      client.recordCIReport("DSP", "ci-selections", {
+        commit: "1".repeat(40),
+        tested_tree: "1".repeat(40),
+        base: "2".repeat(40),
+        configuration: "",
+        universe: [],
+        reached: [],
+        not_selected: [],
+      }),
+    ]),
   specCheckResults: (client) => client.specCheckResults("DSP", "1".repeat(40)),
   projectArtifact: (client) => client.projectArtifact("DSP", inline),
   getProjectArtifact: (client) => client.getProjectArtifact("DSP", "notes", AT),

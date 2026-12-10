@@ -1,4 +1,4 @@
-import { derivedResult } from "@legion/contracts";
+import { ciTargetSourceWords, derivedResult } from "@legion/contracts";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
@@ -19,9 +19,8 @@ import {
  *
  * - **A check draws all four of its attributes, blank or not.** That a check names no negative
  *   control is itself what a reader came to see, so the fact keeps its name with no value. A
- *   check CI proves also names the CI run that proves it, and, where the read of that run the
- *   check's `ci` names derived no result, the server's sentence saying why (`ci`, which the
- *   server gives no other check).
+ *   check CI proves also names its CI run, or its target selectors and source evidence, and,
+ *   where that read derived no result, the server's sentence saying why.
  * - **A result draws only what it recorded.** `Failed 0`, `Skipped 0` and `Excluded 0` took
  *   three rows under every pass on the old tab, so a count is drawn when it counts something,
  *   and a commit Dispatch could not place is drawn not at all.
@@ -48,13 +47,12 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     { draw: "text", name: "surface", value: check.surface },
     { draw: "command", name: "run", value: check.run },
   ];
+  const targetSource = ciTargetSourceWords(check);
   if (check.ci !== undefined) {
     facts.push({
       draw: "text",
-      name: check.ci.target === undefined ? "ci_check" : "ci_target",
-      value: check.ci.target === undefined
-        ? check.ci.run
-        : `${check.ci.target}${check.ci.test === undefined ? "" : ` · ${check.ci.test}`}`,
+      name: targetSource === undefined ? "ci_check" : "ci_target",
+      value: targetSource ?? check.ci.run,
     });
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });

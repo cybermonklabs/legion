@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,7 +27,7 @@ import (
 // openapi-typescript renders it as, which is the name every TypeScript consumer imports it by.
 // A schema named anything else would rename an export for no reason.
 //
-// Every row was measured against packages/contracts/src/dispatch-api.ts: the Go type's property
+// Compatibility names were measured against packages/contracts/src/dispatch-api.ts: the Go type's property
 // set equals the property set of the interface it is named for, that interface's `extends` chain
 // flattened, so the name it takes means what its consumers already import. A row naming a Go type
 // the document does not reflect fails the emit, so the table cannot rot.
@@ -114,6 +115,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(model.SearchArtifact{}): "SearchArtifactRef",
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
+
+	// This HTTP component name avoids shadowing TypeScript's built-in Record utility.
+	reflect.TypeOf(citarget.Record{}): "CITargetRecord",
 
 	// The broker's wire shapes, which the relay rows answer; each is one of Dispatch's
 	// credential pages rather than a shape of the broker's own naming.

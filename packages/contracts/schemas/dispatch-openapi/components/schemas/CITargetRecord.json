@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "cases": {
+      "items": {
+        "$ref": "#/components/schemas/Case"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "execution": {
+      "type": "string"
+    },
+    "id": {
+      "$ref": "#/components/schemas/ResultID"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}
