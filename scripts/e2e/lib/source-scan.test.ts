@@ -9,17 +9,25 @@
  *  reaches it: given every plant, a row would count a library as read that no source reached.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { controlPlantMark, type ScanAssumptions, scanSources } from "./source-scan";
+import { buildShfmtIn, controlPlantMark, type ScanAssumptions, scanSources } from "./source-scan";
 
 rowWaits(libRowBoundMs);
 
 const trees = temporaryDirectories("source-scan");
+// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
+// `exit` handler, so a directory of the scan's own would outlive the run.
+const shfmtHome = temporaryDirectory("source-scan-shfmt");
+beforeAll(() => buildShfmtIn(shfmtHome));
+afterAll(() => buildShfmtIn(undefined));
 
 interface Plant {
   readonly path: string;

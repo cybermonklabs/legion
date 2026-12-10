@@ -19,7 +19,8 @@ The header of `lib/source-scan.ts` lists each rule.
 
 ## What it needs
 
-The scan builds its parser, `shfmt`, with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1`, into a directory of its own, once per process, and removes that directory when the process exits.
+The scan builds its parser, `shfmt`, with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1`, once per build directory, and builds it again where that directory has changed or the binary is gone.
+A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`buildShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the build fails.
 So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and the Go module proxy, or a module cache that already holds that version.
 Go checks the module against its checksum database, and the build runs with `GOTOOLCHAIN=local`.
 Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.

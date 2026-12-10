@@ -40,11 +40,11 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-/** The parser, pinned: the module `go install` builds, once per process. */
+/** The parser, pinned: the module `go install` builds, once per build directory (shfmt). */
 const shfmtModule = "mvdan.cc/sh/v3/cmd/shfmt@v3.14.1";
 
 /** What the scan found. */
@@ -279,21 +279,43 @@ const escapeShape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g
  *  lone `[`, the test command, is a word. */
 const isGlob = (text: string): boolean => /[*?]|\[[^\]]+\]/.test(text);
 
+/** The directory a caller has the parser built in (buildShfmtIn), or undefined for one the scan
+ *  makes itself. */
+let shfmtHome: string | undefined;
 let shfmtPath: string | undefined;
 
-/** The shfmt binary, built once per process with `go install`. Throws, naming the build, when
- *  it cannot be built: the scan cannot read shell without it, and must not pass over it. */
+/** Has the parser built in `directory`, which the caller made and removes, from the next parse
+ *  on; undefined gives it back a directory of the scan's own. A bun test file gives its own
+ *  temporaryDirectory in a beforeAll and undefined in an afterAll: bun test runs no `exit`
+ *  handler, so a directory of the scan's own would outlive the run. */
+export function buildShfmtIn(directory: string | undefined): void {
+  shfmtHome = directory;
+}
+
+/** The shfmt binary, built with `go install` in the caller's directory (buildShfmtIn) or in a
+ *  directory of the scan's own, which the process's exit removes. It is built again where that
+ *  directory has changed or the binary is gone, as the next file of a bun process finds once the
+ *  first file's afterAll has removed its directory. Throws, naming the build, when it cannot be
+ *  built: the scan cannot read shell without it, and must not pass over it. A directory of the
+ *  scan's own is removed before that throw. */
 function shfmt(): string {
-  if (shfmtPath !== undefined) return shfmtPath;
+  if (
+    shfmtPath !== undefined &&
+    (shfmtHome === undefined || dirname(shfmtPath) === shfmtHome) &&
+    existsSync(shfmtPath)
+  )
+    return shfmtPath;
   const go = process.env.SOURCE_SCAN_GO ?? "go";
-  const bin = mkdtempSync(join(tmpdir(), "source-scan-shfmt-"));
-  process.on("exit", () => rmSync(bin, { recursive: true, force: true }));
+  const own = shfmtHome === undefined;
+  const bin = shfmtHome ?? mkdtempSync(join(tmpdir(), "source-scan-shfmt-"));
+  if (own) process.on("exit", () => rmSync(bin, { recursive: true, force: true }));
   const built = spawnSync(go, ["install", shfmtModule], {
     env: { ...process.env, GOBIN: bin, GOTOOLCHAIN: "local", GOFLAGS: "" },
     encoding: "utf8",
     timeout: 150_000,
   });
   if (built.error !== undefined || built.status !== 0) {
+    if (own) rmSync(bin, { recursive: true, force: true });
     const how =
       built.error !== undefined
         ? `could not run (${built.error.message})`

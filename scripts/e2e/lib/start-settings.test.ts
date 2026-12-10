@@ -25,14 +25,18 @@
  *  docs/lib/source-scan.md ("The start scan") says.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
+  buildShfmtIn,
   controlPlantMark,
   parseShellFile,
   parseShellText,
@@ -42,6 +46,12 @@ import {
 } from "./source-scan";
 
 rowWaits(libRowBoundMs);
+
+// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
+// `exit` handler, so a directory of the scan's own would outlive the run.
+const shfmtHome = temporaryDirectory("source-scan-shfmt");
+beforeAll(() => buildShfmtIn(shfmtHome));
+afterAll(() => buildShfmtIn(undefined));
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 /** The password no setting of this repository holds, so a hit is this row's own leak. */
