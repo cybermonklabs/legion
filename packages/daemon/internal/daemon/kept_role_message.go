@@ -171,8 +171,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // All nine executors that publish to a role's topic, these three among them, end a row whose
 // message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
 // line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
-// no message on the issue, not the one an undelivered hook prompt writes either. The listener
-// refuses the same message the same way however often it is sent, so a retry would never end.
+// no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
+// no path can read writes only how it ended on the store's record of that read
+// (refusedNoReaderEnd). The listener refuses the same message the same way however often it is
+// sent, so a retry would never end.
 //
 // The six other executors each have their own rules for the publisher's other answers:
 // updateAsk, through publishToRole, ends the row for a topic with no holder and retries every

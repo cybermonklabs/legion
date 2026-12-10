@@ -3,8 +3,9 @@ body: |-
     A message to a role that the Envoy listener refuses for the message itself (`400` or `413`
     carrying its own error, such as one too large for NATS to take whole) now ends its outbox row
     at that refusal with one ERROR line and no follow-up, for every outbox kind that publishes to
-    a role. Before, the row retried the refusal on its backoff, for ever for a role message, an
-    architect's notice and a controller's notice.
+    a role; a notice of a pod no path can read writes that refusal as how it ended on the record of
+    that read, for its architect or the controller. Before, the row retried the refusal on its
+    backoff, for ever for a role message, an architect's notice and a controller's notice.
 time: 2026-12-10T19:44:09Z
 custom:
     Issue: INFRA-8468

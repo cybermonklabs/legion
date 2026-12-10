@@ -187,10 +187,11 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
 // undelivered once nobody will. The listener's refusal of the message itself
 // (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
-// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused). Any
-// other failure is the row's, retried on its backoff. A notice of a pod that no path can read writes
-// how each ending handled here that finishes its row ended on the store's record of that read
-// (noReaderNoticeEnded); where the re-hold queues a copy, the copy writes the record when it ends,
+// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
+// record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
+// path can read writes how each ending handled here that finishes its row ended on the store's
+// record of that read (noReaderNoticeEnded), and its refused finish writes that the listener refused
+// it (refusedNoReaderEnd); where the re-hold queues a copy, the copy writes the record when it ends,
 // and where it queues none, the re-hold writes it (reholdNotice). A delivery
 // writes nothing over a report of the same publish's failed forward that a re-hold already
 // handled, since an earlier listener can send that report before its answer reaches this
@@ -297,9 +298,61 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 // again. A row that waits writes nothing. A row whose copy is queued in its place, or that a
 // re-hold ends with no copy, writes nothing here either: the re-hold clears the record while the
 // copy waits, or writes how the notice ended (reholdNotice). The controller's row writes the
-// controller's record (controllerNotice), never the architect's.
+// controller's record (controllerNotice), never the architect's. A row the listener refused for the
+// message itself writes its record in its refused finish's own transaction instead
+// (refusedNoReaderEnd).
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
 	return r.noReaderRecordEnded(ctx, row.Issue, cmp.Or(notice.ResendOf, row.ID), notice, recipient, "", outcome)
+}
+
+// refusedNoReaderEnd is what the finish of a row the listener refused for the message itself
+// (messageRefused, finishRefused) writes beside its delete when the row is a notice of a pod no path
+// can read: how the notice ended, on the store's record of that read (store.EndNoReaderNoticeTx),
+// for the row's own recipient, the architect for an architect's notice and the controller for a
+// controller's notice, as noReaderNoticeEnded writes every other end of such a row. The outcome
+// says the listener refused the message itself, then the refusal as the row and its ERROR line keep
+// it (kept), with no moment of delivery; a copy the re-hold queued (record.Notice.ResendOf) writes
+// the record of the row it copies. follow is the write, which endRefused runs in the finish's own
+// transaction, so the record and the delete commit together or not at all: a write that fails
+// keeps the row, and its retry runs it again. unrecorded, called once the finish commits, logs the
+// line of a write that found no record naming the row (noReaderUnrecorded). Every other row writes
+// nothing, and follow is nil for it: a row of another kind, whose payload is not decoded, and a
+// notice of another kind.
+func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (follow func(context.Context, pgx.Tx) error, unrecorded func(), err error) {
+	recipient := store.NoReaderArchitect
+	switch row.Kind {
+	case record.OutboxKindNotice:
+	case record.OutboxKindControllerNotice:
+		recipient = store.NoReaderController
+	default:
+		return nil, func() {}, nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	var notice record.Notice
+	switch value := payload.(type) {
+	case record.Notice:
+		notice = value
+	case record.ControllerNotice:
+		notice = record.Notice(value)
+	}
+	if notice.Kind != record.WorkspaceNoReaderNotice {
+		return nil, func() {}, nil
+	}
+	observed, outcome := cmp.Or(notice.ResendOf, row.ID), "not delivered: the listener refused the message itself: "+kept
+	recorded := false
+	follow = func(ctx context.Context, tx pgx.Tx) (err error) {
+		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, recipient, observed, outcome, time.Time{})
+		return err
+	}
+	unrecorded = func() {
+		if !recorded {
+			r.noReaderUnrecorded(row.Issue, observed, recipient, outcome)
+		}
+	}
+	return follow, unrecorded, nil
 }
 
 // noReaderNoticeDelivered writes that the listener took the publish of row, the notice of a pod no
@@ -332,8 +385,7 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 		r.log.Info("outbox notice of a pod that no path can read: the publish was answered after a report of its failed forward, which stands",
 			"row", observed, "issue", row.Issue, "mark", mark)
 	} else if !recorded {
-		r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", row.Issue,
-			"recipient", store.NoReaderArchitect, "outcome", store.NoReaderDelivered)
+		r.noReaderUnrecorded(row.Issue, observed, store.NoReaderArchitect, store.NoReaderDelivered)
 	}
 	return nil
 }
@@ -373,10 +425,17 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, issue, err)
 	}
 	if fresh && !recorded {
-		r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", issue,
-			"recipient", recipient, "outcome", outcome)
+		r.noReaderUnrecorded(issue, observed, recipient, outcome)
 	}
 	return nil
+}
+
+// noReaderUnrecorded is the line of a write of how issue's notice row observed of a pod no path can
+// read ended for recipient, as outcome, that found no record naming the row: the way back's delete
+// of the records leaves none (store.EndNoReaderNoticeTx).
+func (r *outbox) noReaderUnrecorded(issue string, observed int64, recipient store.NoReaderRecipient, outcome string) {
+	r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", issue,
+		"recipient", recipient, "outcome", outcome)
 }
 
 // noticePublished is the one line a notice the listener took writes: its kind, its issue, its row

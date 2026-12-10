@@ -1648,8 +1648,17 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 // real publisher (notify.HTTPPublisher). The rows hold every kind the lanes run that WaitsForRole
 // names, so a kind added to that list fails this test until somebody gives it a row.
 //
+// A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
+// it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
+// store's record of that read, in the finish's own transaction (refusedNoReaderEnd): its
+// recipient's end says the listener refused the message itself, then the refusal, with no moment of
+// delivery, a copy writing the record of the row it copies, and the other recipient's end stays as
+// it was. Where the store refuses that write, the row is kept with no refusal line, and its run
+// after its lease has expired, the store taking the write again, ends it as above.
+//
 // The control of each row is the listener's 503 of a bus that did not answer, a plain failure: the
-// row is retried on its backoff, kept with one attempt more, and no refusal line is logged.
+// row is retried on its backoff, kept with one attempt more, no refusal line is logged and no
+// record of a read is written.
 func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1657,33 +1666,46 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		name  string
 		kind  record.OutboxKind
 		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
+		// recipient is the recipient whose end of the record of a read of a pod no path can read
+		// the row writes, "" for a row that writes none.
+		recipient store.NoReaderRecipient
 	}{
-		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt},
-		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded},
-		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt},
+		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, ""},
+		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, ""},
+		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt, ""},
 		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
-		}},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice},
-		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward},
-		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage},
-		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice},
-		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk},
+		}, ""},
+		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
+		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
+		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
+		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
+		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
+		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
+		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
+		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
+		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
 	}
+	const tooLarge = "too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"
 	answers := []struct {
 		name    string
 		status  int
 		body    string
 		refusal string
+		// refusesRecord is whether the store refuses the write of the record of a read of a pod no
+		// path can read until the row's first run has ended, for a row that writes one.
+		refusesRecord bool
 	}{
-		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge,
-			"too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"},
-		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, "message is required"},
-		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, ""},
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, tooLarge, false},
+		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, "message is required", false},
+		{"the listener's 413, the store refusing the record of the read", http.StatusRequestEntityTooLarge, listenerTooLarge, tooLarge, true},
+		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "", false},
 	}
 	for _, kind := range rows {
 		for _, answer := range answers {
+			if answer.refusesRecord && kind.recipient == "" {
+				continue
+			}
 			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
 				listener := newListenerStandIn(t, answer.status, answer.body)
 				runner, id, topic := kind.queue(t, listener)
@@ -1693,14 +1715,41 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 				if !ok || queued.Kind != kind.kind {
 					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
 				}
-				before := queuedRows(t, runner.pool)
+				before, key := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
+				var read store.NoReaderObservation
+				if kind.recipient != "" {
+					read = noReaderObservation(t, runner.pool)
+				}
+				// recordIs fails the test unless the recipient's end of the record of the read is
+				// outcome, a prefix of it, with no moment of delivery, and the other recipient's end
+				// is as it was before the run. A row that writes no record checks nothing.
+				recordIs := func(when, outcome string) {
+					t.Helper()
+					if kind.recipient == "" {
+						return
+					}
+					mine, other := noReaderEnds(noReaderObservation(t, runner.pool), kind.recipient)
+					_, otherBefore := noReaderEnds(read, kind.recipient)
+					if !strings.HasPrefix(mine.Outcome, outcome) || (outcome == "" && mine.Outcome != "") || !mine.DeliveredAt.IsZero() || other != otherBefore {
+						t.Fatalf("%s: the %s's end of the record = %+v and the other end %+v; want the outcome %q with no moment of delivery, and the other end as it was: %+v",
+							when, kind.recipient, mine, other, outcome, otherBefore)
+					}
+					if outcome != "" && !strings.Contains(mine.Outcome, answer.refusal) {
+						t.Fatalf("%s: the %s's outcome = %q, want it to say the listener's refusal %q", when, kind.recipient, mine.Outcome, answer.refusal)
+					}
+				}
+				const refusedOutcome = "not delivered: the listener refused the message itself: "
+				var lift func()
+				if answer.refusesRecord {
+					lift = refuseNoReaderRecords(t, runner.pool)
+				}
 
 				if err := runner.runRow(ctx, queued); err != nil {
 					t.Fatalf("run row %d: %v", id, err)
 				}
 
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != record.OutboxKey(id) {
-					t.Fatalf("publishes = %+v, want the row's one publish to %s under %s", published, topic, record.OutboxKey(id))
+				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != key {
+					t.Fatalf("publishes = %+v, want the row's one publish to %s under %s", published, topic, key)
 				}
 				refusedLines := loggedLines(t, logs.String(), messageRefusedLine)
 				if answer.refusal == "" {
@@ -1709,6 +1758,34 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 						t.Fatalf("after the 503 the row is kept: %t with %d attempts, and the refusal lines are %v; want the row retried on its backoff, %d attempts, and no refusal line",
 							kept, retried.Attempts, refusedLines, queued.Attempts+1)
 					}
+					recordIs("after the 503", "")
+					return
+				}
+				if answer.refusesRecord {
+					unrecorded := loggedMessages(t, logs.String(), "outbox row finish not recorded")
+					if _, kept := outboxRowOf(t, runner.pool, id); !kept || len(refusedLines) != 0 || len(unrecorded) != 1 || unrecorded[0]["row"] != float64(id) {
+						t.Fatalf("after the store refused the record the row is kept: %t, with the refusal lines %v and the unrecorded finishes %v; want the row kept for its retry, no refusal line and one line of the finish not recorded for row %d",
+							kept, refusedLines, unrecorded, id)
+					}
+					recordIs("after the store refused the record", "")
+					lift()
+					// The row runs again once the lease its first run took has expired, as it does
+					// when a lane's next wake or sweep finds it due.
+					expired := runner.now().Add(outboxLease + time.Second)
+					runner.now = func() time.Time { return expired }
+					if err := runner.runRow(ctx, queued); err != nil {
+						t.Fatalf("run row %d again: %v", id, err)
+					}
+					if published := listener.publishes(); len(published) != 2 {
+						t.Fatalf("publishes = %+v, want the row's two publishes, one for each run", published)
+					}
+					if _, kept := outboxRowOf(t, runner.pool, id); kept {
+						t.Fatalf("the row is kept after its run once the store takes the record, want it finished:\n%s", logs.String())
+					}
+					if refused := loggedLines(t, logs.String(), messageRefusedLine); len(refused) != 1 || refused[0]["row"] != float64(id) {
+						t.Fatalf("the refusal lines are %v, want the one line of the run that finished row %d", refused, id)
+					}
+					recordIs("after the run once the store takes the record", refusedOutcome)
 					return
 				}
 				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
@@ -1732,6 +1809,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
 					t.Errorf("logged %v, want no failed row: the refusal line is the row's one line", failed)
 				}
+				recordIs("after the refusal", refusedOutcome)
 			})
 		}
 	}
@@ -1859,6 +1937,19 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 		t.Fatalf("read outbox row %d: %v", id, err)
 	}
 	return row, true
+}
+
+// publishKey is the dedupe key the publish of outbox row id goes out under: the row's own key
+// (record.OutboxKey), but for a copy of an architect's notice the key of the row it copies
+// (record.Notice.Published).
+func publishKey(t *testing.T, pool *store.Pool, id int64) string {
+	t.Helper()
+	var keyed int64
+	if err := pool.QueryRow(context.Background(), `select coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id)
+		from outbox where id = $1`, id).Scan(&keyed); err != nil {
+		t.Fatalf("read the key of outbox row %d: %v", id, err)
+	}
+	return record.OutboxKey(keyed)
 }
 
 // queuedRows is every outbox row but the state lane's, as "<id> <kind> on <issue> due <next_at>",
@@ -2058,6 +2149,94 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText},
 		time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
+}
+
+// queueNoReaderNotice queues the two notices of LEGION-1's pod pod-a, a read that no path can make,
+// with the store's record of that read, as notice_exceptions_no_reader_test.go's rig records them
+// (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and the
+// architect's topic.
+func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	rig := newNoReaderReholdRig(t, false, listener.publisher)
+	return rig.runner, rig.row, architectTopic(t, "LEGION-1")
+}
+
+// queueNoReaderNoticeCopy is queueNoReaderNotice with the architect's row re-held: the row the
+// record names is finished, as the re-hold's own finish leaves it, and a copy of its notice is
+// queued in its place (record.Notice.ResendOf), as reholdNotice queues one (the rig's copyOf). It
+// answers the rig's runner, the id of the copy and the architect's topic.
+func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	ctx := context.Background()
+	rig := newNoReaderReholdRig(t, false, listener.publisher)
+	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, rig.row); err != nil {
+		t.Fatalf("finish the architect's row %d: %v", rig.row, err)
+	}
+	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, "LEGION-1", rig.copyOf(1), rig.clock))
+	var id int64
+	if err := rig.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and (payload->>'resend_of')::bigint = $1`, rig.row).Scan(&id); err != nil {
+		t.Fatalf("read the copy of the architect's row %d: %v", rig.row, err)
+	}
+	return rig.runner, id, architectTopic(t, "LEGION-1")
+}
+
+// queueNoReaderControllerNotice is queueNoReaderNotice with the project's controller registered as
+// ses_controller and that session the live holder of the controller's role at the listener, as
+// workspace_no_reader_notice_test.go has it once the controller holds its role, so the controller's
+// row publishes (controllerHolds). It answers the rig's runner, the id of the controller's row and
+// the controller's role topic.
+func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	rig := newNoReaderReholdRig(t, false, listener.publisher)
+	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
+	listener.holds(legionController, "ses_controller")
+	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
+}
+
+// noReaderObservation is the one record of a read of a pod no path can read that pool holds, the
+// read of LEGION-1's pod pod-a (newNoReaderReholdRig), as the routes read it.
+func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
+	t.Helper()
+	read, err := store.ReadOnly(context.Background(), pool, "read the records of LEGION-1", func(ctx context.Context, tx pgx.Tx) (store.WorkspaceReleaseRecords, error) {
+		return store.WorkspaceReleaseRecordsTx(ctx, tx, "legion", "LEGION-1")
+	})
+	if err != nil || len(read.Observations) != 1 {
+		t.Fatalf("the records of LEGION-1 = %+v, %v; want the one observation of pod-a", read, err)
+	}
+	return read.Observations[0]
+}
+
+// noReaderEnds is recipient's end of observation, and the other recipient's.
+func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReaderRecipient) (mine, other store.NoReaderDelivery) {
+	if recipient == store.NoReaderController {
+		return observation.Controller, observation.Architect
+	}
+	return observation.Architect, observation.Controller
+}
+
+// refuseNoReaderRecords has pool's database refuse every write of the records of reads of pods no
+// path can read (workspace_no_reader_observations), as a store that fails the write does, until the
+// func it answers lifts the refusal. pool must be a database of the test's own
+// (isolatedOutboxPool), since the trigger stays on it.
+func refuseNoReaderRecords(t *testing.T, pool *store.Pool) (lift func()) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create function refuse_no_reader_records() returns trigger language plpgsql as $$
+		begin raise exception 'the store refuses the record of the read'; end $$`,
+		`create trigger refuse_no_reader_records before update on workspace_no_reader_observations
+		for each row execute function refuse_no_reader_records()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the store refuse the record of the read: %v", err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `drop trigger refuse_no_reader_records on workspace_no_reader_observations`); err != nil {
+			t.Fatalf("lift the store's refusal of the record of the read: %v", err)
+		}
+	}
 }
 
 // Every kind the lanes run is decided here as a message to one role or as no such message: the

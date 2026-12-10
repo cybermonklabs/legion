@@ -547,8 +547,9 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried on the row's backoff (or after the wait GitHub asks for), a failure no retry repairs is
 // finished refused with its kind's follow-up (permanentRefusal, finishRefused), a message to one
 // role that the listener refused for the message itself is finished with one ERROR line and no
-// follow-up (messageRefused), and anything else is finished. A row whose finish or retry fails is
-// logged and left leased: its lease expires and the row is due again, so one row's failed
+// follow-up but a notice of a pod no path can read's end on the record of that read
+// (messageRefused, refusedNoReaderEnd), and anything else is finished. A row whose finish or retry
+// fails is logged and left leased: its lease expires and the row is due again, so one row's failed
 // transaction never stops the rows after it.
 //
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
@@ -665,13 +666,16 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // so a worker whose lease expired commits nothing beside the one that holds the row now.
 //
 // A row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) whose
-// message the listener refused for the message itself (messageRefused) is read first, before its
-// payload is decoded, and its finish is all that runs: the listener answers the same message the
-// same way however often it is sent, so the daemon built a message that no session of the role
-// will ever be handed, which neither the role nor the issue's architect can repair. Nobody is told
-// and no follow-up of the kind runs, not the message on the issue an undelivered hook prompt writes
-// either. The one line, at Error once the finish commits, is what says the message is lost: it
-// names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
+// message the listener refused for the message itself (messageRefused) is read first, and its
+// finish tells nobody: the listener answers the same message the same way however often it is
+// sent, so the daemon built a message that no session of the role will ever be handed, which
+// neither the role nor the issue's architect can repair. No notice is queued and no message goes
+// on the issue, not the one an undelivered hook prompt writes either. The one write beside the
+// delete is the end of a notice of a pod no path can read on the store's record of that read
+// (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
+// the notice ended that stays; so only an architect's or a controller's notice has its payload
+// decoded here. The one line, at Error once the finish commits, is what says the message is lost:
+// it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
 // owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
 // does.
 //
@@ -712,9 +716,14 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	if messageRefused(row.Kind, cause) {
 		// Nobody is told, and the line is what says the message is lost. It is at Error, since the
 		// daemon built a message the listener will never take.
-		return r.endRefused(ctx, row, nil, func() {
+		noReader, unrecorded, err := r.refusedNoReaderEnd(row, kept)
+		if err != nil {
+			return err
+		}
+		return r.endRefused(ctx, row, noReader, func() {
 			r.log.Error("outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent",
 				"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
+			unrecorded()
 		}, false)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
@@ -1156,8 +1165,8 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // publishes a message to one role (record.OutboxKind.WaitsForRole) ends on the listener's refusal
 // of that message itself (messageRefused), read before the kind's own rule, which a hook prompt's
 // end still answers beside it (keptRoleMessageUndelivered): retried, such a row would meet the same
-// refusal on every attempt for ever, and its finish runs none of its kind's follow-ups
-// (finishRefused).
+// refusal on every attempt for ever, and its finish runs none of its kind's follow-ups but a notice
+// of a pod no path can read's end on the record of that read (finishRefused, refusedNoReaderEnd).
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
 		return true
@@ -1221,10 +1230,11 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // it does not take, or a message larger than NATS takes whole. The listener refuses it before it
 // stores anything and answers the same message the same way however often it is sent, so no
 // holder, session or claim of the role can take it, and no retry changes the answer. The row ends
-// at that run (permanentRefusal), with one ERROR line and no follow-up of its kind (finishRefused),
-// whatever its executor's rule for its other failures. Every executor of those kinds returns the
-// refusal wrapped in the run's error, which is where this reads it. A state row ends on the same
-// refusal by its own rule (permanentRefusal), with a line of its own.
+// at that run (permanentRefusal), with one ERROR line and no follow-up of its kind but a notice of
+// a pod no path can read's end on the store's record of that read (finishRefused,
+// refusedNoReaderEnd), whatever its executor's rule for its other failures. Every executor of those
+// kinds returns the refusal wrapped in the run's error, which is where this reads it. A state row
+// ends on the same refusal by its own rule (permanentRefusal), with a line of its own.
 func messageRefused(kind record.OutboxKind, err error) bool {
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
