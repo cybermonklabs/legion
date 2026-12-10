@@ -1680,6 +1680,7 @@ go_test(
         "sweep_runners_test.go",
         "test_hooks_fanout_test.go",
         "test_model_test.go",
+        "test_server_release_test.go",
         "text_trees_test.go",
         "the_write_names_the_person_test.go",
         "thread_followers_test.go",
@@ -1928,6 +1929,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -2151,4 +2153,18 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
     ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/dispatch/api/apicode:all_files",
+        "//packages/envoy/internal/dispatch/api/apitest:all_files",
+    ],
+    visibility = ["//visibility:public"],
 )
