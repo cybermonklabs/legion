@@ -113,8 +113,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok {
 		return false, err
 	}
+	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	for range StagingTransitionsPerStep {
-		split, half, hasHalf, err := b.Stagings.NextHalf(ctx, repo)
+		split, half, hasHalf, err := b.Stagings.NextHalf(ctx, repo, inspect)
 		if err != nil {
 			return false, err
 		}
@@ -140,10 +141,8 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			readFailed := false
 			for _, m := range selected.Members {
 				if slices.Contains(selected.ReadHeads, m.Number) {
-					current, err := readOutcome(ctx, budget, func(ctx context.Context) (PullRequestState, error) {
-						return b.StagingGitHub.PullRequest(ctx, repo, m.Number)
-					})
-					if err != nil || current.Head != m.Head {
+					current, err := fresh(ctx, m.Number)
+					if err != nil || !current.Known || current.State.Closed || current.State.Merged || current.State.Head != m.Head {
 						readFailed = true
 						continue
 					}
