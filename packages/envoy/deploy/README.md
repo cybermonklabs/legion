@@ -39,7 +39,7 @@ Each `evidence` entry's `state` is one of six exact strings:
 - `indexed`: the index holds the validated fact.
 - `obsolete`: the validated past original sequence is absent from the stream, so the mark or fact is obsolete.
 - `conflict`: an index fact that does not decode or contradicts its original, or a legacy mark whose retained fact contradicts it.
-- `unknown`: a read that did not answer, a record that does not decode, or a legacy mark that contradicts its own original. A timeout is unknown, not obsolete.
+- `unknown`: a read that did not answer, a record that does not decode, a kept record whose subject names no role's copy lane, or a legacy mark that contradicts its own original. A timeout is unknown, not obsolete.
 - `out_of_scope`: the original is a kept forward or a legacy late frame, not a prompt withdrawal.
 
 `missing` contains the exact proposed metadata write set as `frames` and `count`.

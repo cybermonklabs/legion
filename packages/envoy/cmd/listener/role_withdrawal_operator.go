@@ -33,8 +33,8 @@ type withdrawalWriteSet struct {
 type withdrawalState string
 
 const (
-	// withdrawalUnknown: a read did not answer, a record does not decode, or a legacy mark
-	// contradicts its own original.
+	// withdrawalUnknown: a read did not answer, a record does not decode, a kept record's subject
+	// names no role's copy lane, or a legacy mark contradicts its own original.
 	withdrawalUnknown withdrawalState = "unknown"
 	// withdrawalMissing: a validated legacy mark whose fact the index does not hold yet.
 	withdrawalMissing withdrawalState = "missing"
@@ -188,6 +188,12 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 			next = mark.Sequence + 1
 			lane, ok := keptLaneOf(mark.Subject)
 			if !ok {
+				// Neither filter selects a cursor, an expiry notice or an index record, so a record
+				// whose subject names no role's copy lane is one this audit cannot read: whether it is
+				// a legacy mark is unknown, and the audit is incomplete.
+				err = fmt.Errorf("kept record %d on %s: its subject names no role's copy lane", mark.Sequence, mark.Subject)
+				audit.Evidence = append(audit.Evidence, withdrawalEvidence{State: withdrawalUnknown, LegacySequence: mark.Sequence, Reason: err.Error()})
+				failures = append(failures, err)
 				continue
 			}
 			raw, err := readRoleFrame(mark.Data)
