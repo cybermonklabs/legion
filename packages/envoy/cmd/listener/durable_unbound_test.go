@@ -157,7 +157,9 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 			client.Connected,
-			func() error { return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil, nil) },
+			func() error {
+				return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil, nil)
+			},
 			func() { monitor.terminated.Store(true) },
 			unboundMonitorInterval,
 			3,
