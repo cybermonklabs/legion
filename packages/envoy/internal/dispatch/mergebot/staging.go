@@ -118,9 +118,8 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil {
 		return false, err
 	}
-	members := slices.Clone(group.Members)
+	var members []Member
 	if hasHalf {
-		members = nil
 		readBeyondSize := false
 		for _, m := range split.Members {
 			if !slices.Contains(half, m.Number) {
@@ -146,6 +145,8 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			members = slices.Clone(group.Members)
 			hasHalf = false
 		}
+	} else {
+		members = slices.Clone(group.Members)
 	}
 	excluded, err := b.Store.ExcludedHeads(ctx, repo)
 	if err != nil {

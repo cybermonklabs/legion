@@ -126,21 +126,19 @@ func collectStaging(ctx context.Context, c *apiClient, o options, data any) erro
 			r.JobLogs[strconv.FormatInt(j.ID, 10)] = string(log)
 		}
 	}
-	var uploadRuns struct {
-		Runs []workflowRun `json:"workflow_runs"`
-	}
+	var uploadRuns []workflowRun
 	if err := c.pages(ctx, "/repos/"+o.repo+"/actions/workflows/cache-upload.yaml/runs?head_sha="+url.QueryEscape(r.Run.HeadSHA), "workflow_runs", func(raw json.RawMessage) error {
 		var run workflowRun
 		if err := json.Unmarshal(raw, &run); err != nil {
 			return err
 		}
-		uploadRuns.Runs = append(uploadRuns.Runs, run)
+		uploadRuns = append(uploadRuns, run)
 		return nil
 	}); err != nil {
 		return err
 	}
 	want := fmt.Sprintf("cache upload of run %d attempt 1", o.run)
-	for _, run := range uploadRuns.Runs {
+	for _, run := range uploadRuns {
 		if run.DisplayTitle == want {
 			if r.Upload.Run.ID != 0 {
 				return fmt.Errorf("multiple cache uploads name run %d attempt 1", o.run)

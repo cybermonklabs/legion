@@ -1,6 +1,7 @@
 package mergebotgithub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,13 +49,7 @@ func SelectMainRecord(ctx context.Context, repo string, publications []RecordPub
 		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
 			return c
 		}
-		if a.ID > b.ID {
-			return -1
-		}
-		if a.ID < b.ID {
-			return 1
-		}
-		return 0
+		return cmp.Compare(b.ID, a.ID)
 	})
 	var selected MainRecord
 	var highest RecordPublication

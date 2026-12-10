@@ -852,7 +852,7 @@ Each repository in print, stage or land mode needs N; a blank setting is allowed
 The bot takes at most N compatible ready heads in the shared delivery rank, with no jump for a label, numeric level or fix of `main`.
 GitHub's queue capacity and the bot's recorded outcomes do not change N.
 In `print` the merge bot records, at each pass of the evaluator that judges the repository, the group of ready pull requests it would build where it differs from the last (`merge_bot_groups`), and how each pull-request head that leaves the merge queue ended, from the queue reads and GitHub's merge-group runs (`merge_bot_outcomes`); it reads GitHub in its own loop outside the evaluator's passes, and writes nothing to GitHub.
-Stage keeps the print records and also builds, pushes and reads staging groups, using refs `automation/merge-bot/<group>/<n>`, starting at n = 1.
+Stage keeps the print records and also builds, pushes and reads staging groups, using refs `automation/merge-bot/<staging>/<n>`, starting at n = 1.
 It deletes only its ended staging refs after their retention period, writes no merge queue entry or check run, and starts no CI by dispatch.
 Land also posts the `merge-bot` tested-tree check and starts required CI when a final merge group's tree differs from the tested tree.
 Production stays in off or print mode until the owner's cutover approval.
@@ -871,12 +871,6 @@ Its candidate readiness requires an affirmative mergeability answer at the curre
 `GET /api/v2/merge-bot/groups` reads the day's recorded groups, exposing an issue's rank only to a caller who can see its project.
 `GET /api/v2/merge-bot/shadow` reads the print-only comparison: actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
 Both routes and the bot's GitHub adapter are read-only with respect to GitHub.
-
-The merge bot stores group and staging members in the same lowercase JSON row format, including their delivery rank and lower stacked member.
-The staging-prefix index reads that format to find both an exact tested group and a larger tested group with that prefix.
-The tree-check discovery pass creates head-check intents for ended `passed` and `lands` stagings in bounded batches, retaining each member's pull-request number and tested commit.
-The staging finalizer owns departures and ref deletion, not head-check creation.
-The conflict worker binds its socket before reporting its actual listening address, so port zero works without a free-port race.
 
 `TestMergeBotStagingRuntime` runs the Dispatch server, conflict worker, checker and operator CLI against private Postgres, NATS, a local git origin and recorded GitHub responses.
 Its `group`, `red`, `tree`, `tell`, `recovery`, `inactive` and `refs` subtests retain process, HTTP and CLI traces plus `assertions.json` under the test's undeclared outputs directory.

@@ -95,12 +95,8 @@ func TestFlakyRecordACompleteRecordWithoutTheRowIsFalseWithNoError(t *testing.T)
 func publication(id int64, created string) mergebotgithub.RecordPublication {
 	return mergebotgithub.RecordPublication{ID: id, CreatedAt: recordTime(created), Workflow: mergebotgithub.MainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}
 }
-func selectRecords(t *testing.T, pubs []mergebotgithub.RecordPublication, payload map[int64][]byte, read []int64) (mergebotgithub.MainRecord, error) {
-	t.Helper()
+func selectRecords(pubs []mergebotgithub.RecordPublication, payload map[int64][]byte) (mergebotgithub.MainRecord, error) {
 	return mergebotgithub.SelectMainRecord(context.Background(), repo, pubs, time.Time{}, func(_ context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
-		if read != nil {
-			t.Logf("read %d", p.ID)
-		}
 		data, ok := payload[p.ID]
 		if !ok {
 			return nil, errors.New("artifact unavailable")
@@ -118,14 +114,14 @@ func TestFlakyRecordALaterHistoricalUploadDoesNotDisplaceANewerCutoff(t *testing
 func testHistoricalRecord(t *testing.T) {
 	newer := publication(10, "2026-12-09T02:00:00Z")
 	old := publication(20, "2026-12-09T03:00:00Z")
-	r, err := selectRecords(t, []mergebotgithub.RecordPublication{newer, old}, map[int64][]byte{10: recordFixture(t), 20: cutoffRecord(t, "2026-12-08T00:00:00Z")}, nil)
+	r, err := selectRecords([]mergebotgithub.RecordPublication{newer, old}, map[int64][]byte{10: recordFixture(t), 20: cutoffRecord(t, "2026-12-08T00:00:00Z")})
 	if err != nil || !r.ReadThrough.Equal(recordTime("2026-12-09T00:00:00Z")) {
 		t.Fatalf("selection = %+v, %v", r, err)
 	}
 }
 func TestFlakyRecordBreaksAnEqualCutoffByArtifactID(t *testing.T) {
 	a, b := publication(10, "2026-12-09T02:00:00Z"), publication(20, "2026-12-09T01:00:00Z")
-	r, err := selectRecords(t, []mergebotgithub.RecordPublication{a, b}, map[int64][]byte{10: recordFixture(t), 20: changedRecord(t, func(m map[string]any) { m["confirmed_flaky"] = []any{} })}, nil)
+	r, err := selectRecords([]mergebotgithub.RecordPublication{a, b}, map[int64][]byte{10: recordFixture(t), 20: changedRecord(t, func(m map[string]any) { m["confirmed_flaky"] = []any{} })})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +129,7 @@ func TestFlakyRecordBreaksAnEqualCutoffByArtifactID(t *testing.T) {
 }
 func TestFlakyRecordHighestCutoffIncompleteDeniesBesideAnOlderComplete(t *testing.T) {
 	a, b := publication(10, "2026-12-08T02:00:00Z"), publication(20, "2026-12-09T02:00:00Z")
-	_, err := selectRecords(t, []mergebotgithub.RecordPublication{a, b}, map[int64][]byte{10: cutoffRecord(t, "2026-12-08T00:00:00Z"), 20: changedRecord(t, func(m map[string]any) { m["complete"] = false })}, nil)
+	_, err := selectRecords([]mergebotgithub.RecordPublication{a, b}, map[int64][]byte{10: cutoffRecord(t, "2026-12-08T00:00:00Z"), 20: changedRecord(t, func(m map[string]any) { m["complete"] = false })})
 	if err == nil {
 		t.Fatal("incomplete highest cutoff admitted an older complete record")
 	}
@@ -141,7 +137,7 @@ func TestFlakyRecordHighestCutoffIncompleteDeniesBesideAnOlderComplete(t *testin
 func TestFlakyRecordHighestCutoffFromAFailedProducerRunDenies(t *testing.T) {
 	p := publication(20, "2026-12-09T02:00:00Z")
 	p.Conclusion = "failure"
-	_, err := selectRecords(t, []mergebotgithub.RecordPublication{p}, map[int64][]byte{20: recordFixture(t)}, nil)
+	_, err := selectRecords([]mergebotgithub.RecordPublication{p}, map[int64][]byte{20: recordFixture(t)})
 	if err == nil {
 		t.Fatal("failed producer admitted")
 	}
@@ -149,7 +145,7 @@ func TestFlakyRecordHighestCutoffFromAFailedProducerRunDenies(t *testing.T) {
 func TestFlakyRecordAnExpiredArtifactCreatedBeforeTheCutoffDoesNotBlock(t *testing.T) {
 	a, b := publication(10, "2026-12-08T23:59:59Z"), publication(20, "2026-12-09T02:00:00Z")
 	a.Expired = true
-	r, err := selectRecords(t, []mergebotgithub.RecordPublication{a, b}, map[int64][]byte{20: recordFixture(t)}, nil)
+	r, err := selectRecords([]mergebotgithub.RecordPublication{a, b}, map[int64][]byte{20: recordFixture(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +153,13 @@ func TestFlakyRecordAnExpiredArtifactCreatedBeforeTheCutoffDoesNotBlock(t *testi
 }
 func TestFlakyRecordAnUnreadableArtifactCreatedAfterTheCutoffDenies(t *testing.T) {
 	a, b := publication(10, "2026-12-09T01:00:00Z"), publication(20, "2026-12-09T02:00:00Z")
-	_, err := selectRecords(t, []mergebotgithub.RecordPublication{a, b}, map[int64][]byte{20: recordFixture(t)}, nil)
+	_, err := selectRecords([]mergebotgithub.RecordPublication{a, b}, map[int64][]byte{20: recordFixture(t)})
 	if err == nil {
 		t.Fatal("unreadable potentially newer cutoff admitted")
 	}
 }
 func TestFlakyRecordRejectsACutoffLaterThanItsUpload(t *testing.T) {
-	_, err := selectRecords(t, []mergebotgithub.RecordPublication{publication(10, "2026-12-08T23:59:59Z")}, map[int64][]byte{10: recordFixture(t)}, nil)
+	_, err := selectRecords([]mergebotgithub.RecordPublication{publication(10, "2026-12-08T23:59:59Z")}, map[int64][]byte{10: recordFixture(t)})
 	if err == nil {
 		t.Fatal("future cutoff admitted")
 	}
@@ -180,7 +176,7 @@ func TestFlakyRecordIgnoresAnotherWorkflowOrBranch(t *testing.T) {
 			case "fork":
 				p.HeadRepository = "fork/widgets"
 			}
-			_, err := selectRecords(t, []mergebotgithub.RecordPublication{p}, nil, nil)
+			_, err := selectRecords([]mergebotgithub.RecordPublication{p}, nil)
 			if err == nil {
 				t.Fatal("foreign publication admitted")
 			}
@@ -188,7 +184,7 @@ func TestFlakyRecordIgnoresAnotherWorkflowOrBranch(t *testing.T) {
 	}
 }
 func TestFlakyRecordOfAnotherVersionIsUnsupported(t *testing.T) {
-	_, err := selectRecords(t, []mergebotgithub.RecordPublication{publication(10, "2026-12-09T02:00:00Z")}, map[int64][]byte{10: changedRecord(t, func(m map[string]any) { m["version"] = 2 })}, nil)
+	_, err := selectRecords([]mergebotgithub.RecordPublication{publication(10, "2026-12-09T02:00:00Z")}, map[int64][]byte{10: changedRecord(t, func(m map[string]any) { m["version"] = 2 })})
 	if err == nil {
 		t.Fatal("unsupported version admitted")
 	}

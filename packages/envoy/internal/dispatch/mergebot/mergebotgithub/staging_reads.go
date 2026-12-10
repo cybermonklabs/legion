@@ -35,20 +35,25 @@ func (r Reads) StagingRuns(ctx context.Context, repo, sha string) ([]mergebot.St
 				return nil, err
 			}
 		}
-		s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
-		if run.HeadBranch != nil {
-			s.Branch = *run.HeadBranch
-		}
-		if run.Conclusion != nil {
-			s.Conclusion = *run.Conclusion
-		}
-		if run.CompletedAt != nil {
-			s.CompletedAt = *run.CompletedAt
-		}
-		out = append(out, s)
+		out = append(out, stagingRunOf(run))
 	}
 	return out, nil
 }
+
+func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
+	s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
+	if run.HeadBranch != nil {
+		s.Branch = *run.HeadBranch
+	}
+	if run.Conclusion != nil {
+		s.Conclusion = *run.Conclusion
+	}
+	if run.CompletedAt != nil {
+		s.CompletedAt = *run.CompletedAt
+	}
+	return s
+}
+
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {

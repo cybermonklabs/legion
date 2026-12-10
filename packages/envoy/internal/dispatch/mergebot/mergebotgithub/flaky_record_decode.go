@@ -9,8 +9,6 @@ import (
 )
 
 // MainRecord is the public retry record. Only this file knows its JSON schema.
-// DecodeMainRecord reads a publication's cutoff even if its version or completeness
-// cannot authorize a retry. SelectMainRecord validates the selected publication.
 type MainRecord struct {
 	Version        int           `json:"version"`
 	Repository     string        `json:"repository"`
