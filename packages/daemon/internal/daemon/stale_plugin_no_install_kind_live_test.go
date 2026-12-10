@@ -43,7 +43,9 @@
 //     stale and holds a capability.
 //
 // What the driver stands in for lies outside that policy: the store and NATS are real servers of
-// the script's, Dispatch is the package's board (liveDispatch), Envoy's listener answers the
+// the script's, Dispatch is the package's board (liveDispatch) behind the stale-plugin proof's
+// front (staleDispatchFront), which hands the board the daemon's own calls and answers each call of
+// the pod's plugins 404, logging it to dispatch-pod-requests.log, Envoy's listener answers the
 // daemon's publishes as noticeListener does and the pod's session as the plugins' pane harness
 // does (envoyFront, live_agent_proof_test.go), GitHub's REST root answers the proof's public
 // repository alone, the App tokens are workflowTokenRecorder's placeholders, the shared public
@@ -256,7 +258,10 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 
 	r.board = &liveDispatch{t: t, project: r.project, lists: true, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}}
-	r.board.url = noInstallServe(t, r.host, r.board)
+	// The daemon and the pod are told one dispatch_url, as a deployment tells them; the board models
+	// the daemon's calls alone and fails the test on any other, so the pod's plugins' own reads (its
+	// session's answers, the open asks) are answered by the front and logged.
+	r.board.url = noInstallServe(t, r.host, &staleDispatchFront{board: r.board, log: filepath.Join(r.dir, "dispatch-pod-requests.log")})
 	r.envoyURL = noInstallServe(t, r.host, envoyFront{notices: newNoticeListener()})
 	r.model = &modelStandin{name: noInstallProvider}
 	r.model.url = noInstallServe(t, r.host, noInstallModel{r.model})

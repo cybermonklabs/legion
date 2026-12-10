@@ -240,7 +240,9 @@ kind_sandbox_on_kind driver "$work" \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=55m -test.v -test.run "^$1\$"' \
   "$work/no-install.test" "$test_name" 2>&1 | tee "$evidence/driver.log" || driven=$?
 run=$work/stale-plugin-no-install
-cp "$run/daemon.log" "$evidence/daemon.log" 2>/dev/null || true
+for file in daemon.log dispatch-pod-requests.log; do
+  cp "$run/$file" "$evidence/$file" 2>/dev/null || true
+done
 for boot in boot-older-image boot-head-image; do
   cp "$run/$boot/legion.yaml" "$evidence/legion-$boot.yaml" 2>/dev/null || true
 done
