@@ -3532,16 +3532,20 @@ export const LegionOperatorProjectP0BoundClearRequest = /* @__PURE__ */ lazySche
  * records anything, refusing one it cannot take with a code that names what Dispatch shows
  * (`BASIS_*`, `ROOT_VERSION_NOT_LATEST`, `ROOT_CHANGES_REQUESTED`, `VIEW_*`, `REASON_INVALID`,
  * `REASON_HOLDS_DECISION_BLOCK`). */
-export const LegionGateRegisterRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  artifactId: z.uuid(),
-  version: positiveInt,
-  step: legionDesignStep.optional(),
-  basisArtifactId: z.uuid().optional(),
-  basisVersion: optionalPositiveInt,
-  reason: optionalNonEmptyString,
-});
+export const LegionGateRegisterRequest = /* @__PURE__ */ lazySchema(
+  "LegionGateRegisterRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      issue: nonEmptyString,
+      artifactId: z.uuid(),
+      version: positiveInt,
+      step: legionDesignStep.optional(),
+      basisArtifactId: z.uuid().optional(),
+      basisVersion: optionalPositiveInt,
+      reason: optionalNonEmptyString,
+    })
+);
 
 /** `api.WaveReleaseRequest`, the architect's selected child issues. */
 export const LegionWaveReleaseRequest = /* @__PURE__ */ lazySchema("LegionWaveReleaseRequest", () =>
@@ -3670,12 +3674,16 @@ export const LegionChildRequest = /* @__PURE__ */ lazySchema("LegionChildRequest
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
  * (`ISSUE_ALREADY_RELEASED` otherwise). */
-export const LegionPlanRegisterRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  artifactId: z.uuid(),
-  version: positiveInt,
-});
+export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
+  "LegionPlanRegisterRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      issue: nonEmptyString,
+      artifactId: z.uuid(),
+      version: positiveInt,
+    })
+);
 
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
  * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
