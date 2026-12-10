@@ -100,7 +100,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_order", fill: PriorityMembersOrderFill,
-		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone,
 		beganLine: priorityMembersOrderFillBeganLine, waitingLine: priorityMembersOrderFillWaitingLine,
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
