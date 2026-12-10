@@ -2054,18 +2054,15 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 	return prs, nil
 }
 
-// The reads below key the pull_requests table on its repository — PullRequestByNumber,
-// OpenPullRequestsOnBranch and PullRequestRecorded, with the rows alone of the first two — and each
-// compares that name without case, as every other comparison of two repository names in the daemon
-// does (PutIssue's strings.EqualFold above, ghrepo.Renames.Same). Each read is bounded by an index
-// on the expression it writes: PullRequestByNumber and PullRequestRecorded by
-// pull_requests_lower_repo_number (unique since migration 20261204192929), and
-// OpenPullRequestsOnBranch and PullRequestRowsOnBranch by pull_requests_lower_repo_branch.
+// The reads by repository compare its name without case, as every other comparison of two
+// repository names in the daemon does (PutIssue's strings.EqualFold above, ghrepo.Renames.Same),
+// and each is bounded by an index on the expression it writes: pull_requests_lower_repo_number for
+// a number (unique since migration 20261204192929) and pull_requests_lower_repo_branch for a branch.
 const (
 	pullRequestsOnBranch = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
 		and state = 'open' order by number`
 	pullRequestsOnBranchInEveryState = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
-		order by state = 'open' desc, number`
+		order by state = 'open' desc, merged_at desc nulls last, number`
 	pullRequestByNumber = "select " + pullRequestColumns + " from pull_requests where lower(repo) = lower($1) and number = $2"
 )
 
@@ -2097,10 +2094,8 @@ func (s *Postgres) OpenPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo
 	return prs, nil
 }
 
-// PullRequestRow, PullRequestRowOfTask, MergePullRequestRow, TaskPullRequestRows,
-// TaskPullRequestRowsOf, LeftPullRequests, PullRequestRowOnBranch, PullRequestRowByNumber and
-// OpenPullRequestRowsOnBranch read rows alone, with none of what each remembers of its settled
-// heads, marked with the read that made them (PullRequest.readBy), so PutPullRequest refuses them.
+// The reads below that end in Row or Rows read rows alone, marked with the read that made them
+// (PullRequest.readBy).
 func (s *Postgres) PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read the pull request of %s", issue), "PullRequestRow", true)
 }

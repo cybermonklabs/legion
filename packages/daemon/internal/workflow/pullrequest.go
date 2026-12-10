@@ -804,40 +804,60 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// basePullRequestRow returns the recorded pull request of repo on branch for the stacked-merge
-// path (stackedMergePath): for an issue branch, the issue's own pull request on that branch under
-// repo, open, merged or closed; otherwise the first open pull request on that branch.
-// OtherIssueBase reads an issue branch here too, and reads any other branch in every state itself.
-func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.PullRequest, error) {
-	if key, ok := claim.BranchIssue(branch); ok {
-		pr, err := e.store.PullRequestRowOnBranch(ctx, tx, key, branch)
-		if err != nil || pr == nil {
-			return nil, err
-		}
-		return e.ownPullRequest(ctx, tx, pr, repo)
-	}
-	prs, err := e.pullRequestRowsOnBranch(ctx, tx, repo, branch)
-	if err != nil || len(prs) == 0 {
+// issueBranchPullRequestRow is the own pull request of issue key on its branch under repo, open,
+// merged or closed.
+func (e *Engine) issueBranchPullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
+	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, key, branch)
+	if err != nil || pr == nil {
 		return nil, err
 	}
-	return &prs[0], nil
+	return e.ownPullRequest(ctx, tx, pr, repo)
+}
+
+// stackedBaseRow is the recorded pull request on branch of repo that a hop of stackedMergePath
+// reads after a merge at mergedAt. On an issue branch it is that issue's own pull request. On a
+// branch no issue key names it is the earliest pull request that merged after mergedAt, the merge
+// that carried the change on, whatever open or earlier rows stand beside it; where none is
+// recorded, it is the first row in every state, open ones first, then the newest merge first,
+// whose state and time decide the wait.
+func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
+	if key, ok := claim.BranchIssue(branch); ok {
+		return e.issueBranchPullRequestRow(ctx, tx, repo, key, branch)
+	}
+	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	if err != nil || len(recorded) == 0 {
+		return nil, err
+	}
+	var carrier *record.PullRequest
+	for at := range recorded {
+		row := &recorded[at]
+		if row.State != record.PullRequestMerged || !row.MergedAt.After(mergedAt) {
+			continue
+		}
+		if carrier == nil || row.MergedAt.Before(carrier.MergedAt) {
+			carrier = row
+		}
+	}
+	if carrier != nil {
+		return carrier, nil
+	}
+	return &recorded[0], nil
 }
 
 // OtherIssueBase returns the recorded pull request whose head is pr's non-default base and
 // whose issue differs from pr's in the same repository, regardless of pull request state: on an
-// issue branch, that issue's own pull request (basePullRequestRow); on a branch of no issue's
-// shape, the first recorded pull request of another issue, open ones first, then in number order
-// (pullRequestRowsOnBranchInEveryState), so a merged or closed one counts as an open one does.
-// It returns nil if either branch name is unknown or no such pull request is recorded. It is the
-// one judge of whether a merge went into another issue's branch: merged records its answer on the
-// merged pull request (record.PullRequest.MergedIntoIssueBase), which every later reader of that
-// row reads, and the daemon's merge read asks it of each merged candidate GitHub answers.
+// issue branch, that issue's own pull request; on a branch of no issue's shape, the first recorded
+// pull request of another issue in every state, so a merged or closed one counts as an open one
+// does. It returns nil if either branch name is unknown or no such pull request is recorded. It is
+// the one judge of whether a merge went into another issue's branch: merged records its answer on
+// the merged pull request (record.PullRequest.MergedIntoIssueBase), which every later reader of
+// that row reads, and the daemon's merge read asks it of each merged candidate GitHub answers.
 func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*record.PullRequest, error) {
 	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
 		return nil, nil
 	}
-	if _, ok := claim.BranchIssue(pr.Base); ok {
-		base, err := e.basePullRequestRow(ctx, tx, pr.Repo, pr.Base)
+	if key, ok := claim.BranchIssue(pr.Base); ok {
+		base, err := e.issueBranchPullRequestRow(ctx, tx, pr.Repo, key, pr.Base)
 		if err != nil || base == nil || base.Issue == pr.Issue {
 			return nil, err
 		}
@@ -868,7 +888,9 @@ type stackedCheckPath struct {
 // also stop a cycle.
 // If the recorded merge is older or its time cannot order it after this merge, the change waits
 // for that branch to merge again.
-// If firstBase is non-nil, the first step uses that row instead of reading it again.
+// If firstBase is non-nil and the base is an issue branch, the first step uses that row instead of
+// reading it again; on a branch no issue key names, every step reads its carrier by time
+// (stackedBaseRow).
 func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr, firstBase *record.PullRequest) (stackedCheckPath, error) {
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
 		if !pr.MergedIntoIssueBase {
@@ -876,9 +898,9 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr, firstBase 
 		}
 		next := firstBase
 		firstBase = nil
-		if next == nil {
+		if _, named := claim.BranchIssue(pr.Base); next == nil || !named {
 			var err error
-			next, err = e.basePullRequestRow(ctx, tx, pr.Repo, pr.Base)
+			next, err = e.stackedBaseRow(ctx, tx, pr.Repo, pr.Base, pr.MergedAt)
 			if err != nil {
 				return stackedCheckPath{}, err
 			}

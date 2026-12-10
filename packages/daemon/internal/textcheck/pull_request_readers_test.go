@@ -159,7 +159,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.startAtFirstStep"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
 		test: "TestAResumedStepNamesItsTasksPullRequest"},
-	{file: "internal/workflow/pullrequest.go", fn: "Engine.basePullRequestRow"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "INFRA-5910",
+	{file: "internal/workflow/pullrequest.go", fn: "Engine.issueBranchPullRequestRow"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "INFRA-5910",
 		test: "TestAMergeIntoAStackedBaseClosesNothing"},
 	{file: "internal/workflow/pullrequest.go", fn: "MergingAt"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "INFRA-5910",
 		test: "TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge"},

@@ -2115,23 +2115,11 @@ type PullRequest struct {
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's repository and number (migration 20261120144241 says why, and
-	// 20261204192929 keys it by the repository and number), which only the whole reads load:
-	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and OpenPullRequestsOnBranch. A list read and a row read (PullRequestRow,
-	// PullRequestRowOfTask, MergePullRequestRow, TaskPullRequestRows, TaskPullRequestRowsOf,
-	// PullRequestRowOnBranch, PullRequestRowByNumber, OpenPullRequestRowsOnBranch, LeftPullRequests,
-	// PullRequestsOf, PullRequestSetsOf, PullRequestSetsAndMergesOf, OpenPullRequests,
-	// OpenPullRequestsOnBase) load none of it and mark their records (readBy), which PutPullRequest
-	// refuses.
+	// 20261204192929 keys it by the repository and number), which only the whole reads load.
 	SettledHeads []Settlement
-	// readBy names the read that made the record with none of what it remembers - the list reads
-	// OpenPullRequests, OpenPullRequestsOnBase, OpenPullRequestRowsOnBranch, PullRequestsOf,
-	// PullRequestSetsOf, PullRequestSetsAndMergesOf, TaskPullRequestRows, TaskPullRequestRowsOf and
-	// LeftPullRequests, and the row reads PullRequestRow, PullRequestRowOfTask, MergePullRequestRow,
-	// PullRequestRowOnBranch and PullRequestRowByNumber - and is "" for a record one of the whole
-	// reads made, or that no read made. Such a read loads neither SettledHeads nor HeadRun.Settled,
-	// so a write of its record would delete every remembered head: PutPullRequest refuses it,
-	// naming the read.
+	// readBy names the read that made the record with none of what it remembers, and is "" for a
+	// record a whole read made, or that no read made. A write of such a record would delete every
+	// remembered head, so PutPullRequest refuses it, naming the read.
 	readBy string
 	// Pushes are the branch's pushes the daemon still reads: every push whose own move, its two
 	// heads, the record has not made (Moves) - a push still on its way from the head, a link of a
@@ -3924,10 +3912,8 @@ type Store interface {
 	PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error)
 	OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// PullRequestRowsOnBranch is each pull request of repo recorded on branch, whatever its state
-	// and its issue, open ones first and then in number order, repo compared without case, as rows
-	// alone: PutPullRequest refuses their records, naming the read. It is the read of a base that no
-	// issue's branch name gives (workflow's OtherIssueBase), which counts a recorded pull request
-	// whether it is open, merged or closed.
+	// and its issue, open ones first, then the newest merge first, then in number order, repo
+	// compared without case, as rows alone.
 	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
 	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
