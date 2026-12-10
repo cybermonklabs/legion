@@ -1720,8 +1720,10 @@ type Artifact struct {
 	CreatedAt time.Time `json:"created_at"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
 	// is in no list of its issue's or its project's documents, plays no role, and its approval no
-	// longer stands, while its row, its versions and its address stay readable. No response
-	// carries it.
+	// longer stands, while its row, its versions and its address stay readable. No JSON body
+	// carries it, since a client of a release before reads an artifact strictly: a read of the one
+	// document answers it in the Dispatch-Document-Retired header
+	// (contracts.DispatchDocumentRetiredHeader).
 	Retired  bool      `json:"-"`
 	Versions []Version `json:"versions"`
 	// Approval is the document's approval as of its latest version, derived from

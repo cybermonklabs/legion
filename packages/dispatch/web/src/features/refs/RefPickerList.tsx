@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -321,11 +321,44 @@ export function RefRowDetail({
   );
 }
 
+/** The row content that can change its height or the width available to its wrapped detail.
+ *  Compare values, not row identity: filtering and search can rebuild unchanged rows. */
+function sameRowContent(one: RefPickerRow, other: RefPickerRow | undefined): boolean {
+  return (
+    one === other ||
+    (other !== undefined &&
+      one.id === other.id &&
+      one.kind === other.kind &&
+      one.label === other.label &&
+      one.detail === other.detail &&
+      one.seen === other.seen &&
+      one.held === other.held &&
+      one.parts?.kind === other.parts?.kind &&
+      one.agent?.sessionId === other.agent?.sessionId &&
+      one.agent?.storedTitle === other.agent?.storedTitle &&
+      one.agent?.words === other.agent?.words &&
+      one.prose?.markdown === other.prose?.markdown)
+  );
+}
+
+function sameRowsThrough(
+  rows: readonly RefPickerRow[],
+  previous: readonly RefPickerRow[],
+  last: number
+): boolean {
+  for (let index = 0; index <= last; index++) {
+    const row = rows[index];
+    if (row === undefined || !sameRowContent(row, previous[index])) return false;
+  }
+  return true;
+}
+
 /**
  * The reference picker's flat list. The host owns the field and applies each insertion.
  */
 export function RefPickerList({
   id,
+  layoutAbove,
   onTake,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
@@ -333,6 +366,10 @@ export function RefPickerList({
   /** What the box that opened it points `aria-controls` at, so the two are one widget to a
    *  reader who cannot see them. */
   id?: string;
+  /** What the host draws above this list in the page's flow, as one value that changes whenever
+   *  that content can change height: a field's fitted height and the target chips under it. A
+   *  change places the active row again; equal values need no geometry read to check for a move. */
+  layoutAbove?: string;
   /** Applies the pick to the host's own draft: the picker decides what to write and where, and
    *  the host writes it. */
   onTake: (insertion: RefPickerInsertion) => void;
@@ -342,10 +379,50 @@ export function RefPickerList({
   words?: RefPickerWords;
 }): ReactNode {
   const rowIdPrefix = useId();
-  // A row's detail is cut to one line, and its `title` gives the whole detail back. A surface
-  // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
-  // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
+  const activeOption = useRef<HTMLDivElement | null>(null);
+  // A row's detail wraps on surfaces with no tooltips, and a session's full id adds a line.
   const tooltips = useTooltips();
+  const placed = useRef<
+    | {
+        index: number;
+        layoutAbove: string | undefined;
+        rows: readonly RefPickerRow[];
+        words: RefPickerWords;
+      }
+    | undefined
+  >(undefined);
+  const activeIndex =
+    picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
+  // A composer draws this list in the page's flow. Record its moves through `placeInView` so
+  // landing corrections can distinguish them from the reader's own scroll.
+  // Content above the list or a refresh can move the active row without changing its id or index.
+  // Compare the host's layout value and the ordered prefix, without measuring unchanged typing.
+  useLayoutEffect(() => {
+    if (!picker.open || activeIndex === -1) {
+      placed.current = undefined;
+      return;
+    }
+    const previous = placed.current;
+    if (
+      previous !== undefined &&
+      previous.layoutAbove === layoutAbove &&
+      previous.index === activeIndex &&
+      previous.words.parts.blocks.control === words.parts.blocks.control &&
+      previous.words.parts.documents.control === words.parts.documents.control &&
+      sameRowsThrough(picker.rows, previous.rows, activeIndex)
+    ) {
+      return;
+    }
+    placed.current = {
+      index: activeIndex,
+      layoutAbove,
+      rows: picker.rows,
+      words,
+    };
+    if (activeOption.current !== null) {
+      placeInView(activeOption.current, { block: "nearest" });
+    }
+  }, [picker.open, activeIndex, picker.rows, layoutAbove, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);
@@ -394,17 +471,7 @@ export function RefPickerList({
       }}
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => picker.highlight(one.id)}
-      // The active row is kept in view through the call that records the move (`placeInView`,
-      // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
-      // row near the list's edge can move the page or the Inbox's reading column, which a landing
-      // correction watches.
-      ref={
-        one.id === picker.activeId
-          ? (element) => {
-              if (element !== null) placeInView(element, { block: "nearest" });
-            }
-          : undefined
-      }
+      ref={one.id === picker.activeId ? activeOption : undefined}
       data-ref-kind={one.kind}
       role="option"
       tabIndex={-1}
