@@ -392,6 +392,34 @@ func (f itemRowFixture) routeWrite(
 ) lockedItemWrite {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, f.deps)
+	return f.routeWriteOn(handler, pid, writes, send, wrote)
+}
+
+// routeWriteAndDocs is routeWrite for a route whose transaction runs under
+// docs.Service.WithPrepared: the handler and its document service share the one connection
+// (oneConnectionProcess), so a busy legacy owner row, which WithPrepared waits for on its document
+// service's pool, is waited for on the backend the test watches.
+func (f itemRowFixture) routeWriteAndDocs(
+	t *testing.T,
+	writes string,
+	send func(handler http.Handler) *httptest.ResponseRecorder,
+	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
+) lockedItemWrite {
+	t.Helper()
+	deps, pid := oneConnectionProcess(t, f.deps)
+	mux := http.NewServeMux()
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	return f.routeWriteOn(mux, pid, writes, send, wrote)
+}
+
+// routeWriteOn is the row routeWrite readies on handler, whose one connection's backend is pid.
+func (f itemRowFixture) routeWriteOn(
+	handler http.Handler,
+	pid uint32,
+	writes string,
+	send func(handler http.Handler) *httptest.ResponseRecorder,
+	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
+) lockedItemWrite {
 	var answer *httptest.ResponseRecorder
 	return lockedItemWrite{
 		database: f.database,
@@ -1140,6 +1168,25 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
+	return docsOn(t, deps, callStore), pid
+}
+
+// oneConnectionProcess is deps on a store of one connection (oneConnectionStore) that the routes
+// and their document service share, as one process serves both on one pool, and the backend of
+// that connection. A document transaction that meets a busy legacy owner row
+// (docs.Service.WithPrepared) waits for the row on its document service's pool, so here it waits
+// on the backend the test watches.
+func oneConnectionProcess(t *testing.T, deps Deps) (Deps, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStore(t, deps)
+	deps.Store, deps.Docs = callStore, docsOn(t, deps, callStore)
+	return deps, pid
+}
+
+// docsOn is a document service on callStore that serves the same event broker, identity and
+// origins as deps.
+func docsOn(t *testing.T, deps Deps, callStore *store.Store) *docs.Service {
+	t.Helper()
 	service := docs.New(docs.Deps{
 		Store:    callStore,
 		Events:   deps.Events,
@@ -1150,8 +1197,8 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	// first, which leaves the service its connection while it shuts down.
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown the command's document service: %v", err)
+			t.Errorf("shutdown the call's document service: %v", err)
 		}
 	})
-	return service, pid
+	return service
 }

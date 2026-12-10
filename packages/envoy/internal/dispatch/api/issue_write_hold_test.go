@@ -244,12 +244,15 @@ func TestClosingAndReopeningWaitForTheirDocumentsRoomOutsideTheirTransactions(t 
 }
 
 // readyHeldBlockedByOwner is a PATCH of blocked_by, a dependency write, behind the issue's owner,
-// which its transaction locks after the dependency locks.
+// which its transaction locks after the dependency locks. The PATCH's transaction runs under
+// docs.Service.WithPrepared (writeIssuePrepared), which waits for a busy legacy owner row on its
+// document service's pool, so the handler shares its one connection with its document service
+// (routeWriteAndDocs).
 func readyHeldBlockedByOwner(t *testing.T) (lockedItemWrite, storetest.HeldWaitLock) {
 	t.Helper()
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Blocked behind an owner", "A spec.\n")
 	blocker := createSpecIssue(t, fixture.handler, "LOCK", "The separate prerequisite for this dependency.\n")
-	write := fixture.routeWrite(t, "the issue's blocked_by", func(handler http.Handler) *httptest.ResponseRecorder {
+	write := fixture.routeWriteAndDocs(t, "the issue's blocked_by", func(handler http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey,
 			map[string]any{"blocked_by": []string{blocker.Key}}, "alice")
 	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -261,12 +264,13 @@ func readyHeldBlockedByOwner(t *testing.T) (lockedItemWrite, storetest.HeldWaitL
 }
 
 // readyHeldRankOwner is a PATCH of rank behind the issue's owner, which its transaction locks,
-// with the neighbour's, after the project's rank lock.
+// with the neighbour's, after the project's rank lock. Its handler shares its one connection with
+// its document service, as readyHeldBlockedByOwner's does.
 func readyHeldRankOwner(t *testing.T) (lockedItemWrite, storetest.HeldWaitLock) {
 	t.Helper()
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Ranked behind an owner", "A spec.\n")
 	neighbour := createSpecIssue(t, fixture.handler, "LOCK", "An adjacent card with unrelated work.\n")
-	write := fixture.routeWrite(t, "the issue's rank", func(handler http.Handler) *httptest.ResponseRecorder {
+	write := fixture.routeWriteAndDocs(t, "the issue's rank", func(handler http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey,
 			map[string]any{"rank": map[string]any{"after": neighbour.Key}}, "alice")
 	}, func(t *testing.T, answer *httptest.ResponseRecorder) {

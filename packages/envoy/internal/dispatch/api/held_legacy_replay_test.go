@@ -654,10 +654,18 @@ func testEarlierBuildIssueAskRepair(t *testing.T) {
 	issue := createInteractionIssue(t, fixture.handler, "LOCK", "An older close behind an earlier build", "Context.\n")
 	id := createSessionAsk(t, fixture.handler, issue.Key, "Which region?")
 	actor := model.Actor{Kind: "user", ID: "alice"}
+	// The create armed the spec's settlement, and the close stops a settle timer it finds armed
+	// (docs closeRecordLocked), leaving the row to the resumption, which this fixture never runs.
+	// So the spec settles on the open issue first (awaitIssueRoomsClosed), and awaitTheGateFree
+	// below finds no settlement owed.
+	awaitSettled(t, fixture.database, issue.PrimaryArtifactID)
 	closeWithoutWithdrawing(t, fixture, issue.Key, &actor, time.Now().Add(-time.Hour))
 	awaitTheGateFree(t, fixture.database, issue.PrimaryArtifactID)
 	registerEarlierBuildProcess(t, fixture.database)
-	call, pid := oneConnectionServer(t, fixture.deps)
+	// The repair's attempt runs under docs.Service.WithPrepared, which waits for the busy row on
+	// its document service's pool (store.RetryHeld there), so the server and its document service
+	// share the one connection the hold watches.
+	call, pid := oneConnectionServerAndDocs(t, fixture.deps)
 	type answer struct {
 		repaired IssueAskRepair
 		err      error
@@ -674,12 +682,25 @@ func testEarlierBuildIssueAskRepair(t *testing.T) {
 	requireWithdrawn(t, fixture.handler, issue.Key, id, actor)
 }
 
+// oneConnectionServerAndDocs is oneConnectionServer whose document service shares its one
+// connection (oneConnectionProcess), for a seam whose attempt runs under
+// docs.Service.WithPrepared: that waits for a busy legacy row on its document service's pool, and
+// so on the backend the test watches, as it does where one process serves both on one pool.
+func oneConnectionServerAndDocs(t *testing.T, deps Deps) (*server, uint32) {
+	t.Helper()
+	callDeps, pid := oneConnectionProcess(t, deps)
+	served := register(http.NewServeMux(), t.Context(), callDeps)
+	t.Cleanup(served.waitBackground)
+	return served, pid
+}
+
 // testEarlierBuildRewriteWrite writes a person's Rewrite of an ask (applyAskRewrite), or its
 // failure (writeAskRewriteFailure), behind the issue's row, on the run's tracked context.
 func testEarlierBuildRewriteWrite(t *testing.T, failed bool) {
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour, store: earlierBuildStore(t)}, "A rewrite behind an earlier build", "A spec.\n")
 	id := createSessionAsk(t, fixture.handler, fixture.issueKey, "Which region?")
-	call, pid := oneConnectionServer(t, fixture.deps)
+	// applyAskRewrite's attempt runs under docs.Service.WithPrepared, as the repair's does.
+	call, pid := oneConnectionServerAndDocs(t, fixture.deps)
 	ctx := store.WithTransactionTracking(context.Background())
 	ask, err := call.loadAsk(ctx, fixture.database.Pool, id)
 	if err != nil {
