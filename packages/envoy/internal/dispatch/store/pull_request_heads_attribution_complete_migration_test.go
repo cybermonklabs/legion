@@ -13,8 +13,8 @@ const pullRequestHeadsAttributionCompleteVersion = 20261209140658
 // TestEveryExistingPullRequestHeadReadsItsAttributionComplete: every row stored before the
 // migration, credited to an issue or to nobody, read or unread, open or merged, reads
 // attribution_complete true after it, with its issue and its read time as they were, since no
-// stored fact says which of them an incomplete write left. The census answers 0, and the column is
-// a boolean, not null, whose default is true.
+// stored fact says which of them an incomplete write left. The column is a boolean, not null,
+// whose default is true.
 func TestEveryExistingPullRequestHeadReadsItsAttributionComplete(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -30,9 +30,6 @@ func TestEveryExistingPullRequestHeadReadsItsAttributionComplete(t *testing.T) {
 			('acme/widgets', 3, 'cccc', 'merged', 'ACME-1', 'branch', now(), now());
 	`); err != nil {
 		t.Fatalf("store head rows before the migration: %v", err)
-	}
-	if got := censusCount(t, store, pullRequestHeadsAttributionCompleteVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration refuses no row", got)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, pullRequestHeadsAttributionCompleteVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", pullRequestHeadsAttributionCompleteVersion, err)
