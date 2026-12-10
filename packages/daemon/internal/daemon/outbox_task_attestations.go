@@ -33,6 +33,10 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	var evidence []record.Attestation
 	var current bool
 	var mergedHead string
+	// starts is the count of starts of the run the read serves: an owner's acceptance raises no
+	// entry, so after a return the next run of the same place reads at the same entry, position and
+	// head, and only its starts tells its ancestry fact from the one the run before it applied.
+	var starts int64
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 		if err != nil {
@@ -45,6 +49,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 				"position", task.Place.Position, "payload_position", payload.AttestationPosition)
 			return nil
 		}
+		starts = run.Ref.Starts()
 		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
@@ -112,7 +117,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	if err != nil {
 		return err
 	}
-	key := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, payload.AttestationEntry, head, sha256.Sum256(snapshot))
+	key := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, payload.AttestationEntry, starts, head, sha256.Sum256(snapshot))
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,
 		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt,
 		Head: head, Inputs: covered, SourceHeads: inputs, ReadAttestations: true,
