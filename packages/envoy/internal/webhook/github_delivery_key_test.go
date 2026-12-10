@@ -217,16 +217,17 @@ func envelopeTopics(items []contracts.Envelope) []string {
 func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectOption) (*bus.Client, error) {
 	t.Helper()
 	logs := &logtest.Buffer{}
+	dump := func() { t.Logf("the bus client's log:\n%s", logs.String()) }
 	own := bus.WithLogger(logging.NewWithWriter("test", logs).Slog())
 	client, err := bus.ConnectOwningStream(servers, append(slices.Clone(options), own)...)
 	if err != nil {
-		t.Logf("the bus client's log:\n%s", logs.String())
+		dump()
 		return nil, err
 	}
 	t.Cleanup(func() {
 		bustest.Close(t, client)
 		if t.Failed() {
-			t.Logf("the bus client's log:\n%s", logs.String())
+			dump()
 		}
 	})
 	return client, nil

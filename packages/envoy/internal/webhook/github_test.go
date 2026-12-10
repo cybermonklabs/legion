@@ -1416,10 +1416,7 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 // delivery, and the event was never stored. The subject now cuts such a ref to fit, and the push
 // is answered 200 and stored by a real NATS server.
 func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
-	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
+	client := githubStream(t)
 
 	const secret = "s"
 	ref := "refs/heads/" + strings.Repeat("a", 5000)
