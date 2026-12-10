@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -247,7 +248,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	// query vector matches every stored vector, and no keyword can match X.
 	stop(t, head)
 	head = b.startCurrent(t, env)
-	var search model.SearchResponse
+	var search displaymodel.SearchResponse
 	upkeepRequire(t, json.Unmarshal(head.call(t, http.MethodGet, "/api/v1/search?q=xyzzypair", "", http.StatusOK), &search))
 	if search.Degraded != "" {
 		t.Fatalf("meaning search fell back to keywords: %s", search.Degraded)

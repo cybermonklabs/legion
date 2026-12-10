@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	searchmodel "github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,7 +58,7 @@ func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 					t.Helper()
 					for i, query := range queries {
 						answer := searchResponse(t, handler, "q="+query)
-						matched := slices.ContainsFunc(answer.Results, func(r searchmodel.SearchResult) bool { return r.ID == issue.Key })
+						matched := slices.ContainsFunc(answer.Results, func(r displaymodel.SearchResult) bool { return r.ID == issue.Key })
 						if answer.Degraded != "" || matched != (i == expected) {
 							t.Fatalf("%s: query %q found issue=%t, degraded=%q; want issue=%t", stage, query, matched, answer.Degraded, i == expected)
 						}
