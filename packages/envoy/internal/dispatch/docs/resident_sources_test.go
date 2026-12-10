@@ -20,11 +20,9 @@ import (
 // A resident room's text read serves the sources of the one rendering it reuses - the room load's
 // here - with the anchor times of the state its tree was read from, and renders nothing for them.
 // A later margin record changes no rendering: the next read answers the record's time, still
-// with no render and no new build. The load holds its rendering only weakly (keepReplica), so the
-// collector stays paused until the reads are done.
+// with no render and no new build.
 func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders, and pauseCollections sets the
-	// process's debug.SetGCPercent.
+	// Not parallel: countRenders installs documentRenders.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "source ranges")
 	service := newTestServiceOnTo(t, database, nil)
@@ -33,7 +31,6 @@ func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *te
 	state, markdown := markedReadState(t, 3)
 	appendUpdates(t, NewPgVersioned(database), artifactID, state)
 
-	resume := pauseCollections(t)
 	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
 	builds := residentReadBuildCounter(t, service)
 	before := builds()
@@ -71,12 +68,149 @@ func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *te
 	read("the read after a margin record", []*string{new(sourceCreatedAt), new(later), nil})
 
 	rendered := renders()
-	resume()
 	if len(rendered) != 0 {
 		t.Errorf("the resident reads rendered %d times, want 0: the load's rendering carries the sources:\n%s", len(rendered), renderedList(rendered))
 	}
 	if built := builds() - before; built != 1 {
 		t.Errorf("the resident reads built %d entries, want 1: a margin record moves only the anchor times", built)
+	}
+}
+
+// A browser keystroke is spliced into the room's rendering, which records no source ranges. A
+// plain read reuses the splice and renders nothing. The first read that serves sources finds that
+// entry without them and renders once, with them, and the read after it renders nothing more.
+func TestAPlainReadReusesASpliceAndASourcesReadRendersItOnce(t *testing.T) {
+	// Not parallel: countRenders installs documentRenders.
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "spliced source ranges")
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	state, _ := markedReadState(t, 2)
+	appendUpdates(t, NewPgVersioned(database), artifactID, state)
+	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	text := peer.text("Before")
+	peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Now ", nil) })
+
+	const first, second = "Now Before marked words after.", "Before marked words after."
+	markdown := first + "\n\n" + second + "\n"
+	builds := residentReadBuildCounter(t, service)
+	before := builds()
+	renders := countRenders(t)
+	blocks, err := service.Blocks(t.Context(), artifactID)
+	if err != nil || len(blocks) != 2 || blocks[1].From != len(first)+2 {
+		t.Fatalf("the plain read = %+v, error %v; want two blocks, the second at byte %d", blocks, err, len(first)+2)
+	}
+	if rendered := renders(); len(rendered) != 0 {
+		t.Fatalf("the plain read rendered %d times, want 0: it takes the splice as it is:\n%s", len(rendered), renderedList(rendered))
+	}
+
+	ctx := WithTextSources(t.Context())
+	for _, what := range []string{"the first read that serves sources", "the second"} {
+		got, err := service.TextWithAsks(ctx, artifactID, true)
+		if err != nil || got.Markdown != markdown {
+			t.Fatalf("%s = %q, error %v; want %q", what, got.Markdown, err, markdown)
+		}
+		wantTop := []int{0, len(first) + 2}
+		wantAnchors := []struct {
+			from int
+			at   string
+		}{{len("Now Before "), sourceCreatedAt}, {len(first) + 2 + len("Before "), sourceLegacyAt}}
+		if len(got.Sources.TopLevel) != 2 || len(got.Sources.Anchors) != 2 {
+			t.Fatalf("%s returned %d top-level ranges and %d anchor segments, want 2 of each", what, len(got.Sources.TopLevel), len(got.Sources.Anchors))
+		}
+		for index, block := range got.Sources.TopLevel {
+			if block.From != wantTop[index] {
+				t.Errorf("%s: top-level child %d starts at %d, want %d", what, index, block.From, wantTop[index])
+			}
+			anchor, want := got.Sources.Anchors[index], wantAnchors[index]
+			wantRange := pmdoc.RenderSourceRange{From: want.from, To: want.from + len("marked words"), OK: true}
+			if anchor.Mark.Attrs.ID().Value() != fmt.Sprintf("comment-%06d", index) || anchor.Range != wantRange || anchor.CreatedAt == nil || *anchor.CreatedAt != want.at {
+				t.Errorf("%s: anchor %d = %#v with time %v, want comment-%06d over bytes %v with time %q", what, index, anchor, anchor.CreatedAt, index, wantRange, want.at)
+			}
+		}
+		if rendered := renders(); len(rendered) != 1 {
+			t.Errorf("after %s the reads rendered %d times, want 1: only the first read that serves sources renders:\n%s", what, len(rendered), renderedList(rendered))
+		}
+	}
+	if built := builds() - before; built != 2 {
+		t.Errorf("the reads built %d entries, want 2: the plain read's, and the one that records the sources", built)
+	}
+}
+
+// A read that serves sources joins no build of a plain read, which records none: it leads a build
+// of its own and answers while the plain build is still held, so it waits out one build however
+// many plain builds keystrokes start. Its entry is the room's; the held plain build's is not.
+func TestASourcesReadLeadsItsOwnBuildBesideAPlainOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "a plain build held")
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	state, _ := markedReadState(t, 2)
+	appendUpdates(t, NewPgVersioned(database), artifactID, state)
+	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	text := peer.text("Before")
+	peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Now ", nil) })
+	const first = "Now Before marked words after."
+
+	buildsBefore := service.ResidentReadBuildsForTest()
+	joinsBefore := service.ResidentReadJoinsForTest()
+	held, proceed := make(chan struct{}), make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, unhold)
+	var holding atomic.Bool
+	holding.Store(true)
+	service.OnResidentBuildForTest(func(string) {
+		if holding.CompareAndSwap(true, false) {
+			close(held)
+			<-proceed
+		}
+	})
+	type plainAnswer struct {
+		blocks []model.ArtifactBlock
+		err    error
+	}
+	plain := make(chan plainAnswer, 1)
+	go func() {
+		blocks, err := service.Blocks(t.Context(), artifactID)
+		plain <- plainAnswer{blocks, err}
+	}()
+	testwait.Receive(t, "the plain read's build to reach the build hook", held)
+
+	type sourcesAnswer struct {
+		text AskedText
+		err  error
+	}
+	sources := make(chan sourcesAnswer, 1)
+	go func() {
+		text, err := service.TextWithAsks(WithTextSources(t.Context()), artifactID, true)
+		sources <- sourcesAnswer{text, err}
+	}()
+	got := testwait.Receive(t, "the read that serves sources to answer while the plain build is held", sources)
+	if got.err != nil || len(got.text.Sources.TopLevel) != 2 || len(got.text.Sources.Anchors) != 2 {
+		t.Fatalf("the read that serves sources = %d top-level ranges and %d anchor segments, error %v; want 2 of each", len(got.text.Sources.TopLevel), len(got.text.Sources.Anchors), got.err)
+	}
+	if from := got.text.Sources.Anchors[0].Range.From; from != len("Now Before ") {
+		t.Errorf("the first anchor starts at byte %d, want %d: the sources are the keystroke's version", from, len("Now Before "))
+	}
+	if builds, joins := service.ResidentReadBuildsForTest()-buildsBefore, service.ResidentReadJoinsForTest()-joinsBefore; builds != 2 || joins != 0 {
+		t.Errorf("with the plain build held, the reads built %d entries and joined %d builds, want 2 and 0: the read that serves sources leads its own", builds, joins)
+	}
+
+	unhold()
+	answer := testwait.Receive(t, "the held plain read to answer", plain)
+	if answer.err != nil || len(answer.blocks) != 2 || answer.blocks[1].From != len(first)+2 {
+		t.Fatalf("the held plain read = %+v, error %v; want two blocks, the second at byte %d", answer.blocks, answer.err, len(first)+2)
+	}
+	buildsBefore = service.ResidentReadBuildsForTest()
+	again, err := service.TextWithAsks(WithTextSources(t.Context()), artifactID, true)
+	if err != nil || len(again.Sources.Anchors) != 2 {
+		t.Fatalf("the read after both builds = %d anchor segments, error %v; want 2", len(again.Sources.Anchors), err)
+	}
+	if builds := service.ResidentReadBuildsForTest() - buildsBefore; builds != 0 {
+		t.Errorf("the read after both builds built %d entries, want 0: the room keeps the entry with sources, not the held plain build's", builds)
 	}
 }
 
@@ -101,7 +235,7 @@ func TestAResidentReadAfterAMarginCommitDoesNotJoinAnEarlierBuild(t *testing.T) 
 	testcleanup.Add(t, unhold)
 	var holding atomic.Bool
 	holding.Store(true)
-	service.BeforeResidentReadBuildForTest(func() {
+	service.OnResidentBuildForTest(func(string) {
 		if holding.CompareAndSwap(true, false) {
 			close(held)
 			<-proceed
@@ -168,13 +302,12 @@ func TestAResidentReadAfterAMarginCommitDoesNotJoinAnEarlierBuild(t *testing.T) 
 // write, so its fork takes a new render; an unanchored fork reuses the target's. Both published
 // renderings must carry their sources through the warm room to the next resident read.
 func TestAnUploadsResidentReadKeepsItsAnchorSourcesWithoutAnotherRender(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders, and pauseCollections changes the GC.
+	// Not parallel: countRenders installs documentRenders.
 	for _, anchored := range []bool{false, true} {
 		t.Run(fmt.Sprintf("anchored=%t", anchored), func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			holdRoomsResident(t, service)
-			resume := pauseCollections(t)
 			seedServiceText(t, service, artifactID, "The quick brown fox.\n")
 			settleCurrentGeneration(t, service, artifactID)
 			alice := model.Actor{Kind: "user", ID: "alice"}
@@ -201,19 +334,16 @@ func TestAnUploadsResidentReadKeepsItsAnchorSourcesWithoutAnotherRender(t *testi
 			if live == nil {
 				t.Fatal("the upload left no resident room")
 			}
-			snapshot, err := snapshotDocument(live)
+			var times anchorTimes
+			tree, err := service.liveTreeWithTimes(live, &times)
 			if err != nil {
-				t.Fatalf("snapshot the uploaded document: %v", err)
-			}
-			tree, err := treeOf(snapshot)
-			if err != nil {
-				t.Fatalf("read the uploaded tree for a fresh render: %v", err)
+				t.Fatalf("read the uploaded tree and its anchor times for a fresh render: %v", err)
 			}
 			markdown, _, want, err := renderTextSources(tree)
 			if err != nil || markdown != uploadedText || len(want.TopLevel) != 2 {
 				t.Fatalf("fresh render = %q, sources %#v, error %v; want the uploaded text and two ranges", markdown, want, err)
 			}
-			want.takeMarginTimes(snapshot)
+			want.setTimes(times)
 			if anchored {
 				if len(want.Anchors) != 1 {
 					t.Fatalf("the uploaded document has %d anchors, want the open comment", len(want.Anchors))
@@ -231,7 +361,6 @@ func TestAnUploadsResidentReadKeepsItsAnchorSourcesWithoutAnotherRender(t *testi
 			renders := countRenders(t)
 			got, err := service.TextWithAsks(WithTextSources(t.Context()), artifactID, true)
 			rendered := renders()
-			resume()
 			if err != nil || got.Markdown != markdown {
 				t.Fatalf("the resident read = %q, error %v; want %q", got.Markdown, err, markdown)
 			}

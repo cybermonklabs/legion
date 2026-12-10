@@ -532,6 +532,10 @@ const markdownTreeText = "With Dispatch-Trees: 1 the markdown is also given as m
 	"reader that also sends Dispatch-Marks: 1 is served on it the marks of the comments, suggestions and anchored " +
 	"asks it may read, each with its mark id over its own words, and a request without that header no anchor mark."
 
+// resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
+// the `…` marks of the line they answer (lineWords).
+const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
+
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count
 // would change with every tool spec added. The answer's own rows are the count. The tools it

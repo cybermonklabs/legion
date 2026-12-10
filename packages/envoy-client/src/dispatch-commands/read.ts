@@ -28,7 +28,13 @@ import {
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
-import { approvalLine, documentListLines, liveBlocks, readRefOwner } from "./document-targets";
+import {
+  approvalLine,
+  documentListLines,
+  liveBlocks,
+  readRefOwner,
+  retiredLine,
+} from "./document-targets";
 import {
   DocumentNotFoundError,
   dispatchAnswered,
@@ -396,7 +402,11 @@ export async function readCommand(
     const { artifact } = resolved;
     const ownerKey = resolved.issue?.key ?? artifact.project;
     const documentRef = dispatchDocumentRef(ownerKey, artifact.slug);
-    const approval = approvalLine(artifact, typeof resolved.issue?.closed_at === "string");
+    const approval = approvalLine(
+      artifact,
+      typeof resolved.issue?.closed_at === "string",
+      resolved.retired === true
+    );
     return {
       text: [
         `Document: ${ownerKey} / ${artifact.name}`,
@@ -405,6 +415,7 @@ export async function readCommand(
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
         `Versions: ${(artifact.versions ?? []).length}`,
+        ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
         ...(await graphSections(client, documentRef, cut)),
       ].join("\n"),

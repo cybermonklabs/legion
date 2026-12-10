@@ -157,6 +157,14 @@ const READ_PLACES: readonly Place[] = [
       await expect(drawing).toHaveAttribute(DOCUMENT_DRAWN, "true");
       await expect(drawing).toHaveAttribute("data-read-only", "true");
       await expect(body.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
+      // The pane draws the selected thread inside the drawn document, below its block (the
+      // thread slot of web/src/features/doc/DocumentView.tsx), and marks it read once its newest
+      // reply has been on the screen for a second (`useMarkThreadRead`). The answer redraws the
+      // thread without its unread marks. So the row waits for the mark before its gestures: a
+      // redraw between a gesture and the row's read of the page's selection would be a change of
+      // the page the row did not make.
+      await expect(drawing.locator("[data-inbox-thread-turn]").first()).toBeVisible();
+      await expect(drawing.locator("[data-inbox-thread-unread]")).toHaveCount(0);
       return drawing;
     },
   },
@@ -610,7 +618,7 @@ const EDITED_BLOCKS = [
   { defined: "harbour crane", landsAfter: "the tide", stored: "the tidexyz turns." },
   { defined: "night pilot", landsAfter: "the barge", stored: "the bargexyz past" },
 ] as const;
-
+// SLOW(>=2s): a seeded spec, two definitions, Escape, clicks and stored typing across two blocks.
 test("after Escape closes Define in the editable live spec, one click puts the caret where it lands and typing goes there, in two blocks", async ({
   page,
 }) => {
@@ -720,6 +728,8 @@ for (const place of READ_PLACES) {
     });
   });
 
+  // SLOW(>=2s): a seeded issue opened in its place and, in the Inbox, its thread's read mark
+  // waited for, a definition, Escape, a click, a Shift-click and a second definition.
   test(`after Escape closes Define in ${place.name}, a click inside the defined words and a Shift-click past them select the words between`, async ({
     page,
   }) => {

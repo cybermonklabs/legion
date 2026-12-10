@@ -25,6 +25,7 @@ go_test(
         "keyword_registration_test.go",
         "parallel_rule_test.go",
         "processes_test.go",
+        "prune_rollback_cancellation_test.go",
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
     ],

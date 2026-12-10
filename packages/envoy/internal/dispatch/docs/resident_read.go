@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"weak"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -12,50 +11,30 @@ import (
 )
 
 // residentRendering belongs to one live room. entry, rendering and flight can describe only
-// generation, which the commit note moves under the live document's write lock; a margin commit
-// also drops the flight (noteFragmentCommit). mu protects
-// every field except fragment and margin, the live roots set during load. No holder of mu
-// takes the live document's or replica's lock.
+// generation, which the commit note moves under the live document's write lock
+// (roomRendering.note); a margin commit also drops the flight (moveMarginGeneration). mu protects
+// those fields, and no holder takes the live document's lock or the room's deliver. rendering is
+// the room's rendering of generation, which the note sets once it has made that commit's
+// rendering, and the load at generation 0 (keepRendering): a read inside the live document's View
+// then sees the generation and the rendering of one commit.
+// residentRendering holds the live room's cached read entry by fragment generation.
 type residentRendering struct {
-	fragment   *crdt.YXmlFragment
-	margin     *crdt.YMap
 	mu         sync.Mutex
 	generation uint64
 	entry      *documentRead
-	rendering  *replicaRendering
+	rendering  *layoutRendering
 	flight     *residentReadFlight
-	// marginGeneration counts the commits that changed the margin map, which leave the
-	// rendering alone; entryMarginGeneration is the count entry's anchor times were read at.
+	// marginGeneration counts the commits that changed the margin map, which leave the rendering
+	// alone; entryMarginGeneration is the count entry's anchor times were read at.
 	marginGeneration, entryMarginGeneration uint64
-	// loaded is the load's rendering, held weakly until the replica takes its base.
-	loaded weak.Pointer[replicaRendering]
-	// base keeps the markdown and layout from a successful generation-zero read until the
-	// replica starts. The first log base has that fragment even if the live room has moved
-	// on, and the independent base holder does not keep the load's weak wrapper alive.
-	base      *replicaRendering
-	baseTaken bool
 }
 
-// takeBase takes and clears the original log base's rendering sources, preferring the load's
-// rendering to a generation-zero read's. initial says whether the replica can offer a whole
-// rendering of this base to generation-zero reads.
-func (cache *residentRendering) takeBase() (base *replicaRendering, fromLoad, initial bool) {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	initial = !cache.baseTaken
-	base = cache.base
-	cache.base, cache.baseTaken = nil, true
-	loaded := cache.loaded.Value()
-	cache.loaded = weak.Pointer[replicaRendering]{}
-	if loaded != nil {
-		return loaded, true, initial
-	}
-	return base, false, initial
-}
-
-// residentReadFlight shares one snapshot and build between readers of the same fragment and
+// residentReadFlight shares one snapshot and build between the readers of the same fragment and
 // margin generations. Result fields are published by closing done. A commit can start a new
 // flight without waiting for the old one, whose readers still get the version they asked for.
+// tree is kept only on the flight (never on the resident entry) so concurrent ask-text readers
+// joining the flight receive the snapshot of that build and drop it once the flight ends.
+// sources says its leader records the text's sources, so its entry serves every read.
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead
@@ -63,113 +42,64 @@ type residentReadFlight struct {
 	times      anchorTimes
 	err        error
 	panicValue any
+	sources    bool
 }
 
-// noteFragmentCommit runs before the live document releases its write lock. A changed
-// fragment, including a delete that leaves the state vector alone, drops the previous entry.
-// A changed margin map marks the entry's anchor times stale and drops its flight, so new readers
-// take the new times. The returned fragment generation travels with this commit in the update log.
-func (cache *residentRendering) noteFragmentCommit(_ *crdt.Transaction, view *crdt.ApplyView) any {
-	root, margin := crdt.SharedType(cache.fragment), crdt.SharedType(cache.margin)
-	var changed, marginChanged bool
-	for _, kind := range view.ChangedTypes() {
-		if kind == margin {
-			marginChanged = true
-			continue
-		}
-		if !changed {
-			block, whole := fragmentChange(root, kind)
-			changed = block != nil || whole
-		}
+// residentRead returns the current room entry or shares one build of a miss. When wantAskTree is
+// true and the entry holds an ask block (holdsAsk), it also returns an owned tree of the same
+// generation: on a hit, read alongside the entry inside one live.View and validated after; on a
+// miss, the build's own owned snapshot, handed to that flight's readers and kept in no entry.
+// The leader reads the anchor times of its snapshot's marks in the same view. Validation and
+// rendering run after releasing that view. If a fragment or margin commit overtook the flight,
+// the old result answers its readers but cannot replace the room's current entry. An entry whose
+// margin map changed since it read its anchor times takes them again under the view, without
+// rendering. Where the read builds or joins a build, times receives that build's anchor times.
+//
+// times is not nil exactly for a read that serves sources (askedText under WithTextSources). Such
+// a read takes no entry built from a splice's rendering, which recorded none (withoutSources), and
+// joins no flight whose leader records none (residentReadFlight.sources): it leads a build that
+// records them in its place, which replaces that entry, and becomes the room's flight, so the
+// earlier flight answers only its own readers. So a read waits out at most one build.
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (read *documentRead, tree *pmdoc.Node, err error) {
+	wantSources := times != nil
+	usable := func(read *documentRead) bool {
+		return read != nil && (!wantSources || !read.withoutSources)
 	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if marginChanged {
-		cache.marginGeneration++
-		cache.flight = nil
-	}
-	if changed {
-		cache.generation++
-		cache.entry, cache.rendering, cache.flight = nil, nil, nil
-	}
-	return cache.generation
-}
-
-// keepResidentRendering offers the replica's rendering as of a logged commit. It belongs
-// to the live fragment only while the two generations match. A splice has no block offsets
-// to offer, even when its markdown did not change. The caller holds the replica's lock.
-func (r *renderedReplica) keepResidentRendering(generation uint64) {
 	cache := &r.resident
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if generation != cache.generation {
-		return
-	}
-	cache.rendering = nil
-	if rendering := r.rendering; rendering != nil && rendering.whole {
-		cache.rendering = rendering
-	}
-}
-
-// dropReplicaRendering clears rendering sources when the replica loses its footing. It
-// leaves the read entry alone because that entry was built from live, not from the replica.
-// The caller holds the replica's lock.
-func (cache *residentRendering) dropReplicaRendering() {
-	cache.mu.Lock()
-	cache.loaded = weak.Pointer[replicaRendering]{}
-	cache.rendering = nil
-	cache.base, cache.baseTaken = nil, true
-	cache.mu.Unlock()
-}
-
-// publishRead stores the result if no fragment or margin commit overtook the flight and releases
-// its waiters either way. The base is independent of the current generation.
-func (cache *residentRendering) publishRead(flight *residentReadFlight, base *replicaRendering) {
-	cache.mu.Lock()
-	if cache.flight == flight {
-		cache.entry, cache.flight = flight.read, nil
-		cache.entryMarginGeneration = cache.marginGeneration
-	}
-	if base != nil && !cache.baseTaken {
-		cache.base = base
-	}
-	close(flight.done)
-	cache.mu.Unlock()
-}
-
-// residentRead returns the current room entry or shares one build of a miss. It joins or
-// starts the flight under the live view, the same view the leader reads the tree and the
-// anchor times of its marks from. Validation and rendering run after releasing that view. If
-// a fragment or margin commit overtook the flight, the old result answers its readers but
-// cannot replace the room's current entry. An entry whose margin map changed since it read its
-// anchor times takes them
-// again under the view, without rendering. Where the read answers a tree, times receives that
-// tree's anchor times.
-func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
-	cache := &r.resident
-	cache.mu.Lock()
-	read := cache.entry
+	read = cache.entry
 	if cache.entryMarginGeneration != cache.marginGeneration {
 		read = nil
 	}
 	cache.mu.Unlock()
-	if read != nil {
+	if usable(read) && (!wantAskTree || !read.holdsAsk) {
 		return read, nil, nil
 	}
 
 	var flight *residentReadFlight
+	var flightTree *pmdoc.Node
+	var buildTimes anchorTimes
 	var lead bool
 	defer func() {
-		if lead {
-			if value := recover(); value != nil {
-				flight.panicValue = value
-				cache.publishRead(flight, nil)
-				panic(value)
-			}
+		if !lead {
+			return
+		}
+		flight.read, flight.tree, flight.times, flight.err = read, flightTree, buildTimes, err
+		flight.panicValue = recover()
+		cache.mu.Lock()
+		if cache.flight == flight {
+			cache.entry, cache.flight = read, nil
+			cache.entryMarginGeneration = cache.marginGeneration
+		}
+		close(flight.done)
+		cache.mu.Unlock()
+		if flight.panicValue != nil {
+			panic(flight.panicValue)
 		}
 	}()
 
-	var build residentEntryBuild
+	var snapshot *pmdoc.Node
+	var rendered *layoutRendering
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
 		read, flight = cache.entry, cache.flight
@@ -178,32 +108,45 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, time
 				refreshed := *read
 				refreshed.sources.Anchors = slices.Clone(read.sources.Anchors)
 				refreshed.sources.setAnchorTimes(func(id string) *string {
-					return marginTimeInView(view, cache.margin, id)
+					return marginTimeInView(view, r.margin, id)
 				})
 				cache.entry, read = &refreshed, &refreshed
 			}
 			cache.entryMarginGeneration = cache.marginGeneration
 		}
-		if read != nil || flight != nil {
+		if !usable(read) {
+			read = nil
+		}
+		if read != nil {
+			cache.mu.Unlock()
+			if wantAskTree && read.holdsAsk {
+				snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+			}
+			return
+		}
+		if flight != nil && (!wantSources || flight.sources) {
 			cache.mu.Unlock()
 			return
 		}
-		flight = &residentReadFlight{done: make(chan struct{})}
+		flight = &residentReadFlight{done: make(chan struct{}), sources: wantSources}
 		cache.flight, lead = flight, true
-		build.rendered = cache.rendering
-		if build.rendered == nil && cache.generation == 0 {
-			build.rendered = cache.loaded.Value()
-		}
-		build.prepareBase = cache.generation == 0 && !cache.baseTaken
+		rendered = cache.rendering
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
-		build.snapshot, build.err = pmdoc.ReadOwnedInView(view, cache.fragment)
-		if build.err == nil {
-			build.times = anchorTimesInView(view, cache.margin, build.snapshot)
+		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+		if err == nil {
+			buildTimes = anchorTimesInView(view, r.margin, snapshot)
 		}
 	})
 	if read != nil {
-		return read, nil, nil
+		if !wantAskTree || !read.holdsAsk {
+			return read, nil, nil
+		}
+		valid, validErr := validOwnedTree(snapshot, err)
+		if validErr != nil {
+			return nil, nil, validErr
+		}
+		return read, valid.Node(), nil
 	}
 	if !lead {
 		r.paths.residentReadJoins.Add(1)
@@ -217,64 +160,42 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, time
 			if times != nil {
 				*times = flight.times
 			}
+			if flight.read != nil && !wantAskTree {
+				return flight.read, nil, flight.err
+			}
 			return flight.read, flight.tree, flight.err
 		}
 	}
-	if hook := r.paths.beforeResidentReadBuild; hook != nil {
-		hook()
-	}
-	read, tree, base, err := buildResidentEntry(build)
-	flight.read, flight.tree, flight.times, flight.err = read, tree, build.times, err
 	if times != nil {
-		*times = build.times
+		*times = buildTimes
 	}
-	cache.publishRead(flight, base)
-	return read, tree, err
-}
-
-// residentEntryBuild holds what the leader takes from the live view to build an entry.
-type residentEntryBuild struct {
-	snapshot    *pmdoc.Node
-	rendered    *replicaRendering
-	times       anchorTimes
-	prepareBase bool
-	err         error
-}
-
-// buildResidentEntry validates and assembles a read without holding the live view or the
-// cache lock. If the tree does not render or assemble, the caller still gets the validated tree.
-func buildResidentEntry(build residentEntryBuild) (*documentRead, *pmdoc.Node, *replicaRendering, error) {
-	if build.err != nil {
-		return nil, nil, nil, documentSchemaError(build.err)
-	}
-	valid, err := pmdoc.ValidateReadDocument(build.snapshot)
-	if err != nil {
-		return nil, nil, nil, documentSchemaError(err)
-	}
-	rendered, shared := build.rendered, build.rendered != nil
-	if !shared {
-		written, renderErr := renderValidTextSources(valid, build.prepareBase)
-		if renderErr != nil {
-			return nil, valid.Node(), nil, nil
+	if r.hooks != nil {
+		if hook := r.hooks.beforeResidentBuildPublish.Load(); hook != nil {
+			(*hook)(r.room)
 		}
-		rendered = wholeReplicaRendering(written.markdown, written.offsets, written.layout, written.sources)
 	}
-	read, err := assembleDocumentRead(valid, rendered)
+	valid, validErr := validOwnedTree(snapshot, err)
+	if validErr != nil {
+		return nil, nil, validErr
+	}
+	read, err = assembleDocumentRead(valid, rendered, wantSources)
 	if err != nil {
-		return nil, valid.Node(), nil, nil
+		flightTree = valid.Node()
+		return nil, flightTree, nil
 	}
-	if shared {
-		// The replica's or the load's rendering is never written: the entry takes the anchor
-		// times into its own copy of the segments.
+	if rendered != nil && rendered.sources != nil {
+		// The room's rendering is never written: the entry takes the anchor times into its own
+		// copy of the segments.
 		read.sources.Anchors = slices.Clone(read.sources.Anchors)
 	}
-	read.sources.setTimes(build.times)
-	var base *replicaRendering
-	if build.prepareBase {
-		// Keep the markdown and layout for the replica, not the load's weakly held wrapper.
-		base = &replicaRendering{markdown: rendered.markdown, layout: rendered.layout}
+	read.sources.setTimes(buildTimes)
+	if read.holdsAsk {
+		flightTree = valid.Node()
+		if wantAskTree {
+			tree = flightTree
+		}
 	}
-	return read, nil, base, nil
+	return read, tree, nil
 }
 
 // anchorTimesInView is readAnchorTimes of tree, read through view, which holds the live
