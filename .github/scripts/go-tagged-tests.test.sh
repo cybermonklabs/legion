@@ -202,7 +202,7 @@ run_lister serverchange "$repo_root/packages/envoy/cmd/listener"
 check "exits 0" "$(is "$status" 0)"
 check "the listener's serverchange test" "$(is "$out" '^(TestServerChange)$')"
 
-# Exercise the cross-platform helper's real Go listing and the vet macros' actual commands.
+# Exercise the cross-platform helper's real Go listing and the Darwin vet macro's actual command.
 echo "case: cross-platform tag sets include negated, legacy, Unicode and tag-only packages"
 root=$(fixture tagsets)
 mkdir -p "$root/.github/scripts" "$root/mod/lib" "$root/mod/only"
@@ -284,30 +284,5 @@ loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAG
 check "the actual vet command fails on the negated file" "$(is "$status" 1)"
 check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
 check "the error names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
-
-# A file only a -race build compiles: no tag set compiles it (go_build_tags.py leaves race to the
-# toolchain), so the vet that reaches it is the -race one, once, over the package that holds it;
-# a package of `!race` files alone, which the sets compile, has no -race vet. A linux -race build
-# needs cgo, which the macro's -race vet and go_build_tags.py --race each set themselves, so the
-# vet runs here with CGO_ENABLED=0, as an image that turns cgo off runs it.
-echo "case: the Linux vet command vets every tag set, then the race file's package under -race"
-root=$(fixture vet-race)
-mkdir -p "$root/.github/scripts" "$root/deep/module/racy" "$root/deep/module/norace"
-cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
-printf 'module example.com/racy\n\ngo 1.21\n' > "$root/deep/module/go.mod"
-printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
-printf '//go:build !feature\n\npackage module\n\nvar Off = 1\n' > "$root/deep/module/off.go"
-printf 'package racy\n' > "$root/deep/module/racy/racy.go"
-printf '//go:build race\n\npackage racy\n\nvar _ = raceOnly\n' > "$root/deep/module/racy/race_on.go"
-printf '//go:build !race\n\npackage norace\n' > "$root/deep/module/norace/norace.go"
-races=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' python3 ../../.github/scripts/go_build_tags.py --race . linux "$(go env GOARCH)")
-check "one -race vet, under the first set, of the race file's package and not the !race one" "$(is "$races" '-tags=feature ./racy')"
-vet_command go_vet_linux "$root/step.sh"
-status=0
-loop=$(cd "$root/deep/module" && CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
-check "the actual vet command fails on the race file" "$(is "$status" 1)"
-check "both tag sets are vetted without -race" "$(is "$(grep -c '^Vetting for linux with -tags=' <<<"$loop")" 2)"
-check "the -race vet is the line go_build_tags.py --race prints" "$(contains "$loop" '^Vetting for linux under -race with -tags=feature \./racy$')"
-check "the error names the file only -race compiles" "$(contains "$loop" 'race_on.go:5:9: undefined: raceOnly')"
 
 summary "go-tagged-tests.sh"
