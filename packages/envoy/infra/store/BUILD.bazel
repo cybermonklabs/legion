@@ -14,6 +14,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/redact",
@@ -34,9 +35,11 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":store"],
     deps = [
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_jsm_go//:jsm_go",

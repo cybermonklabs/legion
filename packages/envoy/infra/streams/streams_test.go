@@ -13,11 +13,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -28,8 +30,10 @@ func TestMain(m *testing.M) { testnats.Main(m) }
 // reservation at three copies (testnats.LargeFileStoreLimit), since nats-server places no stream
 // whose byte limit a member's max_file_store lacks room for, and by default that is 75% of the
 // machine's free disk; and its authorization: an admin, every connection with no credential, and
-// one user, subject, held to grant. A cluster member's own `jetstream {}` comes before it, and this
-// block, the later, is the one the server takes.
+// two users held to grant: subject, a test's own connection (hub.connect), and service with
+// serviceToken as its password, the identity a command run through its words connects as
+// (--token-file, as natscred.Service sends it). A cluster member's own `jetstream {}` comes before
+// it, and this block, the later, is the one the server takes.
 func hubConfig(grant natsgrant.Permissions) string {
 	quote := func(subjects []string) string {
 		quoted := make([]string, len(subjects))
@@ -38,16 +42,21 @@ func hubConfig(grant natsgrant.Permissions) string {
 		}
 		return strings.Join(quoted, ", ")
 	}
-	return fmt.Sprintf(`jetstream { max_file_store: %d }
+	return fmt.Sprintf(`jetstream { max_file_store: %[1]d }
 authorization {
   users = [
     { user: "admin", password: "admin" },
-    { user: "subject", password: "subject", permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }
+    { user: "subject", password: "subject", permissions: { publish: { allow: [%[2]s] }, subscribe: { allow: [%[3]s] } } },
+    { user: %[4]q, password: %[5]q, permissions: { publish: { allow: [%[2]s] }, subscribe: { allow: [%[3]s] } } }
   ]
 }
 no_auth_user: "admin"
-`, int64(testnats.LargeFileStoreLimit), quote(grant.Publish), quote(grant.Subscribe))
+`, int64(testnats.LargeFileStoreLimit), quote(grant.Publish), quote(grant.Subscribe), natscred.ServiceUser, serviceToken)
 }
+
+// serviceToken is the platform token of the hub's service user (hubConfig), which a command run
+// through its words reads from its --token-file.
+const serviceToken = "service-token"
 
 // hub is a hub to run a command against: its URL, an admin connection that sets the scene and reads
 // what the command left, the record of every stream create and update asked of it, and its cluster,
@@ -79,10 +88,15 @@ func startHub(t *testing.T, n int, grant natsgrant.Permissions) *hub {
 	return &hub{url: url, admin: admin, js: js, writes: testnats.WatchStreamWrites(t, url), cluster: cluster}
 }
 
-// connect connects as subject, asking on inbox, and hands every asynchronous error to errs.
+// connect connects as subject, asking on inbox, and hands every asynchronous error to errs. On the
+// operator's inbox it connects as the operator, under the client name every connection of the
+// hold's commands presents (operatorname.Name).
 func (h *hub) connect(t *testing.T, inbox string, errs chan<- error) *natsgo.Conn {
 	t.Helper()
 	options := []natsgo.Option{natsgo.UserInfo("subject", "subject"), natsgo.CustomInboxPrefix(inbox)}
+	if inbox == operatorInbox {
+		options = append(options, natsgo.Name(operatorname.Name()))
+	}
 	if errs != nil {
 		options = append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 			select {

@@ -2111,7 +2111,7 @@ gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace
 Take one receipt for each store, all from one run (the object's `<UTC time>-<run id>`), from the bucket the runbook names.
 
 **The connection to the hub.**
-The store commands reach the hub through a port-forward, as `envoy-infra hold` does, and connect as the hold's operator (`--as operator`, inbox prefix `_INBOX_envoy._operator`) with the operator's token file:
+The store commands reach the hub through a port-forward, as `envoy-infra hold` does, and connect as the hold's operator (`--as operator`, inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` as `envoy-infra hold` names its own connection, so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on) with the operator's token file:
 
 ```sh
 kubectl -n envoy port-forward pod/envoy-nats-0 4222:4222

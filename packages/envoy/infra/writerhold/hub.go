@@ -19,8 +19,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/infra/seed"
-	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natscred"
@@ -250,10 +250,11 @@ func openKeys(ctx context.Context) (KeyStore, error) { return seed.OpenGCP(ctx, 
 // connect, in CONNECT's password (natscred.Service), with its reply inboxes under
 // natsgrant.OperatorInbox, the one prefix the operator's grant subscribes. The auth service decides
 // it under the hold row's phase at that moment, and decides it again at each reconnect. The
-// connection presents name as operatorName writes it, with this binary's build and selection-ttl
-// after it.
-func ConnectOperator(urls []string, tokenFile, name string) (*nats.Conn, error) {
-	return connectOperatorNamed(urls, tokenFile, operatorName(name, buildversion.ConnectionBuild()))
+// connection presents the operator's one client name (operatorname.Name), `envoy-infra hold`
+// with this binary's build and selection-ttl after it, the name every test that connects as the
+// operator presents too.
+func ConnectOperator(urls []string, tokenFile string) (*nats.Conn, error) {
+	return connectOperatorNamed(urls, tokenFile, operatorname.Name())
 }
 
 // connectOperatorNamed is ConnectOperator's connection presenting clientName as it is given.
@@ -261,27 +262,6 @@ func connectOperatorNamed(urls []string, tokenFile, clientName string) (*nats.Co
 	credential, _ := natscred.Service(natscred.ServiceFile(tokenFile, "--token-file"))
 	return nats.Connect(strings.Join(urls, ","), credential, nats.CustomInboxPrefix(natsgrant.OperatorInbox),
 		nats.Name(clientName), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
-}
-
-// selectionTTLWord is the word a build names in its NATS client name once every record it writes
-// to the session consumers' selection bucket carries a Nats-TTL: the auth service's
-// selectionTTLWord (internal/cipher/natscallout), which, behind BROKER_NATS_REQUIRE_SELECTION_TTL,
-// refuses a connection whose grant writes a key of that bucket and whose name lacks it. The
-// operator's held grant writes them (natsgrant.Operator).
-const selectionTTLWord = "selection-ttl"
-
-// operatorName is the client name an operator connection presents: name, then a space and build
-// (buildversion.ConnectionBuild) when the binary has one, then selection-ttl,
-// `envoy-infra hold legion@<commit> selection-ttl`. That is the order internal/bus's
-// connectionName writes every bus client's name in, so the auth service admits the held grant
-// with BROKER_NATS_REQUIRE_SELECTION_TTL on, and the build reads where legacy-subjects-gate.sh and
-// selection-ttl-cutoff.sh read it. A build that holds no commit (ConnectionBuild answers "") names
-// the word alone after name.
-func operatorName(name, build string) string {
-	if build != "" {
-		name += " " + build
-	}
-	return name + " " + selectionTTLWord
 }
 
 // NewOperator is the operator's reach of the hub h names through host: the hub's client URLs
@@ -293,7 +273,7 @@ func NewOperator(h HubFlags, host Host) *Operator {
 		Hub:  Hub{Host: host},
 		URLs: h.NATS,
 		Connect: func(context.Context) (*nats.Conn, error) {
-			return ConnectOperator(h.NATS, h.TokenFile, "envoy-infra hold")
+			return ConnectOperator(h.NATS, h.TokenFile)
 		},
 		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
 	}

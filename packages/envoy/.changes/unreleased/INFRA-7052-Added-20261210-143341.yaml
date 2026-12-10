@@ -14,9 +14,10 @@ body: |-
   `final`, at least an hour after the switch (`--switched-at`), also requires every writer
   connection to have opened after the switch and no static `auth.conf` user to be able to write the
   bucket's keys. It prints one line per finding and last `selection-ttl-cutoff: PASS`, `FAIL` or
-  `UNKNOWN` (exit 0, 1 or 2). `envoy-infra hold` now connects to the hub as
-  `envoy-infra hold legion@<commit> selection-ttl`, so the auth service admits the held operator
-  once that setting is on.
+  `UNKNOWN` (exit 0, 1 or 2). `envoy-infra hold`, and `envoy-infra store restore` and `new-epoch`
+  run `--as operator`, now connect to the hub as `envoy-infra hold legion@<commit> selection-ttl`,
+  so the auth service admits the held operator once that setting is on; `--as topology` keeps the
+  store command's own name, since the topology's grant writes no key of the bucket.
 time: 2026-12-10T14:33:41Z
 custom:
     Issue: INFRA-7052

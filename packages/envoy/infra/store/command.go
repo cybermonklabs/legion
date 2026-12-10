@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -43,7 +44,8 @@ const usageText = `usage: envoy-infra store backup --servers <urls> (--token-fil
   --token-file holds the service's token for the auth service (the CONNECT user service).
     --seed-file instead holds a static user's nkey seed. Exactly one credential file is required.
   --as is the identity restore and new-epoch connect as: topology (inbox prefix
-    _INBOX_envoy._topology) or operator (_INBOX_envoy._operator), the hold's operator.
+    _INBOX_envoy._topology) or operator (_INBOX_envoy._operator), the hold's operator, whose
+    connection is named as envoy-infra hold names its own (envoy-infra hold <build> selection-ttl).
   --dest is a destination bucket's name, repeatable; backup requires at least one.
   --prefix begins every object name backup writes, envoy-store when unset.
   The archive's read and write use Google Application Default Credentials.
@@ -54,11 +56,32 @@ const usageText = `usage: envoy-infra store backup --servers <urls> (--token-fil
 // defaultPrefix begins every object name a backup with no --prefix writes.
 const defaultPrefix = "envoy-store"
 
-// identities are the inbox prefixes restore and new-epoch connect with, by --as: each identity's
-// grant subscribes its own prefix alone.
-var identities = map[string]string{
-	"topology": natsgrant.TopologyInbox,
-	"operator": natsgrant.OperatorInbox,
+// identity is what restore and new-epoch connect as, by --as: the inbox prefix its grant
+// subscribes alone, and whether it is the hold's operator.
+type identity struct {
+	inbox    string
+	operator bool
+}
+
+// identities are the identities restore and new-epoch connect as, by --as.
+var identities = map[string]identity{
+	"topology": {inbox: natsgrant.TopologyInbox},
+	"operator": {inbox: natsgrant.OperatorInbox, operator: true},
+}
+
+// name is the client name a command whose own name is own presents as id. The operator presents
+// the operator's one client name (operatorname.Name), `envoy-infra hold legion@<commit>
+// selection-ttl`, as every connection of `envoy-infra hold` does: its held grant writes the session
+// consumers' selection bucket ($KV.envoy_session_consumers.>), so once the broker's
+// BROKER_NATS_REQUIRE_SELECTION_TTL is on the auth service refuses it unless its name holds the
+// build and selection-ttl. The topology identity keeps own: its grant (natsgrant.Topology)
+// publishes only JetStream API and snapshot-restore subjects, no key of that bucket, so the rule
+// never applies to it.
+func (id identity) name(own string) string {
+	if id.operator {
+		return operatorname.Name()
+	}
+	return own
 }
 
 // Command runs `envoy-infra store` with args, the words after "store", and returns its exit code.
@@ -202,13 +225,13 @@ func runBackup(ctx context.Context, servers, tokenFile, seedFile string, handler
 }
 
 // runRestore is restore: the archive read on Application Default Credentials, NATS as the
-// identity whose inbox prefix is inbox.
-func runRestore(ctx context.Context, servers, tokenFile, seedFile, inbox string, handler nats.Option, opts RestoreOptions, stdout io.Writer) error {
+// identity as.
+func runRestore(ctx context.Context, servers, tokenFile, seedFile string, as identity, handler nats.Option, opts RestoreOptions, stdout io.Writer) error {
 	storage, err := NewStorage(ctx, ReadScope)
 	if err != nil {
 		return err
 	}
-	conn, err := connect(servers, tokenFile, seedFile, "envoy-infra-store-restore", inbox, handler)
+	conn, err := connect(servers, tokenFile, seedFile, as.name("envoy-infra-store-restore"), as.inbox, handler)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
@@ -217,10 +240,9 @@ func runRestore(ctx context.Context, servers, tokenFile, seedFile, inbox string,
 	return err
 }
 
-// runNewEpoch is new-epoch on the notification stream, NATS as the identity whose inbox prefix is
-// inbox.
-func runNewEpoch(ctx context.Context, servers, tokenFile, seedFile, inbox string, handler nats.Option, stdout io.Writer) error {
-	conn, err := connect(servers, tokenFile, seedFile, "envoy-infra-store-new-epoch", inbox, handler)
+// runNewEpoch is new-epoch on the notification stream, NATS as the identity as.
+func runNewEpoch(ctx context.Context, servers, tokenFile, seedFile string, as identity, handler nats.Option, stdout io.Writer) error {
+	conn, err := connect(servers, tokenFile, seedFile, as.name("envoy-infra-store-new-epoch"), as.inbox, handler)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}

@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -145,7 +146,9 @@ func TestACreateWithEveryBucketThereNeedsNoHold(t *testing.T) {
 			return nil, errors.New("the hold routes are closed")
 		},
 		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) {
-			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) { return natsgo.Connect(uri) }}, nil
+			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) {
+				return natsgo.Connect(uri, natsgo.Name(operatorname.Name()))
+			}}, nil
 		},
 	}
 	args := []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
@@ -342,7 +345,9 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 			return nil, errors.New("no hold here")
 		},
 		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) {
-			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) { return natsgo.Connect(uri) }}, nil
+			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) {
+				return natsgo.Connect(uri, natsgo.Name(operatorname.Name()))
+			}}, nil
 		},
 	}
 	code, stdout, stderr := runCommand(t, d, "create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",

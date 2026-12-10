@@ -15,6 +15,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",

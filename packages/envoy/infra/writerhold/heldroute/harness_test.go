@@ -45,6 +45,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/infra/streams"
 	infratopology "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/infra/writerhold"
@@ -1134,10 +1135,11 @@ func (s *stack) jsread() *nats.Conn {
 	return nc
 }
 
-// operator connects as the operator, decided under the row's phase now.
+// operator connects as the operator, decided under the row's phase now, as the hold's commands
+// connect (writerhold.ConnectOperator).
 func (s *stack) operator() *nats.Conn {
 	s.t.Helper()
-	nc, err := writerhold.ConnectOperator(s.natsURLs(), s.tokens[operatorAccount], "heldroute operator read")
+	nc, err := writerhold.ConnectOperator(s.natsURLs(), s.tokens[operatorAccount])
 	if err != nil {
 		s.t.Fatalf("connect as the operator: %v", err)
 	}
@@ -1299,12 +1301,18 @@ type probe struct {
 // probeRequests connects as account, under the row's phase now, and sends each request of
 // subjects with its body, recording for each whether the server refused it with a NATS permission
 // violation naming its subject or answered it. It fails t when the connection itself is refused:
-// an authorization refusal shows no permission.
+// an authorization refusal shows no permission. As the operator it presents the name the hold's
+// commands present (operatorname.Name), so a grant it shows is the one the hold's own connection
+// holds.
 func (s *stack) probeRequests(account, inbox string, requests map[string][]byte) []probe {
 	s.t.Helper()
+	name := "heldroute probe"
+	if account == operatorAccount {
+		name = operatorname.Name()
+	}
 	var mu sync.Mutex
 	var violations []string
-	nc, err := s.connect(account, inbox, "heldroute probe", func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	nc, err := s.connect(account, inbox, name, func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			mu.Lock()
 			violations = append(violations, err.Error())

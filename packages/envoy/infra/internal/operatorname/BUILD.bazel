@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "operatorname",
+    srcs = ["operatorname.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/operatorname",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = ["//packages/envoy/internal/buildversion"],
+)

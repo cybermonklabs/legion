@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -533,7 +534,7 @@ func TestHoldBackupAndRestoreThroughJsm(t *testing.T) {
 		}
 		// Three members, as the backup's stream has three copies.
 		uri := testnats.StartClusterConfig(t, 3, config).Servers[0].URL()
-		nc, err := testnats.ConnectSeed(t, uri, seed, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
+		nc, err := testnats.ConnectSeed(t, uri, seed, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox), natsgo.Name(operatorname.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}

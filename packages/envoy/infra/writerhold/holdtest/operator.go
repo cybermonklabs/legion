@@ -71,11 +71,12 @@ func (d *Disks) Set(name string, id uint64) {
 // Name is the disk under member i's claim's volume, pvc-envoy-nats-<i>.
 func Name(i int) string { return "pvc-" + Pod(i) }
 
-// ConnectOperator connects to the hub as the operator, reconnecting as `envoy-infra hold` does, so
-// each reconnect is decided again under the row's phase at that moment. The connection is closed
-// when the stack's test ends, so one a test leaves open stops reconnecting there.
+// ConnectOperator connects to the hub as the operator, under the client name the hold's commands
+// present (OperatorCredential, operatorname.Name), reconnecting as writerhold.ConnectOperator
+// does, so each reconnect is decided again under the row's phase at that moment. The connection is
+// closed when the stack's test ends, so one a test leaves open stops reconnecting there.
 func (s *Stack[B, I]) ConnectOperator(context.Context) (*nats.Conn, error) {
-	nc, err := nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
+	nc, err := nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(),
 		nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second))...)
 	if err == nil {
 		s.t.Cleanup(nc.Close)

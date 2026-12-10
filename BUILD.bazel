@@ -835,6 +835,7 @@ filegroup(
         "//packages/envoy/infra/host/heldportwrapper:all_files",
         "//packages/envoy/infra/internal/flagerr:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
+        "//packages/envoy/infra/internal/operatorname:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
         "//packages/envoy/infra/internal/textcheck:all_files",

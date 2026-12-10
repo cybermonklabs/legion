@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -188,9 +189,10 @@ type Options struct {
 	// RequireSelectionTTL starts the auth service as a broker whose
 	// BROKER_NATS_REQUIRE_SELECTION_TTL is true: a connection whose grant writes a key of the session
 	// consumers' selection bucket, the operator's while the row holds held among them, is refused
-	// unless its client name holds the word selection-ttl after its first word. The stack's own
-	// ConnectOperator names no such word, so a test that sets it connects its held operator as
-	// `envoy-infra hold` does (writerhold.ConnectOperator).
+	// unless its client name holds the word selection-ttl after its first word. The stack's operator
+	// connections (OperatorCredential, ConnectOperator) present the hold's own operator name
+	// (operatorname.Name), which holds the word, so they are admitted under held as the hold's
+	// commands are.
 	RequireSelectionTTL bool
 }
 
@@ -299,9 +301,12 @@ func (s *Stack[B, I]) SetTokenLife(life time.Duration) {
 }
 
 // OperatorCredential is the operator's CONNECT, user "service" with the operator's platform
-// token, as natscred.Service sends it, and the operator's inbox prefix.
+// token, as natscred.Service sends it, the operator's inbox prefix, and the client name
+// writerhold.ConnectOperator presents (operatorname.Name), so no test connects as the operator
+// under a name the hold's commands do not send.
 func (s *Stack[B, I]) OperatorCredential() []nats.Option {
-	return []nats.Option{nats.UserInfo("service", s.operatorToken), nats.CustomInboxPrefix(natsgrant.OperatorInbox)}
+	return []nats.Option{nats.UserInfo("service", s.operatorToken), nats.CustomInboxPrefix(natsgrant.OperatorInbox),
+		nats.Name(operatorname.Name())}
 }
 
 // ProbeCredential is the hold probe's CONNECT.

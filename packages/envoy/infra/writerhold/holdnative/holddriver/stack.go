@@ -1084,7 +1084,7 @@ func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, 
 	var nc *nats.Conn
 	var fnErr error
 	for attempt := range 12 {
-		nc, err = writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "holddriver setup")
+		nc, err = writerhold.ConnectOperator(s.natsURLs(), s.operatorToken)
 		if err != nil {
 			fnErr = fmt.Errorf("connect operator for setup (attempt %d): %w", attempt+1, err)
 			continue

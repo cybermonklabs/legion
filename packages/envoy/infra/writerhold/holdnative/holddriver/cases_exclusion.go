@@ -546,7 +546,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 
 	// 2. Verify operator retains its held-grant duties: connect, inspect /connz authorized_user,
 	// query $JS.API.INFO, and perform a bucket barrier read via writerhold.ReadBucket.
-	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "hold-operator-duty-check")
+	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken)
 	if err != nil {
 		markFail(report, "operator-auth-only", "operator denied connection under held phase: %v", err)
 		return
@@ -709,7 +709,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 
 	// Read KV_envoy_session_consumers behind writerhold.ReadBucket (bucket barrier) via
 	// STREAM.MSG.GET (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
-	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "queued-work-barrier-read")
+	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken)
 	if err != nil {
 		markUnknown(report, "observe", "connect operator for bucket barrier read: %v", err)
 		return

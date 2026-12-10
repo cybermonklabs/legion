@@ -22,9 +22,11 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -804,5 +806,74 @@ func TestNewEpochStampsANewStreamID(t *testing.T) {
 	for range 2 {
 		_, err := updates.NextMsg(10 * time.Second)
 		require.NoError(t, err, "an update of a new epoch")
+	}
+}
+
+// closedNames are the client names of user's connections that the server's census of its closed
+// connections (/connz?state=closed) lists, in the order they connected.
+func closedNames(t *testing.T, server *testnats.Server, user string) []string {
+	t.Helper()
+	response, err := http.Get(server.MonitorURL() + "/connz?state=closed&auth=1&limit=1024")
+	require.NoError(t, err, "read /connz")
+	defer response.Body.Close()
+	var connz struct {
+		Connections []struct {
+			Name           string `json:"name"`
+			AuthorizedUser string `json:"authorized_user"`
+		} `json:"connections"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&connz), "decode /connz")
+	var names []string
+	for _, c := range connz.Connections {
+		if c.AuthorizedUser == user {
+			names = append(names, c.Name)
+		}
+	}
+	return names
+}
+
+// restore and new-epoch run --as operator connect under the operator's one client name
+// (operatorname.Name), the name every connection of `envoy-infra hold` presents: the held
+// operator's grant writes the session consumers' selection bucket, so once the broker's
+// BROKER_NATS_REQUIRE_SELECTION_TTL is on the auth service refuses an operator connection whose
+// name lacks the build and selection-ttl. new-epoch runs --as operator, then --as topology, whose
+// grant (natsgrant.Topology) writes no key of that bucket and which keeps the command's own name,
+// each as the service user with its token, and the server's census of its closed connections names
+// each run's connection. restore names its connection through the same identity (identity.name);
+// its archive read needs Application Default Credentials, so it does not run here. It fails when a
+// store command connects as the operator under its own name, envoy-infra-store-new-epoch, as it
+// did before.
+func TestTheStoreCommandsConnectAsTheOperatorUnderTheOperatorsName(t *testing.T) {
+	t.Parallel()
+	const serviceToken = "store-token"
+	server, uri := testnats.StartConfig(t, fmt.Sprintf(`authorization {
+  users = [
+    { user: "admin", password: "admin" },
+    { user: %q, password: %q }
+  ]
+}
+no_auth_user: "admin"
+`, natscred.ServiceUser, serviceToken), []string{"-js"}, true)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	makeStores(t, js, []topology.Store{rowNamed(t, topology.Stream)}, 1)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte(serviceToken+"\n"), 0o600))
+
+	var want []string
+	for _, c := range []struct{ as, name string }{
+		{"operator", operatorname.Name()},
+		{"topology", "envoy-infra-store-new-epoch"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := Command(testwait.Context(t), []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", c.as}, &stdout, &stderr)
+		require.Equal(t, 0, code, "new-epoch --as %s: %s%s", c.as, stdout.String(), stderr.String())
+		want = append(want, c.name)
+		testwait.Until(t, fmt.Sprintf("the server to list new-epoch --as %s's connection, named %q, among the closed", c.as, c.name), func() ([]string, bool) {
+			names := closedNames(t, server, natscred.ServiceUser)
+			return names, slices.Equal(names, want)
+		})
 	}
 }

@@ -88,11 +88,14 @@ and `hold abort` are UNKNOWN before the row moves. `cmd/envoy-infra` routes `hol
 over another `Host`; `envoy-infra` has no flag that selects one.
 
 Every command that connects to the hub (`--nats`) connects as the operator, named `envoy-infra hold
-legion@<commit> selection-ttl` (`ConnectOperator`): its build, then the word `selection-ttl`, in the
-order every bus client names itself. The held grant writes the keys of `envoy_session_consumers`,
-so once the broker's `BROKER_NATS_REQUIRE_SELECTION_TTL` is on the auth service refuses a held
-operator whose name lacks the word (`cmd/cipherd/README.md`, "The NATS auth service's client-name
-words"). A build that holds no commit names the word alone after `envoy-infra hold`.
+legion@<commit> selection-ttl` (`ConnectOperator`, with the name `infra/internal/operatorname`
+writes, which `envoy-infra store restore|new-epoch --as operator` and every test that connects as
+the operator present too): its build, then the word
+`selection-ttl`, in the order every bus client names itself. The held grant writes the keys of
+`envoy_session_consumers`, so once the broker's `BROKER_NATS_REQUIRE_SELECTION_TTL` is on the auth
+service refuses a held operator whose name lacks the word (`cmd/cipherd/README.md`, "The NATS auth
+service's client-name words"). A build that holds no commit names the word alone after
+`envoy-infra hold`.
 
 ### The serving broker's read
 

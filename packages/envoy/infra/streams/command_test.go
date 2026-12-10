@@ -99,6 +99,44 @@ func TestTheStreamsCommandWords(t *testing.T) {
 	})
 }
 
+// `streams check` takes the copies from the hub it connects to (reconcile.Copies), and a clustered
+// hub's are the table's three however many of its members run. One of three members is stopped,
+// one that does not lead the JetStream meta group, so the meta leader stays and counts two members
+// online (Cluster.AwaitReady); ENVOY_MEASURE is then made at two copies, both on running members,
+// so it keeps a leader. check, run through its words against the two members that run, still
+// wants three: every store at three copies reads clean, and ENVOY_MEASURE is the run's one
+// failure, num_replicas is 2, want 3. It fails under a Copies that counts the members that run in
+// place of topology.Replicas on a clustered server, for instance one returning
+// min(len(conn.Servers()), topology.Replicas), here the two URLs the run was given, or the meta
+// leader's online peers: check then wants two, reads the two-copy ENVOY_MEASURE as clean like every
+// other store (streamset.Drift reports only copies below the count), and exits 0 with CLEAN.
+func TestStreamsCheckReadsThreeCopiesWithAMemberDown(t *testing.T) {
+	h := startHub(t, 3, natsgrant.ForCallout(natsgrant.Measure()))
+	three := streamset.Settings{Replicas: 3}
+	h.makeDeclared(t, three)
+	leader := h.cluster.MetaLeader()
+	require.NotEqual(t, -1, leader, "no member leads the meta group")
+	stopped := (leader + 1) % len(h.cluster.Servers)
+	h.redialTo(t, h.cluster.Servers[leader].URL())
+	h.cluster.Servers[stopped].Stop(t)
+	h.cluster.AwaitReady(t)
+	twoCopies, _ := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 2}), streamset.MeasureStream)
+	_, err := h.js.AddStream(&twoCopies.Config)
+	require.NoError(t, err)
+	h.awaitReadable(t, three, h.cluster.Name(stopped))
+
+	var running []string
+	for i, server := range h.cluster.Servers {
+		if i != stopped {
+			running = append(running, server.URL())
+		}
+	}
+	token := writeFile(t, "token", serviceToken+"\n")
+	code, stdout, stderr := run(t, "--nats-url", strings.Join(running, ","), "--token-file", token)
+	require.Equal(t, "FAIL "+streamset.MeasureStream+": num_replicas is 2, want 3\nFAIL\n", stdout, "%s", stderr)
+	require.Equal(t, 1, code, "%s%s", stdout, stderr)
+}
+
 // A word `streams check` cannot read as its own is never echoed, since an nkey seed may have been
 // pasted there, as `envoy-infra buckets` and `hold` refuse one (internal/flagerr): a stray word is
 // refused by its position, an unknown flag not at all, and a flag value that holds a seed by the

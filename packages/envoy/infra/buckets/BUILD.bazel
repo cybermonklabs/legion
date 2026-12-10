@@ -41,6 +41,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/holdtest",
         "//packages/envoy/internal/bus",

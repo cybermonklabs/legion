@@ -45,6 +45,7 @@ go_test(
     # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/streamset",

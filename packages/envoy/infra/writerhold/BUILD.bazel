@@ -35,9 +35,9 @@ go_library(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/streams",
-        "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/bus/signedrecord",
@@ -170,6 +170,7 @@ go_test(
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/streams",
         "//packages/envoy/infra/writerhold/holdtest",
         "//packages/envoy/internal/buildversion",

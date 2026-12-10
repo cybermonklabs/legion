@@ -170,7 +170,7 @@ func TestHoldTheReplySubject(t *testing.T) {
 	spy := &spyDialer{}
 	connect := h.op.Connect
 	h.op.Connect = func(context.Context) (*nats.Conn, error) {
-		return nats.Connect(h.s.Cluster.URL(), append(h.s.OperatorCredential(), nats.Name("envoy-infra hold"),
+		return nats.Connect(h.s.Cluster.URL(), append(h.s.OperatorCredential(),
 			nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second),
 			nats.SetCustomDialer(spy))...)
 	}
