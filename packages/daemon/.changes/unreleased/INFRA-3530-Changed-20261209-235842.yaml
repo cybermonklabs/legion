@@ -9,9 +9,12 @@ body: |-
       register a `context` handler.
     - A compaction reads no cold session entry back from the cold store. The eval-state check and
       the stored-prompt lookup read marks kept on each entry instead: on a resumed 153 MB session,
-      0 cold reads per compaction, where `063202` made 5,678.
+      0 cold reads per compaction, where `20261209-063202` made 5,678.
     - The Cowork HTTPS transport adds its abort listener only once its request exists, so a request
       that `https.request` refuses before sending it leaves no listener on the caller's signal.
+
+    The SQL session store's files are unchanged from the previous pin, so a deployment already on
+    `18.18.6-sami.20261209-063202` needs no owner run before this one.
 time: 2026-12-09T23:58:42Z
 custom:
     Issue: INFRA-3530
