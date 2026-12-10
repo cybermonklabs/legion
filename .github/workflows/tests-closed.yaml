@@ -3,20 +3,20 @@ name: CI (closed pull request)
 # Cancels a closed pull request's CI run (ci.yaml) still waiting or running, every job in it
 # included. This workflow joins ci.yaml's concurrency group, ci-<pull request number>, with
 # cancel-in-progress, so that CI run ends
-# `cancelled`. What that cancelled run leaves on the head is a verdict, not a skipped pass:
-# `.github/workflows/ci.yaml#ci-ok` job is gated on `always()`, which runs a job in a cancelled run too (a
-# force-cancel is the one that does not, as
-# .github/ci-notes/ci.md#the-merge-queues-cancel-act says),
-# so the verdict job takes a runner there and judges the jobs it needs, and a cancelled job is no
-# success to ci-ok.sh. One runner is the price of that rule, and the rule is why it is paid: a
-# cancelled run on a head that is still live must not leave a passing ci-ok behind it.
+# `cancelled`. A cancelled run on a head that is still live must leave no ci-ok behind it that
+# passes with nothing judged. The `.github/workflows/ci.yaml#ci-ok` job is gated on `!cancelled()`,
+# which is false once the whole run is cancelled, so the verdict does not start on a runner after
+# the cancel. A verdict that had not finished by then ends `cancelled`, whether it was queued or
+# running, and a cancelled check run is no pass. A verdict that completed before the cancel keeps
+# its conclusion. GitHub may also create terminal records for jobs after the cancel, and such a
+# record is not an execution. A job an `if:` holds back on a run that is not cancelled is
+# `skipped`, and a skipped check run is a pass.
 # No `paths:` trigger, because ci.yaml has none.
 #
 # The group is set at workflow level, and this workflow's one job is always skipped. A run whose
 # jobs all skip still enters its workflow's group when GitHub creates it, and cancels the older
 # run there. So the close itself takes no runner and reports neither check main's ruleset
-# requires, ci-ok and pr-title: this workflow's one job is cancel-ci, and the runner above is the
-# cancelled CI run's own.
+# requires, ci-ok and pr-title: this workflow's one job is cancel-ci.
 #
 # It is a workflow of its own because a `closed` run inside ci.yaml would post skipped jobs, which
 # GitHub and the Legion daemon count as passing, at a head another run tested, and so could turn a
@@ -24,10 +24,10 @@ name: CI (closed pull request)
 #
 # The quick-reopen race: when a pull request is reopened within about a minute of its close, GitHub
 # can create this closed run after the reopened pull request's CI run. This run then cancels it,
-# and that run's ci-ok job judges its cancelled jobs, so the reopened head carries a failing ci-ok
-# rather than a pass nothing tested. To refresh a pull request's runs, push, or wait a minute
-# between close and reopen. If the CI run shows cancelled after a quick reopen, push or reopen
-# again.
+# and that run's verdict, if it had not finished, ends `cancelled`, so the reopened head is left
+# with no passing ci-ok from that run rather than a pass nothing tested. To refresh a pull
+# request's runs, push, or wait a minute between close and reopen. If the CI run shows cancelled
+# after a quick reopen, push or reopen again.
 on:
   pull_request:
     types: [closed]

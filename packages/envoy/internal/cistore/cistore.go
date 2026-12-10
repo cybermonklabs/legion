@@ -458,20 +458,12 @@ type Store struct {
 	// logger writes the store's JSON lines, which an alarm can count (write).
 	logger *logging.Logger
 
-	// clock times every wait the store makes of its own: the record wait of a Record or
-	// RecordSuite (update), each write's retry budget and the backoff between its attempts
-	// (write, casState) and the summary loop's grid (StartSummaryLoop). It is clock.Real()
-	// unless WithClock (Open) or WithWriterClock (OpenWriter) names another, so a test asserting
-	// what a wait of the store's ends, or when a loop's pass runs, hands a clocktest.Fake and moves
-	// it rather than waiting it out.
-	// Every moment the store stamps is read on it too, a record's LastEventAt and a claim's
-	// ClaimedAt (ClaimSettlement, refreshClaim) among them, so a test drives the summary loop,
-	// which is passed the same clock's time, through the verify timeouts and backoffs without
-	// waiting them out. What nats.go waits for itself (the JetStream MaxWait) is not on it, nor
-	// is the bound of each verify or read request's read or write (verify.go, read_requests.go,
-	// ClaimStillHeld) or of a held line's read of its record (storedAt), a context.WithTimeout of
-	// RecordWait on the real clock, nor the bucket's expiry (expired, keepExpiry, and the stored
-	// time a write gives its row), which the server keeps by the wall clock.
+	// clock times the store's RecordWait contexts, write retry budgets and backoffs, and the
+	// summary loop's grid. It also supplies record and claim timestamps. WithClock and
+	// WithWriterClock replace the production clock.Real() for tests.
+	// Bus-owned request limits and legacy JetStream MaxWait remain separate: ReadStreamState
+	// applies its client's bucket-read limit, and leader reads add that limit when their parent
+	// reports no deadline. The server keeps the bucket's expiry on its own wall clock.
 	clock clock.Clock
 	// verify says the summary loop asks Dispatch's CI reconcile for a GitHub read of a head
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
@@ -627,8 +619,8 @@ type WriterOption func(*writerOpts)
 // WithWriterClock sets the clock a writer runs on, clock.Real() by default and when c is nil, as
 // WithClock does for Open's store (Store.clock): the moment it stamps on each record it writes
 // (LastEventAt, which the listener's summary loop counts the debounce from) is read on it, and each
-// write's record wait (RecordWait), retry budget and backoff are timed on it, so a test runs the
-// writer and the listener on one fake.
+// write's record wait (RecordWait), retry budget and backoff are timed on it. The read and verify
+// requests' RecordWait contexts use it too, independently of the bus's own request limits.
 func WithWriterClock(c clock.Clock) WriterOption {
 	return func(o *writerOpts) {
 		if c != nil {
@@ -1131,12 +1123,12 @@ func (s *Store) sweepExpired() {
 
 // storedAt reads key's record as the bucket stored it at revision: the record a row of revision
 // was made from, whole (cachedRecord). The stream's leader answers it, with the stream message get
-// every listener's grant holds (bus.KeyValue.GetRevisionFromLeader), within RecordWait. It answers
-// nats.ErrKeyNotFound only where the bucket holds no put of key at revision: a later write of the
-// key replaced it, since the bucket keeps one revision of each key, a marker stands there, or the
-// stream removed the record.
+// every listener's grant holds (bus.KeyValue.GetRevisionFromLeader), within RecordWait on the
+// store's clock. It answers nats.ErrKeyNotFound only where the bucket holds no put of key at
+// revision: a later write of the key replaced it, since the bucket keeps one revision of each key,
+// a marker stands there, or the stream removed the record.
 func (s *Store) storedAt(key string, revision uint64) (State, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	entry, err := s.kv().GetRevisionFromLeader(ctx, key, revision)
 	if err != nil {
@@ -1613,7 +1605,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() || !settlementReady(state) {
 		return state, false, nil
 	}
-	read, cancel := context.WithTimeout(context.Background(), RecordWait)
+	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	stream, err := streamIdentity(read, kv)
 	if err != nil {

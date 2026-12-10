@@ -16,6 +16,7 @@ bun_test(
     ) + [
         "//:contracts_generation_inputs",
         "//:biome_config",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
         "//packages/test-fixtures:srcs",
@@ -36,6 +37,7 @@ bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
         "//:contracts_generation_inputs",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],

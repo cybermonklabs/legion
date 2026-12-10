@@ -387,6 +387,7 @@ exports_files(
 exports_files(
     [
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
     ],
@@ -438,6 +439,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipher:__pkg__",
+    ],
+)
+
+# The test-only minute grammar corpus, read directly by Go and editor behavior tests.
+# keep
+exports_files(
+    ["fixtures/minutes-attribute-values.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/proof-editor:__pkg__",
     ],
 )
 
