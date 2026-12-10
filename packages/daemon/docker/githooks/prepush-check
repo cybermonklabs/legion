@@ -60,8 +60,9 @@ exec >&2
 # The bound: every process of the step has ended bound seconds after its start, the whole second
 # its first line prints, which is at most a second before the real start. The work gets the bound's
 # SIGTERM work seconds after it starts and timeout's SIGKILL grace seconds after that; the cleanup
-# after it gives each command at most each seconds.
-bound=240 work=215 grace=10 each=3
+# after it gives each command at most each seconds, and timeout's SIGKILL kill seconds after its
+# SIGTERM.
+bound=240 work=215 grace=10 each=3 kill=1
 
 # The step's directory is the one it makes (mktemp, below): a PREPUSH_DIR it inherits names nothing
 # of this push's.
@@ -69,10 +70,10 @@ unset PREPUSH_DIR
 start=$(date +%s)
 echo "prepush: started at $start, bound $bound s"
 # The cleanup's deadline, the second from which it starts no command: a command started with s
-# whole seconds left before the deadline gets SIGTERM within s seconds and timeout's SIGKILL a
-# second after (`timeout -k 1`), and `date +%s` reads the clock up to a second late, so each
-# command the cleanup starts has ended by the bound.
-deadline=$((start + bound - 2))
+# whole seconds left before the deadline gets SIGTERM within s seconds and timeout's SIGKILL kill
+# seconds after, and `date +%s` reads the clock up to a second late, so each command the cleanup
+# starts has ended by the bound.
+deadline=$((start + bound - kill - 1))
 
 # The whole seconds the cleanup's next command may take: those left before the deadline, and at
 # most $1 where it is given. It prints nothing and fails once none is left, since timeout reads 0
@@ -88,7 +89,7 @@ budget() {
 # unremoved.
 bounded() {
   if [ "$unremoved" -eq 0 ] && seconds=$(budget "$each"); then
-    timeout -k 1 "$seconds" "$@"
+    timeout -k "$kill" "$seconds" "$@"
   else
     unremoved=$((unremoved + 1))
     return 1
@@ -111,7 +112,7 @@ kill_session() {
   pkill -TERM -s "$sid"
   # shellcheck disable=SC2016 # $1 is the session's id, the argument of sh -c's own program
   seconds=$(budget "$each") &&
-    timeout -k 1 "$seconds" sh -c 'while pgrep -s "$1" -r R,S,D,T,t >/dev/null; do sleep 0.1; done' sh "$sid"
+    timeout -k "$kill" "$seconds" sh -c 'while pgrep -s "$1" -r R,S,D,T,t >/dev/null; do sleep 0.1; done' sh "$sid"
   n=0
   while [ "$n" -lt 10 ] && pkill -KILL -s "$sid" -r R,S,D,T,t; do
     n=$((n + 1))
@@ -201,7 +202,7 @@ stop() {
 # starts no rm once none is.
 remove_directory() {
   if [ -n "${PREPUSH_DIR:-}" ]; then
-    { seconds=$(budget) && timeout -k 1 "$seconds" rm -rf "$PREPUSH_DIR"; } ||
+    { seconds=$(budget) && timeout -k "$kill" "$seconds" rm -rf "$PREPUSH_DIR"; } ||
       echo "prepush: $PREPUSH_DIR is left, the bound came first"
   fi
 }

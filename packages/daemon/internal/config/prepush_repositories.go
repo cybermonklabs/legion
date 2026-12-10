@@ -82,14 +82,16 @@ func prepushURL(entry string) bool {
 
 // prepushCredential reports whether entry, a prepushURL, holds a credential, which the daemon would
 // write into every role's Secret and gh bundle: a password, a ":" in the user, the text before the
-// last "@" of the authority (its text before the first "/" in git's host form, where
+// last "@" of a URL's authority, or in git's host form the text before its first "@", where
 // `<user>:<password>@<host>:<path>` reads as a password though git would take `<user>` for the
-// host); or any user of an http or https URL, which a token can stand in for. The user of an ssh
-// URL or of git's host form, GitHub's `git@`, is no credential.
+// host, and an "@" after the host's ":" is the path's own; or any user of an http or https URL,
+// which a token can stand in for. The user of an ssh URL or of git's host form, GitHub's `git@`,
+// is no credential.
 func prepushCredential(entry string) bool {
 	scheme, rest, found := strings.Cut(entry, "://")
 	if !found {
-		scheme, rest = "", entry
+		user, _, hasUser := strings.Cut(entry, "@")
+		return hasUser && strings.Contains(user, ":")
 	}
 	authority, _, _ := strings.Cut(rest, "/")
 	at := strings.LastIndex(authority, "@")

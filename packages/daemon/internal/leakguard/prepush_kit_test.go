@@ -172,14 +172,14 @@ func gitKit(t *testing.T) *prepushKit {
 // gitStandIn is gitKit's git, first on the PATH of the leak check, the step and the bazel/prepush.sh
 // the step runs: it runs real, the real git, for every call but those of the step and of the
 // consumer it starts (a process whose environment holds PREPUSH_DIR, which prepush-check exports
-// and takes out of the consumer's, or PREPUSH_SCRATCH_PARENT, which it sets for the consumer) that
-// PREPUSH_HARNESS_GIT names. With `merge-base` it hangs in the consumer's git merge-base, and with
-// `rev-parse` in the step's git rev-parse that peels a pushed object (TestPushStepBoundsItsOwnGit);
-// with `worktree-remove` it ignores SIGTERM and hangs in any git worktree remove of the step's
-// cleanup or the consumer's (TestPushStepEndsEveryProcessOfTheSession and
-// TestPushStepBoundsItsOwnGit), after it appends the command of its parent and its own arguments
-// to the file PREPUSH_HARNESS_GIT_LOG names. A hang is a sleep that ends at the first signal it
-// does not ignore, as a git that waits on its network or disk does.
+// and prepush-work takes out of the consumer's, or PREPUSH_SCRATCH_PARENT, which prepush-work sets
+// for the consumer) that PREPUSH_HARNESS_GIT names. With `merge-base` it hangs in the consumer's
+// git merge-base, and with `rev-parse` in the step's git rev-parse that peels a pushed object
+// (TestPushStepBoundsItsOwnGit); with `worktree-remove` it ignores SIGTERM and hangs in any git
+// worktree remove of the step's cleanup or the consumer's (TestPushStepEndsEveryProcessOfTheSession
+// and TestPushStepBoundsItsOwnGit), after it appends the command of its parent and its own
+// arguments to the file PREPUSH_HARNESS_GIT_LOG names. A hang is a sleep that ends at the first
+// signal it does not ignore, as a git that waits on its network or disk does.
 func gitStandIn(real string) string {
 	return "#!/bin/sh\n" +
 		"if [ -n \"${PREPUSH_DIR:-}${PREPUSH_SCRATCH_PARENT:-}\" ]; then\n" +

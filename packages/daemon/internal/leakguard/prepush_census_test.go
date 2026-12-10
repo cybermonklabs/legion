@@ -300,8 +300,7 @@ func samePrograms(t *testing.T, with, without []prepushExec) {
 
 // workShell is the pid of the step's work, prepush-work, run under timeout in a session of its own
 // (prepush-check's `setsid -w timeout -k 10 215 <prepush-work> "$@"`), among the processes of the
-// push whose directory is dir: the shell running prepush-work whose environment holds PREPUSH_DIR,
-// which prepush-check exports before it starts the work, and whose parent is timeout, where the
+// push whose directory is dir: the shell running prepush-work whose parent is timeout, where the
 // parent of each of the work's subshells is the work. 0 for none; the error is why the process
 // table could not be read.
 func workShell(dir string) (int, error) {
@@ -311,9 +310,6 @@ func workShell(dir string) (int, error) {
 	}
 	for _, process := range processes {
 		if !slices.ContainsFunc(process.argv, func(arg string) bool { return strings.HasSuffix(arg, "/prepush-work") }) {
-			continue
-		}
-		if !bytes.HasPrefix(process.environ, []byte("PREPUSH_DIR=")) && !bytes.Contains(process.environ, []byte("\x00PREPUSH_DIR=")) {
 			continue
 		}
 		if parent, err := os.ReadFile(filepath.Join("/proc", process.stat[1], "comm")); err == nil && strings.TrimSpace(string(parent)) == "timeout" {

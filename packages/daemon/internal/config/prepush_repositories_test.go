@@ -39,8 +39,9 @@ func TestPrepushRepositoriesDefaultToNone(t *testing.T) {
 
 // A file that names the key trusts what it names, each URL as written and in file order: a
 // github.com repository in each spelling git writes one in, and another host's repository by its
-// URL, in either of git's two network forms and as an ssh URL with a user of its own: the user of
-// an ssh URL or of git's host form is no credential (prepushCredential).
+// URL, in either of git's two network forms, in git's host form with an "@" in its path's first
+// segment, and as an ssh URL with a user of its own: the user of an ssh URL or of git's host form
+// is no credential, and an "@" after the host form's ":" is the path's own (prepushCredential).
 func TestAnAddedPrepushRepositoryIsKept(t *testing.T) {
 	want := []string{
 		"https://github.com/cybermonklabs/legion.git",
@@ -48,6 +49,7 @@ func TestAnAddedPrepushRepositoryIsKept(t *testing.T) {
 		"ssh://git@github.com/acme/gadgets",
 		"https://git.example.test/acme/tools.git",
 		"git@git.example.test:acme/tools.git",
+		"git@git.example.test:tools@v2.git",
 		"ssh://deploy@git.example.test/acme/tools.git",
 	}
 	body := "prepush_repositories:\n"
@@ -119,6 +121,7 @@ func TestAPrepushEntryWithACredentialIsRefusedByItsKey(t *testing.T) {
 		{"a git URL with a password", "git://deploy:" + token + "@git.example.test/acme/tools.git"},
 		{"a git+ssh URL with an empty password", "git+ssh://deploy:@git.example.test/acme/tools.git"},
 		{"git's host form with a password", "git:" + token + "@github.com:acme/widgets.git"},
+		{"git's host form with an @ in its password", "deploy:p@ss@git.example.test:acme/tools.git"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := "prepush_repositories:\n  - https://github.com/cybermonklabs/legion.git\n  - '" + tc.url + "'\n"

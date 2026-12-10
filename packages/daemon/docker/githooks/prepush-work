@@ -7,13 +7,14 @@
 # pushed commit it runs that commit's own bazel/prepush.sh, as the contract in prepush-check's
 # header says, and prints the commit's verdict, and it exits 0 once each commit has one. It writes
 # what prepush-check reads back into PREPUSH_DIR: its session's id (sid), the pushed commits
-# (commits), those it started and ended (started, ended), each one that failed (failed) and the
-# bound's first signal (bound). prepush-check then kills its session, reads what it wrote and
-# gives the push its status.
+# (commits), those it started and ended (started, ended) and each one that failed (failed).
+# prepush-check then kills its session, reads what it wrote and gives the push its status.
 
 # The session's id, written as the work's first act: setsid can fork, so prepush-check's $! need
 # not be that id.
 ps -o sid= -p $$ | tr -d ' ' >"$PREPUSH_DIR/sid"
+# The work's own mark of the bound's first SIGTERM (bound), after which it starts no commit and
+# gives no verdict (at_bound).
 trap 'touch "$PREPUSH_DIR/bound"' TERM
 
 # After the bound's first signal the work starts no commit and gives no verdict: it waits for
