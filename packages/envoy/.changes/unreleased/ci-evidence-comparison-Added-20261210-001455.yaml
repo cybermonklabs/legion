@@ -1,18 +1,23 @@
 kind: Added
 body: |-
-  Dispatch keeps a Postgres copy of intake's CI evidence: new tables hold copied heads, check
-  runs and commit statuses. Dispatch fills the copy from intake's CI evidence revisions through
-  the durable dispatch-ci-revisions, which it binds and never creates, writing each revision in
-  intake's source order and acknowledging it after the commit. A head that a results read finds
-  missing is enrolled, and the CI head backfill asks intake for it with a read request in
-  envoy_ci_state, the head due longest first, at most 10 a pass and once an hour, and never while
-  its installation's newest GitHub rate reading since the counter's reset has used more than 80%
-  of its REST core limit; a head no results read can select is deleted 7 days after its newest
-  revision. Dispatch's NATS grant binds, pulls and acknowledges that durable and puts read
-  requests, and creates, changes and deletes no consumer on ENVOY_CI_REVISIONS. Two test-only
-  settings, refused without DISPATCH_TEST_HOOKS=1, let an end-to-end test name the durable the
-  reader binds (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE) and shorten its wait after a failed bind
-  (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER).
+  Dispatch's results routes compare their CI-derived answers with a Postgres copy of intake's
+  CI evidence without changing the answers they serve from GitHub. The comparison records
+  differences and missing heads asynchronously, counts each outcome on
+  envoy_dispatch_ci_parity_total, and logs new or changed differences and hourly counts for
+  the parity run. New tables hold copied heads, check runs, commit statuses and differences.
+  Dispatch fills the copy from intake's CI evidence revisions through the durable
+  dispatch-ci-revisions, which it binds and never creates, writing each revision in intake's
+  source order and acknowledging it after the commit. A head that a results read finds missing
+  is asked of intake with a read request in envoy_ci_state, the head due longest first, at most
+  10 a pass and once an hour, and never while its installation's newest GitHub rate reading
+  since the counter's reset has used more than 80% of its REST core limit; and a head no results
+  read can select is deleted 7 days after its newest revision. Dispatch's NATS grant binds,
+  pulls and acknowledges that durable and puts read requests, and creates, changes and deletes
+  no consumer on ENVOY_CI_REVISIONS. Three test-only settings, refused without
+  DISPATCH_TEST_HOOKS=1, let an end-to-end test name the durable the reader binds
+  (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE), shorten its wait after a failed bind
+  (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER) and shorten the CI head backfill's period
+  (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
 time: 2026-12-10T00:14:55Z
 custom:
   Issue: ci-evidence-comparison
