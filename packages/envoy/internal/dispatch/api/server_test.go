@@ -702,33 +702,23 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 // TestATestServerIsFreedAtItsTestsEnd: newRegisteredTestServer's cleanups let go of the server and
 // its document service once they have run, so a test server is freed at its test's end while the
 // test's *testing.T lives on, as a parallel test's does until the package's last test ends. The
-// subtest's T is held here as the run holds it. The control registers a cleanup that captures the
-// server with testcleanup.Keep, which testing keeps as it keeps any cleanup registered with
-// t.Cleanup, and that cleanup keeps the server.
+// subtest's T is held here as the run holds it. testcleanup's own test holds the control: a
+// cleanup registered with t.Cleanup keeps what it captured while testing keeps the test.
 func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
 	t.Parallel()
-	for _, captured := range []bool{false, true} {
-		name := "the helper's cleanups"
-		if captured {
-			name = "control: a cleanup that captures the server"
-		}
-		var kept *testing.T
-		var served weak.Pointer[server]
-		t.Run(name, func(t *testing.T) {
-			kept = t
-			_, _, _, made := newRegisteredTestServer(t, testServerOptions{})
-			served = weak.Make(made)
-			if captured {
-				testcleanup.Keep(t, func() { _ = made.lifetime })
-			}
-		})
-		runtime.GC()
-		runtime.GC()
-		if freed := served.Value() == nil; freed == captured {
-			t.Errorf("%s: the server is freed %t once its test ended, want %t", name, freed, !captured)
-		}
-		runtime.KeepAlive(kept)
+	var kept *testing.T
+	var served weak.Pointer[server]
+	t.Run("the helper's cleanups", func(t *testing.T) {
+		kept = t
+		_, _, _, made := newRegisteredTestServer(t, testServerOptions{})
+		served = weak.Make(made)
+	})
+	runtime.GC()
+	runtime.GC()
+	if served.Value() != nil {
+		t.Error("the server is still live once its test ended, want it freed")
 	}
+	runtime.KeepAlive(kept)
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a

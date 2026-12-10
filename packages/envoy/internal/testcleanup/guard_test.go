@@ -26,12 +26,12 @@ var guarded = []string{
 }
 
 // The API and document tests and their helpers use no Cleanup method: they register a cleanup with
-// Add, and a control's cleanup, which must keep what it captured, with Keep. The check reads their
-// Go files as the parser does, test files and the helpers' other files alike, and fails on every
-// selector named Cleanup - a call, or a method value such as `register := t.Cleanup` that a later
-// call registers through - whatever it is taken from (a *testing.T, a *testing.B, a testing.TB, a
-// field holding one, or a type wrapping one). A comment that says t.Cleanup in English is prose
-// rather than an offence, and a type that defines a Cleanup method of its own is no offence either.
+// Add. The check reads their Go files as the parser does, test files and the helpers' other files
+// alike, and fails on every selector named Cleanup - a call, or a method value such as
+// `register := t.Cleanup` that a later call registers through - whatever it is taken from (a
+// *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
+// that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup
+// method of its own is no offence either.
 func TestTheAPIAndDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	t.Parallel()
 	var offences []string

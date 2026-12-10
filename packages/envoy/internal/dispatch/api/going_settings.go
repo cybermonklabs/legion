@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +69,7 @@ func (s *server) putGoingSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Mode != goingModeAsk && input.Mode != goingModeAutoReview {
+	if !slices.Contains(GoingModes, input.Mode) {
 		writeError(w, r, apicode.InvalidState, "mode is required: ask or auto_review")
 		return
 	}

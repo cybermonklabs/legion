@@ -88,6 +88,10 @@ const (
 	LineFile = "file"
 )
 
+// Lines is every line a run stores (going_runs.line), the set the run route checks a line against
+// and the column's check holds.
+var Lines = []string{LineAsk, LineDo, LineFile}
+
 // LineAnswer is a line call's answer: the line on top Jev's choice of action gives the run's
 // words, "" where Jev gave none - the server names no decision model, or the decision call failed,
 // timed out or named no action it was offered, which the server logs.
@@ -450,8 +454,9 @@ const EarlierTurns = 8
 // runs without waiting for the person (PlanAnswer.Run).
 const RunNewIssue = "new_issue"
 
-// RunKinds is every kind a run stores (going_runs.kind): RunNewIssue alone, since a run of any
-// other line stores none.
+// RunKinds is every kind a run stores (going_runs.kind), the set the run route checks a kind
+// against and the column's check holds: RunNewIssue for a run of the line File as a new issue, and
+// none for a run of the person's words (ClaimedRun.Kind).
 var RunKinds = []string{RunNewIssue}
 
 // Turn is one earlier run of a conversation, as a follow-up is given it: its words and the notes

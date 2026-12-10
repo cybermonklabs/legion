@@ -235,7 +235,7 @@ var checkKinds = map[string]checkClass{
 	"going_run_posts.going_run_posts_one_post":                                        rowInvariant,
 	"going_runs.going_runs_kind_check":                                                words("agentwire.RunKinds", goWords(&agentwire.RunKinds), true),
 	"going_runs.going_runs_level_check":                                               words("agent.Levels", func() []string { return slices.Collect(maps.Keys(agent.Levels)) }, true),
-	"going_runs.going_runs_line_check":                                                words("api.GoingLines", goWords(&api.GoingLines), true),
+	"going_runs.going_runs_line_check":                                                words("agentwire.Lines", goWords(&agentwire.Lines), true),
 	"going_runs.going_runs_mode_check":                                                words("api.GoingModes", goWords(&api.GoingModes), true),
 	"going_runs.going_runs_state_check":                                               onlySQL("the run's writers store each state, some as SQL literals and the end's from Go constants it passes in (AgentListener.end, $3); no exported Go set lists the states"),
 	"handoffs.handoffs_version_check":                                                 numericInvariant,

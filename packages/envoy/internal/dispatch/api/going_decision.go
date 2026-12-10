@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -19,15 +20,13 @@ import (
 
 // The line on top of the bar's list (R2), as the action the decision model Jev chose gives it:
 // Ask for no action, File as a new issue for the create of an issue, and Do for any other action
-// of the catalogue (goingLineOnTopOf).
+// of the catalogue (goingLineOnTopOf). They are agentwire's lines, the set going_runs.line holds
+// (agentwire.Lines).
 const (
-	goingLineAsk  = "ask"
-	goingLineDo   = "do"
-	goingLineFile = "file"
+	goingLineAsk  = agentwire.LineAsk
+	goingLineDo   = agentwire.LineDo
+	goingLineFile = agentwire.LineFile
 )
-
-// GoingLines is every line a run stores (going_runs.line), the set its check holds.
-var GoingLines = []string{goingLineAsk, goingLineDo, goingLineFile}
 
 // goingLineOnTopOf is the line on top action gives.
 func goingLineOnTopOf(action string) string {

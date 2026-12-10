@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -227,8 +228,8 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 	level := input.Level
 	switch {
-	case input.Kind != "" && input.Kind != agentwire.RunNewIssue:
-		writeError(w, r, apicode.GoingInput, fmt.Sprintf("kind %q is not %s: leave it out for a run of the words", input.Kind, agentwire.RunNewIssue))
+	case input.Kind != "" && !slices.Contains(agentwire.RunKinds, input.Kind):
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("kind %q is none of %s: leave it out for a run of the words", input.Kind, strings.Join(agentwire.RunKinds, ", ")))
 		return
 	case input.Kind == agentwire.RunNewIssue && level != "" && level != goingNewIssueLevel:
 		writeError(w, r, apicode.GoingInput, fmt.Sprintf("a new-issue run is Fast, not %s", level))
@@ -243,23 +244,20 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := input.Mode
-	switch mode {
-	case "":
+	switch {
+	case mode == "":
 		settings, err := s.readGoingSettings(r.Context(), grant.login)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		mode = settings.Mode
-	case goingModeAsk, goingModeAutoReview:
-	default:
-		writeError(w, r, apicode.GoingInput, fmt.Sprintf("mode %q is neither ask nor auto_review", mode))
+	case !slices.Contains(GoingModes, mode):
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("mode %q is none of %s", mode, strings.Join(GoingModes, ", ")))
 		return
 	}
-	switch input.Line {
-	case "", goingLineAsk, goingLineDo, goingLineFile:
-	default:
-		writeError(w, r, apicode.GoingInput, fmt.Sprintf("line %q is none of ask, do and file: leave it out for a run not started from the line on top", input.Line))
+	if input.Line != "" && !slices.Contains(agentwire.Lines, input.Line) {
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("line %q is none of %s: leave it out for a run not started from the line on top", input.Line, strings.Join(agentwire.Lines, ", ")))
 		return
 	}
 	run := goingNewRun{id: uuid.NewString(), login: grant.login, words: words, chip: chip, kind: input.Kind, level: level, mode: mode, line: input.Line,

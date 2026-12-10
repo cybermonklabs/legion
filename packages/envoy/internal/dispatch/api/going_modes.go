@@ -32,7 +32,8 @@ const (
 )
 
 // GoingModes is every mode a person's setting and a run store (user_going_settings.mode,
-// going_runs.mode), the set their checks hold.
+// going_runs.mode): the set the settings write and the run route check a mode against, and their
+// checks hold.
 var GoingModes = []string{goingModeAsk, goingModeAutoReview}
 
 // goingClassesThatWait are the classes whose rows wait for the person in both modes: what the
