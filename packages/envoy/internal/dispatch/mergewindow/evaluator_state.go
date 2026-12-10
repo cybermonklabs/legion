@@ -117,49 +117,7 @@ func passBackoff(failures int) time.Duration {
 // CapWaitPostsPerHour). Its transaction ends before HTTP. Ambiguous transport failures keep the
 // reservation.
 func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time, perMinute, perHour int) (int64, time.Time, error) {
-	if installation == "" {
-		return 0, time.Time{}, fmt.Errorf("check-write token has no installation scope")
-	}
-	tx, err := e.Pool.Begin(ctx)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation); err != nil {
-		return 0, time.Time{}, err
-	}
-	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
-		return 0, time.Time{}, err
-	}
-	// Both thresholds use the same snapshot. With a strict lower bound, the nth newest
-	// timestamp is when the window frees a slot, including tied or future-dated attempts.
-	var hour, minute *time.Time
-	err = tx.QueryRow(ctx, `select
-		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2
-			order by attempted_at desc offset $4 limit 1),
-		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$3
-			order by attempted_at desc offset $5 limit 1)`,
-		installation, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	var due time.Time
-	if hour != nil {
-		due = hour.Add(time.Hour)
-	}
-	if minute != nil {
-		if frees := minute.Add(time.Minute); frees.After(due) {
-			due = frees
-		}
-	}
-	if !due.IsZero() {
-		return 0, due, tx.Commit(ctx)
-	}
-	var id int64
-	if err = tx.QueryRow(ctx, `insert into merge_window_post_attempts (installation,attempted_at) values ($1,$2) returning id`, installation, now).Scan(&id); err != nil {
-		return 0, time.Time{}, err
-	}
-	return id, time.Time{}, tx.Commit(ctx)
+	return reserveCheckWrite(ctx, e.Pool, installation, &now, perMinute, perHour)
 }
 
 type repositoryToken struct {

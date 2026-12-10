@@ -533,16 +533,16 @@ func (s *failCauseOnce) QueueReadHolding(ctx context.Context, repo, groupSHA str
 	return mergebot.QueueRead{}, false, errors.ErrUnsupported
 }
 
-func (s *failGroupOnce) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s *failGroupOnce) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
-func (s *outcomeWriteFailure) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s *outcomeWriteFailure) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
-func (s failGroupRecords) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s failGroupRecords) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
-func (s *failCauseOnce) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s *failCauseOnce) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
 
@@ -584,4 +584,17 @@ func (s *failCauseOnce) TreeChecksToReconcile(context.Context, string, int) ([]m
 }
 func (s *failCauseOnce) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
 	return errors.ErrUnsupported
+}
+
+func (s *failGroupOnce) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s failGroupRecords) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
 }

@@ -109,6 +109,7 @@ type BotStore interface {
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
 	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	ClaimTreeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
 	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
 	NewMergeGroups(ctx context.Context, repo string, limit int) ([]MergeGroup, error)
 	StartTreeCheck(ctx context.Context, c TreeCheck) (bool, error)
@@ -402,7 +403,12 @@ func (b *Bot) Step(ctx context.Context) {
 				b.stageStep(ctx, repo)
 			}
 			if mode == ModeLand {
-				b.treeStep(ctx, repo)
+				claimed, err := b.Store.ClaimTreeStep(ctx, repo, TreeInterval)
+				if err != nil {
+					b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
+				} else if claimed {
+					b.treeStep(ctx, repo)
+				}
 			}
 		}
 	}

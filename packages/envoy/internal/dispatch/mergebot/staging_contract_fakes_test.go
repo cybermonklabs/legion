@@ -133,7 +133,7 @@ func (s *finalReviewStore) QueueReadHolding(ctx context.Context, repo, groupSHA 
 	return QueueRead{}, false, errors.ErrUnsupported
 }
 
-func (s *finalReviewStore) PassedStagingFor(context.Context, string, []Member) (Staging, Staging, bool, bool, error) {
+func (s *finalReviewStore) PassedStagingFor(context.Context, string, []Member, time.Time) (Staging, Staging, bool, bool, error) {
 	return Staging{}, Staging{}, false, false, errors.ErrUnsupported
 }
 
@@ -145,4 +145,8 @@ func (s *finalReviewStore) TreeChecksToReconcile(context.Context, string, int) (
 }
 func (s *finalReviewStore) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
 	return errors.ErrUnsupported
+}
+
+func (s *finalReviewStore) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
 }

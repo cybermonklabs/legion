@@ -19,7 +19,9 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
     ],
 )
 
@@ -32,6 +34,7 @@ go_test(
         "flaky_record_lazy_test.go",
         "flaky_record_test.go",
         "job_conclusions_test.go",
+        "land_writes_budget_test.go",
         "land_writes_test.go",
         "reads_test.go",
         "removal_event_test.go",
@@ -45,6 +48,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
     ],
 )

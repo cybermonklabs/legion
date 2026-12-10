@@ -91,6 +91,9 @@ type runtimeCheck struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion,omitempty"`
 	Output     any    `json:"output,omitempty"`
+	App        struct {
+		ID int64 `json:"id"`
+	} `json:"app"`
 }
 type runtimeScenario struct {
 	Name                      string
@@ -717,6 +720,7 @@ func (h *mergeBotRuntime) githubAnswer(r *http.Request, body []byte) (int, []byt
 		_ = json.Unmarshal(body, &check)
 		h.nextCheck++
 		check.ID = h.nextCheck
+		check.App.ID = 1
 		h.checks = append(h.checks, check)
 		b, _ := json.Marshal(check)
 		return 201, b

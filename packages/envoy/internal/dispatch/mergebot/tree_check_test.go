@@ -191,6 +191,14 @@ func treeMembers() []mergebot.Member { return []mergebot.Member{{Number: 8338, H
 func treeQueue() []mergebot.QueueGroup {
 	return []mergebot.QueueGroup{{GroupSHA: groupCommit, Entries: []mergebot.QueueEntry{{Number: 8338, Head: memberHead}}}}
 }
+
+func treeQueueWithSuffix(suffix ...mergebot.Member) []mergebot.QueueGroup {
+	groups := treeQueue()
+	for i, member := range suffix {
+		groups = append(groups, mergebot.QueueGroup{GroupSHA: fmt.Sprintf("later-%d", i), Entries: []mergebot.QueueEntry{{Number: member.Number, Head: member.Head}}})
+	}
+	return groups
+}
 func (h *treeHarness) row() mergebot.TreeCheck {
 	h.t.Helper()
 	var c mergebot.TreeCheck
@@ -239,7 +247,7 @@ func TestMergeBotGroupCheckRunsCIForALastGroupWhoseTreeDiffersInOneFile(t *testi
 func TestMergeBotGroupCheckFailsAnEarlierGroupAndStartsNoCI(t *testing.T) {
 	h := newTreeHarness(t)
 	h.staging(append(treeMembers(), mergebot.Member{Number: 9000, Head: "later"}), "tree", "lands")
-	h.group(treeQueue())
+	h.group(treeQueueWithSuffix(mergebot.Member{Number: 9000, Head: "later"}))
 	h.step()
 	h.assertVerdict("earlier_part", 0)
 	for _, p := range h.w.posts {
@@ -475,7 +483,7 @@ func TestMergeBotGroupCheckExactTreeTakesPrecedenceButWrongTreeDoesNotHideAPrefi
 			}
 			h.staging(treeMembers(), tree, "lands")
 			h.staging(append(treeMembers(), mergebot.Member{Number: 9, Head: "nine"}), "tree", "lands")
-			h.group(treeQueue())
+			h.group(treeQueueWithSuffix(mergebot.Member{Number: 9, Head: "nine"}))
 			h.step()
 			want := "earlier_part"
 			if same {
@@ -509,6 +517,11 @@ func TestMergeBotGroupCheckPassedStagingLookupKeepsOlderProofAndOrderedHeads(t *
 	old := h.staging(members, "tree", "passed")
 	h.exec(`update merge_bot_stagings set ended_at=now()-interval '1 hour' where id=$1`, old)
 	h.staging([]mergebot.Member{{Number: 20, Head: "newer"}}, "other", "leaves")
+	h.queue(treeQueueWithSuffix(members[1]))
+	var at time.Time
+	if err := h.pool.QueryRow(t.Context(), `select max(read_at) from merge_bot_queue_reads where repo=$1`, treeRepo).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name          string
 		members       []mergebot.Member
@@ -520,7 +533,7 @@ func TestMergeBotGroupCheckPassedStagingLookupKeepsOlderProofAndOrderedHeads(t *
 		{"different head", []mergebot.Member{{Number: 8338, Head: "another"}}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exact, prefix, hasExact, hasPrefix, err := h.st.PassedStagingFor(t.Context(), treeRepo, tc.members)
+			exact, prefix, hasExact, hasPrefix, err := h.st.PassedStagingFor(t.Context(), treeRepo, tc.members, at)
 			if err != nil || hasExact != tc.exact || hasPrefix != tc.prefix || (hasExact && exact.ID != old) || (hasPrefix && prefix.ID != old) {
 				t.Fatalf("exact=%s/%t prefix=%s/%t err=%v", exact.ID, hasExact, prefix.ID, hasPrefix, err)
 			}
@@ -602,7 +615,8 @@ func (w *serialCheckWrites) PostCheck(ctx context.Context, repo string, post git
 func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	h := newTreeHarness(t)
 	id := uuid.Must(uuid.NewV7())
-	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", HeadSHA: memberHead, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
+	h.gh.heads[8338] = memberHead
+	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
 		t.Fatal(err)
 	}
 	barrier := &checkLookupBarrier{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}

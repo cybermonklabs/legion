@@ -17,6 +17,7 @@ type modeStepStore struct {
 	exclusionError error
 	stagingClaims  int
 	treeReads      int
+	treeClaims     int
 }
 
 func (s *modeStepStore) LatestJudgement(context.Context, string) (int64, error) { return 0, nil }
@@ -33,6 +34,10 @@ func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration)
 func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
 	s.stagingClaims++
 	return false, nil
+}
+func (s *modeStepStore) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	s.treeClaims++
+	return s.treeClaims == 1, nil
 }
 func (s *modeStepStore) UnfinishedTreeChecks(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
 	return nil, botPassAt, nil
