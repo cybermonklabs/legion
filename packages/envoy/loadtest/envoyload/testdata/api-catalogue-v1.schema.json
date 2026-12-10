@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:envoyload:api-catalogue-v1",
+  "title": "The compiled JetStream API observation catalogue of one head: catalogue.json of TestCaptureAPIObservationCatalogue",
+  "$comment": "loadtest/envoyload/COUNTERS.md, \"API requests (H10A)\", gives each field's meaning. The capture reads the compiled family, caller, cause, code and validity tables of internal/bus at its head; no field is written by hand. The nine series names, the origins, the callers, the 18 operation prefixes, the three native refusal errors, the operation kinds and outcomes and the DIRECT.GET status values are the plan's catalogue and fixed here; the emitted family and cause spellings, the ordinary err_code list and the validity values are the compiled catalogue's own and only typed here. No request-error series, error label or caller exemption is accepted. $defs holds the label values comparison-v1 and api-proof-v1 refer to by this schema's $id, so a validator loads all three of side B's schemas.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "source_commit",
+    "captured_by",
+    "server_versions",
+    "series",
+    "origins",
+    "callers",
+    "families",
+    "raw_refusal_causes",
+    "operation_kinds",
+    "operation_outcomes",
+    "codes",
+    "cut_valid"
+  ],
+  "properties": {
+    "schema": { "const": 1 },
+    "source_commit": { "$ref": "#/$defs/commit" },
+    "captured_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["test", "package", "argv", "captured_at", "object", "sha256"],
+      "properties": {
+        "test": { "const": "TestCaptureAPIObservationCatalogue" },
+        "package": { "const": "./internal/bus" },
+        "argv": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "captured_at": { "$ref": "#/$defs/time" },
+        "object": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "server_versions": {
+      "$comment": "compiled_catalogue is the server version whose err_code list the build compiles; load_cluster is the server the profile runs use. A code the load cluster sends that the compiled list lacks maps to other.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compiled_catalogue", "load_cluster"],
+      "properties": {
+        "compiled_catalogue": { "const": "v2.15.1" },
+        "load_cluster": { "const": "v2.15.3" }
+      }
+    },
+    "series": {
+      "$comment": "One entry for each of the nine series, by name: its exposition type and its label names in order. The five series without _total are typed gauge from their meaning; the compiled catalogue decides, and a capture that differs fails here until this schema and COUNTERS.md change with it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envoy_jetstream_api_attempts_total",
+        "envoy_jetstream_api_answers_total",
+        "envoy_jetstream_api_raw_refusals_total",
+        "envoy_jetstream_api_unresolved_balance",
+        "envoy_jetstream_api_cut_timestamp_seconds",
+        "envoy_jetstream_api_lifetime_start_seconds",
+        "envoy_jetstream_api_lifetime_id",
+        "envoy_jetstream_api_cut_valid",
+        "envoy_jetstream_operation_outcomes_total"
+      ],
+      "properties": {
+        "envoy_jetstream_api_attempts_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["family", "origin", "caller"] } } },
+        "envoy_jetstream_api_answers_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["family", "origin", "caller", "code"] } } },
+        "envoy_jetstream_api_raw_refusals_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["family", "caller", "cause"] } } },
+        "envoy_jetstream_api_unresolved_balance": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": ["family"] } } },
+        "envoy_jetstream_api_cut_timestamp_seconds": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } } },
+        "envoy_jetstream_api_lifetime_start_seconds": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } } },
+        "envoy_jetstream_api_lifetime_id": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": ["part"] }, "part_values": { "const": ["0", "1", "2", "3"] } }, "required": ["part_values"] },
+        "envoy_jetstream_api_cut_valid": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } } },
+        "envoy_jetstream_operation_outcomes_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["caller", "kind", "outcome", "code"] } } }
+      }
+    },
+    "origins": { "$ref": "#/$defs/origin_set" },
+    "callers": { "$ref": "#/$defs/caller_set" },
+    "families": {
+      "$comment": "Each operation prefix of the plan's catalogue, by its prefix, with the family label value the compiled catalogue emits for it. A notification subject family, a stream, consumer or inbox name is never a prefix.",
+      "type": "object",
+      "required": [
+        "INFO",
+        "STREAM.CREATE",
+        "STREAM.UPDATE",
+        "STREAM.INFO",
+        "STREAM.DELETE",
+        "STREAM.PURGE",
+        "STREAM.NAMES",
+        "STREAM.LIST",
+        "STREAM.MSG.GET",
+        "STREAM.MSG.DELETE",
+        "DIRECT.GET",
+        "CONSUMER.CREATE",
+        "CONSUMER.DURABLE.CREATE",
+        "CONSUMER.INFO",
+        "CONSUMER.DELETE",
+        "CONSUMER.NAMES",
+        "CONSUMER.LIST",
+        "other"
+      ],
+      "propertyNames": { "$ref": "#/$defs/family_prefix" },
+      "additionalProperties": { "$ref": "#/$defs/label_value" }
+    },
+    "raw_refusal_causes": {
+      "$comment": "Each native refusal error, by its nats.go name, with the cause label value the compiled catalogue emits for it.",
+      "type": "object",
+      "required": ["ErrConnectionDraining", "ErrMaxPayload", "ErrReconnectBufExceeded"],
+      "propertyNames": { "$ref": "#/$defs/native_refusal" },
+      "additionalProperties": { "$ref": "#/$defs/label_value" }
+    },
+    "operation_kinds": { "$ref": "#/$defs/operation_kind_set" },
+    "operation_outcomes": { "$ref": "#/$defs/operation_outcome_set" },
+    "codes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ordinary", "extra", "direct_get"],
+      "properties": {
+        "ordinary": {
+          "$comment": "The pinned server's finite error.err_code list as the compiled catalogue holds it, each a decimal string.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9]+$" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "extra": {
+          "type": "array",
+          "items": { "enum": ["none", "other"] },
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "direct_get": { "$ref": "#/$defs/direct_get_code_set" }
+      }
+    },
+    "cut_valid": {
+      "$comment": "The validity table of the compiled catalogue: the sample value of envoy_jetstream_api_cut_valid that marks a valid copied tuple, and every other value it can serve.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["valid", "invalid"],
+      "properties": {
+        "valid": { "type": "number" },
+        "invalid": { "type": "array", "items": { "type": "number" }, "uniqueItems": true }
+      }
+    }
+  },
+  "$defs": {
+    "time": { "type": "string", "format": "date-time" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "label_value": { "type": "string", "minLength": 1 },
+    "series_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "labels"],
+      "properties": {
+        "type": { "enum": ["counter", "gauge"] },
+        "labels": { "type": "array", "items": { "type": "string" } },
+        "part_values": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "series_name": {
+      "enum": [
+        "envoy_jetstream_api_attempts_total",
+        "envoy_jetstream_api_answers_total",
+        "envoy_jetstream_api_raw_refusals_total",
+        "envoy_jetstream_api_unresolved_balance",
+        "envoy_jetstream_api_cut_timestamp_seconds",
+        "envoy_jetstream_api_lifetime_start_seconds",
+        "envoy_jetstream_api_lifetime_id",
+        "envoy_jetstream_api_cut_valid",
+        "envoy_jetstream_operation_outcomes_total"
+      ]
+    },
+    "origin": { "enum": ["sdk", "raw"] },
+    "origin_set": { "type": "array", "items": { "$ref": "#/$defs/origin" }, "minItems": 2, "maxItems": 2, "uniqueItems": true },
+    "caller": {
+      "enum": [
+        "none",
+        "session_consumers",
+        "stored_publish",
+        "async_publish",
+        "kv",
+        "durable",
+        "stream_state",
+        "stored_read",
+        "kept_lane",
+        "census",
+        "spent_proofs",
+        "stream_subjects",
+        "mcp_bridge",
+        "tail",
+        "other"
+      ]
+    },
+    "caller_set": { "type": "array", "items": { "$ref": "#/$defs/caller" }, "minItems": 15, "maxItems": 15, "uniqueItems": true },
+    "family_prefix": {
+      "enum": [
+        "INFO",
+        "STREAM.CREATE",
+        "STREAM.UPDATE",
+        "STREAM.INFO",
+        "STREAM.DELETE",
+        "STREAM.PURGE",
+        "STREAM.NAMES",
+        "STREAM.LIST",
+        "STREAM.MSG.GET",
+        "STREAM.MSG.DELETE",
+        "DIRECT.GET",
+        "CONSUMER.CREATE",
+        "CONSUMER.DURABLE.CREATE",
+        "CONSUMER.INFO",
+        "CONSUMER.DELETE",
+        "CONSUMER.NAMES",
+        "CONSUMER.LIST",
+        "other"
+      ]
+    },
+    "native_refusal": { "enum": ["ErrConnectionDraining", "ErrMaxPayload", "ErrReconnectBufExceeded"] },
+    "operation_kind": { "enum": ["api", "publish"] },
+    "operation_kind_set": { "type": "array", "items": { "$ref": "#/$defs/operation_kind" }, "minItems": 2, "maxItems": 2, "uniqueItems": true },
+    "operation_outcome": { "enum": ["success", "coded_error", "returned_error"] },
+    "operation_outcome_set": { "type": "array", "items": { "$ref": "#/$defs/operation_outcome" }, "minItems": 3, "maxItems": 3, "uniqueItems": true },
+    "code": {
+      "$comment": "An answer's or an operation's code label value: a decimal err_code of the compiled list, a DIRECT.GET status, none or other. A transport or request-error word such as timeout is no code.",
+      "type": "string",
+      "pattern": "^([0-9]+|none|other)$"
+    },
+    "direct_get_code": { "enum": ["404", "408", "412", "413", "500", "none", "other"] },
+    "direct_get_code_set": { "type": "array", "items": { "$ref": "#/$defs/direct_get_code" }, "minItems": 7, "maxItems": 7, "uniqueItems": true }
+  }
+}

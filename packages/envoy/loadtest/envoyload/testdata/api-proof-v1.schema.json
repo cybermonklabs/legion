@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:envoyload:api-proof-v1",
+  "title": "The own-head JetStream API proof of one consumer head: the record of one h-v-api-accounting run or control",
+  "$comment": "loadtest/envoyload/COUNTERS.md, \"The own-head proof\" and \"The thirty proof controls\", gives each field's meaning. The api_accounting executor writes it from the native test's export (ENVOY_API_PROOF_DIR) and its own run of the consumer reader; it derives no native expected count from metrics. Every one of the ten cases and both counts-off rows must be present, executed and not skipped, in every mode: a record missing native proof never validates. A control names its exact identity, owning case and expected clause. It refers to comparison-v1 for a cut and to api-catalogue-v1 for label values, by their $id, so a validator loads all three of side B's schemas.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "mode",
+    "source_commit",
+    "command",
+    "test",
+    "cases",
+    "counts_off",
+    "s_evidence",
+    "binaries",
+    "sources",
+    "catalogue",
+    "export",
+    "completeness",
+    "control",
+    "verdict"
+  ],
+  "properties": {
+    "schema": { "const": 1 },
+    "mode": { "enum": ["normal", "native_control", "input_copy"] },
+    "source_commit": {
+      "$comment": "The exact consumer head the native command ran at; a producer's pass or an earlier head is never this record.",
+      "$ref": "#/$defs/commit"
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dir", "argv", "env"],
+      "properties": {
+        "dir": { "const": "packages/envoy" },
+        "argv": { "const": ["go", "test", "-v", "-count=1", "-run", "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$", "./cmd/dispatch"] },
+        "env": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["DISPATCH_TEST_DATABASE_URL", "ENVOY_API_PROOF_DIR"],
+          "properties": {
+            "DISPATCH_TEST_DATABASE_URL": { "const": "$LEGION_TEST_PG_DSN" },
+            "ENVOY_API_PROOF_DIR": { "const": "$RUN/api-proof" }
+          }
+        }
+      }
+    },
+    "test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "package", "tests_run", "exit", "output"],
+      "properties": {
+        "name": { "const": "TestJetStreamRequestObservationsKeepTheirSourcesAndCuts" },
+        "package": { "const": "./cmd/dispatch" },
+        "tests_run": { "type": "integer", "minimum": 1 },
+        "exit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "signal", "timed_out"],
+          "properties": {
+            "code": { "type": ["integer", "null"] },
+            "signal": { "type": ["string", "null"] },
+            "timed_out": { "type": "boolean" }
+          }
+        },
+        "output": { "$ref": "#/$defs/object_ref" }
+      }
+    },
+    "cases": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10"],
+      "properties": {
+        "J1": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "coded_answers" } } },
+        "J2": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "compound_and_concurrent" } } },
+        "J3": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "listing_pages" } } },
+        "J4": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "permission_sets" } } },
+        "J5": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "local_refusals" } } },
+        "J6": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "unclear_ends" } } },
+        "J7": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "late_answer" } } },
+        "J8": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "late_raw_refusal" } } },
+        "J9": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "cuts_and_lifetimes" } } },
+        "J10": { "$ref": "#/$defs/case", "properties": { "subtest": { "const": "every_reset_request" } } }
+      }
+    },
+    "counts_off": {
+      "$comment": "The native counts-off rows of J5 and J6: the same native errors and wire effects with the counts off, and no observer-made refusal.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["J5", "J6"],
+      "properties": {
+        "J5": { "$ref": "#/$defs/counts_off_row" },
+        "J6": { "$ref": "#/$defs/counts_off_row" }
+      }
+    },
+    "s_evidence": {
+      "$comment": "The fixture's accepted-publish ledger each case's S evidence comes from, never a metric.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["case", "source", "accepted_publishes", "object"],
+        "properties": {
+          "case": { "$ref": "#/$defs/case_id" },
+          "source": { "const": "fixture_accepted_publish" },
+          "accepted_publishes": { "$ref": "#/$defs/counter_value" },
+          "object": { "$ref": "#/$defs/object_ref" }
+        }
+      }
+    },
+    "binaries": {
+      "$comment": "The SHA-256 of each actual binary the native test built, taken before cmdtest cleans it up.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["program", "build", "sha256", "hashed_before_cleanup"],
+        "properties": {
+          "program": { "enum": ["listener", "dispatch"] },
+          "build": { "enum": ["normal", "envoy_observation_test", "counts_off"] },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "hashed_before_cleanup": { "const": true }
+        }
+      },
+      "allOf": [
+        { "contains": { "properties": { "program": { "const": "listener" } } } },
+        { "contains": { "properties": { "program": { "const": "dispatch" } } } }
+      ]
+    },
+    "sources": {
+      "$comment": "The original and edited git blob hashes of the two files t-seams adds sink calls to, and the SHA-256 of their diff, for review.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "original_blob", "edited_blob", "diff_sha256"],
+        "properties": {
+          "path": { "enum": ["cmd/dispatch/jsapi_live_test.go", "cmd/dispatch/jsapi_proof_export_test.go"] },
+          "original_blob": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/blob" }] },
+          "edited_blob": { "$ref": "#/$defs/blob" },
+          "diff_sha256": { "$ref": "#/$defs/sha256" }
+        }
+      },
+      "allOf": [
+        { "contains": { "properties": { "path": { "const": "cmd/dispatch/jsapi_live_test.go" } } } },
+        { "contains": { "properties": { "path": { "const": "cmd/dispatch/jsapi_proof_export_test.go" } } } }
+      ]
+    },
+    "catalogue": {
+      "$comment": "The compiled catalogue the export read, an api-catalogue-v1 document.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["object", "source_commit"],
+      "properties": {
+        "object": { "$ref": "#/$defs/object_ref" },
+        "source_commit": { "$ref": "#/$defs/commit" }
+      }
+    },
+    "export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["complete", "objects", "failures"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "objects": { "type": "array", "items": { "$ref": "#/$defs/object_ref" }, "minItems": 1 },
+        "failures": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "completeness": {
+      "$comment": "Side B's J9 consumer adapter: its duplicate-aware lifetime and cut reader on the actual exported cuts, an added consumer check beside the unchanged native assertions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reader_commit", "rows", "verdict"],
+      "properties": {
+        "reader_commit": { "$ref": "#/$defs/commit" },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["check", "cut_index", "verdict", "detail"],
+            "properties": {
+              "check": { "enum": ["four_parts", "both_endpoints", "one_lifetime", "time_order", "host_bracket", "balance"] },
+              "cut_index": { "type": ["integer", "null"], "minimum": 0 },
+              "verdict": { "enum": ["pass", "fail", "incomplete"] },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "verdict": { "enum": ["pass", "fail", "incomplete"] }
+      }
+    },
+    "control": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/control" }] },
+    "verdict": { "enum": ["pass", "fail", "incomplete"] }
+  },
+  "allOf": [
+    {
+      "$comment": "The unmodified original: every case and counts-off row passed, the Go test exited 0 and ran, the export is complete, and no control is named.",
+      "if": { "properties": { "mode": { "const": "normal" } }, "required": ["mode"] },
+      "then": {
+        "properties": {
+          "control": { "type": "null" },
+          "cases": { "patternProperties": { "^J([1-9]|10)$": { "properties": { "verdict": { "const": "passed" } } } } },
+          "counts_off": { "patternProperties": { "^J[56]$": { "properties": { "verdict": { "const": "pass" } } } } },
+          "test": { "properties": { "exit": { "properties": { "code": { "const": 0 }, "timed_out": { "const": false } } } } },
+          "export": { "properties": { "complete": { "const": true } } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "mode": { "const": "native_control" } }, "required": ["mode"] },
+      "then": { "properties": { "control": { "$ref": "#/$defs/control", "properties": { "kind": { "const": "source" } } } } }
+    },
+    {
+      "if": { "properties": { "mode": { "const": "input_copy" } }, "required": ["mode"] },
+      "then": { "properties": { "control": { "$ref": "#/$defs/control", "properties": { "kind": { "const": "input" } } } } }
+    }
+  ],
+  "$defs": {
+    "time": { "type": "string", "format": "date-time" },
+    "nullable_time": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }] },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "blob": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "counter_value": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "case_id": { "enum": ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10"] },
+    "object_ref": {
+      "type": "object",
+      "required": ["object", "bytes", "sha256", "object_generation"],
+      "properties": {
+        "object": { "type": "string", "minLength": 1 },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "object_generation": { "type": "string", "pattern": "^[0-9]+$" }
+      }
+    },
+    "case": {
+      "$comment": "One native subtest, as the export streamed it: started and finished, its verdict, each actual native assertion, its native results, cuts and host times, the recorder evidence and its hook reports.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subtest", "started_at", "finished_at", "executed", "skipped", "verdict", "assertions", "native_results", "cuts", "host_times", "recorder", "hook_reports"],
+      "properties": {
+        "subtest": { "type": "string", "minLength": 1 },
+        "started_at": { "$ref": "#/$defs/time" },
+        "finished_at": { "$ref": "#/$defs/nullable_time" },
+        "executed": { "const": true },
+        "skipped": { "const": false },
+        "verdict": { "enum": ["passed", "failed"] },
+        "assertions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "result", "message"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "result": { "enum": ["passed", "failed"] },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "native_results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "caller", "kind", "outcome", "code", "returned_error"],
+            "properties": {
+              "operation": { "type": "string", "minLength": 1 },
+              "caller": { "allOf": [{ "$ref": "urn:envoyload:api-catalogue-v1#/$defs/caller" }, { "not": { "const": "none" } }] },
+              "kind": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/operation_kind" },
+              "outcome": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/operation_outcome" },
+              "code": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/code" },
+              "returned_error": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "cuts": { "type": "array", "items": { "$ref": "urn:envoyload:comparison-v1#/$defs/cut" } },
+        "host_times": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "at"],
+            "properties": { "label": { "type": "string", "minLength": 1 }, "at": { "$ref": "#/$defs/time" } }
+          }
+        },
+        "recorder": { "type": "array", "items": { "$ref": "#/$defs/object_ref" } },
+        "hook_reports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["hook", "state", "at"],
+            "properties": { "hook": { "type": "string", "minLength": 1 }, "state": { "type": "string", "minLength": 1 }, "at": { "$ref": "#/$defs/time" } }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "passed" } }, "required": ["verdict"] },
+          "then": { "properties": { "finished_at": { "$ref": "#/$defs/time" }, "assertions": { "items": { "properties": { "result": { "const": "passed" } } } } } }
+        }
+      ]
+    },
+    "counts_off_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executed", "rows", "observer_refusals", "verdict"],
+      "properties": {
+        "executed": { "const": true },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["client", "case", "counts_on", "counts_off", "errors_equal", "wire_effects_equal"],
+            "properties": {
+              "client": { "enum": ["raw", "legacy", "typed"] },
+              "case": { "type": "string", "minLength": 1 },
+              "counts_on": { "$ref": "#/$defs/native_effect" },
+              "counts_off": { "$ref": "#/$defs/native_effect" },
+              "errors_equal": { "type": "boolean" },
+              "wire_effects_equal": { "type": "boolean" }
+            }
+          }
+        },
+        "observer_refusals": { "type": "integer", "minimum": 0 },
+        "verdict": { "enum": ["pass", "fail"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "pass" } }, "required": ["verdict"] },
+          "then": { "properties": { "observer_refusals": { "const": 0 }, "rows": { "items": { "properties": { "errors_equal": { "const": true }, "wire_effects_equal": { "const": true } } } } } }
+        }
+      ]
+    },
+    "native_effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["returned_error", "wire"],
+      "properties": {
+        "returned_error": { "type": ["string", "null"] },
+        "wire": { "type": "string" }
+      }
+    },
+    "control": {
+      "$comment": "One of the thirty proof controls, with its fixed owning case and expected clause, its committed patch or input copy and its base head, and the actual failures it caused. It is verified only when the target case executed and its named assertion failed while the unmodified original passed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "owning_case", "expected_clause", "kind", "file", "base_commit", "original_passed", "target_executed", "target_failed", "matched", "actual_failures"],
+      "properties": {
+        "id": { "type": "string" },
+        "owning_case": { "$ref": "#/$defs/case_id" },
+        "expected_clause": { "enum": ["api-accounting.native-exact", "api-accounting.completeness"] },
+        "kind": { "enum": ["source", "input"] },
+        "file": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "pattern": "^controls/api-proof-[-a-z0-9]+\\.(patch|json)$" },
+            "sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "base_commit": { "$ref": "#/$defs/commit" },
+        "original_passed": { "type": "boolean" },
+        "target_executed": { "type": "boolean" },
+        "target_failed": { "type": "boolean" },
+        "matched": { "type": "boolean" },
+        "actual_failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["case", "assertion", "message"],
+            "properties": {
+              "case": { "$ref": "#/$defs/case_id" },
+              "assertion": { "type": "string", "minLength": 1 },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      },
+      "oneOf": [
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "subtract-operations" }, "owning_case": { "const": "J2" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "sdk-wrapper-caller" }, "owning_case": { "const": "J2" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "sdk-error-as-refusal" }, "owning_case": { "const": "J5" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "validation-as-attempt" }, "owning_case": { "const": "J5" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "deadline-lookback" }, "owning_case": { "const": "J7" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "drop-late-refusal" }, "owning_case": { "const": "J8" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "mixed-cut-stored-b" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "mixed-cut-negative-b" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "clamp-invalid" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "join-lifetimes" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "late-install" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "future-times" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "first-reset-gate-only" }, "owning_case": { "const": "J10" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "reset-deletes-only" }, "owning_case": { "const": "J10" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "legacy-channel-list" }, "owning_case": { "const": "J3" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "double-answer" }, "owning_case": { "const": "J1" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "publish-as-attempt" }, "owning_case": { "const": "J4" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "next-as-attempt" }, "owning_case": { "const": "J4" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "balance-as-inflight" }, "owning_case": { "const": "J6" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "observer-refuses-native" }, "owning_case": { "const": "J5" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "operation-per-request" }, "owning_case": { "const": "J2" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "double-attempt" }, "owning_case": { "const": "J1" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "double-coded-answer" }, "owning_case": { "const": "J1" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "publish-as-refusal" }, "owning_case": { "const": "J4" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "next-as-refusal" }, "owning_case": { "const": "J4" } } },
+        { "$ref": "#/$defs/input_control", "properties": { "id": { "const": "missing-endpoint" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/input_control", "properties": { "id": { "const": "missing-lifetime-part" }, "owning_case": { "const": "J9" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "drop-coded-answer" }, "owning_case": { "const": "J1" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "wrong-raw-caller" }, "owning_case": { "const": "J1" } } },
+        { "$ref": "#/$defs/source_control", "properties": { "id": { "const": "swap-operation-kind" }, "owning_case": { "const": "J1" } } }
+      ],
+      "allOf": [
+        {
+          "$comment": "A matched control's target case executed, its named assertion failed, and the unmodified original passed.",
+          "if": { "properties": { "matched": { "const": true } }, "required": ["matched"] },
+          "then": { "properties": { "original_passed": { "const": true }, "target_executed": { "const": true }, "target_failed": { "const": true }, "actual_failures": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "source_control": {
+      "$comment": "A compiled source fault: its patch applied to the exact head in a jj workspace of its own, then the same full native command.",
+      "properties": {
+        "kind": { "const": "source" },
+        "expected_clause": { "const": "api-accounting.native-exact" },
+        "file": { "properties": { "path": { "pattern": "\\.patch$" } } }
+      }
+    },
+    "input_control": {
+      "$comment": "A saved-input completeness copy: the consumer reader on a separate copy of the Job's actual native evidence, after the unmodified full command passed.",
+      "properties": {
+        "kind": { "const": "input" },
+        "expected_clause": { "const": "api-accounting.completeness" },
+        "file": { "properties": { "path": { "pattern": "\\.json$" } } }
+      }
+    }
+  }
+}

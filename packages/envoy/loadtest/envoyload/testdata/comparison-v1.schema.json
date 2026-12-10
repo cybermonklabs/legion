@@ -1,0 +1,1551 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:envoyload:comparison-v1",
+  "title": "Side B's comparison record: the object comparison of results.json",
+  "$comment": "loadtest/envoyload/COUNTERS.md, \"The comparison record\", gives each field's meaning and the stable field paths downstream readings use. results-v1.schema.json requires only this object's schema number; side B validates the rest with this schema, which refers to api-catalogue-v1 (label values) by its $id, so a validator loads both, and api-proof-v1 refers to this schema's cut. Sections a run makes no comparison of are null, never left out. A reader ignores a field it does not know where an object allows more; the API, census-observation and freshness-sample objects allow none, so no request-error alias, invented incarnation or nonce on a normal build, missing native proof or cross-lifetime join validates.",
+  "type": "object",
+  "required": [
+    "schema",
+    "checks",
+    "observers",
+    "before_counters",
+    "series",
+    "alerts",
+    "receipts",
+    "binding",
+    "never_relayed",
+    "not_available",
+    "api",
+    "census",
+    "binding_gauges",
+    "probe"
+  ],
+  "properties": {
+    "schema": { "const": 1 },
+    "checks": {
+      "$comment": "The side B checks this record serves: run.checks of results.json, side B's alone.",
+      "type": "array",
+      "items": { "enum": ["h-v-events", "h-v-counters", "h-v-recipients", "h-v-api-accounting", "h-v-traffic", "h-v-probe"] },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "observers": { "type": "array", "items": { "enum": ["core", "counters"] }, "uniqueItems": true, "contains": { "const": "counters" } },
+    "before_counters": { "type": "boolean" },
+    "series": { "type": "array", "items": { "$ref": "#/$defs/series_row" } },
+    "alerts": { "type": "array", "items": { "$ref": "#/$defs/alert_row" } },
+    "receipts": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/receipts" }] },
+    "binding": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/binding" }] },
+    "never_relayed": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/never_relayed" }] },
+    "not_available": { "type": "array", "items": { "$ref": "#/$defs/not_available" } },
+    "api": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/api" }] },
+    "census": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/census" }] },
+    "binding_gauges": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/binding_gauges" }] },
+    "probe": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/probe" }] }
+  },
+  "allOf": [
+    {
+      "$comment": "Every check with an api-source-proof clause needs the API section and its same-head native proof: a missing native proof never validates.",
+      "if": { "properties": { "checks": { "contains": { "enum": ["h-v-counters", "h-v-recipients", "h-v-traffic", "h-v-probe"] } } }, "required": ["checks"] },
+      "then": { "properties": { "api": { "$ref": "#/$defs/api" } } }
+    },
+    {
+      "$comment": "A build with the delivery change writes relay log records and never reports not_available.",
+      "if": { "properties": { "before_counters": { "const": false } }, "required": ["before_counters"] },
+      "then": { "properties": { "not_available": { "maxItems": 0 } } }
+    },
+    {
+      "$comment": "A build before the delivery change makes no receipt, bind or move comparison, and names each one it cannot make.",
+      "if": { "properties": { "before_counters": { "const": true } }, "required": ["before_counters"] },
+      "then": { "properties": { "receipts": { "type": "null" }, "binding": { "type": "null" }, "never_relayed": { "type": "null" }, "not_available": { "minItems": 1 } } }
+    },
+    {
+      "if": { "properties": { "checks": { "contains": { "const": "h-v-recipients" } } }, "required": ["checks"] },
+      "then": { "properties": { "census": { "$ref": "#/$defs/census" } } }
+    },
+    {
+      "if": { "properties": { "checks": { "contains": { "const": "h-v-probe" } } }, "required": ["checks"] },
+      "then": { "properties": { "probe": { "$ref": "#/$defs/probe" } } }
+    }
+  ],
+  "$defs": {
+    "time": { "type": "string", "format": "date-time" },
+    "nullable_time": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }] },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "count": { "type": "integer", "minimum": 0 },
+    "nullable_count": { "type": ["integer", "null"], "minimum": 0 },
+    "nullable_number": { "type": ["number", "null"] },
+    "counter_value": {
+      "$comment": "An exposition integer read exactly: 2^53 - 1 is the largest; a larger one makes its cut incomplete and is never stored rounded.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "nullable_counter_value": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counter_value" }] },
+    "identity_part": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "clause_id": { "type": "string", "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$" },
+    "object_ref": {
+      "$comment": "One write-once object of the attempt, as results-v1's object_ref: its name relative to the attempt's folder.",
+      "type": "object",
+      "required": ["object", "bytes", "sha256", "object_generation"],
+      "properties": {
+        "object": { "type": "string", "minLength": 1 },
+        "bytes": { "$ref": "#/$defs/count" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "object_generation": { "type": "string", "pattern": "^[0-9]+$" }
+      }
+    },
+    "log_line": {
+      "$comment": "Where a record or a line is in a process's captured output: the generation's instance id, the stream and the byte offset of the line in the whole stream.",
+      "type": "object",
+      "required": ["instance_id", "stream", "offset"],
+      "properties": {
+        "instance_id": { "type": "string", "minLength": 1 },
+        "stream": { "enum": ["stdout", "stderr"] },
+        "offset": { "$ref": "#/$defs/count" }
+      }
+    },
+    "verdict": { "enum": ["pass", "fail", "incomplete", "not_available", "not_served", "no_outside_count", "insufficient_evidence"] },
+    "class": {
+      "enum": [
+        "ordinary-counter",
+        "receipt-end-bound",
+        "open-gauge-bound",
+        "time-gauge",
+        "count-gauge",
+        "ack-floor-position",
+        "scripted-maximum",
+        "histogram-count-sum",
+        "histogram-bucket",
+        "committed-maximum",
+        "census-committed",
+        "census-history",
+        "binding-fresh-contribution",
+        "request-outside-cumulative",
+        "endpoint-interval",
+        "derived-bank-identity",
+        "reader-validated-metadata",
+        "native-operation-event",
+        "own-head-j-source-proof",
+        "no-outside-count"
+      ]
+    },
+    "series_row": {
+      "$comment": "One series, a name and one set of label values, of one program or the fleet, with the program's value, the harness's value or range, its class, its H9 source and its verdict, zero rows included.",
+      "type": "object",
+      "required": [
+        "program",
+        "instance_id",
+        "series",
+        "labels",
+        "type",
+        "class",
+        "source",
+        "program_value",
+        "harness_value",
+        "harness_lower",
+        "harness_upper",
+        "baseline_value",
+        "exercised",
+        "window",
+        "tolerance",
+        "verdict",
+        "reason",
+        "blocked_by"
+      ],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "instance_id": { "type": ["string", "null"] },
+        "series": { "type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "type": { "enum": ["counter", "gauge", "histogram"] },
+        "class": { "$ref": "#/$defs/class" },
+        "source": { "type": "string", "minLength": 1 },
+        "program_value": { "$ref": "#/$defs/nullable_number" },
+        "harness_value": { "$ref": "#/$defs/nullable_number" },
+        "harness_lower": { "$ref": "#/$defs/nullable_number" },
+        "harness_upper": { "$ref": "#/$defs/nullable_number" },
+        "baseline_value": { "$ref": "#/$defs/nullable_number" },
+        "exercised": { "type": "boolean" },
+        "window": { "enum": ["lost", "repair", null] },
+        "tolerance": {
+          "type": "object",
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "enum": ["relative", "seconds", "observations", "exact", "rule"] },
+            "value": { "$ref": "#/$defs/nullable_number" }
+          }
+        },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "reason": { "type": ["string", "null"] },
+        "blocked_by": { "type": "array", "items": { "$ref": "#/$defs/clause_id" } }
+      },
+      "allOf": [
+        {
+          "$comment": "The one exception: only the approved reason values of the consumer restart counter may have no outside count, each with its reason.",
+          "if": { "properties": { "class": { "const": "no-outside-count" } }, "required": ["class"] },
+          "then": { "properties": { "series": { "const": "envoy_session_consumer_restarts_total" }, "verdict": { "const": "no_outside_count" }, "reason": { "type": "string", "minLength": 1 } } }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "no_outside_count" } }, "required": ["verdict"] },
+          "then": { "properties": { "class": { "const": "no-outside-count" } } }
+        },
+        {
+          "$comment": "Every row of an envoy_jetstream_ series is one of the nine API series, with exactly its labels and an H10A class: an old request-error series, an error label or a caller exemption never validates.",
+          "if": { "properties": { "series": { "pattern": "^envoy_jetstream_" } }, "required": ["series"] },
+          "then": { "$ref": "#/$defs/api_series_row" }
+        }
+      ]
+    },
+    "api_series_row": {
+      "properties": {
+        "series": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/series_name" },
+        "class": { "enum": ["request-outside-cumulative", "endpoint-interval", "derived-bank-identity", "reader-validated-metadata", "native-operation-event", "own-head-j-source-proof"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "series": { "const": "envoy_jetstream_api_attempts_total" } } },
+          "then": { "properties": { "labels": { "$ref": "#/$defs/labels_family_origin_caller" } } }
+        },
+        {
+          "if": { "properties": { "series": { "const": "envoy_jetstream_api_answers_total" } } },
+          "then": { "properties": { "labels": { "$ref": "#/$defs/labels_family_origin_caller_code" } } }
+        },
+        {
+          "if": { "properties": { "series": { "const": "envoy_jetstream_api_raw_refusals_total" } } },
+          "then": {
+            "properties": {
+              "labels": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["family", "caller", "cause"],
+                "properties": {
+                  "family": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/label_value" },
+                  "caller": { "allOf": [{ "$ref": "urn:envoyload:api-catalogue-v1#/$defs/caller" }, { "not": { "const": "none" } }] },
+                  "cause": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/label_value" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "series": { "const": "envoy_jetstream_api_unresolved_balance" } } },
+          "then": {
+            "properties": {
+              "labels": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["family"],
+                "properties": { "family": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/label_value" } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "series": { "enum": ["envoy_jetstream_api_cut_timestamp_seconds", "envoy_jetstream_api_lifetime_start_seconds", "envoy_jetstream_api_cut_valid"] } } },
+          "then": { "properties": { "labels": { "type": "object", "maxProperties": 0 } } }
+        },
+        {
+          "if": { "properties": { "series": { "const": "envoy_jetstream_api_lifetime_id" } } },
+          "then": {
+            "properties": {
+              "labels": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["part"],
+                "properties": { "part": { "enum": ["0", "1", "2", "3"] } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "series": { "const": "envoy_jetstream_operation_outcomes_total" } } },
+          "then": {
+            "properties": {
+              "labels": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["caller", "kind", "outcome", "code"],
+                "properties": {
+                  "caller": { "allOf": [{ "$ref": "urn:envoyload:api-catalogue-v1#/$defs/caller" }, { "not": { "const": "none" } }] },
+                  "kind": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/operation_kind" },
+                  "outcome": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/operation_outcome" },
+                  "code": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/code" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "labels_family_origin_caller": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "origin", "caller"],
+      "properties": {
+        "family": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/label_value" },
+        "origin": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/origin" },
+        "caller": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/caller" }
+      },
+      "$ref": "#/$defs/origin_caller_rule"
+    },
+    "labels_family_origin_caller_code": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "origin", "caller", "code"],
+      "properties": {
+        "family": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/label_value" },
+        "origin": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/origin" },
+        "caller": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/caller" },
+        "code": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/code" }
+      },
+      "$ref": "#/$defs/origin_caller_rule"
+    },
+    "origin_caller_rule": {
+      "$comment": "SDK requests use caller none alone; raw requests keep their native caller, never none.",
+      "allOf": [
+        { "if": { "properties": { "origin": { "const": "sdk" } }, "required": ["origin"] }, "then": { "properties": { "caller": { "const": "none" } } } },
+        { "if": { "properties": { "origin": { "const": "raw" } }, "required": ["origin"] }, "then": { "properties": { "caller": { "not": { "const": "none" } } } } }
+      ]
+    },
+    "alert_row": {
+      "type": "object",
+      "required": ["rule", "phase", "expected", "states", "pending_at", "firing_at", "clause", "verdict"],
+      "properties": {
+        "rule": { "type": "string", "minLength": 1 },
+        "phase": { "type": ["string", "null"] },
+        "expected": { "enum": ["fires", "does_not_fire"] },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["state", "at"],
+            "properties": { "state": { "enum": ["inactive", "pending", "firing"] }, "at": { "$ref": "#/$defs/time" } }
+          }
+        },
+        "pending_at": { "$ref": "#/$defs/nullable_time" },
+        "firing_at": { "$ref": "#/$defs/nullable_time" },
+        "clause": { "$ref": "#/$defs/clause_id" },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "process_ids": {
+      "type": "object",
+      "required": ["machine_id", "process_id", "instance_id"],
+      "properties": {
+        "machine_id": { "type": "string", "minLength": 1 },
+        "process_id": { "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" },
+        "instance_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "relay_record": {
+      "$comment": "One relay log record, as listener_log.go read it; the fields its event does not carry are null.",
+      "type": "object",
+      "required": ["event", "at", "run_id", "cause", "last_seq", "boundary", "stream_seqs", "open_receipts", "bind_id", "consumer_created", "consumer_delivered", "move_counted", "line"],
+      "properties": {
+        "event": { "enum": ["relay_start", "run_replaced", "consumer_recreated", "forget", "relay_end"] },
+        "at": { "$ref": "#/$defs/time" },
+        "run_id": { "type": "string", "minLength": 1 },
+        "cause": { "type": ["string", "null"] },
+        "last_seq": { "$ref": "#/$defs/nullable_count" },
+        "boundary": { "$ref": "#/$defs/nullable_count" },
+        "stream_seqs": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/count" } }] },
+        "open_receipts": { "$ref": "#/$defs/nullable_count" },
+        "bind_id": { "type": ["string", "null"] },
+        "consumer_created": { "$ref": "#/$defs/nullable_time" },
+        "consumer_delivered": { "$ref": "#/$defs/nullable_count" },
+        "move_counted": { "type": ["boolean", "null"] },
+        "line": { "$ref": "#/$defs/log_line" }
+      }
+    },
+    "receipts": {
+      "$comment": "H10's receipt record: relays, the stream readings and brackets, first receipts by class, done replies to forgotten frames, the open-receipt sets at each comparison time, moves, the excess and missing records.",
+      "type": "object",
+      "required": ["relays", "stream_readings", "brackets", "receipts", "done_after_forget", "open_sets", "moves", "excess", "missing_records", "tap"],
+      "properties": {
+        "relays": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["relay_id", "session_id", "process", "records", "boundary", "ended_by_kill"],
+            "properties": {
+              "relay_id": { "type": "string", "minLength": 1 },
+              "session_id": { "type": "string", "minLength": 1 },
+              "process": { "$ref": "#/$defs/process_ids" },
+              "records": { "type": "array", "items": { "$ref": "#/$defs/relay_record" } },
+              "boundary": { "$ref": "#/$defs/nullable_count" },
+              "ended_by_kill": { "type": "boolean" }
+            }
+          }
+        },
+        "stream_readings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["started_at", "completed_at", "last_seq", "purpose", "event", "error"],
+            "properties": {
+              "started_at": { "$ref": "#/$defs/time" },
+              "completed_at": { "$ref": "#/$defs/nullable_time" },
+              "last_seq": { "$ref": "#/$defs/nullable_count" },
+              "purpose": { "enum": ["periodic", "before_event", "after_event"] },
+              "event": { "type": ["string", "null"] },
+              "error": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "brackets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["relay_id", "event", "record_at", "reported_last_seq", "lower", "upper", "verdict"],
+            "properties": {
+              "relay_id": { "type": "string", "minLength": 1 },
+              "event": { "enum": ["relay_start", "consumer_recreated"] },
+              "record_at": { "$ref": "#/$defs/time" },
+              "reported_last_seq": { "$ref": "#/$defs/count" },
+              "lower": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "required": ["started_at", "last_seq", "taken"],
+                    "properties": {
+                      "started_at": { "$ref": "#/$defs/time" },
+                      "last_seq": { "$ref": "#/$defs/count" },
+                      "taken": { "enum": ["two_seconds_before", "just_before_event"] }
+                    }
+                  }
+                ]
+              },
+              "upper": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "type": "object", "required": ["started_at", "last_seq"], "properties": { "started_at": { "$ref": "#/$defs/time" }, "last_seq": { "$ref": "#/$defs/count" } } }
+                ]
+              },
+              "verdict": { "$ref": "#/$defs/verdict" }
+            }
+          }
+        },
+        "receipts": {
+          "$comment": "Each first receipt of a stored message in a relay; a later receipt of it in that relay counts nothing and is not listed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["relay_id", "session_id", "stream", "stream_seq", "at", "word", "class", "reply_subject"],
+            "properties": {
+              "relay_id": { "type": "string", "minLength": 1 },
+              "session_id": { "type": "string", "minLength": 1 },
+              "stream": { "type": "string", "minLength": 1 },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "at": { "$ref": "#/$defs/time" },
+              "word": { "enum": ["received", "done"] },
+              "class": { "enum": ["ordinary", "handover"] },
+              "reply_subject": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "done_after_forget": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["relay_id", "stream", "stream_seq", "at"],
+            "properties": {
+              "relay_id": { "type": "string", "minLength": 1 },
+              "stream": { "type": "string", "minLength": 1 },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "at": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
+        "open_sets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["at", "kind", "relay_id", "instance_id", "program_value", "open_for_certain", "unsure", "completed", "lower", "upper", "verdict"],
+            "properties": {
+              "at": { "$ref": "#/$defs/time" },
+              "kind": { "enum": ["relay_end", "scrape"] },
+              "relay_id": { "type": ["string", "null"] },
+              "instance_id": { "type": "string", "minLength": 1 },
+              "program_value": { "$ref": "#/$defs/nullable_number" },
+              "open_for_certain": { "$ref": "#/$defs/count" },
+              "unsure": { "$ref": "#/$defs/count" },
+              "completed": { "$ref": "#/$defs/count" },
+              "lower": { "type": "number" },
+              "upper": { "type": "number" },
+              "verdict": { "$ref": "#/$defs/verdict" }
+            }
+          }
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "session_id", "relay_id", "from", "to", "at", "caused_by", "seen_by"],
+            "properties": {
+              "kind": { "enum": ["machine", "binding"] },
+              "session_id": { "type": "string", "minLength": 1 },
+              "relay_id": { "type": "string", "minLength": 1 },
+              "from": { "$ref": "#/$defs/process_ids" },
+              "to": { "$ref": "#/$defs/process_ids" },
+              "at": { "$ref": "#/$defs/time" },
+              "caused_by": { "type": ["string", "null"] },
+              "seen_by": { "enum": ["harness_event", "relay_start_record"] }
+            }
+          }
+        },
+        "excess": {
+          "type": "object",
+          "required": ["total", "delivered", "distinct_pairs", "by_move", "moves_by_kind", "pairs_only_after_handover", "verdict"],
+          "properties": {
+            "total": { "$ref": "#/$defs/count" },
+            "delivered": { "$ref": "#/$defs/nullable_number" },
+            "distinct_pairs": { "$ref": "#/$defs/count" },
+            "by_move": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["relay_id", "kind", "excess"],
+                "properties": {
+                  "relay_id": { "type": "string", "minLength": 1 },
+                  "kind": { "enum": ["machine", "binding"] },
+                  "excess": { "$ref": "#/$defs/count" }
+                }
+              }
+            },
+            "moves_by_kind": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["machine", "binding"],
+              "properties": { "machine": { "$ref": "#/$defs/count" }, "binding": { "$ref": "#/$defs/count" } }
+            },
+            "pairs_only_after_handover": { "$ref": "#/$defs/count" },
+            "verdict": { "$ref": "#/$defs/verdict" }
+          }
+        },
+        "missing_records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["event", "at", "expected", "found", "evidence", "verdict"],
+            "properties": {
+              "event": { "type": "string", "minLength": 1 },
+              "at": { "$ref": "#/$defs/time" },
+              "expected": { "type": "string", "minLength": 1 },
+              "found": { "type": "boolean" },
+              "evidence": { "type": "array", "items": { "type": "string" } },
+              "verdict": { "$ref": "#/$defs/verdict" }
+            }
+          }
+        },
+        "tap": {
+          "type": "object",
+          "required": ["complete", "slow_consumer_events", "sequence_gaps"],
+          "properties": {
+            "complete": { "type": "boolean" },
+            "slow_consumer_events": { "$ref": "#/$defs/count" },
+            "sequence_gaps": { "$ref": "#/$defs/count" }
+          }
+        }
+      }
+    },
+    "binding": {
+      "$comment": "Each bind record with its checks and the relay starts joined to it by bind_id, R1's count against the binding series, and the harness's true, false and missed binding moves beside, which the judge does not judge.",
+      "type": "object",
+      "required": ["binds", "rule_count", "series_value", "true_moves", "false_moves", "missed_moves", "clock", "reads_complete", "verdict"],
+      "properties": {
+        "binds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "bind_id",
+              "process",
+              "branch",
+              "holder_push_bound",
+              "holder_deliver_subject",
+              "holder_created",
+              "deliver_subject",
+              "process_start",
+              "read_at",
+              "read_at_source",
+              "ambiguous_holder",
+              "checks",
+              "starts",
+              "line"
+            ],
+            "properties": {
+              "bind_id": { "type": "string", "minLength": 1 },
+              "process": { "$ref": "#/$defs/process_ids" },
+              "branch": { "enum": ["holder", "same", "none"] },
+              "holder_push_bound": { "type": ["boolean", "null"] },
+              "holder_deliver_subject": { "type": ["string", "null"] },
+              "holder_created": { "$ref": "#/$defs/nullable_time" },
+              "deliver_subject": { "type": "string", "minLength": 1 },
+              "process_start": { "$ref": "#/$defs/time" },
+              "read_at": { "$ref": "#/$defs/time" },
+              "read_at_source": { "enum": ["consumer_info", "stream_info"] },
+              "ambiguous_holder": { "type": "boolean" },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["rule", "verdict", "detail"],
+                  "properties": { "rule": { "type": "string", "minLength": 1 }, "verdict": { "$ref": "#/$defs/verdict" }, "detail": { "type": "string" } }
+                }
+              },
+              "starts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["relay_id", "session_id", "consumer_created", "consumer_delivered", "move_counted", "counted_by_rule", "server_created", "tap_delivered_before_read", "tap_delivered_by_start"],
+                  "properties": {
+                    "relay_id": { "type": "string", "minLength": 1 },
+                    "session_id": { "type": "string", "minLength": 1 },
+                    "consumer_created": { "$ref": "#/$defs/time" },
+                    "consumer_delivered": { "$ref": "#/$defs/count" },
+                    "move_counted": { "type": "boolean" },
+                    "counted_by_rule": { "type": "boolean" },
+                    "server_created": { "$ref": "#/$defs/nullable_time" },
+                    "tap_delivered_before_read": { "$ref": "#/$defs/nullable_count" },
+                    "tap_delivered_by_start": { "$ref": "#/$defs/nullable_count" }
+                  }
+                }
+              },
+              "line": { "$ref": "#/$defs/log_line" }
+            }
+          }
+        },
+        "rule_count": { "$ref": "#/$defs/count" },
+        "series_value": { "$ref": "#/$defs/nullable_number" },
+        "true_moves": { "$ref": "#/$defs/count" },
+        "false_moves": { "$ref": "#/$defs/count" },
+        "missed_moves": { "$ref": "#/$defs/count" },
+        "clock": {
+          "type": "object",
+          "required": ["largest_offset_s", "margin_s"],
+          "properties": { "largest_offset_s": { "type": "number", "minimum": 0 }, "margin_s": { "type": "number", "minimum": 1 } }
+        },
+        "reads_complete": { "type": "boolean" },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "never_relayed": {
+      "$comment": "The never-relayed population of runs/controls/events-binding-unrelayed.yaml, admitted only at the post-drain stage from complete raw evidence.",
+      "type": "object",
+      "required": ["planted_ids", "arm", "engaged", "spool", "admission_stage", "count", "restart_moves", "earlier_records", "verdict", "failures"],
+      "properties": {
+        "planted_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "uniqueItems": true },
+        "arm": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance_id", "process_id", "armed_ids", "count", "acknowledged_at"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "process_id": { "type": ["string", "null"] },
+              "armed_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+              "count": { "$ref": "#/$defs/count" },
+              "acknowledged_at": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
+        "engaged": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance_id", "session_id", "state", "first_attempt_at"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "session_id": { "type": "string", "minLength": 1 },
+              "state": { "enum": ["engaged", "discarded"] },
+              "first_attempt_at": { "$ref": "#/$defs/nullable_time" }
+            }
+          }
+        },
+        "spool": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance_id", "complete", "parts", "hashes_match", "wait", "eof_stdout", "eof_stderr", "flushed", "relay_log_on", "positive_bind", "positive_relay"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "complete": { "type": "boolean" },
+              "parts": { "$ref": "#/$defs/count" },
+              "hashes_match": { "type": "boolean" },
+              "wait": { "type": "boolean" },
+              "eof_stdout": { "type": "boolean" },
+              "eof_stderr": { "type": "boolean" },
+              "flushed": { "type": "boolean" },
+              "relay_log_on": { "type": "boolean" },
+              "positive_bind": { "type": "boolean" },
+              "positive_relay": { "type": "boolean" }
+            }
+          }
+        },
+        "admission_stage": { "enum": ["setup", "pre_drain", "post_drain"] },
+        "count": { "$ref": "#/$defs/nullable_count" },
+        "restart_moves": { "$ref": "#/$defs/count" },
+        "earlier_records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance_id", "session_id", "event", "line"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "session_id": { "type": "string", "minLength": 1 },
+              "event": { "enum": ["relay_start", "run_replaced", "consumer_recreated", "forget", "relay_end"] },
+              "line": { "$ref": "#/$defs/log_line" }
+            }
+          }
+        },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "failures": { "type": "array", "items": { "type": "string" } }
+      },
+      "allOf": [
+        {
+          "$comment": "A passing population comes only from the post-drain stage, with every spool complete and no earlier record of a planted id.",
+          "if": { "properties": { "verdict": { "const": "pass" } }, "required": ["verdict"] },
+          "then": {
+            "properties": {
+              "admission_stage": { "const": "post_drain" },
+              "count": { "type": "integer", "minimum": 1 },
+              "earlier_records": { "maxItems": 0 },
+              "arm": { "minItems": 1 },
+              "engaged": { "minItems": 1 },
+              "spool": { "minItems": 1, "items": { "properties": { "complete": { "const": true } } } },
+              "failures": { "maxItems": 0 }
+            }
+          }
+        }
+      ]
+    },
+    "not_available": {
+      "type": "object",
+      "required": ["clause", "comparison", "reason"],
+      "properties": {
+        "clause": { "$ref": "#/$defs/clause_id" },
+        "comparison": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "api": {
+      "$comment": "H10A's evidence: each measured lifetime with its identity, installation, cuts, intervals and outside samples; the modes not run; the observers; the denial logs; the operation outcomes; and the same-head native proof, which is never null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lifetimes", "modes_not_run", "observers", "denials", "operations", "proof"],
+      "properties": {
+        "lifetimes": { "type": "array", "items": { "$ref": "#/$defs/lifetime" } },
+        "modes_not_run": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["program", "mode", "reason"],
+            "properties": { "program": { "type": "string", "minLength": 1 }, "mode": { "type": ["string", "null"] }, "reason": { "type": "string", "minLength": 1 } }
+          }
+        },
+        "observers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "nats_user", "inbox_prefix"],
+            "properties": { "name": { "type": "string", "minLength": 1 }, "nats_user": { "type": "string", "minLength": 1 }, "inbox_prefix": { "type": "string", "minLength": 1 } }
+          }
+        },
+        "denials": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parts", "attributed", "unattributed", "complete"],
+          "properties": {
+            "parts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["server_id", "server_generation", "offset", "length", "sha256", "object"],
+                "properties": {
+                  "server_id": { "type": "string", "minLength": 1 },
+                  "server_generation": { "$ref": "#/$defs/count" },
+                  "offset": { "$ref": "#/$defs/count" },
+                  "length": { "$ref": "#/$defs/count" },
+                  "sha256": { "$ref": "#/$defs/sha256" },
+                  "object": { "$ref": "#/$defs/object_ref" }
+                }
+              }
+            },
+            "attributed": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["server_id", "server_generation", "offset", "nats_user", "connection_name", "instance_id", "kind", "subject"],
+                "properties": {
+                  "server_id": { "type": "string", "minLength": 1 },
+                  "server_generation": { "$ref": "#/$defs/count" },
+                  "offset": { "$ref": "#/$defs/count" },
+                  "nats_user": { "type": "string", "minLength": 1 },
+                  "connection_name": { "type": "string" },
+                  "instance_id": { "type": "string", "minLength": 1 },
+                  "kind": { "enum": ["api", "publish", "next"] },
+                  "subject": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "unattributed": { "$ref": "#/$defs/count" },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "operations": { "type": "array", "items": { "$ref": "#/$defs/operation" } },
+        "proof": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_commit", "run_id", "record", "verdict", "cases_passed"],
+          "properties": {
+            "source_commit": { "$ref": "#/$defs/commit" },
+            "run_id": { "type": "string", "minLength": 1 },
+            "record": { "$ref": "#/$defs/object_ref" },
+            "verdict": { "enum": ["pass", "fail", "incomplete"] },
+            "cases_passed": { "type": "integer", "minimum": 0, "maximum": 10 }
+          }
+        }
+      }
+    },
+    "lifetime": {
+      "$comment": "One measured process lifetime: its intervals join only cuts of this lifetime, by index, so no interval can join two lifetimes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["program", "mode", "instance_id", "machine_id", "edge", "nats_user", "inbox_prefix", "connections", "lifetime_id", "lifetime_start", "installation", "cuts", "intervals", "samples", "status"],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "mode": { "type": ["string", "null"] },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "machine_id": { "type": ["string", "null"] },
+        "edge": { "type": "boolean" },
+        "nats_user": { "type": "string", "minLength": 1 },
+        "inbox_prefix": { "type": "string", "minLength": 1 },
+        "connections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["server_id", "server_generation", "cid", "name", "nats_user", "seen_at", "source"],
+            "properties": {
+              "server_id": { "type": "string", "minLength": 1 },
+              "server_generation": { "$ref": "#/$defs/count" },
+              "cid": { "$ref": "#/$defs/count" },
+              "name": { "type": "string" },
+              "nats_user": { "type": "string", "minLength": 1 },
+              "seen_at": { "$ref": "#/$defs/time" },
+              "source": { "enum": ["server_log", "connz"] }
+            }
+          }
+        },
+        "lifetime_id": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/identity" }] },
+        "lifetime_start": { "$ref": "#/$defs/nullable_number" },
+        "installation": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["recorder_subscribed_at", "host_before_exec", "fresh_prefix_on_every_connection", "j9_installation_proof"],
+              "properties": {
+                "recorder_subscribed_at": { "$ref": "#/$defs/time" },
+                "host_before_exec": { "$ref": "#/$defs/time" },
+                "fresh_prefix_on_every_connection": { "type": "boolean" },
+                "j9_installation_proof": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "cuts": { "type": "array", "items": { "$ref": "#/$defs/cut" } },
+        "intervals": { "type": "array", "items": { "$ref": "#/$defs/interval" } },
+        "samples": { "type": "array", "items": { "$ref": "#/$defs/sample" } },
+        "status": { "enum": ["complete", "incomplete"] }
+      },
+      "allOf": [
+        {
+          "$comment": "A first interval opens at zero only with the installation evidence of a fresh lifetime.",
+          "if": { "properties": { "intervals": { "contains": { "properties": { "open": { "properties": { "kind": { "const": "zero_start" } } } } } } }, "required": ["intervals"] },
+          "then": {
+            "properties": {
+              "installation": {
+                "type": "object",
+                "properties": { "fresh_prefix_on_every_connection": { "const": true }, "j9_installation_proof": { "const": true } }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "identity": {
+      "$comment": "The four numeric samples of envoy_jetstream_api_lifetime_id, by their part label, compared as an ordered tuple; never read as an endian number or a UUID.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["0", "1", "2", "3"],
+      "properties": {
+        "0": { "$ref": "#/$defs/identity_part" },
+        "1": { "$ref": "#/$defs/identity_part" },
+        "2": { "$ref": "#/$defs/identity_part" },
+        "3": { "$ref": "#/$defs/identity_part" }
+      }
+    },
+    "bank_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["A", "R", "F", "B"],
+      "properties": {
+        "A": { "$ref": "#/$defs/counter_value" },
+        "R": { "$ref": "#/$defs/counter_value" },
+        "F": { "$ref": "#/$defs/counter_value" },
+        "B": { "$ref": "#/$defs/counter_value" }
+      }
+    },
+    "cut": {
+      "$comment": "One copied bank cut, read whole from one metrics response, with its host bracket. Parts holds each part label's numeric sample as read, duplicates listing a part served more than once; an incomplete cut keeps what it read and names why, and nothing is clamped or filled from another response.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "request_started_at",
+        "response_completed_at",
+        "response",
+        "host_before",
+        "host_after",
+        "parts",
+        "duplicate_parts",
+        "cut_timestamp",
+        "lifetime_start",
+        "valid",
+        "families",
+        "totals",
+        "status",
+        "incomplete_reasons"
+      ],
+      "properties": {
+        "index": { "$ref": "#/$defs/count" },
+        "request_started_at": { "$ref": "#/$defs/time" },
+        "response_completed_at": { "$ref": "#/$defs/nullable_time" },
+        "response": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+        "host_before": { "$ref": "#/$defs/time" },
+        "host_after": { "$ref": "#/$defs/nullable_time" },
+        "parts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "0": { "$ref": "#/$defs/identity_part" },
+            "1": { "$ref": "#/$defs/identity_part" },
+            "2": { "$ref": "#/$defs/identity_part" },
+            "3": { "$ref": "#/$defs/identity_part" }
+          }
+        },
+        "duplicate_parts": { "type": "array", "items": { "enum": ["0", "1", "2", "3"] }, "uniqueItems": true },
+        "cut_timestamp": { "$ref": "#/$defs/nullable_number" },
+        "lifetime_start": { "$ref": "#/$defs/nullable_number" },
+        "valid": { "$ref": "#/$defs/nullable_number" },
+        "families": { "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "$ref": "#/$defs/bank_counts" } }] },
+        "totals": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/bank_counts" }] },
+        "status": { "enum": ["complete", "incomplete"] },
+        "incomplete_reasons": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "no_response",
+              "missing_field",
+              "missing_part",
+              "duplicate_part",
+              "non_finite",
+              "non_integer",
+              "out_of_range",
+              "not_exact_integer",
+              "counter_decrease",
+              "overflow",
+              "answers_and_refusals_exceed_attempts",
+              "balance_mismatch",
+              "negative_balance",
+              "incoherent",
+              "not_valid",
+              "outside_host_bracket",
+              "out_of_order"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "complete" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "response": { "$ref": "#/$defs/object_ref" },
+              "response_completed_at": { "$ref": "#/$defs/time" },
+              "host_after": { "$ref": "#/$defs/time" },
+              "parts": { "required": ["0", "1", "2", "3"] },
+              "duplicate_parts": { "maxItems": 0 },
+              "cut_timestamp": { "type": "number" },
+              "lifetime_start": { "type": "number" },
+              "valid": { "type": "number" },
+              "families": { "type": "object", "minProperties": 1 },
+              "totals": { "$ref": "#/$defs/bank_counts" },
+              "incomplete_reasons": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "incomplete" } }, "required": ["status"] },
+          "then": { "properties": { "incomplete_reasons": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "interval": {
+      "$comment": "One endpoint interval of its lifetime: open is a cut of the same lifetime by index, or the served lifetime start at zero; L = max(0, dR - B0), U = dR + B1 = B0 + dA - dF, width = U - L, elapsed = cut_time1 - cut_time0 > 0. An incomplete interval carries no bound.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["open", "close_cut_index", "dA", "dR", "dF", "B0", "B1", "L", "U", "width", "elapsed_s", "rate_lower", "rate_upper", "status", "incomplete_reasons"],
+      "properties": {
+        "open": {
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["kind", "cut_index"], "properties": { "kind": { "const": "cut" }, "cut_index": { "$ref": "#/$defs/count" } } },
+            { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "zero_start" } } }
+          ]
+        },
+        "close_cut_index": { "$ref": "#/$defs/count" },
+        "dA": { "$ref": "#/$defs/nullable_counter_value" },
+        "dR": { "$ref": "#/$defs/nullable_counter_value" },
+        "dF": { "$ref": "#/$defs/nullable_counter_value" },
+        "B0": { "$ref": "#/$defs/nullable_counter_value" },
+        "B1": { "$ref": "#/$defs/nullable_counter_value" },
+        "L": { "$ref": "#/$defs/nullable_counter_value" },
+        "U": { "$ref": "#/$defs/nullable_counter_value" },
+        "width": { "$ref": "#/$defs/nullable_counter_value" },
+        "elapsed_s": { "oneOf": [{ "type": "null" }, { "type": "number", "exclusiveMinimum": 0 }] },
+        "rate_lower": { "oneOf": [{ "type": "null" }, { "type": "number", "minimum": 0 }] },
+        "rate_upper": { "oneOf": [{ "type": "null" }, { "type": "number", "minimum": 0 }] },
+        "status": { "enum": ["complete", "incomplete"] },
+        "incomplete_reasons": {
+          "type": "array",
+          "items": { "enum": ["endpoint_incomplete", "missing_endpoint", "non_positive_elapsed", "counter_decrease", "negative_balance", "outside_host_bracket", "out_of_order", "missing_installation"] },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "complete" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "dA": { "$ref": "#/$defs/counter_value" },
+              "dR": { "$ref": "#/$defs/counter_value" },
+              "dF": { "$ref": "#/$defs/counter_value" },
+              "B0": { "$ref": "#/$defs/counter_value" },
+              "B1": { "$ref": "#/$defs/counter_value" },
+              "L": { "$ref": "#/$defs/counter_value" },
+              "U": { "$ref": "#/$defs/counter_value" },
+              "width": { "$ref": "#/$defs/counter_value" },
+              "elapsed_s": { "type": "number", "exclusiveMinimum": 0 },
+              "rate_lower": { "type": "number" },
+              "rate_upper": { "type": "number" },
+              "incomplete_reasons": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "incomplete" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "L": { "type": "null" },
+              "U": { "type": "null" },
+              "width": { "type": "null" },
+              "rate_lower": { "type": "null" },
+              "rate_upper": { "type": "null" },
+              "incomplete_reasons": { "minItems": 1 }
+            }
+          }
+        }
+      ]
+    },
+    "sample": {
+      "$comment": "The outside samples of one cut: before, taken before the cut was requested; after, complete at the terminal fence. relations keeps each slack, negative where the relation is false.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cut_index", "before", "after", "relations", "verdict"],
+      "properties": {
+        "cut_index": { "$ref": "#/$defs/count" },
+        "before": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["taken_at", "Q_lo", "D_lo", "sources", "complete"],
+          "properties": {
+            "taken_at": { "$ref": "#/$defs/time" },
+            "Q_lo": { "$ref": "#/$defs/counter_value" },
+            "D_lo": { "$ref": "#/$defs/counter_value" },
+            "sources": { "$ref": "#/$defs/sample_sources" },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "after": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["taken_at", "Q_hi", "P_hi", "fence", "sources", "complete"],
+          "properties": {
+            "taken_at": { "$ref": "#/$defs/time" },
+            "Q_hi": { "$ref": "#/$defs/counter_value" },
+            "P_hi": { "type": "object", "propertyNames": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/code" }, "additionalProperties": { "$ref": "#/$defs/counter_value" } },
+            "fence": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["native_completion_at", "producer_stop_at", "log_eof_at", "transport_drain_at", "callback_fence_at"],
+              "properties": {
+                "native_completion_at": { "$ref": "#/$defs/nullable_time" },
+                "producer_stop_at": { "$ref": "#/$defs/nullable_time" },
+                "log_eof_at": { "$ref": "#/$defs/nullable_time" },
+                "transport_drain_at": { "$ref": "#/$defs/nullable_time" },
+                "callback_fence_at": { "$ref": "#/$defs/nullable_time" }
+              }
+            },
+            "sources": { "$ref": "#/$defs/sample_sources" },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "relations": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempt_slack", "answer_slack", "code_slack"],
+          "properties": {
+            "attempt_slack": { "type": ["integer", "null"] },
+            "answer_slack": { "type": ["integer", "null"] },
+            "code_slack": { "type": "object", "propertyNames": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/code" }, "additionalProperties": { "type": "integer" } }
+          }
+        },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "sample_sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "time", "complete"],
+        "properties": {
+          "source": { "enum": ["recorder", "reply_view", "denial_logs"] },
+          "time": { "$ref": "#/$defs/time" },
+          "complete": { "type": "boolean" }
+        }
+      }
+    },
+    "operation": {
+      "$comment": "One independent final repository-operation result, never added to or subtracted from a request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "caller", "kind", "outcome", "code", "native_result", "settled_report", "program_delta", "coverage", "verdict"],
+      "properties": {
+        "event": { "type": ["string", "null"] },
+        "caller": { "allOf": [{ "$ref": "urn:envoyload:api-catalogue-v1#/$defs/caller" }, { "not": { "const": "none" } }] },
+        "kind": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/operation_kind" },
+        "outcome": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/operation_outcome" },
+        "code": { "$ref": "urn:envoyload:api-catalogue-v1#/$defs/code" },
+        "native_result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["returned_error", "code"],
+          "properties": { "returned_error": { "type": ["string", "null"] }, "code": { "type": ["string", "null"] } }
+        },
+        "settled_report": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+        "program_delta": { "$ref": "#/$defs/nullable_count" },
+        "coverage": {
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "one_operation" } } },
+            { "type": "object", "additionalProperties": false, "required": ["kind", "case"], "properties": { "kind": { "const": "j_row" }, "case": { "enum": ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10"] } } }
+          ]
+        },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "census": {
+      "$comment": "H10B's census comparison: the authoritative harness reads of the committed record, each program's observations, per-identity completion, segments and resets.",
+      "type": "object",
+      "required": ["build_kind", "authoritative", "observations", "completion", "segments", "resets", "verdict"],
+      "properties": {
+        "build_kind": { "enum": ["normal", "tagged"] },
+        "authoritative": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["read_at", "stream_identity", "bucket_incarnation", "baseline_sequence", "baseline_written_at", "frontier", "awaited", "committed_uncounted", "commit_revision", "nonce", "record"],
+            "properties": {
+              "read_at": { "$ref": "#/$defs/time" },
+              "stream_identity": { "type": "string", "minLength": 1 },
+              "bucket_incarnation": { "$ref": "#/$defs/time" },
+              "baseline_sequence": { "$ref": "#/$defs/count" },
+              "baseline_written_at": { "$ref": "#/$defs/time" },
+              "frontier": { "$ref": "#/$defs/count" },
+              "awaited": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 256, "uniqueItems": true },
+              "committed_uncounted": { "$ref": "#/$defs/counter_value" },
+              "commit_revision": { "$ref": "#/$defs/count" },
+              "nonce": { "type": "string", "pattern": "^[A-Z2-7]{26}$" },
+              "record": { "$ref": "#/$defs/object_ref" }
+            }
+          }
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$comment": "A normal build's observation: one scrape's U and baseline gauges, with no incarnation and no nonce.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["instance_id", "kind", "scrape_started_at", "scrape_completed_at", "uncounted", "baseline_sequence", "baseline_timestamp", "matches_snapshot"],
+                "properties": {
+                  "instance_id": { "type": "string", "minLength": 1 },
+                  "kind": { "const": "normal" },
+                  "scrape_started_at": { "$ref": "#/$defs/time" },
+                  "scrape_completed_at": { "$ref": "#/$defs/nullable_time" },
+                  "uncounted": { "$ref": "#/$defs/metric_sample" },
+                  "baseline_sequence": { "$ref": "#/$defs/metric_sample" },
+                  "baseline_timestamp": { "$ref": "#/$defs/metric_sample" },
+                  "matches_snapshot": { "type": ["boolean", "null"] }
+                }
+              },
+              {
+                "$comment": "A tagged build's observation: the same scrape and the control's census read (GET /test/census).",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["instance_id", "kind", "scrape_started_at", "scrape_completed_at", "uncounted", "baseline_sequence", "baseline_timestamp", "matches_snapshot", "control"],
+                "properties": {
+                  "instance_id": { "type": "string", "minLength": 1 },
+                  "kind": { "const": "tagged" },
+                  "scrape_started_at": { "$ref": "#/$defs/time" },
+                  "scrape_completed_at": { "$ref": "#/$defs/nullable_time" },
+                  "uncounted": { "$ref": "#/$defs/metric_sample" },
+                  "baseline_sequence": { "$ref": "#/$defs/metric_sample" },
+                  "baseline_timestamp": { "$ref": "#/$defs/metric_sample" },
+                  "matches_snapshot": { "type": ["boolean", "null"] },
+                  "control": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["read_at", "served", "epoch", "bucket", "revision", "nonce"],
+                    "properties": {
+                      "read_at": { "$ref": "#/$defs/time" },
+                      "served": { "type": "boolean" },
+                      "epoch": { "$ref": "#/$defs/nullable_count" },
+                      "bucket": { "$ref": "#/$defs/nullable_time" },
+                      "revision": { "$ref": "#/$defs/nullable_count" },
+                      "nonce": { "type": ["string", "null"] }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "completion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fence_sequence", "identities", "complete"],
+          "properties": {
+            "fence_sequence": { "$ref": "#/$defs/count" },
+            "identities": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["stream", "stream_seq", "source", "state", "covered_by_revision", "left_awaited", "removal_proof"],
+                "properties": {
+                  "stream": { "type": "string", "minLength": 1 },
+                  "stream_seq": { "type": "integer", "minimum": 1 },
+                  "source": { "enum": ["scripted", "background"] },
+                  "state": { "enum": ["pending", "counted", "removed"] },
+                  "covered_by_revision": { "$ref": "#/$defs/nullable_count" },
+                  "left_awaited": { "type": "boolean" },
+                  "removal_proof": {
+                    "oneOf": [
+                      { "type": "null" },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["kind", "object", "commit_revision", "nonce"],
+                        "properties": {
+                          "kind": { "enum": ["no_message", "first_sequence", "next_get"] },
+                          "object": { "$ref": "#/$defs/object_ref" },
+                          "commit_revision": { "$ref": "#/$defs/count" },
+                          "nonce": { "type": "string", "pattern": "^[A-Z2-7]{26}$" }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "allOf": [
+                  {
+                    "$comment": "A removal is proved by a stream read and a successful commit; a timeout, a denial or an error proves none.",
+                    "if": { "properties": { "state": { "const": "removed" } }, "required": ["state"] },
+                    "then": { "properties": { "removal_proof": { "type": "object" } } }
+                  },
+                  {
+                    "if": { "properties": { "state": { "const": "counted" } }, "required": ["state"] },
+                    "then": { "properties": { "covered_by_revision": { "type": "integer" }, "left_awaited": { "const": true } } }
+                  }
+                ]
+              }
+            },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "index",
+              "stream_identity",
+              "bucket_incarnation",
+              "baseline_sequence",
+              "baseline_written_at",
+              "start",
+              "unknown_history_before",
+              "uncounted_max",
+              "repeated_batch",
+              "recounted_retained",
+              "histogram_increments",
+              "joined_to_previous"
+            ],
+            "properties": {
+              "index": { "$ref": "#/$defs/count" },
+              "stream_identity": { "type": "string", "minLength": 1 },
+              "bucket_incarnation": { "$ref": "#/$defs/time" },
+              "baseline_sequence": { "$ref": "#/$defs/count" },
+              "baseline_written_at": { "$ref": "#/$defs/time" },
+              "start": { "enum": ["initial", "record_only_loss", "full_erasure", "same_sequence_new_time"] },
+              "unknown_history_before": { "type": "boolean" },
+              "uncounted_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counter_value" }] },
+              "repeated_batch": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["pin_id", "identities", "cause"],
+                    "properties": {
+                      "pin_id": { "type": "string", "minLength": 1 },
+                      "identities": { "type": "integer", "minimum": 1, "maximum": 256 },
+                      "cause": { "enum": ["kill", "hold_expiring_pause", "leader_move_before_commit"] }
+                    }
+                  }
+                ]
+              },
+              "recounted_retained": { "$ref": "#/$defs/nullable_count" },
+              "histogram_increments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["instance_id", "series", "family", "kind", "increment", "last_observation_at"],
+                  "properties": {
+                    "instance_id": { "type": "string", "minLength": 1 },
+                    "series": { "enum": ["envoy_stream_message_recipients", "envoy_stream_message_size_bytes", "envoy_stream_messages_stored_total"] },
+                    "family": { "type": "string", "minLength": 1 },
+                    "kind": { "type": ["string", "null"] },
+                    "increment": { "$ref": "#/$defs/count" },
+                    "last_observation_at": { "$ref": "#/$defs/time" }
+                  }
+                }
+              },
+              "joined_to_previous": { "const": false }
+            },
+            "allOf": [
+              {
+                "$comment": "A full erasure starts with unknown earlier coverage and recovers no history.",
+                "if": { "properties": { "start": { "const": "full_erasure" } }, "required": ["start"] },
+                "then": { "properties": { "unknown_history_before": { "const": true } } }
+              }
+            ]
+          }
+        },
+        "resets": {
+          "$comment": "envoy_stream_census_resets_total by process generation: increments summed, never a negative rate.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["instance_id", "start_value", "end_value", "increment"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "start_value": { "$ref": "#/$defs/nullable_number" },
+              "end_value": { "$ref": "#/$defs/nullable_number" },
+              "increment": { "$ref": "#/$defs/nullable_count" }
+            }
+          }
+        },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "metric_sample": {
+      "$comment": "One series sample of one scrape: present false is no sample, which is never 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["present", "value"],
+      "properties": { "present": { "type": "boolean" }, "value": { "$ref": "#/$defs/nullable_number" } },
+      "allOf": [
+        { "if": { "properties": { "present": { "const": false } }, "required": ["present"] }, "then": { "properties": { "value": { "type": "null" } } } },
+        { "if": { "properties": { "present": { "const": true } }, "required": ["present"] }, "then": { "properties": { "value": { "type": "number" } } } }
+      ]
+    },
+    "binding_gauges": {
+      "$comment": "H10C's evidence for each process generation: positive binding-read evidence, results that refresh nothing, the metric clock's moves, the expected and served contributions, and the checks that delivery ownership and the real clocks did not change.",
+      "type": "object",
+      "required": ["processes", "verdict"],
+      "properties": {
+        "processes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["instance_id", "machine_id", "generation", "subscription_subject", "positive_evidence", "no_refresh", "metric_clock", "expected", "samples", "unchanged"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "machine_id": { "type": "string", "minLength": 1 },
+              "generation": { "type": ["string", "integer"] },
+              "subscription_subject": { "type": "string", "minLength": 1 },
+              "positive_evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "read_started_at", "generation", "subject", "report"],
+                  "properties": {
+                    "kind": { "enum": ["bind", "consumer_info_read"] },
+                    "read_started_at": { "$ref": "#/$defs/time" },
+                    "generation": { "type": ["string", "integer"] },
+                    "subject": { "type": "string", "minLength": 1 },
+                    "report": { "$ref": "#/$defs/object_ref" }
+                  }
+                }
+              },
+              "no_refresh": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "at", "report"],
+                  "properties": {
+                    "kind": { "enum": ["failed_read", "skipped", "old_generation", "old_subject", "nil_probe"] },
+                    "at": { "$ref": "#/$defs/time" },
+                    "report": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] }
+                  }
+                }
+              },
+              "metric_clock": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host_at", "metric_clock_at"],
+                  "properties": { "host_at": { "$ref": "#/$defs/time" }, "metric_clock_at": { "$ref": "#/$defs/time" } }
+                }
+              },
+              "expected": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["at", "contributes", "sessions", "roles"],
+                  "properties": {
+                    "at": { "$ref": "#/$defs/time" },
+                    "contributes": { "type": "boolean" },
+                    "sessions": { "$ref": "#/$defs/nullable_count" },
+                    "roles": { "$ref": "#/$defs/nullable_count" }
+                  }
+                }
+              },
+              "samples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["at", "series", "sample"],
+                  "properties": {
+                    "at": { "$ref": "#/$defs/time" },
+                    "series": { "type": "string", "minLength": 1 },
+                    "sample": { "$ref": "#/$defs/metric_sample" }
+                  }
+                }
+              },
+              "unchanged": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["delivery_owned", "no_relaying_false", "real_api_cut_time", "real_census_baseline_time"],
+                "properties": {
+                  "delivery_owned": { "type": "boolean" },
+                  "no_relaying_false": { "type": "boolean" },
+                  "real_api_cut_time": { "type": "boolean" },
+                  "real_census_baseline_time": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "probe": {
+      "$comment": "H11's pacer record and the probe stops P1 to P5.",
+      "type": "object",
+      "required": ["pacer", "stops"],
+      "properties": {
+        "pacer": {
+          "type": "object",
+          "required": ["generations", "largest_offset_s"],
+          "properties": {
+            "generations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["generation", "seeded_at", "first_read_at", "stopped_at", "moves"],
+                "properties": {
+                  "generation": { "type": "integer", "minimum": 1 },
+                  "seeded_at": { "$ref": "#/$defs/time" },
+                  "first_read_at": { "$ref": "#/$defs/nullable_time" },
+                  "stopped_at": { "$ref": "#/$defs/nullable_time" },
+                  "moves": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["request_at", "answer_at", "clock_after", "offset_s", "error"],
+                      "properties": {
+                        "request_at": { "$ref": "#/$defs/time" },
+                        "answer_at": { "$ref": "#/$defs/nullable_time" },
+                        "clock_after": { "$ref": "#/$defs/nullable_time" },
+                        "offset_s": { "$ref": "#/$defs/nullable_number" },
+                        "error": { "type": ["string", "null"] }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "largest_offset_s": { "$ref": "#/$defs/nullable_number" }
+          }
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stop", "timed_to_line_at", "action_at", "ended_at", "alert", "verdict"],
+            "properties": {
+              "stop": { "enum": ["P1", "P2", "P3", "P4", "P5"] },
+              "timed_to_line_at": { "$ref": "#/$defs/nullable_time" },
+              "action_at": { "$ref": "#/$defs/nullable_time" },
+              "ended_at": { "$ref": "#/$defs/nullable_time" },
+              "alert": { "type": ["string", "null"] },
+              "verdict": { "$ref": "#/$defs/verdict" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

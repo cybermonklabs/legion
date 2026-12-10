@@ -97,6 +97,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [
         # keep
+        "COUNTERS.md",
         "README.md",
         "api_audit.go",
         "profiles.go",
