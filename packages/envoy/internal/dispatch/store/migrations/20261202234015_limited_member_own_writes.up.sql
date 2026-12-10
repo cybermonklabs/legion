@@ -47,18 +47,13 @@
 -- their WITH CHECK expressions with OR, for every command, an INSERT's RETURNING and an UPDATE's
 -- read of the rows it changes among them. So the table admits the rows one viewer policy with
 -- this arm added to its three would admit: the viewer arms pass every row they passed before, and
--- own_project adds the owner's rows alone. It is a policy of its own rather than a change of
--- viewer since ALTER POLICY is off the census's list of the statements that keep its catalog
--- reads on (pgmigrate's listedKind), which would take the table-size exemption and the
--- concurrent index exception from every pending migration after this one; CREATE POLICY is on
--- it. viewer stays the policy every class holds (store's
+-- own_project adds the owner's rows alone. viewer stays the policy every class holds (store's
 -- TestEveryTableIsClassedForRowSecurity).
 --
 -- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone. CREATE POLICY writes the
 -- policy's pg_policy row and takes ACCESS EXCLUSIVE on projects for the moment it runs, bounded by
--- the runner's lock_timeout and tried again as every lock wait is, and reads no row, so the census
--- admits the migration at any table size (pgmigrate's catalog-only kinds). It neither reads,
--- rewrites nor refuses any row, and the census answers 0. The release before this one runs as the
+-- the runner's lock_timeout and tried again as every lock wait is, and reads no row. It neither reads,
+-- rewrites nor refuses any row. The release before this one runs as the
 -- owner, for whom the function writes the row it wrote before and no policy applies, so rollback
 -- is an image rollback alone. store's
 -- TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how the function runs,

@@ -19,9 +19,8 @@
 -- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
--- EXCLUSIVE on its table for the moment it runs and reads no row, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). No row is read, rewritten or
--- refused, and the census answers 0. Rollback is an image rollback: the release before this one
+-- EXCLUSIVE on its table for the moment it runs and reads no row. No row is read, rewritten or
+-- refused. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 
 alter table public.doc_retired_clients enable row level security;

@@ -29,12 +29,11 @@
 --
 -- CREATE FUNCTION, ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: the last
 -- two each take ACCESS EXCLUSIVE on commit_pull_reads for the moment they run, bounded by the
--- runner's lock_timeout and tried again as every lock wait is, and read no row, so the census
--- admits the migration at any table size (pgmigrate's catalog-only kinds). The table has a
+-- runner's lock_timeout and tried again as every lock wait is, and read no row. The table has a
 -- migration of its own because each of these migrations takes at most one lock of SHARE or
 -- stronger: the migration holds no table while it waits for
--- another, so no request can close a lock cycle with it. No row is read, rewritten or refused, and
--- the census answers 0. Rollback is an image rollback: the release before this one runs as the
+-- another, so no request can close a lock cycle with it. No row is read, rewritten or refused.
+-- Rollback is an image rollback: the release before this one runs as the
 -- owner, meets no policy and calls no function this migration makes.
 
 create function public.dispatch_pull_request_visible(repo text, number integer) returns boolean

@@ -19,7 +19,7 @@
 -- This migration locks only this table at SHARE or stronger.
 -- The table is new in this deploy on the production database, so no reader of the release before
 -- holds it; the runner's 5 s lock_timeout applies unchanged.
--- ENABLE ROW LEVEL SECURITY and CREATE POLICY change only the catalog, so the census answers 0:
+-- ENABLE ROW LEVEL SECURITY and CREATE POLICY change only the catalog:
 -- no existing row is read, rewritten or refused. Rollback is an image rollback.
 
 alter table public.project_rank_orders enable row level security;

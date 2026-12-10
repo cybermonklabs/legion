@@ -40,9 +40,8 @@
 -- Every function keeps its signature, language, volatility, parallel safety, security definer,
 -- search_path and cost declaration unchanged.
 --
--- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock,
--- so the census admits the migration at any table size (pgmigrate's catalog-only kinds). It
--- neither reads, rewrites nor refuses any row, and the census answers 0. Rollback is an image
+-- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock.
+-- It neither reads, rewrites nor refuses any row. Rollback is an image
 -- rollback: the functions keep their signatures and answers, and the release before row security
 -- runs as the owner and meets no policy.
 --

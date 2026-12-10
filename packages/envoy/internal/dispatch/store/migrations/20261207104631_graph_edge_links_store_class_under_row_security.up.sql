@@ -31,7 +31,7 @@
 -- security_invoker = on again. Re-stating the view takes ACCESS EXCLUSIVE on graph_edge_links for
 -- the migration's short transaction, bounded by the runner's lock_timeout and tried again as every
 -- lock wait is, so a reference read waits behind it, and it locks none of its base tables beyond a
--- read's lock. Nothing here reads, refuses or rewrites a row, and the census answers 0. Rollback is
+-- read's lock. Nothing here reads, refuses or rewrites a row. Rollback is
 -- an image rollback: the release before this one does not read graph_edge_links.
 --
 -- It names no role, so it comes before 20261210181340_dispatch_app_role.

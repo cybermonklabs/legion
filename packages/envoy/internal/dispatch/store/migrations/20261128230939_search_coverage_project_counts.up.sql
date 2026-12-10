@@ -86,13 +86,8 @@
 -- table, which no other session reaches before the commit, and creating or replacing a function
 -- writes pg_proc and locks no table.
 --
--- The census. Each statement but the update is a catalog-only kind (pgmigrate's
--- catalogOnlyStatements): a set of lock_timeout; create table, with no INHERITS or PARTITION OF;
--- create function in plpgsql, replacing or not; and add column of a text column whose default is
--- a constant, with not null beside it. The update makes the migration one the census sizes, and
--- search_coverage_issues holds one narrow row per issue. Its census answers 0, for the reason
--- 0133's gives: the update fills a column only this release reads, changes no value any reader
--- had, and cannot be named by the census, which runs before the column exists.
+-- search_coverage_issues holds one narrow row per issue. The update fills a column only this
+-- release reads and changes no value any reader had.
 set local lock_timeout = '500ms';
 
 alter table public.search_coverage_issues add column project_key text not null default '';

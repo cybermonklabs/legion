@@ -101,13 +101,8 @@
 -- (refs.queueSettleSourceOwed), and the relay of 20261206140100, which runs as its invoker, writes
 -- it.
 --
--- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
--- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a
--- later migration's catalog-only change, concurrent index build or bounded write of a table above
--- that limit is refused on size. So no migration a deploy applies after this one may lock a table
--- above the limit; one that touches only smaller tables, such as a column added to projects with
--- no backfill, is admitted. Every row-security migration of this release comes before it. It
--- touches no table's rows, and the census answers 0. The release before this one never takes the
+-- Every row-security migration of this release comes before it. It touches no table's rows.
+-- The release before this one never takes the
 -- role, so rollback is an image rollback, which leaves the role and its grants in place.
 
 do $$

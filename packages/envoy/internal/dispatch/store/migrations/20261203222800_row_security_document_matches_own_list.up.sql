@@ -36,9 +36,8 @@
 -- holds its answers to the rule's, and its buffers in the near-copy gate's statement while a
 -- project is private to four times those of the fast path.
 --
--- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock,
--- so the census admits the migration at any table size (pgmigrate's catalog-only kinds). It
--- neither reads, rewrites nor refuses any row, and the census answers 0. Rollback is an image
+-- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock.
+-- It neither reads, rewrites nor refuses any row. Rollback is an image
 -- rollback: the function keeps its signature and its answers, and the release before row security
 -- runs as the owner and meets no policy.
 --

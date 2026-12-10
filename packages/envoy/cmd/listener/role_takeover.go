@@ -454,14 +454,14 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // (passRecords, runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole). An edge
 // listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
 // its grant publishes neither of (natsgrant.Edge).
-func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
+func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
 	}
 	if skip := cfg.takeoverFaults.faults().skipClaimHandover; skip != nil && skip(role) {
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepHandoverWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	release, taken := cfg.roleKeepDrains.hold(ctx, role)
 	if !taken {

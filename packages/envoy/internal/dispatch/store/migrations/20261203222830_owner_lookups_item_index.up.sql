@@ -129,9 +129,8 @@
 -- api.TestAskEventQueriesAvoidSequentialEventsScan hold each to its index, each body explained as
 -- its generic plan.
 --
--- CREATE FUNCTION and CREATE OR REPLACE FUNCTION write only pg_proc and take no table lock, so the
--- census admits the migration at any table size. It neither reads, rewrites nor refuses any row,
--- and the census answers 0. Each replaced function keeps its signature, its return type and its
+-- CREATE FUNCTION and CREATE OR REPLACE FUNCTION write only pg_proc and take no table lock.
+-- It neither reads, rewrites nor refuses any row. Each replaced function keeps its signature, its return type and its
 -- answers. Rollback is an image rollback: the release before this one calls none of the new
 -- functions, and the replaced ones answer as before.
 --

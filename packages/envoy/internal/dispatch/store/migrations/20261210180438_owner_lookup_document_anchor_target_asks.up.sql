@@ -19,7 +19,7 @@
 -- migration grants dispatch_app EXECUTE explicitly too.
 --
 -- Only the catalog is changed: applying this migration reads or rewrites no table row, takes
--- no lock above ACCESS SHARE on an existing table, and its census answers 0. It expands the
+-- no lock above ACCESS SHARE on an existing table. It expands the
 -- schema; the previous release names no such function, so rollback is an image rollback.
 create function public.dispatch_document_anchor_target_asks(artifact uuid)
 returns table (id uuid)

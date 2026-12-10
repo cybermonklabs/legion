@@ -1,8 +1,11 @@
 package store
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -51,5 +54,36 @@ func TestTheEmbeddedSetIsLoadedOnceAsLoadBuiltReadsIt(t *testing.T) {
 				t.Fatalf("migration %d of the once-per-process load is %+v; a fresh pgmigrate.LoadBuilt reads %+v", i, first[i], fresh[i])
 			}
 		}
+	}
+}
+
+// The request role's final grants and revokes must follow every forward migration. The control
+// adds a real forward file after that role and requires the same check to name both files.
+func TestTheRequestRoleMigrationRunsLast(t *testing.T) {
+	t.Parallel()
+	check := func(set fstest.MapFS) error {
+		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+		if err != nil {
+			return err
+		}
+		for i, migration := range migrations {
+			if strings.HasSuffix(migration.Name, "_dispatch_app_role.up.sql") {
+				if i != len(migrations)-1 {
+					return fmt.Errorf("%s must run last; %s sorts after it", migration.Name, migrations[len(migrations)-1].Name)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("the migration set holds no final dispatch_app_role migration")
+	}
+	set := migrationsThrough(t, latestVersion)
+	if err := check(set); err != nil {
+		t.Fatal(err)
+	}
+	const later = "20261210181341_later.up.sql"
+	set["migrations/"+later] = &fstest.MapFile{Data: []byte("select 1;")}
+	err := check(set)
+	if err == nil || !strings.Contains(err.Error(), "20261210181340_dispatch_app_role.up.sql") || !strings.Contains(err.Error(), later) {
+		t.Fatalf("the set with a forward migration after the role: %v; want a refusal naming the role and %s", err, later)
 	}
 }

@@ -41,8 +41,7 @@
 -- policy's fast path before any of these is called, so that viewer reads nothing more.
 --
 -- CREATE FUNCTION and CREATE OR REPLACE FUNCTION write pg_proc alone and take no lock of SHARE or
--- stronger on any table, so the census admits the migration at any table size (pgmigrate's
--- catalog-only kinds). It neither reads, rewrites nor refuses any row, and the census answers 0.
+-- stronger on any table. It neither reads, rewrites nor refuses any row.
 -- Rollback is an image rollback: the release before this one runs as the owner and meets no policy.
 --
 -- It comes after 20261208164633, whose column these bodies read, and it names no role, so it comes

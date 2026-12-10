@@ -27,11 +27,11 @@
 -- api's TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic sends every write route a
 -- titled actor.
 --
--- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). It takes no lock on events or on
+-- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone.
+-- It takes no lock on events or on
 -- session_titles, and it leaves the trigger as it is, which names the function by its oid, so no
 -- insert of an event waits for this migration and none runs without the trigger. It neither reads,
--- rewrites nor refuses any row, and the census answers 0. The release before this one runs as the
+-- rewrites nor refuses any row. The release before this one runs as the
 -- owner, for whom the function writes the row it wrote before, so rollback is an image rollback
 -- alone.
 --

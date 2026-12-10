@@ -32,12 +32,12 @@
 -- to pg_catalog, public and every table and function named by its schema, as before
 -- (TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole).
 --
--- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). It takes no lock on events, on
+-- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone.
+-- It takes no lock on events, on
 -- session_titles, on session_projects, on session_projects_filled or on
 -- route_roster_session_projects, and it leaves the trigger as it is, which names the function by
 -- its oid, so no insert of an event waits for this migration and none runs without the trigger. It
--- neither reads, rewrites nor refuses any row, and the census answers 0. The release before this
+-- neither reads, rewrites nor refuses any row. The release before this
 -- one runs as the owner and sets no viewer, for which the function writes the row it wrote
 -- before, so rollback is an image rollback alone.
 --

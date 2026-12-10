@@ -15,10 +15,9 @@
 -- migrations"). Alone, validate constraint takes SHARE UPDATE EXCLUSIVE on issues, which no read
 -- or write of an issue waits for, under the runner's lock_timeout.
 --
--- The read is not catalog-only, so the census holds issues to its table size limit. The census
--- counts the rows the check refuses, the issues whose repository is not lower case: one fails the
--- validation, and the boot with it, and the repair is then a migration that lowers those rows
--- first. Every writer of the release before this one already stores the lower case form (api's
+-- An issue whose repository is not lower case fails validation, and the boot with it.
+-- The repair is a migration that lowers those rows first.
+-- Every writer of the release before this one already stores the lower case form (api's
 -- parseIssueRepo through refs.ExternalRepo, then renamedRepo, and the boot's rename pass, whose
 -- rename targets store.ReadRepoRenames lowers), so that release runs beside the check unchanged,
 -- and rollback is an image rollback.

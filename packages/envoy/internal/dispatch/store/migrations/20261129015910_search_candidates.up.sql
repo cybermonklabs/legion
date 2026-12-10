@@ -101,7 +101,7 @@
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, and
 -- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole holds each to its index.
 --
--- This makes functions. It neither reads, rewrites nor refuses any row, and the census answers 0.
+-- This makes functions. It neither reads, rewrites nor refuses any row.
 -- The release before this one names none of them, and rollback is an image rollback alone.
 
 create function public.dispatch_caller_reads_every_row() returns boolean

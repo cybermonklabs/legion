@@ -24,7 +24,7 @@
 -- PUBLIC execution stays read-only. The function registries review both lookups, and the viewer,
 -- index and retirement regression tests keep the shadows' row-security and cut semantics.
 --
--- This makes functions, reads or rewrites no existing row, and its census answers 0. It expands
+-- This makes functions and reads or rewrites no existing row. It expands
 -- the schema before 20261210181340_dispatch_app_role, which stays last. The preceding release
 -- names neither function, so rollback is an image rollback alone.
 

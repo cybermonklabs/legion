@@ -89,8 +89,8 @@
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds every function of
 -- schema public to how it runs.
 --
--- This makes and replaces functions. It neither reads, rewrites nor refuses any row, and the census
--- answers 0. The release before this one names none of the new functions and calls the replaced
+-- This makes and replaces functions. It neither reads, rewrites nor refuses any row.
+-- The release before this one names none of the new functions and calls the replaced
 -- ones by the same names and arguments, and as their owner each answers it as before, since the
 -- owner meets no policy; rollback is an image rollback alone.
 

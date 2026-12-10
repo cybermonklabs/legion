@@ -17,7 +17,7 @@
 -- Its gate includes the session-pair, fill-marker and listener-record rules of 20261203200909.
 --
 -- CREATE OR REPLACE FUNCTION changes only pg_proc and takes no lock on the trigger's table.
--- This migration reads and rewrites no row, so the census admits it at every table size.
+-- This migration reads and rewrites no row.
 -- The trigger definitions stay in place and call these bodies on their next firing.
 -- The release before this one sets no viewer and keeps its reads and writes.
 -- The role migration 20261210181340 stays last and revokes PUBLIC EXECUTE on priority_members_recompute.

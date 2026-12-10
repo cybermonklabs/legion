@@ -41,7 +41,7 @@
 -- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole and
 -- api.TestSessionWritesSinceHumanReadsThroughItsIndexes hold it to its indexes.
 --
--- This adds a function, reads or rewrites no existing row, and its census answers 0. It takes no
+-- This adds a function and reads or rewrites no existing row. It takes no
 -- lock above ACCESS SHARE on a table that exists. It sorts after 20261210003352 and before
 -- 20261210181340_dispatch_app_role, which stays last. The release before this one names no such
 -- function, so rollback is an image rollback alone.

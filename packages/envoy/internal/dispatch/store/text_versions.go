@@ -284,7 +284,7 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // usesysid null too is no client (only client backends, WAL senders and background workers record
 // a user, and a client of another role shows its role), so it counts in neither answer.
 //
-// The second answer is the census's test (pgmigrate.Census's long transactions): a backend in a
+// The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.

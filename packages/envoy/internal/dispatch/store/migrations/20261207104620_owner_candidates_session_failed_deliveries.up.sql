@@ -39,7 +39,7 @@
 -- sessionanswers.TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the read at
 -- the present to one scan of the session's window.
 --
--- This makes functions. It neither reads, rewrites nor refuses any row, and the census answers 0.
+-- This makes functions. It neither reads, rewrites nor refuses any row.
 -- It names no role, so it comes before 20261210181340_dispatch_app_role, which stays last. The
 -- release before this one names neither function, and rollback is an image rollback alone.
 

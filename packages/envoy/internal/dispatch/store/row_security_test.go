@@ -187,6 +187,10 @@ var invoker = functionSecurity{}
 // definer is a function that runs as its owner, for reason, with search_path pinned.
 func definer(reason string) functionSecurity { return functionSecurity{definer: true, reason: reason} }
 
+// reviewedOwnerRunSettings pins owner-run functions to the catalog and application schema,
+// so a request's search_path cannot substitute a table or function of another schema.
+var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
+
 // reviewedFunctionSecurity is each function of schema public, by name, and how it runs under the
 // request role, as a person reviewed it: definer with the reason it must read or write
 // what the caller cannot, or invoker. A function a migration adds fails
@@ -510,8 +514,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// GitHub's reads of a pull request (20261130131122 to 20261130131134), each run as its
 	// invoker.
 	//
-	// attribution_database_refusal reads pg_database alone (the migration's guard and its census
-	// call it), attribution_keys is a function of its arguments alone, and attribution_reading
+	// attribution_database_refusal reads pg_database alone (the migration's guard calls it),
+	// attribution_keys is a function of its arguments alone, and attribution_reading
 	// reads pg_proc alone: none reads a table of schema public, so none reads what its caller
 	// cannot.
 	"attribution_database_refusal": invoker,
