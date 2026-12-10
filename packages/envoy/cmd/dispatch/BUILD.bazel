@@ -234,6 +234,8 @@ go_test(
         "memory_snapshot_test.go",
         "memory_test.go",
         "merge_bot_retry_test.go",
+        "merge_bot_runtime_harness_test.go",
+        "merge_bot_runtime_test.go",
         "merge_bot_sizes_test.go",
         "merge_bot_test.go",
         "merge_group_cancel_github_test.go",
@@ -342,10 +344,12 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/cipher-client:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
+        "//packages/envoy/cmd/merge-bot-check:testdata/staging/drill-pass.json",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -356,6 +360,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
+        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:all_files",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
@@ -418,6 +423,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
@@ -549,16 +555,17 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
-# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
-# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
-# Bazel build compiles neither command.
+# The commands built through cmdtest.BuildCommand with the host go, as sources
+# (bazel/go:srcs.bzl), not Bazel-built binaries. The runtime proof builds the worker
+# and checker alongside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
+        "//packages/envoy/cmd/merge-bot-check",
+        "//packages/envoy/cmd/merge-window",
     ],
 )
 

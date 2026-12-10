@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "merge-window_lib",
@@ -15,4 +16,29 @@ go_binary(
     name = "merge-window",
     embed = [":merge-window_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "merge-window_test",
+    srcs = ["main_test.go"],
+    data = [
+        ":worker_go_srcs",  # keep
+        "//:go_work",  # keep
+    ],
+    embed = [":merge-window_lib"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# The worker process regression builds the actual command with the host Go toolchain.
+# keep
+go_srcs(
+    name = "worker_go_srcs",
+    deps = [":merge-window"],
 )

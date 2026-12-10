@@ -43,3 +43,10 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":merge-bot-check_lib"],
 )
+
+# Shared by the whole-process staging proof.
+# keep
+exports_files(
+    ["testdata/staging/drill-pass.json"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

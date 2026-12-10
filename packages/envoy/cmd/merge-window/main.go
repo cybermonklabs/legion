@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -45,9 +46,14 @@ func run() error {
 	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
 	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// A signal drains the server for up to 10 s: Shutdown makes ListenAndServe return at once, and
+	// A signal drains the server for up to 10 s: Shutdown makes Serve return at once, and
 	// run returns only once the requests in flight have answered or the drain's time is up.
 	drained := make(chan struct{})
 	go func() {
@@ -59,8 +65,8 @@ func run() error {
 			slog.Warn("merge window: requests were still in flight when the drain's time was up", "error", err)
 		}
 	}()
-	slog.Info("merge window: the worker serves", "address", addr, "git_dir", gitDir, "origin", origin, "parallel", parallel)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	<-drained
