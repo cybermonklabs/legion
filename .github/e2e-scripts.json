@@ -161,6 +161,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 30,
+      "run_timeout_minutes": 29,
       "why_hosted": "The hosted pgvector service supplies a database server; the proof builds both Dispatch binaries and its sign-in issuer and reaches GitHub only for the anonymous compare and the base commit. It runs only by dispatch because main's nightly has no distinct merge base.",
       "jj": false,
       "dispatch_only": true
