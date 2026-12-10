@@ -443,7 +443,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 		kind   string
 		secret memory.Secret
 		mint   string
-		// approve is for a type whose release refuses an automatic grant (azure-login).
+		// approve is for a human-tier secret, whose grant a person approves (the Azure login row).
 		approve  bool
 		want     map[string]string
 		wantType string

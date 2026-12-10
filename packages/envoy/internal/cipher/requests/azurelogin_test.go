@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-func TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret(t *testing.T) {
+func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
 	const token = "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
