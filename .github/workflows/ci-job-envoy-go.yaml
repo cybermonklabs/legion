@@ -212,7 +212,7 @@ jobs:
           leg: ${{ matrix.leg }}
           list-only: 'true'
       # The unit step consumes this retained list, so only modelreplay's share needs Quint.
-      # why: .github/ci-notes/ci.md#why-only-the-modelreplay-share-installs-quint
+      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
       - name: Install pinned Quint for model replay
         if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/modelreplay:modelreplay_test')
         uses: ./.github/actions/install-model-tools
@@ -239,49 +239,12 @@ jobs:
           leg: ${{ matrix.leg }}
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=1200 --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1 --test_env=QUINT --test_env=QUINT_HOME --test_env=QUINT_VERSION --test_env=QUINT_EVALUATOR_VERSION
-      # The database skips of this leg's targets in database-skips.sh's default table, read from
-      # its --table-packages metadata. Each table target must have left its test.log, and
-      # database-skips-targets.py reads it with the target's own -test.run and -test.skip.
+      # The database skips of this leg's targets in database-skips.sh's default table.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
       - name: Count database skips of this leg
-        run: |
-          OUT="$RUNNER_TEMP/bazel-test/envoy-go-legs-${{ matrix.leg }}"
-          if [ ! -f "$OUT/targets.txt" ]; then
-            echo "::error::database-skips: missing targets.txt at $OUT/targets.txt" >&2
-            exit 1
-          fi
-          table=$(packages/envoy/scripts/database-skips.sh --table-packages) || exit 1
-          declare -A table_packages=()
-          while IFS= read -r pkg; do
-            table_packages["$pkg"]=1
-          done <<< "$table"
-          status=0
-          packages=()
-          while IFS= read -r label || [ -n "$label" ]; do
-            label=${label#"${label%%[!@]*}"}
-            case "$label" in
-              //packages/envoy/*:*) ;;
-              *) continue ;;
-            esac
-            rest=${label#//packages/envoy/}
-            pkg=${rest%%:*}
-            name=${rest#*:}
-            [ -n "${table_packages[$pkg]:-}" ] || continue
-            packages+=("$pkg")
-            if [ ! -f "$OUT/testlogs/packages/envoy/$pkg/$name/test.log" ]; then
-              echo "::error::database-skips: missing test.log for //packages/envoy/$pkg:$name" >&2
-              status=1
-            fi
-          done < "$OUT/targets.txt"
-          if [ "${#packages[@]}" -eq 0 ]; then
-            echo "database_skips=NONE"
-            exit 0
-          fi
-          mapfile -t unique < <(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u)
-          for pkg in "${unique[@]}"; do
-            packages/envoy/scripts/database-skips-targets.py "$OUT" "$pkg" || status=1
-          done
-          exit "$status"
+        env:
+          OUT: ${{ runner.temp }}/bazel-test/envoy-go-legs-${{ matrix.leg }}
+        run: .github/scripts/envoy-go-leg-database-skips.sh "$OUT"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

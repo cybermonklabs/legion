@@ -272,10 +272,14 @@ while [ $# -gt 0 ]; do
     *) usage "unknown argument $1: a package is a pattern under packages/envoy that starts with ./" ;;
   esac
 done
-if [ -n "$table_packages" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ] || [ -n "$from_report" ] || [ -n "$selected" ] || [ -n "$left_out" ] || [ ${#packages[@]} -gt 0 ]; }; then
-  usage "--table-packages reads only the default table's metadata, so it must be used alone"
+shapes_run=""
+if [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; then
+  shapes_run=yes
 fi
-if [ -n "$from_report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; }; then
+if [ -n "$table_packages" ] && { [ -n "$shapes_run" ] || [ -n "$from_report" ] || [ -n "$selected" ] || [ -n "$left_out" ] || [ ${#packages[@]} -gt 0 ]; }; then
+  usage "--table-packages reads only the default table's packages, so it must be used alone"
+fi
+if [ -n "$from_report" ] && [ -n "$shapes_run" ]; then
   usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip and --count-table, which shape a run of its own, are refused beside it"
 fi
 if [ -z "$from_report" ] && { [ -n "$selected" ] || [ -n "$left_out" ]; }; then
@@ -303,13 +307,16 @@ if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
   [ ${#table[@]} -gt 0 ] || unknown "DEFAULT_EXCEPT takes every package of ${DEFAULT_PACKAGES[*]} out, so no test ran"
 fi
 if [ -n "$table_packages" ]; then
-  go list -f '{{.ImportPath}} {{.Module.Path}}' "${table[@]}" >"$work/directories" 2>"$work/list" ||
-    unknown "go list could not read the table's package directories ($(cat "$work/list"))"
-  while read -r path module; do
+  # Each package of the table matches one of DEFAULT_PACKAGES' ./ patterns, so it is a package of
+  # the module whose root is this directory, the module go.mod names.
+  module=$(awk '$1 == "module" { print $2; exit }' go.mod) || module=""
+  [ -n "$module" ] ||
+    unknown "go.mod names no module, so the table's package directories are unknown"
+  for path in "${table[@]}"; do
     path=${path#"$module"}
     path=${path#/}
     printf '%s\n' "${path:-.}"
-  done <"$work/directories"
+  done
   exit 0
 fi
 # runs is what is counted, and what the go list below is given: the patterns as written, the

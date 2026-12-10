@@ -758,6 +758,7 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go.yaml",
         "//.github/actions:go-test-events-check/action.yml",
+        "//.github/scripts:envoy-go-leg-database-skips.sh",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:postgres-roundtrips.sh",

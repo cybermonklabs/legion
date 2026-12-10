@@ -17,8 +17,8 @@ A command that runs one of its tests by name (`-run`) needs no deadline of its o
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
-`packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes.
-In a historical native run, its tests used 2 % of one core over 913 s alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
+`packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
+while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
 So a test here waits on an event or on a fake clock, but for the few waits through a span of real time named below, and the tests run beside each other, `storetest.DefaultParallel` of them at once (the package's `TestMain` calls `storetest.SetDefaultParallel`).
 
 The intake reads `internal/clock`'s clock (`Intake.clock`, `clock.Real()` in production), and the rig (`intakeRig`) hands each intake it starts a `clocktest.Held()` fake (`intakeClock`), whose timers fire only when the test moves it.
@@ -97,12 +97,6 @@ Its `BAZEL_TARGETS` patterns include `//packages/envoy/...` and subtract the tre
 `envoy-go-race-docs/legs[3]` also runs reached Bazel targets.
 Its test groups are `packages/envoy/internal/dispatch/docs/test_groups.bzl`, with ungrouped tests run by `docs_test`.
 Neither unit uses `.github/go-legs.yaml` or `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml` to select tests.
-
-Keep those native files for their existing readers.
-The [native-reader inventory and package rules](../../.github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated) describe their remaining uses.
-No job of `ci.yaml` invokes the native lister now.
-The retained assignments and timings describe the original native partition, not current Bazel placement or measurements.
-The [native test-group rules](../../.github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated) remain documented separately.
 
 For Envoy's Bazel units, update each `BAZEL_TARGETS` pattern that names a package you move or rename.
 A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone.

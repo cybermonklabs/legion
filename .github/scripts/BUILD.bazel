@@ -1288,6 +1288,7 @@ exports_files(
         "dispatch-browser-visual-suite.sh",
         "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
+        "envoy-go-leg-database-skips.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",

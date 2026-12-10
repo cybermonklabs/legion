@@ -757,12 +757,8 @@ stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>
 share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
 the five store-form rows in `envoy-go-skips`, and the time-bound rows (each package's `ALONE`
 list) in `envoy-go-alone`).
-Each leg's "Count database skips of this leg" step requires `targets.txt`, then reads membership from `database-skips.sh --table-packages`.
-A missing manifest or unreadable metadata fails the step, never becoming `database_skips=NONE`.
-An existing manifest with no table targets, including an empty manifest, reports `NONE` after metadata succeeds.
-Each table target must have left its `test.log`.
-The step runs `database-skips-targets.py` over the leg's own test logs for each table package.
-Each target's report is read with that target's own `-test.run` and `-test.skip`.
+Each leg's step "Count database skips of this leg" then counts the skips of the leg's targets in the default table's packages, which `--table-packages` prints.
+It runs `.github/scripts/envoy-go-leg-database-skips.sh`, whose header says how it reads each target's test log and what fails the count.
 `database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is

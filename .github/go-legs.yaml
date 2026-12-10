@@ -1,25 +1,22 @@
-# Native package and test-group assignments retained for .github/scripts/go_legs.py.
-# CI now runs envoy-go/legs[5] and envoy-go-race-docs/legs[3] through Bazel, over each unit's
-# reached targets. BAZEL_UNIT and BAZEL_TARGETS in the workflows declare execution.
-# No job of ci.yaml runs this native lister or reads these assignments.
-#
-# Keep these native data files for the existing readers listed in
-# .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
+# The native package and test-group assignments that .github/scripts/go_legs.py reads and
+# validates, printing from them the packages, or a split package's test group, of one leg of a
+# job. bazel/coverage-list.py runs go_legs.py for each native go_legs.py command it finds in a
+# workflow. No job of ci.yaml runs go_legs.py: envoy-go/legs and envoy-go-race-docs/legs run their
+# reached targets through Bazel (envoy-go-race-docs's test groups are
+# packages/envoy/internal/dispatch/docs/test_groups.bzl), independently of this file.
 # The assignments and measured times below describe the original native partition.
-# They do not select Bazel targets or balance their legs.
 #
 # In the native helper's model, each package has one place: one job's leg, all groups of one
 # split-package job, or `elsewhere`. A package run by two jobs in different modes belongs under
-# `twice`, with its reason. Split groups are .github/go-legs/<module>/<package>.yaml.
+# `twice`, with its reason. Split groups are .github/go-legs/<module>/<package>.yaml, which
+# .github/scripts/go_legs_groups.py writes.
 # `unlisted` names the native job whose last leg receives packages no placement names.
 # go_legs.py validates placement and matrix sizes before printing arguments.
 # For a split package, it also validates group membership under the requested native build flags.
-# These rules apply when that helper runs, not to the Bazel units.
 #
 # The native balance model used the greater of the longest package and the package-time sum
 # over four cores. Native go test started packages in listed order, so these legs put the longest
-# first. Their measured times remain below.
-# Bazel declarations and test_groups.bzl are independent of these native assignments.
+# first.
 # why: .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated
 packages/envoy:
   # Original envoy-go plain partition: packages/envoy/scripts/database-skips.sh counted skips
