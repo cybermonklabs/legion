@@ -2,8 +2,12 @@ package topology
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -48,9 +52,18 @@ func (r *Refusal) Error() string {
 	return r.Difference.String() + ": " + r.Reason
 }
 
-// ConsumerUpdater updates an existing consumer and never creates a missing one.
-// jetstream.JetStream supplies the server-enforced update action.
-type ConsumerUpdater interface {
+// Updater reads the hub's existing streams and consumers and updates them in place, through
+// nats.go's jetstream client, which jetstream.JetStream supplies: its configuration types hold
+// every field the server sets, those nats.go's legacy types have no field for among them. Apply
+// reads and updates each existing store and consumer through it, and makes none through it: an
+// update of a stream or a consumer the hub lacks is refused, never a create.
+type Updater interface {
+	Stream(ctx context.Context, stream string) (jetstream.Stream, error)
+	UpdateStream(ctx context.Context, cfg jetstream.StreamConfig) (jetstream.Stream, error)
+	// Consumer reads a pull consumer, and refuses a push consumer with jetstream.ErrNotPullConsumer.
+	Consumer(ctx context.Context, stream, consumer string) (jetstream.Consumer, error)
+	// PushConsumer reads a push consumer, one with a deliver subject.
+	PushConsumer(ctx context.Context, stream, consumer string) (jetstream.PushConsumer, error)
 	UpdateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error)
 }
 
@@ -64,6 +77,12 @@ type ConsumerUpdater interface {
 // and removes a source, a republish, a subject transform or a mirror. nats-server v2.15.1 promotes
 // a mirror to a normal stream with its stored messages when an update removes it
 // (configUpdateCheckLocked, server/stream.go:2591-2592).
+//
+// It reads each stream and consumer the hub holds, and sends each update, through updater, the
+// jetstream client, so that the update keeps every field the server holds that Apply does not set,
+// those nats.go's legacy configuration types have no field for among them (modernUpdate): a
+// consumer's priority policy, groups and pinned TTL, a stream's atomic and batched publish, which
+// nats-server turns off on an update that omits them. js makes only what the read found missing.
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age or a replica count, where a limit of 0 or less, no limit, is the highest: a lower
@@ -83,7 +102,7 @@ type ConsumerUpdater interface {
 // it just made the consumer's stream or the hub held it already: Dispatch makes its durable under
 // a fresh name. In fixed mode (FixedNames), js creates a declared consumer that the read found
 // missing.
-func Apply(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stores []topology.Store, names ConsumerNames) ([]Change, error) {
+func Apply(ctx context.Context, js nats.JetStreamContext, updater Updater, stores []topology.Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
@@ -99,11 +118,11 @@ func Apply(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdate
 
 // applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
 // the differences it refused, and the error that ended it.
-func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
+func applyStore(ctx context.Context, js nats.JetStreamContext, updater Updater, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
 	declared := store.Config()
-	info, err := js.StreamInfo(name, nats.Context(ctx))
-	if errors.Is(err, nats.ErrStreamNotFound) {
+	stream, err := updater.Stream(ctx, name)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		if _, err := js.AddStream(&declared, nats.Context(ctx)); err != nil {
 			return nil, nil, fmt.Errorf("make %s: %w", named(name, ""), err)
 		}
@@ -123,10 +142,19 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerU
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
-	update := info.Config
-	changes, refusals := setFields(streamFields(declared, info.Config), name, "", &update)
+	held := stream.CachedInfo().Config
+	deployed, err := legacyConfig[nats.StreamConfig](held)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
+	}
+	update := deployed
+	changes, refusals := setFields(streamFields(declared, deployed), name, "", &update)
 	if len(changes) > 0 {
-		if _, err := js.UpdateStream(&update, nats.Context(ctx)); err != nil {
+		config, err := modernUpdate(held, update, legacyStreamKeys)
+		if err != nil {
+			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
+		}
+		if _, err := updater.UpdateStream(ctx, config); err != nil {
 			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
 		}
 	}
@@ -143,10 +171,10 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerU
 
 // applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
 // streamReplicas copies, in the consumer-name mode names.
-func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
+func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater Updater, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
-	info, err := js.ConsumerInfo(stream, durable, nats.Context(ctx))
-	if errors.Is(err, nats.ErrConsumerNotFound) {
+	info, err := readConsumer(ctx, updater, stream, durable)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
 		if names == FreshNames {
 			return nil, nil, nil
 		}
@@ -159,11 +187,18 @@ func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater Consum
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
-	f := consumerFields(consumer.Config, info.Config, streamReplicas)
-	update := info.Config
-	changes, refusals := setFields(f, stream, durable, &update)
+	deployed, err := legacyConfig[nats.ConsumerConfig](info.Config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
+	}
+	update := deployed
+	changes, refusals := setFields(consumerFields(consumer.Config, deployed, streamReplicas), stream, durable, &update)
 	if len(changes) > 0 {
-		if _, err := updater.UpdateConsumer(ctx, stream, consumerUpdate(update)); err != nil {
+		config, err := modernUpdate(info.Config, update, legacyConsumerKeys)
+		if err != nil {
+			return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
+		}
+		if _, err := updater.UpdateConsumer(ctx, stream, config); err != nil {
 			if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
 				return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
 			}
@@ -173,34 +208,117 @@ func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater Consum
 	return changes, refusals, nil
 }
 
-// consumerUpdate maps every field of nats.go v1.55.0's legacy ConsumerConfig to the same wire field
-// in jetstream.ConsumerConfig, including the fields Check ignores and the defaults the hub filled
-// in. The synchronous update can reuse the configuration's slices, map and start-time pointer.
-// DeliverPolicy and ReplayPolicy have the same numeric values in both APIs; AckPolicy's explicit
-// and none values are reversed, while all and flow-control keep their values.
-func consumerUpdate(c nats.ConsumerConfig) jetstream.ConsumerConfig {
-	ack := jetstream.AckPolicy(c.AckPolicy)
-	switch c.AckPolicy {
-	case nats.AckNonePolicy:
-		ack = jetstream.AckNonePolicy
-	case nats.AckExplicitPolicy:
-		ack = jetstream.AckExplicitPolicy
+// readConsumer reads the consumer durable on stream through updater: a pull consumer through
+// Consumer, and a push consumer, which Consumer refuses, through PushConsumer. A consumer that
+// vanishes between the two reads is jetstream.ErrConsumerNotFound, as one the first read missed.
+func readConsumer(ctx context.Context, updater Updater, stream, durable string) (*jetstream.ConsumerInfo, error) {
+	pull, err := updater.Consumer(ctx, stream, durable)
+	if err == nil {
+		return pull.CachedInfo(), nil
 	}
-	return jetstream.ConsumerConfig{
-		Durable: c.Durable, Name: c.Name, Description: c.Description,
-		DeliverPolicy: jetstream.DeliverPolicy(c.DeliverPolicy),
-		OptStartSeq:   c.OptStartSeq, OptStartTime: c.OptStartTime,
-		AckPolicy: ack, AckWait: c.AckWait,
-		MaxDeliver: c.MaxDeliver, BackOff: c.BackOff,
-		FilterSubject: c.FilterSubject, FilterSubjects: c.FilterSubjects,
-		ReplayPolicy: jetstream.ReplayPolicy(c.ReplayPolicy), RateLimit: c.RateLimit,
-		SampleFrequency: c.SampleFrequency, MaxWaiting: c.MaxWaiting, MaxAckPending: c.MaxAckPending,
-		FlowControl: c.FlowControl, IdleHeartbeat: c.Heartbeat, HeadersOnly: c.HeadersOnly,
-		MaxRequestBatch: c.MaxRequestBatch, MaxRequestExpires: c.MaxRequestExpires, MaxRequestMaxBytes: c.MaxRequestMaxBytes,
-		DeliverSubject: c.DeliverSubject, DeliverGroup: c.DeliverGroup,
-		InactiveThreshold: c.InactiveThreshold, Replicas: c.Replicas, MemoryStorage: c.MemoryStorage,
-		Metadata: c.Metadata,
+	if !errors.Is(err, jetstream.ErrNotPullConsumer) {
+		return nil, err
 	}
+	push, err := updater.PushConsumer(ctx, stream, durable)
+	if err != nil {
+		return nil, err
+	}
+	return push.CachedInfo(), nil
+}
+
+// legacyStreamKeys and legacyConsumerKeys are the JSON keys of nats.go's legacy StreamConfig and
+// ConsumerConfig (jsonKeys), read once.
+var (
+	legacyStreamKeys   = jsonKeys(reflect.TypeFor[nats.StreamConfig]())
+	legacyConsumerKeys = jsonKeys(reflect.TypeFor[nats.ConsumerConfig]())
+)
+
+// legacyConfig is held, a configuration the jetstream client decoded, as nats.go's legacy type L
+// decodes the same JSON: the type streamFields, consumerFields and setFields read and write. Both
+// types speak the server's wire names.
+func legacyConfig[L, M any](held M) (L, error) {
+	var legacy L
+	data, err := json.Marshal(held)
+	if err != nil {
+		return legacy, err
+	}
+	err = json.Unmarshal(data, &legacy)
+	return legacy, err
+}
+
+// modernUpdate is the configuration an update sends for held, the hub's configuration as the
+// jetstream client decoded it, where update is held's legacy decode with the declared values set
+// (legacyConfig, setFields) and legacyKeys are the JSON keys of update's type: each key of
+// legacyKeys at update's value, absent where update omits it, and every other key at held's value.
+//
+// It goes through JSON, not a hand mapping of one type's fields to the other's: both types speak
+// the server's wire names, so every field Apply does not set keeps the hub's value, and a field a
+// later nats.go adds to the jetstream client's type alone is kept with no edit here. A field the
+// legacy update omits as empty, a removed source, mirror or republish among them, is absent from
+// the update too, so the update removes it. A key of legacyKeys holds update's value whole, so a
+// field the jetstream client's type nests in it and the legacy type lacks, a source's consumer,
+// is not kept: Apply removes every source and mirror it finds.
+func modernUpdate[M, L any](held M, update L, legacyKeys []string) (M, error) {
+	var config M
+	object, err := jsonObject(held)
+	if err != nil {
+		return config, err
+	}
+	for _, key := range legacyKeys {
+		delete(object, key)
+	}
+	set, err := jsonObject(update)
+	if err != nil {
+		return config, err
+	}
+	maps.Copy(object, set)
+	data, err := json.Marshal(object)
+	if err != nil {
+		return config, err
+	}
+	err = json.Unmarshal(data, &config)
+	return config, err
+}
+
+// jsonObject is value marshaled to a JSON object, each key with its value's JSON.
+func jsonObject(value any) (map[string]json.RawMessage, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var object map[string]json.RawMessage
+	err = json.Unmarshal(data, &object)
+	return object, err
+}
+
+// jsonKeys are the JSON keys encoding/json gives the fields of the struct type t: each exported
+// field's tag name, or its Go name where its tag names none, the keys of an embedded struct whose
+// tag names none, and no key for a field tagged "-".
+func jsonKeys(t reflect.Type) []string {
+	var keys []string
+	for field := range t.Fields() {
+		tag := field.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		embedded := field.Type
+		if embedded.Kind() == reflect.Pointer {
+			embedded = embedded.Elem()
+		}
+		if field.Anonymous && name == "" && embedded.Kind() == reflect.Struct {
+			keys = append(keys, jsonKeys(embedded)...)
+			continue
+		}
+		if !field.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		keys = append(keys, name)
+	}
+	return keys
 }
 
 // setFields writes into config the declared value of each field of f that Apply sets, and returns

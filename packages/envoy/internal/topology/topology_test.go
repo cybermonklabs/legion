@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -62,8 +63,9 @@ type hub struct {
 	// js is the topology's connection's JetStream context. Its connection is to member 0, where
 	// the write watch listens (watchWrites).
 	js nats.JetStreamContext
-	// updater sends update-only consumer requests on the same connection as js.
-	updater reconcile.ConsumerUpdater
+	// updater is the jetstream client on the same connection as js, through which the topology
+	// reads and updates existing stores and consumers.
+	updater reconcile.Updater
 	// admin is the test's own JetStream context, through which it makes the state it starts from
 	// and reads what the topology made.
 	admin nats.JetStreamContext
@@ -81,7 +83,7 @@ func startHub(t *testing.T) *hub {
 	}
 	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
-		t.Fatalf("open update-only JetStream: %v", err)
+		t.Fatalf("open the jetstream client: %v", err)
 	}
 	return &hub{cluster: cluster, js: js, updater: updater, admin: jetStreamOn(t, cluster.URL())}
 }
@@ -888,6 +890,175 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	}
 }
 
+// modernAdmin is the admin's jetstream client, on a connection of its own to the cluster: nats.go's
+// legacy configuration types have no field for a consumer's priority policy or a stream's atomic
+// and batched publish, which this client sets and reads.
+func (h *hub) modernAdmin(t *testing.T) jetstream.JetStream {
+	t.Helper()
+	conn := testnats.Connect(t, h.cluster.URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open the admin's jetstream client: %v", err)
+	}
+	return js
+}
+
+// modernStreamSendWait bounds one send of modernStreamMade's create, as testnats bounds one send
+// of a stream's create through a legacy JetStream context.
+const modernStreamSendWait = 10 * time.Second
+
+// modernStreamMade has admin make config, sending the create until the cluster answers it
+// (testnats.SendCreate), as testnats.Cluster.CreateStream does for a legacy configuration, and
+// waits until every member answers for the stream.
+func (h *hub) modernStreamMade(t *testing.T, admin jetstream.JetStream, config jetstream.StreamConfig) {
+	t.Helper()
+	parent := testwait.Context(t)
+	err := testnats.SendCreate(t, admin.Conn(), "create stream "+config.Name, modernStreamSendWait, []string{"$JS.API.STREAM.CREATE." + config.Name}, func() error {
+		ctx, cancel := context.WithTimeout(parent, modernStreamSendWait)
+		defer cancel()
+		_, err := admin.CreateStream(ctx, config)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("create stream %s: %v", config.Name, err)
+	}
+	h.cluster.AwaitStream(t, config.Name, strings.TrimSuffix(config.Subjects[0], ">")+"settled")
+}
+
+// modernConfig is legacy, the legacy configuration of the stream or consumer name, as the jetstream
+// client's type M holds it: both types speak the server's wire names.
+func modernConfig[M any](t *testing.T, name string, legacy any) M {
+	t.Helper()
+	var modern M
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal %s's configuration: %v", name, err)
+	}
+	if err := json.Unmarshal(data, &modern); err != nil {
+		t.Fatalf("decode %s's configuration as the jetstream client's: %v", name, err)
+	}
+	return modern
+}
+
+// An update Apply sends keeps each setting the hub holds that Apply does not compare, a setting
+// nats.go's legacy configuration types have no field for among them: a durable whose ack wait
+// Apply sets keeps its priority policy, groups and pinned TTL, and a stream whose byte limit Apply
+// raises keeps its atomic and batched publish. nats-server v2.15.1 turns each of them off on an
+// update that omits it: it checks none of them against the consumer's or the stream's
+// configuration (checkNewConsumerConfig, configUpdateCheckLocked).
+func TestApplyKeepsTheSettingsItDoesNotCompare(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+		measure   = topology.MeasureStream
+	)
+	t.Run("a durable with a pinned-client priority policy", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		admin := h.modernAdmin(t)
+		row := revisionsRow(t)
+		h.cluster.CreateStream(t, row.Config())
+		made := modernConfig[jetstream.ConsumerConfig](t, durable, row.Consumers[0].Config)
+		made.AckWait = time.Minute
+		made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL = jetstream.PriorityPolicyPinned, []string{"dispatch"}, 3*time.Minute
+		if _, err := admin.CreateConsumer(testwait.Context(t), revisions, made); err != nil {
+			t.Fatalf("make consumer %s on %s: %v", durable, revisions, err)
+		}
+		h.settle(t, []topology.Store{row})
+		// read reads the durable and fails t where it holds another priority setting than made.
+		read := func(when string) jetstream.ConsumerConfig {
+			t.Helper()
+			consumer, err := admin.Consumer(testwait.Context(t), revisions, durable)
+			if err != nil {
+				t.Fatalf("read the durable %s: %v", when, err)
+			}
+			c := consumer.CachedInfo().Config
+			if c.PriorityPolicy != made.PriorityPolicy || !slices.Equal(c.PriorityGroups, made.PriorityGroups) || c.PinnedTTL != made.PinnedTTL {
+				t.Fatalf("%s the durable holds priority policy %d, groups %v and pinned TTL %s, want %d, %v and %s",
+					when, c.PriorityPolicy, c.PriorityGroups, c.PinnedTTL, made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL)
+			}
+			return c
+		}
+		read("before the apply")
+
+		changes, err := h.apply(t, []topology.Store{row})
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		want := []reconcile.Change{{Stream: revisions, Consumer: durable, Field: "ack_wait", From: "1m0s", To: "2m0s"}}
+		if !slices.Equal(changes, want) {
+			t.Fatalf("apply returned %v, want exactly %v", changes, want)
+		}
+		if after := read("after the apply"); after.AckWait != 2*time.Minute {
+			t.Fatalf("after the apply the durable's ack wait is %s, want the row's 2m0s", after.AckWait)
+		}
+	})
+	t.Run("a stream with atomic and batched publish", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		admin := h.modernAdmin(t)
+		row := rowNamed(t, measure)
+		made := modernConfig[jetstream.StreamConfig](t, measure, row.Config())
+		made.MaxBytes = 512 << 10
+		made.AllowAtomicPublish, made.AllowBatchPublish = true, true
+		h.modernStreamMade(t, admin, made)
+		// read reads the stream and fails t where it allows atomic or batched publish no more.
+		read := func(when string) jetstream.StreamConfig {
+			t.Helper()
+			stream, err := admin.Stream(testwait.Context(t), measure)
+			if err != nil {
+				t.Fatalf("read stream %s %s: %v", measure, when, err)
+			}
+			c := stream.CachedInfo().Config
+			if !c.AllowAtomicPublish || !c.AllowBatchPublish {
+				t.Fatalf("%s %s allows atomic publish %t and batched publish %t, want both true", when, measure, c.AllowAtomicPublish, c.AllowBatchPublish)
+			}
+			return c
+		}
+		read("before the apply")
+
+		changes, err := h.apply(t, []topology.Store{row})
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		want := []reconcile.Change{{Stream: measure, Field: "max_bytes", From: "524288", To: "1048576"}}
+		if !slices.Equal(changes, want) {
+			t.Fatalf("apply returned %v, want exactly %v", changes, want)
+		}
+		if after := read("after the apply"); after.MaxBytes != 1<<20 {
+			t.Fatalf("after the apply %s's byte limit is %d, want the row's 1048576", measure, after.MaxBytes)
+		}
+	})
+}
+
+// A durable the hub holds as a push consumer, which the jetstream client reads apart from a pull
+// consumer, differs from its row in its deliver subject, a difference Apply refuses, and Apply
+// still sets each field it may set: it updates the ack wait in place and keeps the deliver subject.
+func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+		deliver   = "envoy-test.deliver"
+	)
+	h := startHub(t)
+	h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait, c.DeliverSubject = time.Minute, deliver })
+	changes, err := h.apply(t, []topology.Store{revisionsRow(t)})
+	var refusal *reconcile.Refusal
+	if !errors.As(err, &refusal) || refusal.Stream != revisions || refusal.Consumer != durable || refusal.Field != "deliver_subject" {
+		t.Fatalf("apply returned the error %v, want a refusal of the deliver_subject of %s", err, describe(revisions, durable))
+	}
+	want := []reconcile.Change{{Stream: revisions, Consumer: durable, Field: "ack_wait", From: "1m0s", To: "2m0s"}}
+	if !slices.Equal(changes, want) {
+		t.Fatalf("apply returned %v, want exactly %v", changes, want)
+	}
+	if after := h.consumer(t, revisions, durable); after.DeliverSubject != deliver || after.AckWait != 2*time.Minute {
+		t.Fatalf("after the apply the durable delivers to %q with ack wait %s, want %q kept and the row's 2m0s", after.DeliverSubject, after.AckWait, deliver)
+	}
+}
+
 // withoutConsumers is stores with no declared consumer, for a wait (settle) on what an apply in the
 // fresh consumer-name mode made, which holds no consumer.
 func withoutConsumers(stores []topology.Store) []topology.Store {
@@ -1055,7 +1226,7 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 // deleteBeforeUpdate removes the durable after Apply's read and before forwarding its update.
 // The admin's acknowledged delete fixes the order without a sleep or a scheduling race.
 type deleteBeforeUpdate struct {
-	reconcile.ConsumerUpdater
+	reconcile.Updater
 	admin  nats.JetStreamContext
 	called bool
 }
@@ -1065,7 +1236,7 @@ func (u *deleteBeforeUpdate) UpdateConsumer(ctx context.Context, stream string, 
 	if err := u.admin.DeleteConsumer(stream, cfg.Durable, nats.Context(ctx)); err != nil {
 		return nil, fmt.Errorf("delete the durable before its update: %w", err)
 	}
-	return u.ConsumerUpdater.UpdateConsumer(ctx, stream, cfg)
+	return u.Updater.UpdateConsumer(ctx, stream, cfg)
 }
 
 // A fresh-mode consumer update never recreates a durable that vanishes at the read/update
@@ -1078,7 +1249,7 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 			t.Parallel()
 			h := startHub(t)
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
-			updater := &deleteBeforeUpdate{ConsumerUpdater: h.updater, admin: h.admin}
+			updater := &deleteBeforeUpdate{Updater: h.updater, admin: h.admin}
 			h.updater = updater
 			stores := []topology.Store{revisionsRow(t)}
 			changes, err := h.applyIn(t, stores, names)

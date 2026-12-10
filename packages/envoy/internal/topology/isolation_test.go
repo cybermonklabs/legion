@@ -112,7 +112,9 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	process.WaitForOutput(t, "calloutd: ready")
 	conn, _ := connectIsolationStatic(t, cluster.Servers[0].URL(), admin)
 	js := isolationJetStream(t, conn)
-	return &isolationHub{hub: &hub{cluster: cluster, js: js, admin: js}, adminConn: conn, adminUser: admin}
+	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	return &isolationHub{hub: &hub{cluster: cluster, js: js, updater: updater, admin: js}, adminConn: conn, adminUser: admin}
 }
 
 // applied applies as the admin and waits for the declared copies through authorized clients.
