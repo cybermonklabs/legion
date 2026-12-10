@@ -1134,6 +1134,8 @@ step_test(
     data = [
         ":tree",
         "//:.github/go-release-targets.json",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
         "//:go_work",
         "//scripts:go-third-party-notices.sh",
     ],
