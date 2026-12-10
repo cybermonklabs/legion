@@ -1333,8 +1333,6 @@ function refusalError(
  * calls go through `#sendWrite`, which asks again under the same key as its table says
  * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs the
  * write once.
- * A `503 SEARCH_BUSY` is the caller's at once too: it refuses a search because every meaning slot
- * is held, and a send after its `Retry-After` only adds to that load while it lasts.
  */
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
   if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";

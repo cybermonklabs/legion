@@ -308,8 +308,6 @@ export async function sendApiCall(
     if (refusal !== undefined) throw refusal;
   }
   const cuts: ReadCut[] = [];
-  // A search route refused as busy or timed out is reworded as `dispatch search` rewords it
-  // (`searchNotRun`): Dispatch's own text tells the caller to try again.
   const answer =
     method === undefined
       ? await client
