@@ -322,6 +322,7 @@ export const clockSpecNames: readonly string[] = [
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",
+  "priority-page-lab",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in

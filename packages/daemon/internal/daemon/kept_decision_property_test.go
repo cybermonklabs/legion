@@ -1220,10 +1220,11 @@ func (r *keptRun) restart() {
 	}
 }
 
-// storedClaims is every claim the store holds, each with the delivery the store holds for it, as
-// the boot reads them (store.Store.Claims): a restart rebuilds the machines from these alone.
+// storedClaims is every claim of the project the store holds, each with the delivery the store
+// holds for it, as the boot reads them (store.Store.EveryClaimOfProject): a restart rebuilds the
+// machines from these alone.
 func (r *keptRun) storedClaims() []supervise.Claim {
-	stored, err := r.claims.Claims(r.ctx)
+	stored, err := r.claims.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.fatalf("read the stored claims: %v", err)
 	}

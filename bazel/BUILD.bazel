@@ -1,8 +1,8 @@
 # The scripts of ci.yaml's first job and the shared target-pattern / `bazel query` module:
 # affected.sh asks bazel-diff which test targets a change
 # reaches, bazel-select.sh writes the job's answer, and .github/actions/bazel-test runs
-# bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh, the CI checks and
-# packages/envoy/scripts/database-skips-targets.py.
+# bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh, the CI checks,
+# .github/scripts/ci_unit_results.py and packages/envoy/scripts/database-skips-targets.py.
 exports_files(
     [
         "affected.sh",

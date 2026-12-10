@@ -150,6 +150,7 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "pullspy_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",

@@ -877,6 +877,7 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
@@ -902,6 +903,7 @@ exports_files(
         "ci_images.py",
         "ci_ok_classes.py",
         "ci_router_outputs.py",
+        "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",

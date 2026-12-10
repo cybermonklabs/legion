@@ -73,7 +73,8 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 }
 
 // cursorFillCases are the fills of priority_members (PriorityMembersFill), of the fields it
-// stores (PriorityMembersFieldsFill) and of issue_resolved (IssueResolvedFill).
+// stores (PriorityMembersFieldsFill), of its order (PriorityMembersOrderFill) and of
+// issue_resolved (IssueResolvedFill).
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
@@ -97,6 +98,14 @@ var cursorFillCases = []cursorFillCase{
 		beganLine: priorityMembersFieldsFillBeganLine, waitingLine: priorityMembersFieldsFillWaitingLine,
 		fillingLine: priorityMembersFieldsFillFillingLine, finishedLine: priorityMembersFieldsFillFinishedLine,
 		nothingLine: priorityMembersFieldsFillNothingLine,
+		seedLogged:  seedPriorityMembersLogged,
+	},
+	{
+		name: "priority_members_order", fill: PriorityMembersOrderFill,
+		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone, batch: PriorityMembersBatch,
+		beganLine: priorityMembersOrderFillBeganLine, waitingLine: priorityMembersOrderFillWaitingLine,
+		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
+		nothingLine: priorityMembersOrderFillNothingLine,
 		seedLogged:  seedPriorityMembersLogged,
 	},
 	{

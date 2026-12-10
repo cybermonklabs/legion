@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,7 +44,7 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 	sender.heldWarnAfter = 200 * time.Millisecond
 	sender.clock = fake
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+	testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 	for _, id := range []string{"a-first", "a-second", "a-third"} {
 		sender.enqueue(context.Background(), mentionSend{
 			comment: model.Comment{ID: id, IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -119,12 +120,12 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	sender.heldWarnAfter = 200 * time.Millisecond
 	sender.clock = fake
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+	testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 	// a-first's retry waits on release until the row lets it go, and the sender's wait above
 	// returns only once it has. Cleanups run last first, so this one lets the retry go before that
 	// wait: a row that fails while the retry is held fails by name rather than hang in it.
 	letRetryGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letRetryGo)
+	testcleanup.Add(t, letRetryGo)
 	first := mentionSend{
 		comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 		attempt: 1, claimed: queuedAt,
@@ -255,10 +256,10 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	sender.mu.Lock()
 	sender.after = func(_ time.Duration, f func()) { f() }
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+	testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 	// Cleanups run last first, so this one runs before the sender's wait: a row that failed while a
 	// send was held in flight lets it go.
-	t.Cleanup(func() { close(abort) })
+	testcleanup.Add(t, func() { close(abort) })
 	for _, id := range []string{"a-first", "a-second"} {
 		sender.enqueue(context.Background(), mentionSend{
 			comment: model.Comment{ID: id, IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -338,7 +339,7 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 		timers <- f
 	}
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+	testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 	for _, id := range []string{"a-first", "a-second"} {
 		sender.enqueue(context.Background(), mentionSend{
 			comment: model.Comment{ID: id, IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -412,7 +413,7 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 			// lane until its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
-			t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+			testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 			item := mentionSend{
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: time.Now(),
@@ -518,7 +519,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			// No lane goroutine may take the send before its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
-			t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+			testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 			item := mentionSend{
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: fake.Now(),

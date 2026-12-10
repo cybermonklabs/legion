@@ -11,6 +11,7 @@ go_test(
     name = "testcleanup_test",
     srcs = ["guard_test.go"],
     data = [
+        "//packages/envoy/internal/dispatch/api:tree",  # keep
         "//packages/envoy/internal/dispatch/docs:tree",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
     ],
