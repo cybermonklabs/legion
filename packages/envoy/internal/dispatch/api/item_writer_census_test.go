@@ -267,31 +267,34 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
 // the fill names at run time (CursorFill.table), which is the shape this scan cannot read
 // (unspelledTableWrites), and that table is one cursorFillTables declares, priority_members_fill,
-// priority_members_fields_fill or issue_resolved_fill, no item row (requireEveryCursorFillDeclared
-// holds every fill to the list). The batch's other writes are the fill's own statements over its
-// issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
-// fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
-// issue is gone, which write priority_members or issue_resolved, no item row either, so there is
-// no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// priority_members_fields_fill, priority_members_order_fill or issue_resolved_fill, no item row
+// (requireEveryCursorFillDeclared holds every fill to the list). The batch's other writes are the
+// fill's own statements over its issues: the recompute (priority_members_recompute,
+// issue_resolved_recompute), the fields fill's update of priority_members' rows and, in its last
+// batch, its delete of the rows whose issue is gone, or the order fill's update of
+// priority_members' rows, which write priority_members or issue_resolved, no item row either, so
+// there is no owner lock for the batch to take. The locks it takes are priority_members_lock held
 // exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
 // progress row's, for the length of the batch.
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
-	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
-	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
-	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
-	"batch's delete of the rows whose issue is gone), which write priority_members or " +
+	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
+	"issue_resolved_fill), no item row, and the batch's other writes are the fill's own statements " +
+	"(priority_members_recompute, issue_resolved_recompute, the fields fill's update of " +
+	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
+	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
 
 // cursorFillTables are the progress tables of the boot fills this release declares on store's
 // CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill
-// (store.PriorityMembersFieldsFill) and issue_resolved_fill (store.IssueResolvedFill). The guards
-// that admit CursorFill.batch's update of a progress row whose table it names at run time admit it
+// (store.PriorityMembersFieldsFill), priority_members_order_fill (store.PriorityMembersOrderFill)
+// and issue_resolved_fill (store.IssueResolvedFill). The guards that admit CursorFill.batch's update
+// of a progress row whose table it names at run time admit it
 // for these fills alone: this census (cursorFillException) and
 // TestNoProjectionRowIsWrittenWithoutTheStore (runtimeTableSites) each call
 // requireEveryCursorFillDeclared, which fails a CursorFill on any other table until that table is
 // named here, with its progress row and the tables its recompute and last statements write shown
 // to be no item row and no projected table in the two guards' words.
-var cursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "issue_resolved_fill"}
+var cursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
 
 // requireEveryCursorFillDeclared holds every CursorFill the store package's non-test sources
 // declare to a table cursorFillTables names, and every table of that list to a fill that declares
