@@ -2038,12 +2038,10 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow("it predates search paging and ignored offset 20");
   });
 
-  // A search Dispatch could not run now answers 503 SEARCH_TIMEOUT (its statement ran past the
-  // bound) or 503 SEARCH_BUSY (every meaning slot was held), and its text tells the caller to try
-  // again. Asking again at once costs the database the same load and finds nothing more, so
-  // `dispatch search` and a GET of a search route through `dispatch api` ask once, keep Dispatch's
-  // code, status and `Retry-After`, and replace its text: go on without the results rather than
-  // try again.
+  // The SEARCH_TIMEOUT fixture uses the current server's no-retry text. The SEARCH_BUSY fixture
+  // uses an older server's retry wording, which the client must strip. `dispatch search` and a
+  // GET through `dispatch api` ask once, keep the code, status and `Retry-After`, and tell the
+  // caller to continue without the results rather than retry.
   const notRun = [
     [
       "SEARCH_TIMEOUT",
