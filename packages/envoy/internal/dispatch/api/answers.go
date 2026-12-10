@@ -55,7 +55,12 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset)
+	filters, err := parseHistoryFilters(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -76,33 +81,39 @@ var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 // of the whole list as the page's rows carry it, so a page past the end carries none. Each row
 // names, for the caller, the document its ask's texts resolve against, and a reply the document
 // its own body resolves against, read by the page's statement (refs.ScopeColumn).
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int) (model.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (model.MyAnswersResponse, error) {
+	// The reader is bound at $4 (myAnswerScopeColumns), before the filters bind theirs from $5.
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
-		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by`, `events e`,
+		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
+		       e.payload->'answer'->'act' as act`, `events e`,
 		// The canonical login on both halves: a row a build stored under a login before sign-in
 		// lower-cased it is the same person's (user_threads_login, as the replies half reads).
 		`user_threads_login(e.actor->>'id') = $1`)+`
 		), mine as (
 			select * from answered
 			union all
-			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by
+			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, `+askItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total,
+		       i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
+		where true `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
-	`, model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller))
+	`, args...)
 	if err != nil {
 		return model.MyAnswersResponse{}, err
 	}
@@ -122,6 +133,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var replyDeletedBy []byte
 		var issueKey, issueTitle, project, slug, name *string
 		var total int64
+		var issueProject, root *string
 		var askScope, replyScope *string
 		if err := rows.Scan(
 			&row.At,
@@ -147,6 +159,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&slug,
 			&name,
 			&total,
+			&issueProject,
+			&root,
 			&askScope,
 			&replyScope,
 		); err != nil {
@@ -155,8 +169,14 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		row.EditedAt = timestampPtr(editedAt)
 		if issueKey != nil {
 			row.Owner.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
+			if issueProject != nil {
+				row.Project = *issueProject
+			}
 		} else {
 			row.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
+		}
+		if root != nil {
+			row.Root = *root
 		}
 		if row.Kind == "answer" {
 			if err := json.Unmarshal(answer, &row.Answer); err != nil {

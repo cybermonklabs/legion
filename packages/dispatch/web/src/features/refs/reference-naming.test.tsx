@@ -21,6 +21,7 @@ import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { WordedLinksMarked } from "./RefLink";
 import { ReferenceHostIs } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { shortForm } from "./routes";
 import type { TextSource } from "./text-references";
 
@@ -85,6 +86,36 @@ test("an address standing on its own reads as the issue's status mark and its ke
     const link = await within(view.container).findByRole("link", { name: CORE_1_NAME });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
     expectMarkAndKey(link);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A body far from the screen holds its references (`ReferenceReadsHeld`): it mounts no portal
+// for them, and each reads as the words its author wrote rather than as an empty link. Once the
+// hold ends each reference is drawn by its portal, as on any other body, with none of its words
+// drawn twice.
+test("a body under a hold reads its references as their words, and draws each by its portal once the hold ends", async () => {
+  const client = clientWithIssue();
+  const body = (held: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceReadsHeld.Provider value={held}>
+          <MarkdownBody markdown="Tied to dispatch://CORE-1 here." />
+        </ReferenceReadsHeld.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(body(true));
+  try {
+    const link = await within(view.container).findByRole("link", { name: "dispatch://CORE-1" });
+    expect(link).toHaveAttribute("href", "/issues/CORE-1");
+    expect(link.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(words(view.container)).toBe("Tied to dispatch://CORE-1 here.");
+
+    view.rerender(body(false));
+    expectMarkAndKey(await within(view.container).findByRole("link", { name: CORE_1_NAME }));
+    expect(words(view.container)).toBe("Tied to CORE-1 here.");
   } finally {
     view.unmount();
   }
