@@ -5131,10 +5131,12 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // releaseIssue is the last act of an idle pod's release, run once the workspace check has found
 // nothing in the workspace that origin does not hold (checkIssueWorkspace) and every role stop of
 // the release has suspended its claim: it asks the runtime's release (runtime.IssueReleaser),
-// which suspends the issue's Sandbox and waits its pod out. The issue stays in the workflow, so the
-// runtime keeps a Sandbox that owns the issue's kept volume, Suspended, with that volume, for the
-// issue's next pod, and deletes the Secrets that the next launch writes again. It deletes every
-// other Sandbox with the role Secrets it owns, and nothing of such a pod's disk survives that.
+// which suspends the issue's Sandbox and waits its pod out. A later wake brings the issue's pod
+// back (for a pod an open production check or a retro after a close keeps, only the wake of the
+// claim that work uses), so the runtime keeps a Sandbox that owns the issue's kept volume,
+// Suspended, with that volume, for the issue's next pod, and deletes the Secrets that the next
+// launch writes again. It deletes every other Sandbox with the role Secrets it owns, and nothing
+// of such a pod's disk survives that.
 // That is why the check runs first and the teardown waits for it (store.IssueRelease).
 //
 // It is the last act of the other release rule too: the release of a pod no role can use

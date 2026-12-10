@@ -641,9 +641,10 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// starts, and needs no other narrowing: the read above has already returned a cancel for an
 		// issue that is not pods.InWorkflowNotLingering, so this predicate runs only for an issue
 		// still in the workflow under a live tree, where the outbox's start fence declines nothing
-		// and a queued start row really is a start, or for a pod a retro after a close holds, where
-		// the starts queued are the retro's own and its wakes, which the outbox runs. The cause is
-		// the one a role stop reads for it.
+		// and a queued start row really is a start, for a pod a retro after a close holds, where
+		// the starts queued are the retro's own and its wakes, which the outbox runs, or for a pod
+		// an open production check holds, where the outbox runs only the check's own looks and its
+		// worker's wakes. The cause is the one a role stop reads for it.
 		//
 		// The one start passed over is a wake's own: a start that names no phase, waits for no
 		// slot and carries the wake's kind (wakeStartRow), of a claim in the mark's suspended set

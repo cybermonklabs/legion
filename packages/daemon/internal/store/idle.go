@@ -324,7 +324,11 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // stood in the workflow under a live tree.
 //
 // The production-check part is driven by open checks and reaches each issue by key.
-// It adds no index of its own, and the answer is read once a minute. The statement is the union
+// It adds no index of its own, and the answer is read once a minute. It lists only an issue
+// whose open check the gate counts: one in verifying, or one out of the workflow by its phase or
+// its status (pods.InWorkflowNotLingering). An issue running again with an earlier run's check
+// still open is the live part's while its tree runs, and no candidate under a linger, whose
+// close suspends it. The statement is the union
 // of three parts, so that each keeps the index that serves it. The partial index issues_live
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
 // i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the
@@ -354,7 +358,9 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			and `+unownedClaims+`
 			union
 			select i.key from production_checks pc join issues i on i.key = pc.issue
-			where pc.closed_at is null and i.project = $1 and `+unownedClaims+`
+			where pc.closed_at is null and i.project = $1
+			and (i.phase in ('verifying', 'done') or i.status = any($2))
+			and `+unownedClaims+`
 			order by key`, project, outOfWorkflow, claimProject)
 		if err != nil {
 			return err

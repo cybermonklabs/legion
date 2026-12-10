@@ -2192,11 +2192,13 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // generations and this row's ID fence a start or a re-admission that came after, as an
 // IssueSuspend's do.
 //
-// Unlike a close, the issue stays in the workflow: the claims keep their phase and their pending
-// task, and the next wake for one of the roles brings a new pod, whose workspace provisioning makes
-// again from what was pushed to the issue's branch. The check took the pod only because the
-// workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
-// last pod used.
+// Unlike a close, the release ends no claim: the claims keep their phase and their pending task,
+// and the next wake of a claim the pod serves brings a new pod, whose workspace provisioning makes
+// again from what was pushed to the issue's branch. For an issue in the workflow that is a wake of
+// any of its roles; for a pod an open production check or a retro after a close keeps, only the
+// check's worker between looks (workflow.CheckWakeOf) or a claim the retro uses
+// (workflow.RetroWakeOf). The check took the pod only because the workspace held nothing that was
+// not pushed. A new pod of a kept Sandbox mounts the volume the last pod used.
 //
 // PodUID, on the teardown of a release whose check reads the workspace first, through a live role
 // or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
