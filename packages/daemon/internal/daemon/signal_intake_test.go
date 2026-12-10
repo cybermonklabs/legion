@@ -711,6 +711,50 @@ func TestDaemonSignalDeadlineLive(t *testing.T) {
 	testwait.Receive(t, "the signal deadline's runtime to end at the daemon's stop", done)
 }
 
+// A turn edge a claim's machine tells reaches its pass through the runtime's queue, the path the
+// daemon installs (attach): queueTurnEdge only queues it, so the decision that told it waits on no
+// fact's transaction, and applyTurnEdges applies it. A slot holder idle for two hours holds the
+// idle signal at its limit; its turn's start, told while the loop does not run yet, runs no pass
+// until the loop runs, and then runs the pass that reads the idle share 0 and holds nothing.
+func TestATurnEdgeReachesItsPassThroughTheRuntimesQueue(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-330"
+	now := time.Now().UTC().Truncate(time.Minute).Add(20 * time.Second)
+	r := newSignalRig(t, map[string]float64{signals.Idle: 0.5})
+	r.boot(now.Add(-7*time.Hour), now)
+	r.holder(issue, now.Add(-3*time.Hour))
+	r.claimed(issue, supervise.StateIdle, now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	r.apply("pause", "resume", intake.ProjectResumed{})
+	if got := r.reading(signals.Idle); !got.Holds || got.Value.Value != 1 {
+		t.Fatalf("the idle signal reads %+v before the turn, want 1, holding", got)
+	}
+	r.w.turnEdges = make(chan queuedTurnEdge, turnEdgeQueueBound)
+	before := r.passCount()
+	started := r.claimed(issue, supervise.StateWorking, now, now.Add(-2*time.Hour))
+	r.w.queueTurnEdge(started, true, now)
+	if got := r.passCount() - before; got != 0 {
+		t.Fatalf("telling the turn's start committed %d passes before the queue's loop ran, want 0", got)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.w.applyTurnEdges(store.ForConcurrentWorker(ctx))
+	}()
+	testwait.Eventually(t, "the turn start's pass", func() bool { return r.passCount() > before })
+	if got := r.passCount() - before; got != 1 {
+		t.Errorf("the turn's start committed %d passes, want 1", got)
+	}
+	if got := r.reading(signals.Idle); got.Holds || got.Value.Value != 0 {
+		t.Errorf("the idle signal reads %+v after the turn's start, want 0, holding nothing", got)
+	}
+	if r.writtenHold(signals.Idle) {
+		t.Error("the turn start's pass wrote the idle signal holding")
+	}
+	stop()
+	testwait.Receive(t, "the turn edges' loop to end at the daemon's stop", done)
+}
+
 // failsFirstDeadlineRead is a record store whose first read of the signal deadline fails, as a
 // read at a daemon's boot fails while its database does not answer for a moment, and whose later
 // reads answer. first is closed at that failed read.
