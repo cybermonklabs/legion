@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -36,14 +37,12 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 		payload         = "inert fixture"
 	)
 	dispatchSubject := contracts.DispatchIssueSubject("EXAMPLE", "EXAMPLE-1", "comment.created")
-	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE=" + proofFrontierAccount)
+	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE="+proofFrontierAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "proof-frontier-test")
-	keys, err := oidc.NewKeys(t.Context(), issuer.URL())
-	require.NoError(t, err)
-	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
 	require.NoError(t, err)
 	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{audience})}}
 	mint := func(t *testing.T, aud string) string {

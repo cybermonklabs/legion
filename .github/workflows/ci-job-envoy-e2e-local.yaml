@@ -38,10 +38,9 @@ on:
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# A download from proxy.golang.org can fail mid-stream for a module whose hash go.sum already
+# holds; with `|direct` the command then fetches the same bytes straight from the source and
+# checks them against go.sum, so this is a second path, not a weaker check.
 env:
   GOPROXY: https://proxy.golang.org|direct
 
@@ -63,7 +62,7 @@ jobs:
       # The refusal test and the acceptance run both run in the checkout and import nats from
       # the node_modules this install writes there.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -93,6 +92,7 @@ jobs:
       - name: Refusal test for e2e-local.sh
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-e2e-local
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-e2e-local
@@ -166,6 +166,7 @@ jobs:
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill

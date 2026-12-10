@@ -1041,10 +1041,9 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	})
 }
 
-// countingQueryer is loadLookups' queryer counting every statement it is handed, whatever its SQL,
-// and keeping each statement's SQL.
+// countingQueryer counts every statement loadLookups sends and keeps its SQL.
 type countingQueryer struct {
-	queryer
+	store.Queryer
 	statements int
 	sql        map[string]struct{}
 }
@@ -1055,7 +1054,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 		c.sql = map[string]struct{}{}
 	}
 	c.sql[sql] = struct{}{}
-	return c.queryer.Query(ctx, sql, args...)
+	return c.Queryer.Query(ctx, sql, args...)
 }
 
 // A batch of events of every kind whose destinations need a lookup - replies to comments that
@@ -1172,7 +1171,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 		}
 		_, _ = eventDestinations(ctx, reading, &batchEvent{pendingEvent: read, item: item}, want)
 	}
-	counted := &countingQueryer{queryer: database.Pool}
+	counted := &countingQueryer{Queryer: database.Pool}
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}

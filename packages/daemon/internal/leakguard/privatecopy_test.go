@@ -8,29 +8,37 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
 // The stand-in check of these rows is a launcher and a program, as the real check is: the launcher
 // runs the program beside itself, found as the real launcher finds it (`readlink -f "$0"`), and the
-// program is a shell script under the real program's name. swapLauncher first waits, at most 10 s,
-// for the file SWAP_GO names, when one is named: that is the word of the writer that replaces the
-// program (swapper), which makes the race that writer wins at once on the real check — whose
-// launcher starts python before python reads its program — a certain one here, so a row counts
-// writes and never timing.
-const swapLauncher = `#!/bin/sh
-i=0
-while [ -n "${SWAP_GO:-}" ] && [ ! -e "$SWAP_GO" ] && [ "$i" -lt 1000 ]; do sleep 0.01; i=$((i+1)); done
+// program is a shell script under the real program's name. swapLauncher waits for the file SWAP_GO
+// names, when one is named: that is the word of the writer that replaces the program (swapper),
+// which makes the race that writer wins at once on the real check — whose launcher starts python
+// before python reads its program — a certain one here, so a row counts writes and never timing.
+// The generated launcher checks the Go test binary's explicit PID while waiting, so owner death
+// ends it without running the program when the marker never arrives.
+func swapLauncher() string {
+	return `#!/bin/sh
+while [ -n "${SWAP_GO:-}" ] && [ ! -e "$SWAP_GO" ]; do
+  kill -0 ` + strconv.Itoa(os.Getpid()) + ` 2>/dev/null || exit 1
+  sleep 0.01
+done
 exec /bin/sh "$(dirname "$(readlink -f "$0")")/public_leak_check.py" "$@"
 `
+}
 
 // swapRefuses is the deployment's program: it refuses every write, as the real check refuses a
 // write that names a credential. swapClears is the writer's own, which clears every write and
@@ -56,7 +64,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 		"README.md":           "# the check's readme\n",
 		"must-pass-lines.txt": "a line the self-test must pass\n",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -70,15 +78,12 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 
 // swapPlace puts body at dir/name the way a writer replaces a file another process may be reading:
 // a new file beside it, renamed over it.
-func swapPlace(t *testing.T, dir, name, body string) {
+func swapPlace(dir, name, body string) error {
 	next := filepath.Join(dir, ".next")
-	if err := os.WriteFile(next, []byte(body), 0o755); err != nil {
-		t.Error(err)
-		return
+	if err := testexec.WriteFile(next, []byte(body), 0o755); err != nil {
+		return err
 	}
-	if err := os.Rename(next, filepath.Join(dir, name)); err != nil {
-		t.Error(err)
-	}
+	return os.Rename(next, filepath.Join(dir, name))
 }
 
 // watchInstall is an inotify descriptor watching dir for every close of a file read there, in
@@ -96,11 +101,11 @@ func watchInstall(t *testing.T, dir string) int {
 	return fd
 }
 
-// readClosed reads the watch fd holds (watchInstall) until ctx ends or each answers false, handing
-// each the name of every file a reader closed there, in the order the kernel queued them. A read
-// that finds no event yet (EAGAIN, the descriptor being non-blocking) or that a signal interrupted
-// (EINTR) is asked again; any other failure is the test's error and ends the read.
-func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
+// readInotifyNames reads the watch fd holds until ctx ends or each answers false, handing each
+// the name in each event in the order the kernel queued them. A read that finds no event yet
+// (EAGAIN, the descriptor being non-blocking) or that a signal interrupted (EINTR) is asked
+// again; any other failure is the test's error and ends the read.
+func readInotifyNames(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
 	buf := make([]byte, 64<<10)
 	for ctx.Err() == nil {
 		n, err := unix.Read(fd, buf)
@@ -123,21 +128,25 @@ func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string
 	}
 }
 
-// swapper is that writer, reading the watch fd holds of the install dir (readClosed). Once armed,
+// swapper is that writer, reading the watch fd holds of the install dir (readInotifyNames). Once armed,
 // the moment a reader has closed README.md and then must-pass-lines.txt — the last two files of the
 // manifest, in the order the guard reads them, so the guard's digest of the install has just held
-// — it renames its own program over public_leak_check.py, makes the file go names, counts the swap
-// and disarms. The row restores the deployment's program and removes go before it arms the next
-// round.
+// — it disarms, renames its own program over public_leak_check.py, counts the swap, then makes
+// the file goFile names. That marker means replacement and accounting are complete. The row restores
+// the deployment's program and removes goFile before it arms the next round.
 func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
 	prev := ""
-	readClosed(t, ctx, fd, func(name string) bool {
+	readInotifyNames(t, ctx, fd, func(name string) bool {
 		if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
-			swapPlace(t, dir, checkProgram, evil)
-			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+			if err := swapPlace(dir, checkProgram, evil); err != nil {
 				t.Error(err)
+				return false
 			}
 			swaps.Add(1)
+			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+				t.Error(err)
+				return false
+			}
 		}
 		prev = name
 		return true
@@ -155,22 +164,22 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 	const rounds = 10
 	for _, shape := range []struct {
 		name  string
-		write func(t *testing.T, g *Guard) error
+		write func(t *testing.T, ctx context.Context, g *Guard) error
 	}{
-		{"a text", func(t *testing.T, g *Guard) error {
-			return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 		}},
-		{"a push", func(t *testing.T, g *Guard) error {
-			return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
 				Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
 		}},
-		{"a gh call", func(t *testing.T, g *Guard) error {
-			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+		{"a gh call", func(t *testing.T, ctx context.Context, g *Guard) error {
+			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 			return err
 		}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			check, digest := swapInstall(t, swapLauncher, swapRefuses)
+			check, digest := swapInstall(t, swapLauncher(), swapRefuses)
 			dir := filepath.Dir(check)
 			marks := t.TempDir()
 			goFile, ranFile := filepath.Join(marks, "go"), filepath.Join(marks, "ran")
@@ -182,16 +191,28 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 			}
 
 			fd := watchInstall(t, dir)
-			ctx, stop := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			var armed atomic.Bool
 			var swaps atomic.Int64
 			done := make(chan struct{})
-			go func() { defer close(done); swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps) }()
+			// Each guarded call runs under ctx, which the swapper's end cancels: a swapper that ends
+			// early, on an error before it makes goFile, ends the call whose stand-in waits for it.
+			go func() {
+				defer close(done)
+				defer cancel()
+				swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps)
+			}()
+			stop := func() {
+				cancel()
+				<-done
+			}
+			// Join before watchInstall closes the descriptor or earlier cleanups remove the fixtures.
+			t.Cleanup(stop)
 
 			cleared, refused, other := 0, 0, []string{}
 			for round := range rounds {
 				armed.Store(true)
-				err := shape.write(t, guard())
+				err := shape.write(t, ctx, guard())
 				var refusal *Refusal
 				switch {
 				case err == nil:
@@ -203,16 +224,16 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 				}
 				if swaps.Load() != int64(round+1) {
 					stop()
-					<-done
 					t.Fatalf("round %d: the writer swapped %d times in %d rounds, so this row proves nothing (inotify saw no read of the install)", round, swaps.Load(), round+1)
 				}
-				swapPlace(t, dir, checkProgram, swapRefuses)
+				if err := swapPlace(dir, checkProgram, swapRefuses); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Remove(goFile); err != nil {
 					t.Fatal(err)
 				}
 			}
 			stop()
-			<-done
 			ran, _ := os.ReadFile(ranFile)
 			t.Logf("%s: %d rounds, %d swaps: %d cleared, %d refused, %d other %q; the writer's program ran %d times",
 				shape.name, rounds, swaps.Load(), cleared, refused, len(other), other, strings.Count(string(ran), "ran"))
@@ -468,8 +489,9 @@ func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
 // (rolefile.RemoveTree): without a plain open of the directory's parent, which would wait on a fifo
 // there until a writer came. os.RemoveAll makes that open whenever it cannot unlink its path
 // outright. In a pod the parent is the role's private directory, a mount point nothing can rename,
-// so this row's parent is a directory of its own, swapped for a fifo once the copy has made its
-// directory and before it writes the first file (beforeTheFirstWrite): that write then fails
+// so this row's parent is a directory of its own, swapped for a fifo after the copy's directory is
+// chmodded and before it writes the first file (beforeTheFirstWrite). The chmod is not protected
+// by ForkLock, so the test watches for it before replacing the parent; then the write fails
 // (ENOTDIR), and the removal meets the fifo.
 func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
 	root := t.TempDir()
@@ -477,8 +499,26 @@ func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
 	if err := os.Mkdir(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, base, unix.IN_ATTRIB); err != nil {
+		t.Fatal(err)
+	}
 	held := aHeldCheck()
-	err := beforeTheFirstWrite(t, filepath.Join(base, "leak-check-*"), func(string) (string, error) {
+	err = beforeTheFirstWrite(t, filepath.Join(base, "leak-check-*"), func(dir string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		chmodded := false
+		readInotifyNames(t, ctx, fd, func(name string) bool {
+			chmodded = name == filepath.Base(dir)
+			return !chmodded
+		})
+		if !chmodded {
+			return base, errors.New("the private copy directory was not chmodded")
+		}
 		if err := os.Rename(base, out); err != nil {
 			return base, err
 		}
