@@ -1,6 +1,11 @@
 import { keepTheReadersPlace } from "@legion/design/shell/readers-place";
-import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import {
+  type DOMSerializer,
+  drawCellLineWidths,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -57,6 +62,12 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+
+/** A running watch of an element's table cells' one-line widths (`drawCellLineWidths`). */
+interface CellLineWatch {
+  readonly element: HTMLElement;
+  readonly stop: () => void;
+}
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -598,7 +609,7 @@ class PreservingPaintRunner {
  * children in place, and finishes before the newest ready answer is allowed to paint.
  * If reconciliation fails, the body shows the failed frame's source as text with its references
  * linked. It stays pending if a newer frame is owed; otherwise the source is the final fallback.
- * A frame whose answer is still owed leaves either paint running. Repainting the same source
+ * A frame whose answer is still owed leaves either paint running. Repainting the same source and tree
  * normally takes one task, but still waits its turn if a preserving paint is running.
  */
 export function useRenderedMarkdown(
@@ -629,6 +640,8 @@ export function useRenderedMarkdown(
   const [isPending, setIsPending] = useState(false);
   /** The last complete formatted source in the element. */
   const painted = useRef<string | undefined>(undefined);
+  /** The last complete display tree painted in the element. */
+  const paintedTree = useRef<DisplayTree | undefined>(undefined);
   const blockPaint = useRef<
     | {
         readonly element: HTMLElement;
@@ -650,6 +663,11 @@ export function useRenderedMarkdown(
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
+  /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
+   *  observer reads the cells a repaint changes and the tables it adds: started by the first
+   *  paint that leaves a table in the element, and stopped once the element is gone or another
+   *  one takes its place. */
+  const cellLines = useRef<CellLineWatch | undefined>(undefined);
 
   useLayoutEffect(
     () => () => {
@@ -658,6 +676,8 @@ export function useRenderedMarkdown(
       preservingPaint.current = undefined;
       active?.cancel();
       drawing.current?.();
+      cellLines.current?.stop();
+      cellLines.current = undefined;
     },
     []
   );
@@ -668,6 +688,10 @@ export function useRenderedMarkdown(
     if (runner !== undefined && (runner.element !== root.current || buildInSlices === undefined)) {
       preservingPaint.current = undefined;
       runner.cancel();
+    }
+    if (cellLines.current !== undefined && cellLines.current.element !== root.current) {
+      cellLines.current.stop();
+      cellLines.current = undefined;
     }
   });
 
@@ -709,7 +733,9 @@ export function useRenderedMarkdown(
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
-      const first = painted.current !== markdown;
+      const first =
+        painted.current !== markdown ||
+        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -737,6 +763,7 @@ export function useRenderedMarkdown(
       };
       if (engine === undefined || parsed === undefined) {
         painted.current = undefined;
+        paintedTree.current = undefined;
         blockPaint.current = undefined;
         setIsFallback(true);
         settlePending();
@@ -761,6 +788,10 @@ export function useRenderedMarkdown(
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        if (cellLines.current === undefined && element.querySelector("table") !== null) {
+          // Each table cell's one-line width, which the table rules make its column's narrowest.
+          cellLines.current = { element, stop: drawCellLineWidths(element) };
+        }
         drawing.current = () => {
           stopHighlighting();
           stopDiagrams();
@@ -784,6 +815,7 @@ export function useRenderedMarkdown(
         if (replaceInSlices === undefined) {
           paint(element, parsed, engine.serializer);
           painted.current = markdown;
+          paintedTree.current = tree;
           finish();
           return;
         }
@@ -793,6 +825,7 @@ export function useRenderedMarkdown(
           running = false;
           replacingPaint.current = undefined;
           painted.current = markdown;
+          paintedTree.current = tree;
           finish();
         });
         // The first slice runs immediately and can be the last one.
@@ -844,6 +877,7 @@ export function useRenderedMarkdown(
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
         blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
         painted.current = markdown;
+        paintedTree.current = tree;
         reconciling = false;
         finish(bound, openFence);
       })();
@@ -858,6 +892,7 @@ export function useRenderedMarkdown(
               // React can unmount its portals, and do not borrow it for the next reconciliation.
               blockPaint.current = undefined;
               painted.current = undefined;
+              paintedTree.current = undefined;
               setIsFallback(!pending);
               showSource();
             }

@@ -218,6 +218,56 @@ test("a converted decision is named by its first paragraph, which its body does 
   }
 });
 
+// The list's read of the statements' names hands each card a new lookup each time its answer
+// changes - a statement of another decision named, a set of statements that grew - though the
+// words it gives this card are the same (`useStatementExcerpts`). The passage is drawn from the
+// decision's own words and their reading, so such a lookup keeps the nodes the passage was
+// painted into, and new words of the decision draw it anew.
+test("a new answer of the statements' names in the same words keeps the passage's nodes, and new decision words draw it anew", async () => {
+  const onSelect = (): void => {};
+  // Each draw hands the card a lookup of its own, as each answer of the names read does, and each
+  // gives the same words: none, for a decision that shaped no statement.
+  const draw = (marginItem: DecisionMarginItem) => (
+    <MemoryRouter>
+      <DecisionCard
+        isClosed={false}
+        issueKey="CORE-1"
+        item={marginItem}
+        onSelect={onSelect}
+        selected={false}
+        statementExcerpt={(): StatementWords => ({})}
+      />
+    </MemoryRouter>
+  );
+  const decided = item({});
+  const view = render(draw(decided));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const held = await within(card).findByText("A table keeps them through a restart.");
+
+    // The names read answers again: the same decision, and a new lookup in the same words.
+    view.rerender(draw(decided));
+    expect(
+      within(card).getByText("A table keeps them through a restart."),
+      "the passage's nodes were replaced when only the statements' lookup changed"
+    ).toBe(held);
+    expect(
+      held.isConnected,
+      "the passage's nodes left the page when only the statements' lookup changed"
+    ).toBe(true);
+
+    // New words of the decision draw the passage anew.
+    const rewritten = item({
+      text: ":::decision{#d-1}\nStore notices in a table.\n\nA queue keeps them through a restart.\n:::\n",
+    });
+    view.rerender(draw(rewritten));
+    expect(await within(card).findByText("A queue keeps them through a restart.")).toBeDefined();
+    expect(within(card).queryByText("A table keeps them through a restart.")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 // A decision whose words still hold their `Unsure:` paragraph draws that paragraph in the body,
 // and the doubt its node holds is not drawn a second time.
 test("an unconverted decision holds its Unsure: paragraph once", async () => {

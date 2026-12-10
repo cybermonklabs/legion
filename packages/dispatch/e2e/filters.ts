@@ -1,6 +1,11 @@
 import { CONTROL, type ControlName } from "@legion/design/components/control-names";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { expandedState, settledState } from "./settled";
+import {
+  clickExpandedControl,
+  clickWithRendererDiagnosis,
+  setExpanded,
+  settledState,
+} from "./settled";
 
 /**
  * One of the shared controls, found by the `data-control` value it writes
@@ -35,7 +40,7 @@ export function rowControls(within: Locator | Page): Locator {
  */
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
-  if ((await expandedState("the row's filter trigger", trigger)) === "shut") await trigger.click();
+  await setExpanded("the row's filter trigger", trigger, "open");
   // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
   // the project List, the Board and a priority's own page.
   const panel = page.getByRole("dialog", { name: /^Filters?$/ });
@@ -52,7 +57,7 @@ async function buttonOrMoreItem(bar: Locator, button: Locator, item: Locator): P
   // The wait above saw the button or More, and the bar takes its layout from its own width
   // before it first paints, so whether the button is drawn is settled by the time either shows.
   if ((await button.count()) > 0) return button;
-  if ((await expandedState("the bar's More", more)) === "shut") await more.click();
+  await setExpanded("the bar's More", more, "open");
   return item;
 }
 
@@ -108,8 +113,7 @@ export async function shutMore(within: Locator | Page): Promise<void> {
     ["not open", bar.filter({ hasNot: control(page, CONTROL.moreMenu).and(expanded) })],
   ]);
   if (shown === "not open") return;
-  await more.click();
-  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await clickExpandedControl("the bar's More", more, "shut");
 }
 
 /**
@@ -125,7 +129,7 @@ export async function openDisplayMenu(
 ): Promise<Locator> {
   const menu = page.getByRole("dialog", { name: label });
   const trigger = await displayTrigger(page, label, within);
-  if ((await expandedState(`the ${label} menu`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${label} menu`, trigger, "open");
   await expect(menu).toHaveCount(1);
   return menu;
 }
@@ -145,7 +149,7 @@ export async function shutDisplayMenu(page: Page, within: Locator | Page = page)
     ["open", trigger.and(page.locator('[aria-expanded="true"]'))],
     ["shut", page.locator("body").filter({ hasNot: menu })],
   ]);
-  if (after === "open") await trigger.click();
+  if (after === "open") await clickWithRendererDiagnosis("the View menu", trigger);
   await expect(menu).toHaveCount(0);
   await shutMore(within);
 }
@@ -201,7 +205,7 @@ export async function pickFilterOption(
   option: string
 ): Promise<void> {
   const trigger = filterPicker(page, picker);
-  if ((await expandedState(`the ${picker} picker`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${picker} picker`, trigger, "open");
   await page
     .getByRole("option", {
       // "Done, not loaded" while closed issues are still out: its count would be a lie.
@@ -237,6 +241,6 @@ export function listOf(trigger: Locator): Locator {
 /** Picks the option named `option` from the list `trigger` opens, as a reader does: a press of
  *  the trigger, then of the option in the list's own panel (`listOf`). */
 export async function pickFromList(trigger: Locator, option: string | RegExp): Promise<void> {
-  await trigger.click();
+  await clickWithRendererDiagnosis("the list trigger", trigger);
   await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
 }
