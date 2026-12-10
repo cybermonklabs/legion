@@ -1085,12 +1085,17 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
 /* The compact row (`inbox/Inbox.tsx`'s `ShortRowFrame`) draws no `py-1` column: its lead stands
    in the middle of its 56 px, and the mark's label is the lead's 52 px under a mouse and the
    mark's own 16 px under a finger (`[data-inbox-row-check]` below). A square lifted 4 px off the
-   label would reach 2 px above the row under a mouse and 4 px below it under a finger. Centred
-   on the mark, which stands in the row's middle, the square stands 6 px inside the row's top
-   and its foot at every pointer. */
+   label would reach 2 px above the row under a mouse and 4 px below it under a finger. So the
+   square is centred on the mark, which stands in the row's middle, and takes the label's height
+   where the label is taller than 44 px, as a design control's square does (`max(100%, 44px)`
+   above): a 44 px square on the 52 px label would leave the label's 4 px above and below it
+   outside the square, a cross whose corners take no press. Under a mouse the square is 44 by
+   52 px and stands 2 px inside the row's top and its foot; under a finger it is 44 by 44 px and
+   stands 6 px inside them. */
 [data-inbox-compact-row]
 label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
   top: 50%;
+  height: max(100%, 44px);
   transform: translate(-50%, -50%);
 }
 
