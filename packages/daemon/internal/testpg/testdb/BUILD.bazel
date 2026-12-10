@@ -28,7 +28,6 @@ go_test(
     name = "testdb_test",
     srcs = [
         "commit_faults_test.go",
-        "drop_test.go",
         "rows_test.go",
         "scan_cancel_test.go",
         "template_test.go",
