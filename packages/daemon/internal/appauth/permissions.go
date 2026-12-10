@@ -24,13 +24,11 @@ import (
 // for what it is granted (exchangeGranted), since GitHub answers a request naming a permission
 // the installation is not granted HTTP 422, minting nothing rather than leaving that one out.
 //
-// Every entry has its user. workflows:write is a push of a commit that touches `.github/workflows`,
-// from any role of either App that pushes, and the enqueue of a pull request whose diff changes a
-// file there (enqueuePullRequest), both of which GitHub refuses from an App token without it;
-// contents:write is that push and every other, each role pushing its own commits;
-// pull_requests:write is the pull request, its comments and its reviews; actions:write is `gh run
-// rerun`, a re-run being a write even though the role only reads what it produces; metadata:read
-// is every read of the repository itself, which GitHub requires of any
+// Every entry has its user. workflows:write is a push that touches `.github/workflows`, which
+// GitHub refuses from a token without it; contents:write is that push and every other, each role
+// pushing its own commits; pull_requests:write is the pull request, its comments and its reviews;
+// actions:write is `gh run rerun`, a re-run being a write even though the role only reads what it
+// produces; metadata:read is every read of the repository itself, which GitHub requires of any
 // token. checks and statuses are the check runs and commit statuses of a head, and differ by App:
 // the review App's set asks for checks:write, its reviewer creating the check runs, and
 // statuses:read, because its roles read the commit statuses of a head, where the implement App's
@@ -38,9 +36,10 @@ import (
 // the implement App declares. No role of either App posts a commit status: a tester's verdict is a
 // check run and a comment (docs/solutions/legion/one-role-keyed-table-decides-which-github-app-acts.md).
 //
-// workflows:write is in both sets because each App has a role that needs it: the implement App's
-// implementer pushes a pull request's change, and the review App's architect queues the pull
-// request, an enqueue GitHub refuses without it whichever App pushed the workflow file.
+// workflows:write is in both sets because a role of either App may push a commit that touches
+// `.github/workflows`, and the review App's architect queues pull requests (GraphQL
+// `enqueuePullRequest`), which GitHub refuses from an App token without it when the pull
+// request's diff changes a file there, whichever App pushed that file.
 //
 // attestations:read is in both sets, because a role reads the attestations of an artifact, such
 // as to check that an image was built from the default branch, and no role makes one: a release
