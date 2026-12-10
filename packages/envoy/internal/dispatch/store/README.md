@@ -75,7 +75,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 Migration `20261210183000_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
 No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
 The close is deliberately inert: it checks the commit seal and top-level transaction identity, takes the migration audit's table locks, and publishes nothing.
-Existing production writers still open no graph identity and advertise graph protocol 0.
+Queued document-ledger transactions open graph identities; other tracked transactions keep their existing writes, and every build still advertises graph protocol 0.
 Migration `20261210183001_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Earlier dashboard publishes and process registrations, including heartbeat readmission after a lapse, record arrivals; a plain heartbeat does not.
 The registration trigger keeps its five-second gate-wait bound; dashboard publish keeps its existing deadline.
@@ -92,6 +92,61 @@ The pre-deploy census names each protocol call's tables and bounds each argument
 An empty document list names and locks no `graph_document_gates`.
 The lock-audit and census-names checks reuse `pgmigratetest` over the real set followed by `testdata/graph_migration/`, including a zero-row update.
 `cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
+
+**Document ledgers register one graph plan per transaction.**
+`Pool.Begin` and `Pool.BeginTx` wrap every transaction, including transactions `pgx.BeginFunc` and `pgx.BeginTxFunc` begin over the pool.
+`EnableGraphTransaction(tx, writer)` opts that transaction into the protocol without sending SQL.
+Only the first batch that registers graph work opens it.
+A transaction that is never enabled, or whose batches register no graph work, opens no identity and sends no seal.
+Transactions begun under an `as_of` cut remain read-only.
+A savepoint such a transaction opens (`tx.Begin`, or `pgx.BeginFunc` over the transaction) is the store's own.
+`Commit` releases it, and `Rollback` rolls back to it and then releases it in one round trip, so the transaction continues at its own level either way.
+pgx's nested transaction rolls back to its savepoint and keeps it, so every later statement of the transaction ran in a subtransaction.
+A later graph open would then insert its identity under a subtransaction id, which the open's top-level check refuses (`GX004`).
+The write advice's discarded savepoint reads before an upload's or an edit's commit were such statements.
+
+`GraphWriter` has private fields and only person, session and service constructors: `PersonGraphWriter`, `SessionGraphWriter` and `ServiceGraphWriter`.
+`WithSummary` adds a summary.
+`WithGraphWriter` carries a writer on a context, and `GraphWriterFrom` reads it.
+The document ledger captures that writer when it joins, or records service `docs` when none was supplied.
+`graphstore.WriterOf` builds the typed writer from a recorded actor, keeping the credential identifier but no credential secret.
+No typed writer can select migration, noted discovery or a protocol above 0.
+
+Graph writers register each node row they write and each tuple or claim from-end on the write batch through `RegisterGraphNode(kind, id)`.
+A tuple's far end alone changes no node and adds no head.
+`WriteArms` and `WriteArmsUncaused` take that batch as their first argument; their enclosing statement is queued on the same batch.
+`RegisterGraphDocument(id, exclusive)` declares an additional gate or an exclusive mode, using the artifact's full `ref_key`.
+Node registrations also declare their document shared: an artifact's id, or a block address before its first `#`, even when the block id itself contains `#`.
+Before any batch statement, `Send` sends `graph_tx_open` with their union and strongest modes.
+The SQL open takes each injective gate row at its place in document-id byte order, then the declared heads in `(kind,id)` byte order.
+
+A multi-batch transaction declares its complete plan on its first graph batch.
+Later batches reuse the one UUID and every held gate and head.
+They may add a head only for an artifact or block inside an already-held exclusive document, through `graph_tx_lock_nodes`.
+They cannot add a gate, upgrade a shared gate, or add an undeclared document-free node.
+Issue creation declares its new spec exclusive before its inline node batch, so the ledger's later block batch needs no new gate.
+The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
+They retain their existing non-opening behavior until enabled.
+
+Only `trackedTx`'s commit path seals an opened identity, after every `BeforeCommit` statement and immediately before `COMMIT`.
+`PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes those same steps immediately before `PREPARE TRANSACTION`.
+A rollback never seals.
+Ordinary batches never seal.
+The close remains inert, so these commits allocate no position, publish no head revision and link no tuple or event.
+
+`ErrGraphForeignTransaction` refuses opening or a registered graph batch on a transaction the pool did not begin.
+`ErrGraphWriteInSavepoint` refuses opening or a graph batch in a nested transaction.
+`GraphPlanError`, which unwraps to `ErrGraphPlanExpanded`, refuses a later batch that expands the plan.
+`ErrGraphWriterMissing` refuses an empty typed writer.
+`ErrGraphTransactionSealed` refuses a later batch after the seal.
+`ErrGraphClosedEarly` names the close's `P0001` refusal when `SET CONSTRAINTS ALL IMMEDIATE` or the named close constraint fires before the commit seal.
+Database refusals retain their original `*pgconn.PgError`; unrelated PostgreSQL errors are unchanged.
+The batch keeps its callback order, bounded pipeline parts and first-error behavior, and clears its statements and registrations after sending.
+
+The consumer invariants are in `graphstore/transaction_plan_test.go`.
+The real-ledger identity proof is `docs#TestLedgerBatchesShareIdentity`; it stays outside graphstore's test binary so that importing the document service does not change that binary's closed read-registry fixture.
+`store#TestOnlyTheCommitPathsSealAGraphTransaction` inventories Go and SQL seal callers and rejects sender aliases; it walks packages/envoy and opens no database, so it runs with the module's tree among the store's module-wide source guards (`store_source_guards_test`), and refuses a tree in which it does not find the seal's one Go definition, Go sender and SQL definition.
+`store#TestTheCommitPathsSealLastBeforeCommitOrPrepare` traces the real driver's commit, `pgx.BeginFunc`, prepare, rollback, failed `BeforeCommit` and no-open paths against a database.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

@@ -315,14 +315,14 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 		})
 
 		t.Run("WriteArms, a ruled tuple or claim", func(t *testing.T) {
-			if _, _, err := WriteArms(1, nil, []Tuple{hasKindAtAConstraint}, nil); !errors.Is(err, errPointerInArms) {
+			if _, _, err := WriteArms(new(store.WriteBatch), 1, nil, []Tuple{hasKindAtAConstraint}, nil); !errors.Is(err, errPointerInArms) {
 				t.Errorf("WriteArms of a has_kind tuple = %v, want errPointerInArms", err)
 			}
 			claim := Claim{
 				FromKind: KindRisk, FromID: riskAstray, Kind: TuplePartOf, ToKind: KindLens, ToID: lensPreMortem,
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
+			if _, _, _, err := WriteArmsUncaused(new(store.WriteBatch), 1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
 				t.Errorf("WriteArmsUncaused of a risk's part_of claim = %v, want errPointerInArms", err)
 			}
 			// A part_of out of any node but a risk is a place no rule holds.
@@ -330,7 +330,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
+			if _, _, err := WriteArms(new(store.WriteBatch), 1, nil, nil, []Claim{page}); err != nil {
 				t.Errorf("WriteArms of a page's part_of = %v, want it taken", err)
 			}
 		})
@@ -412,18 +412,14 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 		if err := Write(ctx, holder, nil, []Tuple{pointerTuple(KindLens, lensKindless, TupleHasKind, KindLensKind, kindInversion)}); err != nil {
 			t.Fatalf("the first write of the lens's kind: %v", err)
 		}
-		conn, err := database.Pool.Acquire(ctx)
+		conn, err := database.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("acquire a connection for the second write: %v", err)
+			t.Fatalf("begin the second write: %v", err)
 		}
+		observed := lockConnection{conn.Conn()}
 		done := make(chan error, 1)
 		go func() {
-			defer conn.Release()
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				done <- err
-				return
-			}
+			tx := conn
 			defer tx.Rollback(ctx)
 			if err := Write(ctx, tx, nil, []Tuple{pointerTuple(KindLens, lensKindless, TupleHasKind, KindLensKind, kindTradeOff)}); err != nil {
 				done <- err
@@ -431,7 +427,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 			}
 			done <- tx.Commit(ctx)
 		}()
-		requireQueued(t, holder, conn, done, "the second write of the lens's kind")
+		requireQueued(t, holder, observed, done, "the second write of the lens's kind")
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit the first write of the lens's kind: %v", err)
 		}
@@ -466,15 +462,15 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 		write            func() (string, error)
 	}{
 		{"WriteArms", "tuple", KindArtifact, func() (string, error) {
-			arms, _, err := WriteArms(1, nil, []Tuple{tuple(KindArtifact, document)}, nil)
+			arms, _, err := WriteArms(new(store.WriteBatch), 1, nil, []Tuple{tuple(KindArtifact, document)}, nil)
 			return arms, err
 		}},
 		{"WriteArms", "tuple", blockKind, func() (string, error) {
-			arms, _, err := WriteArms(1, nil, []Tuple{tuple(blockKind, block)}, nil)
+			arms, _, err := WriteArms(new(store.WriteBatch), 1, nil, []Tuple{tuple(blockKind, block)}, nil)
 			return arms, err
 		}},
 		{"WriteArmsUncaused", "claim", KindArtifact, func() (string, error) {
-			arms, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim})
+			arms, _, _, err := WriteArmsUncaused(new(store.WriteBatch), 1, nil, nil, []Claim{claim})
 			return arms, err
 		}},
 	} {
@@ -486,7 +482,7 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 		FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
 		At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 	}
-	if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
+	if _, _, err := WriteArms(new(store.WriteBatch), 1, nil, nil, []Claim{page}); err != nil {
 		t.Errorf("WriteArms of a page's part_of claim at a role = %v, want it taken", err)
 	}
 }

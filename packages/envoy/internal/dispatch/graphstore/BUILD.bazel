@@ -67,6 +67,7 @@ go_test(
         "store_writers_test.go",
         "supertag_check_test.go",
         "transaction_catalog_contract_test.go",
+        "transaction_plan_test.go",
         "transaction_schema_test.go",
         "wider_than_parent_test.go",
         "writer_encoder_test.go",
@@ -93,6 +94,5 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

@@ -152,6 +152,10 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 // Its statements build their arguments when the write phase sends them (store.WriteBatch's
 // QueueBuilt), so a node or a writer that cannot be encoded fails Send rather than this call,
 // which therefore answers nothing, as a refusal of a rule fails Send too.
+//
+// It registers on b every node it writes and the from-end of every tuple it appends
+// (registerWrite), which a graph transaction opens or locks before the batch's statements
+// (store.WriteBatch.RegisterGraphNode). A refused write registers nothing, as it writes nothing.
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
 		queueRefusal(b, err)
@@ -162,6 +166,7 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		queueRefusal(b, err)
 		return
 	}
+	registerWrite(b, nodes, len(tuples), func(index int) *Tuple { return &tuples[index] })
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
@@ -272,6 +277,10 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 // (QueueWrite). A node or a held tuple at a state or a visibility that attribute does not take,
 // and a node reserved for its author of a kind that takes none, are refused as the write is
 // queued (checkBaseValues, checkHeldValues), which queues the refusal alone (queueRefusal).
+//
+// It registers on b the nodes and the from-end of every tuple the write holds, which QueueCaused
+// appends later, perhaps on a later batch of the same transaction: the node write is where the
+// whole write is first known, so a graph transaction plans all of it at its open.
 func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	if err := checkBaseValues(write.Nodes, nil, nil); err != nil {
 		queueRefusal(b, err)
@@ -281,9 +290,23 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
+	registerWrite(b, write.Nodes, len(write.Tuples), func(index int) *Tuple { return &write.Tuples[index].Tuple })
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
 	})
+}
+
+// registerWrite registers on b each of nodes and the from-end of each of the count tuples tuple
+// answers (store.WriteBatch.RegisterGraphNode): the nodes a write writes rows of and appends
+// facts from. A tuple's far end is not registered: naming a node changes nothing of it.
+func registerWrite(b *store.WriteBatch, nodes []Node, count int, tuple func(index int) *Tuple) {
+	for index := range nodes {
+		b.RegisterGraphNode(nodes[index].Kind, nodes[index].ID)
+	}
+	for index := range count {
+		from := tuple(index)
+		b.RegisterGraphNode(from.FromKind, from.FromID)
+	}
 }
 
 // heldTuplesRead is whether the check of a write held for its cause, or the run its batch is made
@@ -349,6 +372,9 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // the node already stands changed by that run. The run is the batch's, not the write's: the node
 // write appends nothing, so a writer whose nodes went in on another batch still names the run its
 // cause is appended for.
+//
+// It registers on b the nodes it moves onto event, the from-end of every tuple it appends and, on
+// a batch made for a run, each node the write names changed by it (registerWrite).
 func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
@@ -375,6 +401,12 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if err != nil {
 		queueRefusal(b, err)
 		return
+	}
+	registerWrite(b, write.Nodes, len(write.Tuples), func(index int) *Tuple { return &write.Tuples[index].Tuple })
+	if b.Run() != "" {
+		for _, change := range write.changes {
+			b.RegisterGraphNode(change.kind, change.id)
+		}
 	}
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)

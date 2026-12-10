@@ -28,12 +28,35 @@ import (
 // the command bar that context names (Run), so a writer that queues on it reads the run off the
 // batch rather than off a context of its own: every statement of one write phase is made for one
 // run, or for none. The zero WriteBatch is made for no run.
+//
+// A writer of the node and tuple store also registers on the batch each node it writes and the
+// from-end of each tuple it appends (RegisterGraphNode), and a document gate it needs held
+// exclusively (RegisterGraphDocument), before Send. In a graph transaction
+// (EnableGraphTransaction) Send sends, as the batch's first statement, the open with what the
+// batch registered, or for a later batch the lock of its nodes the transaction does not hold
+// yet (graphPrefix). A writer that will send several graph batches in one transaction declares
+// the whole plan on the first.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
 	run    string
+	graph  graphRegistration
+}
+
+// RegisterGraphNode registers on the batch one node its statements write a row of, or the
+// from-end of a tuple they append. A node of a document - an artifact, a block - takes its
+// document's gate shared unless the batch registers that document exclusively.
+func (b *WriteBatch) RegisterGraphNode(kind, id string) {
+	b.graph.nodes = append(b.graph.nodes, GraphNode{Kind: kind, ID: id})
+}
+
+// RegisterGraphDocument registers on the batch the gate of one document, by its document id (an
+// artifact's ref_key), exclusively where exclusive says so: an exclusive gate is what lets a
+// later batch of the same transaction lock a node of that document it did not declare.
+func (b *WriteBatch) RegisterGraphDocument(id string, exclusive bool) {
+	b.graph.documents = append(b.graph.documents, graphDocument{id: id, exclusive: exclusive})
 }
 
 // runContextKey is the context key WithRun carries a run under.
@@ -186,8 +209,13 @@ func (r batchRow) Scan(dest ...any) error {
 // statement's callback as it reads its result. It returns the first failure: the first statement
 // that failed (the server runs none after it) or the first callback that returned an error (whose
 // later statements ran or were never sent, and are rolled back with the transaction the caller now
-// abandons), whichever comes first in the batch. The batch is empty again afterwards. An empty
-// batch sends nothing.
+// abandons), whichever comes first in the batch. The batch is empty again afterwards, its graph
+// registrations too. An empty batch sends nothing.
+//
+// In a graph transaction the batch's first statement is the open or the lazy lock of what it
+// registered (graphPrefix), and Send refuses before it sends anything a batch once the
+// transaction is sealed, a graph batch in a savepoint, and a later graph batch that leaves the
+// transaction's plan.
 //
 // The statements go as one pipelined batch while their arguments come to sendBound or less, which
 // is every write phase but the few that carry thousands of rows. A larger one goes as several
@@ -202,11 +230,21 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	registration := b.graph
+	b.graph = graphRegistration{}
 	if b.batch.Len() == 0 {
 		return nil
 	}
 	queued, builds := b.batch.QueuedQueries, b.builds
 	b.batch, b.builds = pgx.Batch{}, nil
+	prefix, err := graphPrefix(tx, registration)
+	if err != nil {
+		return err
+	}
+	if prefix != nil {
+		queued = append([]*pgx.QueuedQuery{prefix}, queued...)
+		builds = append([]func() ([]any, error){nil}, builds...)
+	}
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))

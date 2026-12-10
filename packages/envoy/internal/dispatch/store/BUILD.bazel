@@ -17,6 +17,7 @@ go_library(
         "fill_progress.go",
         "github_read_attempts.go",
         "graph_protocol.go",
+        "graph_transaction.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "large_arguments.go",
@@ -69,12 +70,14 @@ go_library(
     ],
 )
 
-# The module-wide source scan that walks packages/envoy and opens no database: the graph
-# migration file census (graph_migration_refusal_test.go). It runs in store_source_guards_test,
-# which text-checks runs (ci-job-text-checks.yaml); store_test skips it, so store_test and its race
-# legs do not carry //packages/envoy:tree.
+# The module-wide source scans that walk packages/envoy and open no database: the graph migration
+# file census (graph_migration_refusal_test.go) and the census of every graph seal caller in Go
+# and SQL (graph_transaction_test.go). They run in store_source_guards_test, which text-checks runs
+# (ci-job-text-checks.yaml); store_test skips them, so store_test and its race legs do not carry
+# //packages/envoy:tree.
 MODULE_SOURCE_GUARDS = [
     "TestNoGoSourceNamesTheMigrationFile",
+    "TestOnlyTheCommitPathsSealAGraphTransaction",
 ]
 
 go_test(
@@ -121,6 +124,7 @@ go_test(
         "graph_migrations_test.go",
         "graph_projections_migration_test.go",
         "graph_store_census_test.go",
+        "graph_transaction_test.go",
         "identity_test.go",
         "issue_resolved_test.go",
         "issue_role_holders_any_role_migration_test.go",
@@ -233,7 +237,7 @@ go_test(
         "writing_check_events_reader_migration_test.go",
     ],
     # The race legs' second group, and every test no group names (test_groups.bzl) but the
-    # module-wide source scan (MODULE_SOURCE_GUARDS, run by text-checks).
+    # module-wide source scans (MODULE_SOURCE_GUARDS, run by text-checks).
     args = [
         "-test.skip",
         anchored(GROUPS[0] + MODULE_SOURCE_GUARDS),
@@ -379,8 +383,8 @@ go_test_part(
     ],
 )
 
-# The module-wide source scan (MODULE_SOURCE_GUARDS), with packages/envoy's tree in its data;
-# text-checks' unit, which starts no database, runs it, keeping unrelated edits under
+# The module-wide source scans (MODULE_SOURCE_GUARDS), with packages/envoy's tree in its data;
+# text-checks' unit, which starts no database, runs them, keeping unrelated edits under
 # packages/envoy/ off the store's race legs.
 # keep
 go_test_part(

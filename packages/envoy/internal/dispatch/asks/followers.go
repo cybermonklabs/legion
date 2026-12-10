@@ -140,9 +140,9 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		err    error
 	)
 	if event == graphstore.NoEvent {
-		arms, params, held, err = graphstore.WriteArmsUncaused(6, nodes, nil, nil)
+		arms, params, held, err = graphstore.WriteArmsUncaused(b, 6, nodes, nil, nil)
 	} else {
-		arms, params, err = graphstore.WriteArms(6, nodes, nil, nil)
+		arms, params, err = graphstore.WriteArms(b, 6, nodes, nil, nil)
 	}
 	if err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q as %q: %w", askID, sessionID, err)

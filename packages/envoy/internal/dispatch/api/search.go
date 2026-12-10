@@ -2835,7 +2835,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // failure is logged rather than swallowed: a progress row this process cannot read is a fact
 // about the deployment, not about this request.
 //
-// The read runs inside a savepoint of its own (pgx opens one per nested Begin) because a
+// The read runs inside a savepoint of its own (the store's transaction opens one per nested Begin) because a
 // failure the server raises aborts the transaction it is raised in, and that is the
 // transaction the meaning statement is about to run on: without the savepoint the promise
 // above is not kept, and the search answers 500 rather than the joined statement's page. Both

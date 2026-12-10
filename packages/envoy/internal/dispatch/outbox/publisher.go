@@ -939,9 +939,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // the roles and sessions it reached, the pages under them, each role's held_by tuple and the
 // delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
 // hold, as the reached destinations are: a delivery that happened is no schedule to make. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
+// take no owner row - the statement is the one statement of a transaction of its own, whose write
+// batch the arms register their nodes on - and each is repeat-safe under the store's two partial
+// repeat keys, which is what a record that is retried needs.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
@@ -1004,7 +1004,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors}
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
+	batch := store.NewWriteBatch(ctx)
+	arms, stored, err := graphstore.WriteArms(&batch, len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
@@ -1013,8 +1014,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	args = append(args, stored...)
 	var holds bool
-	if err := deps.lanes.statement(func() error {
-		return deps.Store.Pool.QueryRow(ctx, `
+	batch.Queue("", `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -1072,7 +1072,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 		)`+arms+`
 		select mine from hold
-	`, args...).Scan(&holds)
+	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds) })
+	if err := deps.lanes.statement(func() error {
+		return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return batch.Send(ctx, tx) })
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}

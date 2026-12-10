@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The decisions step's third phase: for each issue, in one
@@ -905,12 +906,15 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 		}
 	}
 	if len(nodes)+len(tuples)+len(claims) > 0 {
-		arms, params, err := graphstore.WriteArms(1, nodes, tuples, claims)
-		if err != nil {
+		if err := store.RunWrite(ctx, r.tx, func(b *store.WriteBatch) error {
+			arms, params, err := graphstore.WriteArms(b, 1, nodes, tuples, claims)
+			if err != nil {
+				return err
+			}
+			b.Queue(fmt.Sprintf("state the moves, the removals and the Keeps of the restore of %s", r.issue), "with "+arms+"\nselect 1", params...)
+			return nil
+		}); err != nil {
 			return err
-		}
-		if _, err := r.tx.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
-			return fmt.Errorf("state the moves, the removals and the Keeps of the restore of %s: %w", r.issue, err)
 		}
 	}
 	for _, keep := range keepRows {

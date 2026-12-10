@@ -58,12 +58,14 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 			return Caused(ctx, tx, write, NoEvent)
 		}},
 		{"WriteArms", func(ctx context.Context, tx pgx.Tx, node Node) error {
-			arms, params, err := WriteArms(1, []Node{node}, nil, nil)
-			if err != nil {
-				return err
-			}
-			_, err = tx.Exec(ctx, "with "+arms+" select 1", params...)
-			return err
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				arms, params, err := WriteArms(b, 1, []Node{node}, nil, nil)
+				if err != nil {
+					return err
+				}
+				b.Queue("", "with "+arms+" select 1", params...)
+				return nil
+			})
 		}},
 	}
 	restating := func(node Node) Node {

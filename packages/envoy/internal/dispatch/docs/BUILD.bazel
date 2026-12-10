@@ -426,6 +426,7 @@ go_test(
         "token_corpus_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
+        "transaction_plan_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "upload_anchors_test.go",

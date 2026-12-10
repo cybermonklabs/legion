@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -86,20 +88,28 @@ func readSessionRows(ctx context.Context, database *store.Store) ([]sessionRow, 
 	return missing, rows.Err()
 }
 
-// writeSessionBatch writes one batch's session nodes in one statement, and answers the nodes it
-// wrote and, as the upper bound the report states, the tuples: the two base attributes of each
-// node, which the write appends only for a node its insert made.
+// writeSessionBatch writes one batch's session nodes in one statement, the one statement of a
+// transaction of its own, whose write batch the arms register their nodes on
+// (graphstore.WriteArms), and answers the nodes it wrote and, as the upper bound the report
+// states, the tuples: the two base attributes of each node, which the write appends only for a
+// node its insert made.
 func writeSessionBatch(ctx context.Context, database *store.Store, batch []sessionRow) (int64, int64, error) {
 	nodes := make([]graphstore.Node, 0, len(batch))
 	for _, row := range batch {
 		nodes = append(nodes, graphstore.SessionNode(row.id, backfillActor, row.at, row.event))
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, nil)
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, nil)
+			if err != nil {
+				return err
+			}
+			b.Queue("write the nodes of a session batch", "with "+arms+"\nselect 1", params...)
+			return nil
+		})
+	})
 	if err != nil {
 		return 0, 0, err
-	}
-	if _, err := database.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
-		return 0, 0, fmt.Errorf("write the nodes of a session batch: %w", err)
 	}
 	return int64(len(nodes)), 2 * int64(len(nodes)), nil
 }

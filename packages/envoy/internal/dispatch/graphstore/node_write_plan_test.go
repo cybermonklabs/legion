@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -175,7 +173,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 		return nil
 	})
 	const first = 1
-	arms, params, err := WriteArms(first, nil, nil, claims)
+	arms, params, err := WriteArms(new(store.WriteBatch), first, nil, nil, claims)
 	if err != nil {
 		t.Fatalf("build the claim arms: %v", err)
 	}
@@ -199,11 +197,24 @@ func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 // index whose first column the probe keys (explaintest.UnprobedReads).
 var storeKeys = map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
-// queuedBy is every statement write queues on a write phase's batch, as it queued them, none of
-// them run (explaintest.BatchedBy).
+// queuedBy is every statement write queues on a write phase's batch, with the arguments it bound,
+// as the store sends them: write runs in a transaction of a store of its own, on a pool traced by
+// explaintest.BatchRecorder, which it rolls back, so nothing it writes reaches the store the test
+// explains its statements on, whose statistics stay what the migrations left.
 func queuedBy(t *testing.T, write func(*store.WriteBatch) error) []explaintest.Statement {
 	t.Helper()
-	return explaintest.BatchedBy(t, func(tx pgx.Tx) error { return store.RunWrite(context.Background(), tx, write) })
+	ctx := context.Background()
+	recorder := new(explaintest.BatchRecorder)
+	pool := storetest.Traced(t, storetest.Open(t).Pool, recorder, nil)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.RunWrite(ctx, tx, write); err != nil {
+		t.Fatalf("queue the write: %v", err)
+	}
+	return recorder.Statements()
 }
 
 // appendControl is one part of the append as queueAppend wrote it before its probe, given the

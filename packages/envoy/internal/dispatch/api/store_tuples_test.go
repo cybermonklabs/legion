@@ -367,15 +367,18 @@ func writeAgentNodes(t *testing.T, database *store.Store, person, role, session 
 		graphstore.RoleNode(role, who, at, graphstore.NoEvent),
 		graphstore.SessionNode(session, who, at, graphstore.NoEvent),
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, []graphstore.Claim{{
-		FromKind: graphstore.KindPage, FromID: graphstore.RolePageID(role),
-		Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
-		At: at, Who: who, SourceEvent: graphstore.NoEvent,
-	}})
-	if err != nil {
-		t.Fatalf("build the write: %v", err)
-	}
-	if _, err := tx.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, []graphstore.Claim{{
+			FromKind: graphstore.KindPage, FromID: graphstore.RolePageID(role),
+			Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
+			At: at, Who: who, SourceEvent: graphstore.NoEvent,
+		}})
+		if err != nil {
+			t.Fatalf("build the write: %v", err)
+		}
+		b.Queue("", "with "+arms+"\nselect 1", params...)
+		return nil
+	}); err != nil {
 		t.Fatalf("write the people and the agents: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

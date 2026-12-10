@@ -40,11 +40,16 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 			})
 		},
 		"WriteArmsUncaused": func(ctx context.Context, tx pgx.Tx, node Node, _ []Tuple) (Uncaused, error) {
-			arms, params, held, err := WriteArmsUncaused(1, []Node{node}, nil, nil)
-			if err != nil {
-				return Uncaused{}, err
-			}
-			_, err = tx.Exec(ctx, "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+			var held Uncaused
+			err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				arms, params, write, err := WriteArmsUncaused(b, 1, []Node{node}, nil, nil)
+				if err != nil {
+					return err
+				}
+				held = write
+				b.Queue("", "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+				return nil
+			})
 			return held, err
 		},
 	}
@@ -220,14 +225,22 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		arms, params, err := WriteArms(1, []Node{node}, nil, nil)
+		batch := store.NewWriteBatch(ctx)
+		arms, params, err := WriteArms(&batch, 1, []Node{node}, nil, nil)
 		if err != nil {
 			t.Fatalf("build the arms: %v", err)
 		}
-		if _, err := tx.Exec(ctx, `with `+arms+` select 1`, params...); err != nil {
+		batch.Queue("", `with `+arms+` select 1`, params...)
+		if err := batch.Send(ctx, tx); err != nil {
 			t.Fatalf("run the arms: %v", err)
 		}
-		if _, err := tx.Exec(ctx, `with `+arms+` select 1`, params...); err != nil {
+		// Register the same node on the second batch, which reuses the first batch's head.
+		arms, params, err = WriteArms(&batch, 1, []Node{node}, nil, nil)
+		if err != nil {
+			t.Fatalf("build the arms again: %v", err)
+		}
+		batch.Queue("", `with `+arms+` select 1`, params...)
+		if err := batch.Send(ctx, tx); err != nil {
 			t.Fatalf("run the arms again: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {

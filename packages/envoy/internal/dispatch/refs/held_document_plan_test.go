@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,8 +45,9 @@ const heldDocumentPlanBlocks = 1000
 // explaintest.RequireTheCheckFails does under every mode. The read under the first mode runs on
 // the test's own store; every other subtest opens a store of its own, analyzed as above, since the
 // seeds of two transactions insert the same keys and the second would wait on the first. Each
-// subtest reads the keys of its own store's indexes. The seed is recorded once, as
-// explaintest.BatchedBy runs nothing.
+// subtest reads the keys of its own store's indexes. The seed is recorded once, from a transaction
+// of a store of its own, on a pool traced by explaintest.BatchRecorder and rolled back, so nothing
+// it writes reaches a store the read is explained on.
 func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,12 +72,22 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 				At: at, Who: who, SourceEvent: cause, Asserted: true,
 			})
 	}
-	seed := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			graphstore.QueueWrite(b, nodes, tuples)
-			return nil
-		})
-	})
+	recorder := new(explaintest.BatchRecorder)
+	recording, err := storetest.Traced(t, storetest.Open(t).Pool, recorder, nil).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed's transaction: %v", err)
+	}
+	if err := store.RunWrite(ctx, recording, func(b *store.WriteBatch) error {
+		graphstore.QueueWrite(b, nodes, tuples)
+		return nil
+	}); err != nil {
+		_ = recording.Rollback(ctx)
+		t.Fatalf("queue the seed: %v", err)
+	}
+	if err := recording.Rollback(ctx); err != nil {
+		t.Fatalf("roll the seed back: %v", err)
+	}
+	seed := recorder.Statements()
 	keyed := map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
 	// open is a store of t's own with graph_nodes and graph_tuples analyzed while they hold the

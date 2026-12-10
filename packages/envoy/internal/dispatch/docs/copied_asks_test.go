@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -192,15 +193,20 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	if err := service.store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, elsewhere).Scan(&elsewhereKey); err != nil {
 		t.Fatalf("read the other document's address: %v", err)
 	}
-	arms, params, err := graphstore.WriteArms(1, nil, nil, []graphstore.Claim{{
-		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.TuplePartOf,
-		ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
-		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
-	}})
-	if err != nil {
-		t.Fatalf("build the move of the source ask's node: %v", err)
-	}
-	if _, err := service.store.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
+	if err := pgx.BeginFunc(ctx, service.store.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := graphstore.WriteArms(b, 1, nil, nil, []graphstore.Claim{{
+				FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.TuplePartOf,
+				ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
+				At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+			}})
+			if err != nil {
+				t.Fatalf("build the move of the source ask's node: %v", err)
+			}
+			b.Queue("", "with "+arms+"\nselect 1", params...)
+			return nil
+		})
+	}); err != nil {
 		t.Fatalf("state the source ask's node part of the other document: %v", err)
 	}
 	openCopyOf := func(document string) string {

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1347,12 +1348,13 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // begin is the guarded body both transaction entry points share: guard runs in the exported
 // method, as it does in every exported method that hands out one of this pool's connections,
 // so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it.
+// pool's own frames. Every transaction is handed on inside a trackedTx, whether or not it has a
+// hold mark to clear or a BeforeCommit step to take: the pool cannot know at begin whether the
+// transaction will open a graph transaction (EnableGraphTransaction), and only a trackedTx seals
+// one at its commit. A transaction opened under a cut is read-only, whatever access mode options
+// name, and binds its statements to that cut (cutTx), around the trackedTx. A begin query that
+// options name (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the pool
+// refuses it.
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {
@@ -1365,15 +1367,12 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
-	}
+	tracked := &trackedTx{Tx: tx, release: hold(ctx), beforeCommit: beforeCommit}
 	if atCut {
-		tx = &cutTx{Tx: tx, cut: cut}
+		return &cutTx{Tx: tracked, cut: cut}, nil
 	}
-	return tx, nil
+	return tracked, nil
 }
 
 // BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
@@ -1404,30 +1403,96 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// trackedTx is every transaction this pool begins. It clears the caller's mark however the
+// transaction ends, takes the caller's BeforeCommit step before it commits, and, for a graph
+// transaction that opened (graphState), seals it after that step as the last statement before
+// COMMIT. Callers commit and then run a deferred rollback; the release absorbs that second call.
+// Each part may be absent: a context the pool does not track has no mark, one with no step
+// commits with none, and a transaction that never opened is never sealed. A rollback never seals.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	graph        graphState
+	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
+	savepoints int
 }
 
+// Commit takes the BeforeCommit step, then seals an opened graph transaction, then commits. A
+// transaction that has already failed takes neither and is not sealed: pgx answers its commit
+// with its own rollback error. A step or a seal that fails rolls the transaction back, and Commit
+// returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
+	if err := t.prepareCommit(ctx); err != nil {
+		return err
+	}
+	return t.Tx.Commit(ctx)
+}
+
+// prepareCommit is the common commit and prepared-transaction path. Its seal follows every
+// BeforeCommit statement, including a graph batch the step itself sends.
+func (t *trackedTx) prepareCommit(ctx context.Context) error {
+	if (t.beforeCommit != nil || t.graph.identity != "") && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		if t.beforeCommit != nil {
+			if err := t.beforeCommit(ctx, t); err != nil {
+				_ = t.Tx.Rollback(ctx)
+				return err
+			}
+		}
+		if err := t.sealGraphTransaction(ctx); err != nil {
 			_ = t.Tx.Rollback(ctx)
 			return err
 		}
 	}
-	return t.Tx.Commit(ctx)
+	return nil
+}
+
+// sealGraphTransaction sends graph_tx_seal for an opened graph transaction and marks it sealed, so no batch is
+// sent after it (graphPrefix). It is the one sender of the seal, which the commit path calls
+// before COMMIT and PrepareTransaction before PREPARE TRANSACTION.
+func (t *trackedTx) sealGraphTransaction(ctx context.Context) error {
+	if t.graph.identity == "" {
+		return nil
+	}
+	if _, err := t.Tx.Exec(ctx, graphSealStatement); err != nil {
+		return classifyGraphError(err)
+	}
+	t.graph.sealed = true
+	return nil
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
 	return t.Tx.Rollback(ctx)
+}
+
+// Begin opens a savepoint that knows this transaction (savepointTx), so a graph write in it is
+// refused by name and its rollback leaves the transaction at its own level.
+func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	return t.savepoint(ctx)
+}
+
+// savepoint opens the transaction's next savepoint, named by its own counter so it shares no name
+// with a savepoint of pgx's own nested transactions or of a statement the caller sends itself.
+func (t *trackedTx) savepoint(ctx context.Context) (pgx.Tx, error) {
+	t.savepoints++
+	name := "store_savepoint_" + strconv.Itoa(t.savepoints)
+	if _, err := t.Tx.Exec(ctx, "savepoint "+name); err != nil {
+		return nil, err
+	}
+	return &savepointTx{Tx: t.Tx, top: t, name: name}, nil
+}
+
+// Exec is the transaction's own, with a refusal of an opened graph transaction's protocol named
+// by its Go error (classifyGraphError): a SET CONSTRAINTS that fires the close before the seal
+// answers ErrGraphClosedEarly beside the database's error.
+func (t *trackedTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	tag, err := t.Tx.Exec(ctx, sql, arguments...)
+	if err != nil && t.graph.identity != "" {
+		err = classifyGraphError(err)
+	}
+	return tag, err
 }
 
 // end clears the caller's mark, when the pool tracks one.

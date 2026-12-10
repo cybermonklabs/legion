@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch document-ledger writes register their node and tuple from-end plan under one graph
+  transaction identity. Document gates retain their strongest declared mode, and later batches
+  can lock new document nodes only inside a document already held exclusively.
+  Pool transactions seal opened graph identities only after BeforeCommit and immediately before
+  commit or the prepared-transaction test helper's PREPARE. Early constraint firing, savepoint
+  writes, foreign graph transactions, plan expansion and batches after the seal are refused.
+  Other tracked transactions keep their existing non-opening behavior. Rolling back a savepoint of
+  a pool transaction now also releases it, so later statements of that transaction run at its own
+  level. The advertised graph protocol remains 0, and graph close publishes no position, tuple
+  link or head revision.
+time: 2026-12-10T21:43:05Z
+custom:
+  Issue: INFRA-8072
