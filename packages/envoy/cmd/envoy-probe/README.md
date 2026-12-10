@@ -26,7 +26,8 @@ Every setting is a variable of its environment; the probe takes no command-line 
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
 
 A session id must be one a session consumer can be named for: no `.`, `*`, `>`, `/`, `\` or white space.
-A setting the probe refuses ends it at once, exit 2, with a line on standard error naming the setting.
+Settings parsing and refused observation settings end the probe at once, exit 2, with a line on standard error naming the setting.
+Runtime setup failures, including an unreadable token file, a socket that cannot bind or NATS setup that fails, exit 1.
 
 ### The listener's credential
 
@@ -126,5 +127,9 @@ The control routes, each taking and answering JSON:
 | `POST /test/role` | `{"claim": false}` | releases the role claim through the listener (`POST /v1/interests/unsubscribe` of the role's topic as the claim's client instance), claiming it at no heartbeat after, or claims it again with `true`; 204, or 502 with the listener's answer |
 
 A driver reads `armed` and moves the clock to a moment only once the timer it expects there is armed, and moves it on only once it has read the send, receipt or `held` line the last move made.
+Clock readings across maximum-gauge observations and reads must be nondecreasing for the gauge's lifetime; reads discard expired samples too.
+Set a unit test's initial epoch before its first observation or read, then use `Advance` or forward `Set` moves.
+A running observation process uses its existing epoch or a later one: move `/test/clock` only forward.
+A rewind neither resets the maximum nor recovers discarded history; use a fresh gauge or process for another scenario.
 
 A test build can set two linker variables: `github.com/sjawhar/envoy/internal/metrics.maxWindowBuild`, the maximum gauge's window, and `github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild`, the registrations' interval.

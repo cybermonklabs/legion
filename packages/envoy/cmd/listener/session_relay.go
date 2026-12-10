@@ -2419,9 +2419,10 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 	return oldest.sentAt.Add(m.receiptWait), oldest.sentMark, true
 }
 
-// forget drops every frame of run still awaiting an answer and returns them by their tokens: a
-// reply to one is ignored from here on. It answers nothing to the server, so each dropped frame's
-// message is delivered again only once its ack wait has passed, or at the next restart at the ack
+// forget drops every frame of run still awaiting an answer and returns them by their tokens.
+// Retained tokens still count receipts and completions, but their replies never ACK or NAK the
+// message after the forget. It answers nothing to the server, so each dropped frame's message is
+// delivered again only once its ack wait has passed, or at the next restart at the ack
 // floor. That is right for a pull that ended for a reason of the run's own (relayNATS), for the
 // frames of a pull that itself ended, lost with its connection or failed, once a restart has
 // started the next pull, or once the run returns still holding the session (relayRun.lost,
@@ -2509,8 +2510,8 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // onReply hears a session's reply to a frame: received marks the frame answered, progress restarts
 // its ack wait, done acks it and nak has the server deliver it again after the delay the message's
 // delivery count earns (relayNakDelayFor); done and nak end the frame. Any of them is the session
-// answering, which puts the run's pause backoff back to its first wait. A reply to a token no
-// frame awaits, or with any other body, is ignored.
+// answering, which puts the run's pause backoff back to its first wait. A reply to a token neither
+// a live frame nor the forgotten-token record holds, or with any other body, is ignored.
 //
 // Each reply counts in the identity record of the frame's relay (replyCountedLocked): the
 // message's first receipt and its first completion count once in the relay, whichever copy the

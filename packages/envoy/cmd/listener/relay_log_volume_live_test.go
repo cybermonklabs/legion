@@ -325,7 +325,10 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 	if wholeLines := linesIn(output, whole, map[string]any{"reason": relayCancelBindingLost.String()}); len(wholeLines) != len(sessionIDs) {
 		t.Errorf("empty-pull retirement wrote %d whole hand-over lines, want %d: %v", len(wholeLines), len(sessionIDs), wholeLines)
 	}
-	for _, line := range []string{"self-health rebuild failed", "self-health rebuild retry", "subscribe failed, retrying"} {
+	if started := linesIn(output, "self-health rebuild started", nil); len(started) != 1 {
+		t.Errorf("the rebind wrote %d rebuild-started events, want one with no retry: %v", len(started), started)
+	}
+	for _, line := range []string{"self-health rebuild failed", "subscribe failed, retrying"} {
 		if strings.Contains(output, line) {
 			t.Errorf("the gate introduced a rebuild failure or retry: %s", output)
 		}

@@ -447,7 +447,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
 The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
-No label holds a session id, a role name or a topic: each label below, but the renamed durable counter's `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
+No label holds a session id, a role name or a topic: each label below, except `envoy_listener_durable_outcomes_total`'s `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
@@ -487,7 +487,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `received` | The relay's first receipt of a message, in any of its runs and passes, for a sequence above its boundary H: the delivered count |
 | `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
 | `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
-| `redelivered` | A copy that is not the message's first send in the relay: the relay sent it before, in this run or pass or an earlier one, its `Envoy-Delivered` is above 1, or its sequence is at or below the largest delivered position the relay's starts read from the consumer (`PriorDelivered`), so a copy sent again after a pause or a restart counts though its delivery count reads 1 |
+| `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
 | `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a frame too large to send (`passTooLarge`, `too_large`), the edge's withheld verdict (the edge verdict's reason), and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
 | `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
 | `dead_letter` | A kept role copy that ended with a dead letter to its sender (`endKeptCopyWithDeadLetter`) |
@@ -518,17 +518,19 @@ So a copy it sends again after its own pause or consumer restart, which the serv
 A `received` or `done` that arrives after a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
 The record keeps the reply tokens of only a message's newest four forgotten copies (`relayForgottenTokensKept`), since a session that never answers is sent its unacknowledged messages again at every pause: a reply to a copy older than a message's newest four forgotten copies counts nothing, as a reply to any token the relay does not hold counts nothing.
 No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt.
-No receipt or completion writes to NATS, and no listener keeps receipt state for another listener's relay.
+The in-memory receipt identity bookkeeping writes no NATS state, and no listener keeps receipt state for another listener's relay.
+A live frame's `done` reply still acknowledges its message with `Ack()`; a reply through a forgotten token counts its receipt or completion but never ACKs or NAKs the message.
 The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and the relay counts it as a refusal, never as the session's receipt, completion or nak.
 
 Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: `RestartAtFloor` recreates a consumer that still has messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
-So each relay keeps a boundary H: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
-H is the reading of the relay's first start.
-Each later start of any of the relay's runs that recreated the consumer raises H to its own reading where that is higher, and a start that kept the consumer leaves H.
+So each relay keeps a boundary H for each stream identity: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
+H is the reading of the relay's first start on that stream.
+Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H.
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
-The relay's first receipt for a sequence at or below H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
+The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing.
-The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts counts as `redelivered`.
+The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
+Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
 Where an earlier listener recreated the consumer before the hand-over, that position is lost, and such a copy counts as a first send.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
@@ -621,14 +623,14 @@ The inactive threshold a session consumer carries deletes that consumer on the s
 
 `stream_removed` comes from one presence observer for each listener, which runs every 60 s (`presenceInterval`; a test build sets `-X main.presenceIntervalBuild=<d>`), so the per-minute readings see a removal.
 An owed message is a stored message the listener framed to a session and saw no completion for.
-Each cycle reads the stream's state once, its first and last sequence and `num_deleted`, and then:
+Each cycle reads the stream's identity, first sequence and `num_deleted` once, and then:
 
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read.
 
 2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
    The stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` makes a hole.
 
-3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.StoredMessageExists`).
+3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
@@ -780,7 +782,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `not_requested` (`sessionDelivery.consumerFor`): a registration that asks for no session consumer, answered 409.
 
-- `invalid_session_id` (`sessionDelivery.consumerFor`): a session id that can name no session consumer, holding a dot, a star, an angle bracket, a slash or whitespace, answered 409.
+- `invalid_session_id` (`sessionDelivery.consumerFor`): a session id that can name no session consumer, holding a dot, a star, an angle bracket, a slash, a backslash or whitespace, answered 409.
 
 - `consumer_error` (`sessionDelivery.consumerFor`): the listener holds no session-consumer connection, or the consumer call failed for a reason no other cause names, answered 503; fault-only
 
@@ -807,6 +809,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 A reader outside the process, such as a load harness, checks each boundary against its own reads of the stream, splits each relay's receipts by it, and applies the `binding` rule to each bind to compare the `binding` series with it.
 Unset or `0`, the default, the listener writes none of these records, and any other value refuses the start, naming the setting (`internal/config`).
 The normal and observation builds write the same records with the same writer.
+With the setting off, registration start-cause tracking is disabled; delivery identity and move accounting still keep their own state.
 
 Each record is one INFO line whose `msg` is `session relay record`, with an `event` field.
 A relay record carries `machine_id`, `process_id`, `session_id`, `relay_id` and `run_id`, and a bind record carries `machine_id`, `process_id` and `bind_id`.
@@ -845,7 +848,7 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 
 ### Losing the binding
 
-`sessionRelays.setOwned(bool)` keeps its signature and its callers: the initial bind, and the self-health monitor's loss and its rebound.
+The initial bind and the self-health monitor's loss and rebound call `sessionRelays.setOwned(bool)`.
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
 With the latch set it calls `stopAll` with the binding-lost cause, which ends each relay of the lost binding once, and only then reads the latest ownership and starts the relays of a gain.
@@ -863,7 +866,8 @@ No other line is added.
 It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile), `symbol` and `trace`, in a server with its own read-header timeout.
 Unset, no profile server starts; `0` binds a port the kernel chooses and logs the address it bound, for a test; a value outside 0 to 65535 refuses the start, naming the setting.
 Neither the API port nor `ENVOY_PROXY_PORT` serves any of these routes: the API mux answers 404 to them.
-The cluster deployment sets `6060`, and its NetworkPolicy decides who reaches that port.
+No deployment in this repository currently sets `ENVOY_PROFILE_PORT`.
+The profile server checks no credential: before enabling it, a deployment must fence its port to trusted callers, with a NetworkPolicy or an equivalent network rule.
 
 ## Write route answers
 

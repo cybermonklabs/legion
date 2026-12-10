@@ -692,7 +692,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		begun := time.Now()
 		clk := clocktest.New(begun)
 		from := serverNow(t, replacement)
-		done := startBindWith(context.Background(), clk, replacement, consumer, logging.NewWithWriter("test", io.Discard), durableBindInterval, durableBindDeadline, holder.acquire())
+		done := startBindWith(testwait.Context(t), clk, replacement, consumer, logging.NewWithWriter("test", io.Discard), durableBindInterval, durableBindDeadline, holder.acquire())
 		awaitBindRetry(t, clk, done, begun.Add(durableBindInterval), "the retry wait after the attempt the old task's binding refused")
 		to := serverNow(t, replacement)
 		if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 0 {
@@ -738,7 +738,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		begun := time.Now()
 		clk := clocktest.New(begun)
 		from := serverNow(t, replacement)
-		done := startBindWith(context.Background(), clk, replacement, consumer, logging.NewWithWriter("test", bindLogs), durableBindInterval, durableBindDeadline, holder.acquire())
+		done := startBindWith(testwait.Context(t), clk, replacement, consumer, logging.NewWithWriter("test", bindLogs), durableBindInterval, durableBindDeadline, holder.acquire())
 		awaitBindRetry(t, clk, done, begun.Add(durableBindInterval), "the retry wait after the attempt the old task's binding refused")
 		to := serverNow(t, replacement)
 		bustest.Close(t, old)

@@ -1,4 +1,4 @@
-kind: Added
+kind: Changed
 body: |-
     The listener counts what each delivery to a session came to, once by the session relay that owns
     the frame, with receipts kept by stream identity and stored sequence:

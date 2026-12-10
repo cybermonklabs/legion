@@ -187,6 +187,11 @@ func newStateRig(t *testing.T) *stateRig {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	presenting := p.holderHTTP.Transport.(bearer)
+	presenting.base = transport
+	p.holderHTTP.Transport = presenting
 	p.startSending()
 	t.Cleanup(p.stop)
 	return &stateRig{clock: fake, listener: stub, probe: p, out: out}

@@ -118,6 +118,11 @@ func TestTheProbeSendsEachPathEveryInterval(t *testing.T) {
 	clock := p.clock(t)
 	start := clock.Now
 	first := start.Add(probe.DefaultInterval)
+	clock = testwait.Until(t, "the probe's first send to be armed at "+first.Format(time.RFC3339), func() (controlClock, bool) {
+		p.requireRunning(t)
+		current := p.clock(t)
+		return current, slices.ContainsFunc(current.Armed, first.Equal)
+	})
 	if len(clock.Armed) == 0 || slices.ContainsFunc(clock.Armed, func(at time.Time) bool { return !at.After(start) }) || !slices.ContainsFunc(clock.Armed, first.Equal) {
 		t.Fatalf("before its first interval the probe's clock holds %v at %s, want its first send armed at %s and nothing due", clock.Armed, start, first)
 	}
@@ -173,7 +178,7 @@ func TestTheProbeSendsAsItsSenderSessionNotItsHolder(t *testing.T) {
 		if status := s.call(t, http.MethodPost, "/v1/messages/publish", listenerwire.PublishRequest{
 			MessageBody: listenerwire.MessageBody{SourceSession: from, Message: "a role message the test sends as " + from, IdempotencyKey: id.New()},
 			Topic:       topic,
-		}, nil); status >= http.StatusInternalServerError {
+		}, nil); status/100 != 2 {
 			t.Fatalf("the role message from %s was answered %d", from, status)
 		}
 	}
@@ -452,7 +457,7 @@ func TestTheNormalProbeHasNoTestClockRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := p.client.Do(request)
 		if err != nil {
 			t.Fatalf("%s /test/clock: %v", method, err)
 		}

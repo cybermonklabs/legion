@@ -252,14 +252,20 @@ func TestAListenerStartedWithItsPublicURLTakesATokenProvedForThatURL(t *testing.
 		t.Fatal(err)
 	}
 	const session = "ses_public_url"
+	brokerHTTP := cipherclient.HTTPClient()
+	brokerTransport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(brokerTransport.CloseIdleConnections)
+	brokerHTTP.Transport = brokerTransport
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(broker.Server.URL), Key: key, Subject: cipherclient.NewProjectedToken(write("pod-token", "pod-token")),
-		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+		Session: session, NoLauncherCredential: true, HTTP: brokerHTTP,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	presenting := &http.Client{Transport: cipherclient.NewTokenTransport(client, &http.Transport{})}
+	listenerTransport := &http.Transport{}
+	t.Cleanup(listenerTransport.CloseIdleConnections)
+	presenting := &http.Client{Transport: cipherclient.NewTokenTransport(client, listenerTransport)}
 	readRole := func(t *testing.T, listener *listenertest.Listener) int {
 		t.Helper()
 		listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)

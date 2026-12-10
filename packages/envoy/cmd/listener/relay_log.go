@@ -1,8 +1,8 @@
 // The relay log records (docs/architecture.md, "Relay log records"): under ENVOY_RELAY_LOG=1, one
 // INFO line at each point of a relay's life and at each bind of the machine's binding, which a
 // reader outside the process, such as a load harness, joins by its ids. The normal and the
-// observation build write them with this one writer. With the setting off the writer is nil and
-// writes nothing, and nothing here allocates.
+// observation build write them with this one writer. With the setting off the writer is nil,
+// writes nothing, and keeps no registration start-cause tracking; delivery and move state remain.
 
 package main
 

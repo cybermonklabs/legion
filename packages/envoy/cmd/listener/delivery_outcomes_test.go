@@ -2062,7 +2062,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"refusal/" + withheldAnswerUnknown: {"the edge relay's verdict on a GitHub frame with no fresh answer (acknowledgeWithheld)", edgeRefusalRow(withheldAnswerUnknown)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
-			<-frames
+			testwait.Receive(t, "the socket's refused frame", frames)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1})
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0})
 		}},
@@ -2323,8 +2323,11 @@ func (g *loopGate) hold() {
 	if !g.armed.CompareAndSwap(true, false) {
 		return
 	}
-	g.reached <- struct{}{}
-	<-g.released
+	select {
+	case g.reached <- struct{}{}:
+		<-g.released
+	case <-g.released:
+	}
 }
 
 func (g *loopGate) release() { g.once.Do(func() { close(g.released) }) }
@@ -2378,10 +2381,7 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 		gate.release()
 		awaitEnded(t, run)
 		awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
-		started := rig.awaitRelay(t, sessionID, "start for the gain", func(view relayView) bool { return view.id != old.id })
-		if started.id == old.id {
-			t.Fatalf("the gain's relay is the old one, %s", old.id)
-		}
+		rig.awaitRelay(t, sessionID, "start for the gain", func(view relayView) bool { return view.id != old.id })
 		requireCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1})
 	}
 	t.Run("a live run's relay, false then true", func(t *testing.T) {
