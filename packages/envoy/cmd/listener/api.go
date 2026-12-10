@@ -3868,13 +3868,11 @@ func (d *listenerDeps) registerPass(
 		return registeredSession{}, false, refusal, nil
 	}
 	registered := registeredSession{plan: plan, delivery: outcome}
-	interestSends := &answeredSends{}
 	row, revision, err := d.registry.UpsertPlanned(ctx, store.Interest{
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
-	}, plan, interestSends)
-	interestSends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"), err)
+	}, plan, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"))
 	if err != nil {
 		return registered, false, nil, err
 	}
@@ -3909,9 +3907,7 @@ func (d *listenerDeps) registerPass(
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, session.SessionEntry{})
-	entrySends := &answeredSends{}
-	written, err := d.sessions.PutWithin(ctx, body.SessionID, entry, entrySends)
-	entrySends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"), err)
+	written, err := d.sessions.PutWithin(ctx, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
 	if err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
@@ -4284,10 +4280,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// principal. The admission keeps that state, so its own write below writes nothing even
 		// where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
-		clearSends := &answeredSends{}
-		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal, clearSends,
+		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
+			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
-		clearSends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"), err)
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
@@ -4548,9 +4543,7 @@ func knownRecordWriteBound() time.Duration {
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) bool {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
-	recordSends := &answeredSends{}
-	err := d.known.RecordRegistrationWithin(ctx, admission, record, recordSends)
-	recordSends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"), err)
+	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
@@ -4613,7 +4606,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// a session id names no process, and a second process that resumed this one's id hands
 		// back a role it does not hold. This route never forces a release; DELETE
 		// /v1/interests/<session_id> is the one that does.
-		removed, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID}, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		removed, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID}, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"))
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
@@ -4631,7 +4624,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// deleted the record, and the retry finds none: the store answers that as nothing
 		// removed and no error (store.Registry.Remove), so the retry answers 200 once its own
 		// filter update is answered; one that meets the reconnect again is the same 503.
-		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), logger)
+		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), logger)
 		err = d.consumers.refollow(ctx, d, body.SessionID)
 		if d.beforeUnsubscribeAnswer != nil {
 			d.beforeUnsubscribeAnswer(body.SessionID)
