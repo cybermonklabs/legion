@@ -704,31 +704,31 @@ func judgePageRefusals(answers []pageAnswer, ref pageRefusal) pageRefusals {
 }
 
 // judgePageBound judges page-bound-holds and page-bound-refusal for each broker of a timed case
-// under l, the case running from start to end: extra are answers of pages beside l's (the
-// burst's), and refs each broker's account-bucket refusal.
+// under l, the case running from start to end: burst is the admitted burst's observation
+// (observeBurst), whose answers are pages beside l's, and refs each broker's account-bucket refusal.
 //
 // page-bound-holds: every answered building sample of the case reads the bound and the samples
 // cover the case; no sample ever reads more, and the relay never carried more page reads in flight
 // at once, the probe included; every page refused was refused no sooner than the wait after it was
 // sent, and none answered anything but 200 or 429; and, where the bound and the exporter's fill
-// reach the work pool's four connections, the 100-ms backend samples show four work backends active
-// at once. A case whose samples do not cover it, whose probe never held the bound's reads, or where
-// no page met the bound is UNKNOWN.
+// reach the work pool's four connections, the burst's 100-ms monitor observation showed four work
+// backends of the broker active at once in one probe before the burst's held work was let go. A
+// case whose samples do not cover it, whose probe never held the bound's reads, or where no page
+// met the bound is UNKNOWN.
 //
 // page-bound-refusal: every refusal a page met equals its broker's account-bucket refusal in
 // status, code, body and Retry-After, and the broker's refusal counter rose by exactly the
 // refusals its pages received. A broker with no reference refusal, or whose pages met no refusal,
 // is UNKNOWN.
-func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRefusal, extra []pageAnswer, start, end time.Time) {
+func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRefusal, burst exportBurstResult, start, end time.Time) {
 	l.mu.Lock()
 	gauge := append([]gaugeSample(nil), l.gauge...)
 	l.mu.Unlock()
-	backends := r.monitor.Samples()
 	bound := l.bound
 	fourApplies := bound+1 >= store.WorkPoolSize
 	for _, slot := range l.slots {
 		answers := l.answersOf(slot)
-		for _, a := range extra {
+		for _, a := range burst.answers {
 			if a.Slot == slot {
 				answers = append(answers, a)
 			}
@@ -739,8 +739,8 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 		four := map[string]any{"applies": fourApplies, "bound": bound, "work_pool": store.WorkPoolSize}
 		fourOK := true
 		if fourApplies {
-			fourOK = exportActive(r.relays[slot], backends, start, store.WorkPoolSize)
-			four["seen"] = fourOK
+			fourOK = burst.seenIn(slot, store.WorkPoolSize)
+			four["seen"], four["burst"] = fourOK, burst.observed(slot)
 		} else {
 			four["why"] = "the bound and the exporter's fill reach fewer than the work pool's four connections, so no sample can show four"
 		}

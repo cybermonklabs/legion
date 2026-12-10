@@ -4,9 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,6 +201,324 @@ func TestPagesPastTheBoundWaitAndMeetTheAccountRefusal(t *testing.T) {
 	}
 	if burstAnswered(append(burst[:2:2], refused(0, pageWait, "2"), burst[3], burst[4], burst[5]), 2, refs) || burstAnswered(burst[:5], 2, refs) {
 		t.Error("a burst with another refusal, or a missing answer, is accepted")
+	}
+}
+
+// Real relay FETCHes drive the burst hooks. Other active run FETCHes already meet the backend
+// count, but cannot make a broker ready before its own relay arms.
+func TestTheAuditBurstIsReadyOnlyOnceEveryRelayArms(t *testing.T) {
+	t.Parallel()
+	for _, brokers := range []int{1, 2} {
+		t.Run(strconv.Itoa(brokers), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			dsn := storetest.URL(t)
+			db := connectToBroker(t, dsn)
+			address, err := url.Parse(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "select pg_advisory_lock(7704, 1)"); err != nil {
+				t.Fatal(err)
+			}
+			relays := make([]*pgrelay.Relay, brokers)
+			urls := make([]string, brokers)
+			for slot := range brokers {
+				relays[slot] = pgrelay.Start(t, address.Host)
+				urls[slot], err = relays[slot].URL(dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			fetch := func(slot int, cursor string) int32 {
+				t.Helper()
+				conn := connectToBroker(t, urls[slot])
+				if _, err := conn.Exec(ctx, "begin; declare "+cursor+" no scroll cursor for select pg_advisory_xact_lock(7704, 1)"); err != nil {
+					t.Fatal(err)
+				}
+				queryCtx, cancel := context.WithCancel(ctx)
+				done := make(chan error, 1)
+				go func() {
+					_, err := conn.Exec(queryCtx, "fetch forward 16 from "+cursor)
+					done <- err
+				}()
+				t.Cleanup(func() {
+					cancel()
+					testwait.Receive(t, "blocked protocol FETCH stopped", done)
+				})
+				return int32(conn.PgConn().PID())
+			}
+			var unrelated []int32
+			for slot := range brokers {
+				for range 2 {
+					unrelated = append(unrelated, fetch(slot, "audit_projection_run_v1"))
+				}
+			}
+			testwait.Eventually(t, "two unrelated active run FETCHes per relay", func() bool {
+				var active int
+				if err := db.QueryRow(ctx, "select count(*) from pg_stat_activity where pid=any($1) and state='active' and query like 'fetch %audit_projection_run_v1%'", unrelated).Scan(&active); err != nil {
+					t.Fatal(err)
+				}
+				return active == len(unrelated)
+			})
+			launches := make(chan int, brokers*burstPages)
+			burst := startAuditBurst(t, ctx, db, relays, 1, func(_ context.Context, slot int, _, _ time.Time) pageAnswer {
+				launches <- slot
+				return pageAnswer{Slot: slot, Status: http.StatusOK}
+			})
+			requireArmed := func(fetched int) {
+				t.Helper()
+				armed := burst.Armed()
+				if len(armed) != brokers {
+					t.Fatalf("armed relays = %v, want %d slots", armed, brokers)
+				}
+				for slot, got := range armed {
+					if want := slot < fetched; got != want {
+						t.Fatalf("after %d relay FETCHes, armed[%d] = %v, want %v; armed %v", fetched, slot, got, want, armed)
+					}
+				}
+			}
+			for slot := range brokers {
+				requireArmed(slot)
+				if ready, err := burst.activeNow(); err != nil || ready {
+					t.Fatalf("readiness before relay %d launches = %v, %v; active %v", slot, ready, err, burst.Active)
+				}
+				fetch(slot, "audit_projection_v1")
+				for range burstPages {
+					if got := testwait.Receive(t, "burst read launched by the relay FETCH", launches); got != slot {
+						t.Fatalf("relay %d launched a read for slot %d", slot, got)
+					}
+				}
+				testwait.Eventually(t, "the complete relay launch group", func() bool {
+					return int(burst.launched.Load()) == (slot+1)*burstPages
+				})
+				requireArmed(slot + 1)
+			}
+			if !burst.AwaitActive() {
+				t.Fatalf("complete relay launches never became ready; active %v", burst.Active)
+			}
+			burst.Release()
+			answers := burst.Answers()
+			counts := make([]int, brokers)
+			for _, answer := range answers {
+				counts[answer.Slot]++
+			}
+			if !burstAnswered(answers, brokers, nil) {
+				t.Fatalf("complete launched burst answers = %+v", answers)
+			}
+			for slot, count := range counts {
+				if count != burstPages {
+					t.Errorf("relay %d answered %d reads, want %d", slot, count, burstPages)
+				}
+			}
+		})
+	}
+}
+
+// The relay copies its hooks before it calls them outside its lock, so Release's removal of a hook
+// does not stop a call the relay copied before it. That call, made after Release and after StopLoad,
+// meets a fill's first FETCH and still launches no read and steers nothing: no worker joins the
+// burst after StopLoad has waited for them.
+func TestABurstHookCalledAfterReleaseLaunchesNoRead(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := storetest.URL(t)
+	address, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := pgrelay.Start(t, address.Host)
+	var reads atomic.Int32
+	burst := startAuditBurst(t, ctx, connectToBroker(t, dsn), []*pgrelay.Relay{relay}, 1, func(_ context.Context, slot int, _, _ time.Time) pageAnswer {
+		reads.Add(1)
+		return pageAnswer{Slot: slot, Status: http.StatusOK}
+	})
+	if len(burst.steers) != 1 {
+		t.Fatalf("the burst kept %d relay hooks, want the one it installed", len(burst.steers))
+	}
+	burst.Release()
+	testwait.Returns(t, "StopLoad", burst.StopLoad)
+	steering := burst.steers[0](pgrelay.StatementStart{Conn: 1, PID: 1, SQL: sampledFillSQL})
+	if launched, read := burst.launched.Load(), reads.Load(); launched != 0 || read != 0 {
+		t.Fatalf("a hook called after Release and StopLoad launched %d reads, and %d ran; want none", launched, read)
+	}
+	if steering.Hold != nil || steering.HoldAnswer != nil || steering.Fail != nil || steering.Rewrite != nil || steering.Lose != 0 {
+		t.Errorf("a hook called after Release and StopLoad steered %+v, want the zero Steering", steering)
+	}
+	if armed := burst.Armed(); armed[0] {
+		t.Errorf("a hook called after Release and StopLoad armed its relay: %v", armed)
+	}
+}
+
+// StopLoad ends a readiness observer still waiting on a burst whose relay never armed, and closes
+// the connection that observer reads only once it has returned: the observer ends on the burst's
+// cancelled context, never on a closed connection. An observer that would start after StopLoad
+// refuses on that context without reading.
+func TestStopLoadClosesTheReadinessConnectionOnlyAfterItsObserverReturns(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := storetest.URL(t)
+	address, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := pgrelay.Start(t, address.Host)
+	db := connectToBroker(t, dsn)
+	burst := startAuditBurst(t, ctx, db, []*pgrelay.Relay{relay}, 1, func(_ context.Context, slot int, _, _ time.Time) pageAnswer {
+		return pageAnswer{Slot: slot, Status: http.StatusOK}
+	})
+	type observed struct {
+		ready bool
+		err   error
+	}
+	ended := make(chan observed, 1)
+	go func() {
+		ready, err := burst.awaitActive(burst.observeDeadline())
+		ended <- observed{ready, err}
+	}()
+	// The observer's backend has run its readiness sample at least once, so it is in its wait.
+	observer := burst.db.PgConn().PID()
+	testwait.Eventually(t, "the readiness observer's first sample", func() bool {
+		var sampled bool
+		if err := db.QueryRow(ctx, "select exists(select from pg_stat_activity where pid=$1 and query like 'select left(query,64) from pg_stat_activity%')", observer).Scan(&sampled); err != nil {
+			t.Fatal(err)
+		}
+		return sampled
+	})
+	select {
+	case got := <-ended:
+		t.Fatalf("the readiness observer of a burst whose relay never armed returned %v, %v before StopLoad", got.ready, got.err)
+	default:
+	}
+	testwait.Returns(t, "StopLoad", burst.StopLoad)
+	got := testwait.Receive(t, "the readiness observer StopLoad stopped", ended)
+	if got.ready || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("the readiness observer StopLoad stopped answered %v, %v; want it ended on the burst's cancelled context, its connection still open", got.ready, got.err)
+	}
+	if !burst.db.IsClosed() {
+		t.Error("StopLoad returned with the readiness connection open")
+	}
+	if ready, err := burst.awaitActive(burst.observeDeadline()); ready || !errors.Is(err, context.Canceled) {
+		t.Errorf("a readiness observer started after StopLoad answered %v, %v; want it refused on the cancelled context", ready, err)
+	}
+}
+
+// The queries the monitor samples, cut as it cuts them (left(query,64)): a per-row fill's FETCH, a
+// run's FETCH, a grant-log page's read and the lag sampler's cursor read.
+var (
+	sampledFillSQL  = sampledQuery("fetch forward 16 from audit_projection_v1")
+	sampledRunSQL   = sampledQuery("fetch forward 64 from audit_projection_run_v1")
+	sampledPageSQL  = sampledQuery(pageReadSQL)
+	sampledOtherSQL = sampledQuery("select source_generation, phase, xact_id::text, last_id from audit_export_cursor")
+)
+
+func sampledQuery(sql string) string { return sql[:min(len(sql), 64)] }
+
+// burstConns are one broker's relay connections that carried sessions, one for each of pids, open
+// from a minute before at.
+func burstConns(at time.Time, pids ...uint32) []pgrelay.Connection {
+	conns := make([]pgrelay.Connection, 0, len(pids))
+	for i, pid := range pids {
+		conns = append(conns, pgrelay.Connection{Serial: i + 1, PID: pid, Opened: at.Add(-time.Minute)})
+	}
+	return conns
+}
+
+// burstProbe is the monitor's probe seq, sent at sent and answered 20 ms later.
+func burstProbe(seq int, sent time.Time) backendProbe {
+	return backendProbe{Seq: seq, Sent: sent, Done: sent.Add(20 * time.Millisecond)}
+}
+
+// burstSample is what probe p read of backend pid: its state and its sampled query.
+func burstSample(p backendProbe, pid uint32, state, query string) backendSample {
+	return backendSample{At: p.Sent, Probe: p.Seq, PID: pid, State: state, Query: query}
+}
+
+// One probe that shows the bound's three pages and the fill active at once in the broker's own
+// backends is the observation, and its evidence names that probe and each backend it counted by
+// class. An idle backend, and an active one no relay connection of the broker named, count none.
+func TestOneMonitorProbeShowsTheBurstsWorkBackendsAtOnce(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	conns := burstConns(at, 11, 12, 13, 14, 15)
+	earlier, p := burstProbe(6, at.Add(900*time.Millisecond)), burstProbe(7, at.Add(time.Second))
+	samples := []backendSample{
+		burstSample(earlier, 11, "active", sampledPageSQL), burstSample(earlier, 15, "active", sampledRunSQL),
+		burstSample(p, 11, "active", sampledPageSQL), burstSample(p, 12, "active", sampledPageSQL), burstSample(p, 13, "active", sampledPageSQL),
+		burstSample(p, 14, "active", sampledFillSQL), burstSample(p, 15, "idle", sampledRunSQL), burstSample(p, 16, "active", sampledPageSQL),
+	}
+	got := exportActive(conns, []backendProbe{earlier, p}, samples, at, store.WorkPoolSize)
+	want := []exportWorkBackend{{11, "page"}, {12, "page"}, {13, "page"}, {14, "fill"}}
+	if !got.Seen || got.Probe != p.Seq || !got.Sent.Equal(p.Sent) || !got.Done.Equal(p.Done) || !slices.Equal(got.Backends, want) || !got.Since.Equal(at) || got.Want != store.WorkPoolSize {
+		t.Errorf("one probe with three pages and the fill active = %+v, want probe %d seen with %v", got, p.Seq, want)
+	}
+}
+
+// Two probes sent within one tenth of a second, each with one work backend active, are no pair:
+// the observation counts the backends of one probe, never of one interval of the clock.
+func TestTwoMonitorProbesInOneTenthOfASecondAreNoPair(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	conns := burstConns(at, 11, 12)
+	first, second := burstProbe(1, at.Add(1010*time.Millisecond)), burstProbe(2, at.Add(1060*time.Millisecond))
+	samples := []backendSample{
+		burstSample(first, 11, "active", sampledPageSQL), burstSample(first, 12, "idle", sampledFillSQL),
+		burstSample(second, 11, "idle", sampledPageSQL), burstSample(second, 12, "active", sampledFillSQL),
+	}
+	got := exportActive(conns, []backendProbe{first, second}, samples, at, 2)
+	if got.Seen || got.Probe != first.Seq || !slices.Equal(got.Backends, []exportWorkBackend{{11, "page"}}) {
+		t.Errorf("two probes 50 ms apart, one work backend active in each = %+v, want no pair and the first probe's one backend", got)
+	}
+}
+
+// A backend counts by the query its probe sampled, never by what it ran before: one that ran a fill
+// and now runs another statement is no work, nor is a PID its relay connection gave up before the
+// probe, which another backend may now hold.
+func TestABackendCountsByTheQueryItsProbeSampled(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	t.Run("a backend that ran a fill and now runs another statement", func(t *testing.T) {
+		t.Parallel()
+		conns := burstConns(at, 11, 12)
+		earlier, later := burstProbe(1, at.Add(time.Second)), burstProbe(2, at.Add(1100*time.Millisecond))
+		samples := []backendSample{
+			burstSample(earlier, 11, "active", sampledFillSQL), burstSample(earlier, 12, "idle", sampledPageSQL),
+			burstSample(later, 11, "active", sampledOtherSQL), burstSample(later, 12, "active", sampledPageSQL),
+		}
+		got := exportActive(conns, []backendProbe{earlier, later}, samples, at, 2)
+		if got.Seen || got.Probe != earlier.Seq || !slices.Equal(got.Backends, []exportWorkBackend{{11, "fill"}}) {
+			t.Errorf("a fill's backend later sampled running another statement beside an active page = %+v, want no pair", got)
+		}
+	})
+	t.Run("a PID its relay connection gave up before the probe", func(t *testing.T) {
+		t.Parallel()
+		conns := burstConns(at, 11, 13)
+		conns[1].Closed = at.Add(500 * time.Millisecond)
+		p := burstProbe(1, at.Add(time.Second))
+		samples := []backendSample{burstSample(p, 11, "active", sampledPageSQL), burstSample(p, 13, "active", sampledFillSQL)}
+		got := exportActive(conns, []backendProbe{p}, samples, at, 2)
+		if got.Seen || !slices.Equal(got.Backends, []exportWorkBackend{{11, "page"}}) {
+			t.Errorf("an active fill under the PID of a relay connection closed before the probe = %+v, want it not counted", got)
+		}
+	})
+}
+
+// The observation's window starts at the burst's start: a probe sent at that moment counts, one
+// sent a millisecond before it does not.
+func TestTheBurstObservationWindowStartsAtItsStart(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	conns := burstConns(since, 11, 12)
+	before, atStart := burstProbe(1, since.Add(-time.Millisecond)), burstProbe(2, since)
+	samples := []backendSample{
+		burstSample(before, 11, "active", sampledPageSQL), burstSample(before, 12, "active", sampledFillSQL),
+		burstSample(atStart, 11, "active", sampledPageSQL), burstSample(atStart, 12, "active", sampledFillSQL),
+	}
+	if got := exportActive(conns, []backendProbe{before}, samples[:2], since, 2); got.Seen || got.Probe != 0 || len(got.Backends) != 0 {
+		t.Errorf("a pair in a probe sent a millisecond before the window = %+v, want nothing counted", got)
+	}
+	if got := exportActive(conns, []backendProbe{before, atStart}, samples, since, 2); !got.Seen || got.Probe != atStart.Seq || !got.Sent.Equal(since) {
+		t.Errorf("a pair in a probe sent at the window's start = %+v, want probe %d seen", got, atStart.Seq)
 	}
 }
 

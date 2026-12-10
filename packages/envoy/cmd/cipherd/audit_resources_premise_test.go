@@ -16,7 +16,9 @@ import (
 )
 
 type backendSample struct {
-	At                      time.Time
+	At time.Time
+	// Probe is the Seq of the probe that read it (backendProbe).
+	Probe                   int
 	PID                     uint32
 	State                   string
 	XactStart               *time.Time
@@ -37,9 +39,11 @@ type premiseViolation struct {
 // backendProbe is one answered pg_stat_activity read. Sent is taken before the read lists the
 // backends to ask for, and the read asks for every backend a relay connection has named by then,
 // so a probe sent after a connection named its backend asks for it, and that backend absent from
-// the probe's samples was gone by Done, when the answer was read whole. Each sample the probe
-// read has Sent as its At.
+// the probe's samples was gone by Done, when the answer was read whole. Seq numbers the monitor's
+// reads from 1 in the order it sent them, and each sample the read took has Seq as its Probe and
+// Sent as its At: two probes sent within the same tenth of a second share no Seq.
 type backendProbe struct {
+	Seq        int
 	Sent, Done time.Time
 }
 type backendMonitor struct {
@@ -69,6 +73,7 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 		defer conn.Close(context.Background())
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
+		seq := 0
 		for {
 			sent := time.Now()
 			m.mu.Lock()
@@ -85,11 +90,12 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 				}
 			}
 			if len(pids) > 0 {
+				seq++
 				rows, e := conn.Query(ctx, `select pid,state,xact_start,backend_xid::text,backend_xmin::text,left(query,64) from pg_stat_activity where pid=any($1)`, pids)
 				if e == nil {
 					var batch []backendSample
 					for rows.Next() {
-						s := backendSample{At: sent}
+						s := backendSample{At: sent, Probe: seq}
 						var pid int32
 						e = rows.Scan(&pid, &s.State, &s.XactStart, &s.BackendXID, &s.BackendXmin, &s.Query)
 						if e != nil {
@@ -106,7 +112,7 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 					m.mu.Lock()
 					m.samples = append(m.samples, batch...)
 					if e == nil {
-						m.probes = append(m.probes, backendProbe{Sent: sent, Done: done})
+						m.probes = append(m.probes, backendProbe{Seq: seq, Sent: sent, Done: done})
 					}
 					m.mu.Unlock()
 				}

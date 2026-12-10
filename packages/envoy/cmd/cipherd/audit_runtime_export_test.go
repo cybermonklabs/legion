@@ -277,33 +277,80 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// No held/steered source transaction is excluded from this timed run.
 	r.assertPremise("25000-and-ordinary", start, nil, "fill", "run", "discovery", "sampler")
 	for slot := range 2 {
-		active := exportActive(r.relays[slot], r.monitor.Samples(), start, burst.ActiveWanted)
-		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show the bound's pages and the export fill active together in each broker, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burst.ActiveWanted, "active_seen": active})
+		seen := burstResult.seenIn(slot, burst.ActiveWanted)
+		observed := burstResult.observed(slot)
+		observed["broker"], observed["active_wanted"], observed["active_seen"] = slot, burst.ActiveWanted, seen
+		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), seen, "100-ms samples show the bound's pages and the export fill active together in each broker, capped at the work pool's four", observed)
 	}
-	r.judgePageBound("25000-and-ordinary", pages, refs, burstAnswers, start, end)
+	r.judgePageBound("25000-and-ordinary", pages, refs, burstResult, start, end)
 }
 
-// exportActive reports whether, in one 100-ms tick from since on, the samples show want backends
-// active at once that the relay saw doing export projection work (a per-row fill or a run) or a
-// grant-log page's read.
-func exportActive(relay *pgrelay.Relay, samples []backendSample, since time.Time, want int) bool {
-	work := map[uint32]bool{}
-	for _, s := range relay.Statements() {
-		if auditProjectionSQL(s.SQL) || resourceLogSQL(s.SQL) {
-			work[s.PID] = true
+// exportActivity is what exportActive found of one broker: the window it read from, how many work
+// backends it wanted active at once, whether one probe showed them, and that probe or, when none
+// did, the earliest probe that showed the most, with each backend it counted. It holds no query's
+// text.
+type exportActivity struct {
+	Since    time.Time           `json:"window_start"`
+	Want     int                 `json:"want"`
+	Seen     bool                `json:"seen"`
+	Probe    int                 `json:"probe"`
+	Sent     time.Time           `json:"sent"`
+	Done     time.Time           `json:"done"`
+	Backends []exportWorkBackend `json:"backends"`
+}
+
+// exportWorkBackend is a backend a probe counted as export work: its PID and the class of the query
+// the probe sampled (backendWorkClass).
+type exportWorkBackend struct {
+	PID   uint32 `json:"pid"`
+	Class string `json:"class"`
+}
+
+// exportActive reports whether one answered probe of the 100-ms monitor, sent at or after since,
+// shows want backends of one broker active at once doing export projection work (a per-row fill's
+// or a run's FETCH) or a grant-log page's read. Samples count by the probe that took them
+// (backendSample.Probe), never by when: two probes sent within one tenth of a second are two. A
+// sample counts only when its state is active, its own sampled query is work (backendWorkClass),
+// whatever its backend ran before, and one of conns, the broker's relay connections, named its PID
+// and was open during the probe, so a PID another backend took after that connection closed does
+// not count.
+func exportActive(conns []pgrelay.Connection, probes []backendProbe, samples []backendSample, since time.Time, want int) exportActivity {
+	a := exportActivity{Since: since, Want: want}
+	window := make(map[int]backendProbe, len(probes))
+	for _, p := range probes {
+		if !p.Sent.Before(since) {
+			window[p.Seq] = p
 		}
 	}
-	counts := map[int64]map[uint32]bool{}
+	counted := map[int][]exportWorkBackend{}
 	for _, s := range samples {
-		if !s.At.Before(since) && s.State == "active" && work[s.PID] {
-			tick := s.At.UnixNano() / int64(100*time.Millisecond)
-			if counts[tick] == nil {
-				counts[tick] = map[uint32]bool{}
-			}
-			counts[tick][s.PID] = true
-			if len(counts[tick]) >= want {
-				return true
-			}
+		p, in := window[s.Probe]
+		class := backendWorkClass(s.Query)
+		if in && s.State == "active" && class != "other" && relayBackendDuring(conns, s.PID, p) {
+			counted[s.Probe] = append(counted[s.Probe], exportWorkBackend{PID: s.PID, Class: class})
+		}
+	}
+	for _, p := range probes {
+		backends := counted[p.Seq]
+		if len(backends) <= len(a.Backends) {
+			continue
+		}
+		a.Probe, a.Sent, a.Done, a.Backends = p.Seq, p.Sent, p.Done, backends
+		if len(backends) >= want {
+			a.Seen = true
+			return a
+		}
+	}
+	return a
+}
+
+// relayBackendDuring reports whether one of conns that carried a session, not a cancel request,
+// named pid and was open at some moment of probe p: opened by its Done and not closed before its
+// Sent.
+func relayBackendDuring(conns []pgrelay.Connection, pid uint32, p backendProbe) bool {
+	for _, c := range conns {
+		if c.PID == pid && !c.Cancel && !c.Opened.After(p.Done) && (c.Closed.IsZero() || !c.Closed.Before(p.Sent)) {
+			return true
 		}
 	}
 	return false

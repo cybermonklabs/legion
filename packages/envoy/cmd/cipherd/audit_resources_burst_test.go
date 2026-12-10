@@ -39,19 +39,31 @@ const burstPages = 3
 // burst, since the page load beside it and unrelated FETCHes reach that count in a broker whose
 // relay never armed. Failure to observe them is a failed proof, never an assumption.
 type auditBurst struct {
-	t            *testing.T
-	ctx          context.Context
-	db           *pgx.Conn
-	relays       []*pgrelay.Relay
+	t      *testing.T
+	ctx    context.Context
+	db     *pgx.Conn
+	relays []*pgrelay.Relay
+	// Started is when startAuditBurst began, before it installed any hook or inserted the fixture
+	// row: the start of the window the monitor's observation of the burst is judged from.
+	Started      time.Time
 	Since, Until time.Time
 	Fixture      auditPublished
 	release      chan struct{}
 	once         sync.Once
-	stops        []func()
-	done         chan pageAnswer
-	launched     atomic.Int32
-	cancel       context.CancelFunc
-	workers      sync.WaitGroup
+	// launchMu orders a hook's launch with Release and a readiness observer's start with StopLoad's
+	// cancel, so that no read is launched after Release and no observer starts after StopLoad began.
+	launchMu sync.Mutex
+	stops    []func()
+	// steers is each relay's hook as Steer took it, in the relays' order: the function the relay
+	// calls, also when it copied the hook before Release and calls it after.
+	steers   []func(pgrelay.StatementStart) pgrelay.Steering
+	done     chan pageAnswer
+	launched atomic.Int32
+	cancel   context.CancelFunc
+	workers  sync.WaitGroup
+	// observers counts the readiness observers (awaitActive) reading db, which StopLoad waits for
+	// before it closes db.
+	observers    sync.WaitGroup
 	Active       []int
 	ActiveWanted int
 	// armed[slot] is set once relays[slot]'s hook arms: it holds that relay's first fill FETCH and
@@ -64,19 +76,30 @@ type auditBurst struct {
 // that fill's broker confirms the row, no exporter fills it again for that relay's hook to arm on.
 func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
 	t.Helper()
-	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize), armed: make([]atomic.Bool, len(relays))}
+	b := &auditBurst{Started: time.Now(), t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize), armed: make([]atomic.Bool, len(relays))}
 	b.Until = b.Since.Add(time.Minute)
 	ctx, b.cancel = context.WithCancel(ctx)
 	b.ctx = ctx
 	conn, e := pgx.ConnectConfig(ctx, admin.Config().Copy())
 	if e != nil {
+		b.cancel()
 		t.Fatal(e)
 	}
 	b.db = conn
+	t.Cleanup(b.StopLoad)
 	for slot, relay := range relays {
 		var logs, fills atomic.Int32
 		armed := &b.armed[slot]
-		b.stops = append(b.stops, relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		steer := func(s pgrelay.StatementStart) pgrelay.Steering {
+			// Steer may already have copied this callback when Release removes it. Serialize
+			// launches with Release so StopLoad cannot race workers.Wait with a late Add.
+			b.launchMu.Lock()
+			defer b.launchMu.Unlock()
+			select {
+			case <-b.release:
+				return pgrelay.Steering{}
+			default:
+			}
 			q := sourceSQL(s.SQL)
 			if resourceLogSQL(q) && armed.Load() && logs.Add(1) <= burstPages {
 				return pgrelay.Steering{HoldAnswer: b.release}
@@ -96,9 +119,10 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 				return pgrelay.Steering{HoldAnswer: b.release}
 			}
 			return pgrelay.Steering{}
-		}))
+		}
+		b.steers = append(b.steers, steer)
+		b.stops = append(b.stops, relay.Steer(steer))
 	}
-	t.Cleanup(b.StopLoad)
 	var generation uuid.UUID
 	var xid string
 	if err := admin.QueryRow(ctx, `insert into audit(at,kind,actor,detail) values($1,'audit.resource.fixture','fixture',jsonb_build_object('wide',repeat('w',8*1024*1024))) returning source_generation,id,at,xact_id::text`, b.Since.Add(time.Second)).Scan(&generation, &b.Fixture.Identity.AuditID, &b.Fixture.Identity.At, &xid); err != nil {
@@ -115,42 +139,79 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 	b.Fixture.Actor = &actor
 	return b
 }
+
+// observeDeadline is the one deadline of an observation of the burst: three minutes from now, or a
+// second before the test binary's deadline when that is sooner. awaitActive waits for readiness by
+// it, and observeBurst's wait for the monitor uses what readiness left of it.
+func (b *auditBurst) observeDeadline() time.Time {
+	return time.Now().Add(testwait.Bounded(b.t, 3*time.Minute, time.Second))
+}
 func (b *auditBurst) AwaitActive() bool {
 	b.t.Helper()
-	active, err := b.awaitActive()
+	active, err := b.awaitActive(b.observeDeadline())
 	if err != nil {
 		b.t.Fatal(err)
 	}
 	return active
 }
 
-// awaitActive is AwaitActive for a goroutine other than the test's: a failed read of the
-// backends' states ends the wait and is its error, never a failed t. A broker is ready only once
-// its own relay has armed and ActiveWanted of its backends are active. The count alone does not
-// show the broker's held fill of the fixture row: the page load beside the burst keeps the bound's
-// pages building in every broker, so one more FETCH of any kind reaches the count in a broker
-// whose relay never armed, and the release then lets another broker confirm the fixture row
-// before that broker ever fills it.
-func (b *auditBurst) awaitActive() (bool, error) {
+// awaitActive is AwaitActive for a goroutine other than the test's, waiting until deadline: a
+// failed read of the backends' states ends the wait and is its error, never a failed t. A broker is
+// ready only once its own relay has armed and ActiveWanted of its backends are active. The count
+// alone does not show the broker's held fill of the fixture row: the page load beside the burst
+// keeps the bound's pages building in every broker, so one more FETCH of any kind reaches the
+// count in a broker whose relay never armed, and the release then lets another broker confirm the
+// fixture row before that broker ever fills it. It reads db as one of the burst's observers: it
+// starts only while the burst's context is live, checked under launchMu, where StopLoad cancels
+// that context, and otherwise answers the context's error without reading.
+func (b *auditBurst) awaitActive(deadline time.Time) (bool, error) {
+	b.launchMu.Lock()
+	if err := b.ctx.Err(); err != nil {
+		b.launchMu.Unlock()
+		return false, err
+	}
+	b.observers.Add(1)
+	b.launchMu.Unlock()
+	defer b.observers.Done()
 	var err error
-	active := testwait.Holds(testwait.Bounded(b.t, 3*time.Minute, time.Second), 100*time.Millisecond, func() bool {
-		all := true
-		for slot, relay := range b.relays {
-			var pids []int32
-			for _, c := range relay.Connections() {
-				if c.PID != 0 && !c.Cancel {
-					pids = append(pids, int32(c.PID))
-				}
-			}
-			if e := b.db.QueryRow(b.ctx, `select count(*) from pg_stat_activity where pid=any($1) and state='active' and (query like $2 or query like 'fetch %audit_projection_v1%' or query like 'fetch %audit_projection_run_v1%')`, pids, grantLogPageSQLPrefix+"%").Scan(&b.Active[slot]); e != nil {
-				err = e
-				return true
-			}
-			all = all && b.armed[slot].Load() && b.Active[slot] >= b.ActiveWanted
-		}
-		return all
+	active := testwait.Holds(time.Until(deadline), 100*time.Millisecond, func() bool {
+		var ready bool
+		ready, err = b.activeNow()
+		return ready || err != nil
 	})
 	return active && err == nil, err
+}
+
+// activeNow takes one readiness sample: every relay must have armed, and each broker must have
+// ActiveWanted active work backends, each counted by the class of its own sampled query
+// (backendWorkClass), as the monitor's observation counts them. Unrelated pages and run FETCHes
+// can supply the count alone.
+func (b *auditBurst) activeNow() (bool, error) {
+	all := true
+	for slot, relay := range b.relays {
+		var pids []int32
+		for _, c := range relay.Connections() {
+			if c.PID != 0 && !c.Cancel {
+				pids = append(pids, int32(c.PID))
+			}
+		}
+		rows, err := b.db.Query(b.ctx, `select left(query,64) from pg_stat_activity where pid=any($1) and state='active'`, pids)
+		if err != nil {
+			return false, err
+		}
+		queries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return false, err
+		}
+		b.Active[slot] = 0
+		for _, q := range queries {
+			if backendWorkClass(q) != "other" {
+				b.Active[slot]++
+			}
+		}
+		all = all && b.armed[slot].Load() && b.Active[slot] >= b.ActiveWanted
+	}
+	return all, nil
 }
 
 // Armed answers a copy of each relay's armed state, in the relays' order, for the evidence.
@@ -161,13 +222,18 @@ func (b *auditBurst) Armed() []bool {
 	}
 	return armed
 }
+
+// Release lets the held answers and reads go and removes every relay's hook, under launchMu, so a
+// hook the relay copied before Release and calls after it launches nothing (startAuditBurst). It
+// closes no connection: a readiness observer may still be reading db, which StopLoad closes.
 func (b *auditBurst) Release() {
 	b.once.Do(func() {
+		b.launchMu.Lock()
+		defer b.launchMu.Unlock()
 		close(b.release)
 		for _, s := range b.stops {
 			s()
 		}
-		_ = b.db.Close(context.Background())
 	})
 }
 func (b *auditBurst) Answers() []pageAnswer {
@@ -195,14 +261,44 @@ func (b *auditBurst) answersReceived() ([]pageAnswer, error) {
 	return out, nil
 }
 
-// StopLoad lets the held readers go and ends any still running, once the test is done with them.
-func (b *auditBurst) StopLoad() { b.Release(); b.cancel(); b.workers.Wait() }
+// StopLoad lets the held readers go and ends any still running, once the test is done with them:
+// it releases, cancels the burst's context under launchMu, so that a readiness observer has either
+// started before it or refuses to start, waits for every launched read and every readiness
+// observer to return, and only then closes the observers' connection, db.
+func (b *auditBurst) StopLoad() {
+	b.Release()
+	b.launchMu.Lock()
+	b.cancel()
+	b.launchMu.Unlock()
+	b.workers.Wait()
+	b.observers.Wait()
+	_ = b.db.Close(context.Background())
+}
 
 // grantLogPageSQLPrefix is how the one read behind GET /v1/grant-log, store.readGrantLog, begins,
 // in the text the server and pg_stat_activity hold. Its facts join (grantLogFactsJoins) is not the
 // page's alone: AppendAudit's own facts read, projectFactsQuery, carries the same join for every
 // audit row a request writes, so a matcher of that join takes a request's audit write for a page.
 const grantLogPageSQLPrefix = "select a.id, a.at, a.kind, a.actor,"
+
+// backendWorkClass is the class of export work a backend's sampled query is, from the text
+// pg_stat_activity holds, cut to its first 64 characters as both the readiness sample (activeNow)
+// and the 100-ms monitor read it: "page" for a grant-log page's read (it begins with
+// grantLogPageSQLPrefix), "fill" for a FETCH from a per-row fill's portal, "run" for a FETCH from a
+// run's portal, and "other" for anything else. Neither portal's name contains the other's.
+func backendWorkClass(query string) string {
+	switch {
+	case strings.HasPrefix(query, grantLogPageSQLPrefix):
+		return "page"
+	case !strings.HasPrefix(query, "fetch "):
+		return "other"
+	case strings.Contains(query, auditFillCursor):
+		return "fill"
+	case strings.Contains(query, auditRunCursor):
+		return "run"
+	}
+	return "other"
+}
 
 // resourceLogSQL reports whether a statement the relay recorded is a grant-log page's read: it
 // begins as store.readGrantLog does, reads the audit table as a with the facts join beside it, and
