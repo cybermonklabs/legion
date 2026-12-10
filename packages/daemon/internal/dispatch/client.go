@@ -496,7 +496,7 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, s
 		Session  *string `json:"session"`
 		Revision int64   `json:"revision"`
 		Actor    actor   `json:"actor"`
-	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+	}{Session: session, Revision: revision + 1, Actor: c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
