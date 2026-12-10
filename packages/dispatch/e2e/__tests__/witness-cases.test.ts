@@ -16,13 +16,17 @@ import {
 } from "../witness/cases";
 import { expectationOf } from "../witness/judge";
 import { knownLoss } from "../witness/known-losses";
+import { placementOf } from "../witness/placement";
+import { docOf, treeOf } from "../witness/shadow";
 
 // The witness's case table (e2e/witness/cases.ts) against the plan's "Witness cases", one row for
 // each of its six lines: the ids each line names are written out here, from the line's own words,
 // and each row fails naming every id the table holds no case for, and every case of the line whose
 // seed, steps, producers or orders differ from what the line says. The last rows hold each content
-// case and control to no loss, distinguish the schema-impossible request, and tie each seed read
-// from the corpus's fixture table to the words, marks and box states its case names.
+// case and control to no loss, distinguish the schema-impossible request, tie each seed read
+// from the corpus's fixture table to the words, marks and box states its case names, and hold
+// each case whose step replaces the block a word is typed in to a placement in every order it
+// runs (e2e/witness/placement.ts) instead of a known loss.
 
 const KINDS = ["plain", "checked", "unchecked"];
 const BLOCKS = [
@@ -364,6 +368,7 @@ test("outside witness mode two processes run two one-shape controls of each clas
     ["A-plain-type-p2", "api-while-held"],
     ["T-drag-empty-type", "a-first"],
     ["L-plain-ordered-list-only", "a-first"],
+    ["K-tab", "a-first"],
   ]);
   const lossFree = witnessCases.filter((entry) => !knownLoss.has(entry.id));
   expect(twoProcessCiCases.map((run) => run.case.className).sort()).toEqual(
@@ -406,5 +411,77 @@ test("known losses name measured cases and link their baseline record; controls 
     ).toBe(true);
     expect(link.startsWith("dispatch://") || link.startsWith("https://"), id).toBe(true);
     expect(witnessCases.find((entry) => entry.id === id)?.expected).toBe("no loss");
+  }
+});
+
+/** The cases whose step replaces the block a word is typed in: a header-row delete, a Tab, a
+ *  Shift-Tab, a list's retype and a Markdown replace. */
+const STRUCTURAL = [
+  "T-api-delete-row",
+  "T-menu-delete-type",
+  "T-two-header-deletes",
+  "K-tab",
+  "K-shift-tab",
+  "K-set-markup",
+  "K-markdown-replace",
+];
+
+test("each case that replaces a typed word's block names a placement in every order it runs and is no known loss; each writer alone names one too", () => {
+  expect(missing(STRUCTURAL)).toEqual([]);
+  for (const entry of cases(STRUCTURAL)) {
+    const orders = [...new Set([...ordersOf(entry, 1), ...ordersOf(entry, 2)])].sort();
+    const placed = Object.keys(entry.placement ?? {}).sort();
+    const known = knownLoss.has(entry.id);
+    expect({ id: entry.id, known, placed }).toEqual({ id: entry.id, known: false, placed: orders });
+    for (const step of entry.steps) {
+      const id = `control:${entry.id}:${step.writer}-alone`;
+      const alone = Object.keys(byId.get(id)?.placement ?? {});
+      expect({ alone, id }).toEqual({ alone: ["alone"], id });
+    }
+  }
+});
+
+test("a placement stands only in an order its case runs in, and none deletes a word but the fixture replace's once the page's KEPT reached the room", () => {
+  const deleting: string[] = [];
+  for (const entry of everyCase) {
+    const orders = [...ordersOf(entry, 1), ...ordersOf(entry, 2)];
+    for (const [order, placement] of Object.entries(entry.placement ?? {})) {
+      const runs = orders.some((each) => each === order);
+      expect({ id: entry.id, order, runs }).toEqual({ id: entry.id, order, runs: true });
+      const deleted = placement?.deleted ?? [];
+      if (deleted.length > 0) deleting.push(`${entry.id} ${order}: ${deleted.join(" ")}`);
+    }
+  }
+  expect(deleting).toEqual(["K-markdown-replace page-before-api: KEPT"]);
+});
+
+test("every placement names a target its own table or list holds, and words that make up that target's text", () => {
+  for (const entry of everyCase) {
+    for (const [order, placement] of Object.entries(entry.placement ?? {})) {
+      if (placement === undefined) continue;
+      const tree = fixture(entry.seed).pm_json;
+      expect(() => placementOf(tree, placement), `${entry.id} ${order}`).not.toThrow();
+    }
+  }
+});
+
+test("a list step alone holds the corpus tree it makes, as a page parses it and as storage reads it", () => {
+  const made = [
+    ["control:K-tab:A-alone", "witness-K-nested"],
+    ["control:K-shift-tab:A-alone", "witness-K-bullet"],
+    ["control:K-set-markup:A-alone", "witness-K-ordered"],
+    ["control:K-markdown-replace:api-alone", "witness-K-bullet"],
+  ] as const;
+  for (const [id, seed] of made) {
+    const placement = byId.get(id)?.placement?.alone;
+    if (placement === undefined) throw new Error(`${id} names no placement alone`);
+    const entry = fixture(seed);
+    const update = new Uint8Array(Buffer.from(entry.yjs_update_v1_b64, "base64"));
+    const read = {
+      id,
+      page: placementOf(entry.pm_json, placement),
+      stored: placementOf(treeOf(docOf([update])), placement),
+    };
+    expect(read).toEqual({ id, page: [], stored: [] });
   }
 });

@@ -16,22 +16,6 @@ export const knownLoss: ReadonlyMap<string, string> = new Map([
     "dispatch://LINUX-3300/artifact/witness-api-delete-one-process-1-md, under the heading `A-unchecked-delete-p2 api-while-held, 1 process(es)`",
   ],
   [
-    "K-markdown-replace",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-markdown-replace api-while-held, 1 process(es)`",
-  ],
-  [
-    "K-set-markup",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-set-markup a-first, 1 process(es) — programmatic (A: programmatic-set-node-markup)`",
-  ],
-  [
-    "K-shift-tab",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-shift-tab a-first, 1 process(es)`",
-  ],
-  [
-    "K-tab",
-    "dispatch://LINUX-3300/artifact/witness-list-kind-and-tab-one-process-md, under the heading `K-tab a-first, 1 process(es)`",
-  ],
-  [
     "L-checked-bullet-list-only",
     "dispatch://LINUX-3300/artifact/witness-list-items-one-process-1-md, under the heading `L-checked-bullet-list-only a-first, 1 process(es)`",
   ],
@@ -198,13 +182,5 @@ export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "L-unchecked-table-siblings",
     "dispatch://LINUX-3300/artifact/witness-list-items-one-process-8-md, under the heading `L-unchecked-table-siblings a-first, 1 process(es)`",
-  ],
-  [
-    "T-api-delete-row",
-    "dispatch://LINUX-3300/artifact/witness-tables-one-process-md, under the heading `T-api-delete-row api-while-held, 1 process(es)`",
-  ],
-  [
-    "T-menu-delete-type",
-    "dispatch://LINUX-3300/artifact/witness-tables-one-process-md, under the heading `T-menu-delete-type a-first, 1 process(es)`",
   ],
 ]);
