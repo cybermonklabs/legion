@@ -254,7 +254,14 @@ func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.
 // sends it again, so the session is sent the notice again, a frame of its own under the same event
 // id and stream sequence, and the listener writes a second line for that send; the ack floor stays
 // short of the message until the session's one done, to the notice it holds now, settles it, and
-// then nothing of it comes again. A fence after that done shows the settlement as in the first row.
+// then nothing of it comes again. Two fences read the floor, the two frames of one message stored
+// after the notice. Before the restart the session answers the notice received alone and the fence
+// done, and requireUnsettledBefore shows the message still unacknowledged, so a relay that
+// acknowledged it itself fails at once rather than leaving the row to wait for a notice it never
+// sends again. The restart creates the consumer again at the floor, below the message, so the new
+// consumer delivers the fence's message again behind the notice, at its first delivery, though the
+// old one acknowledged it out of order; the session answers it done after its done to the notice,
+// and requireSettledBefore shows the settlement as in the first row.
 func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart after the session answered", func(t *testing.T) {
@@ -296,6 +303,13 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		notice := noticeEventOf(t, rig, bandSeq)
 		first := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{first}, notice)
+		fence, fenceSeq := rig.storeEvent(t, agent)
+		fenceFrame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{fenceFrame}, fence)
+		standIn.reply(first, relayReplyReceived)
+		standIn.reply(fenceFrame, relayReplyReceived)
+		standIn.reply(fenceFrame, relayReplyDone)
+		requireUnsettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 		again := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{again}, notice)
@@ -311,7 +325,13 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		}
 		standIn.reply(again, relayReplyReceived)
 		standIn.reply(again, relayReplyDone)
-		rig.requireSettledBeforeFence(t, standIn, sessionID, bandSeq)
+		// The consumer created again at the floor delivers the fence's message again behind the
+		// notice: the old consumer's acknowledgement of it was out of order.
+		fenceAgain := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{fenceAgain}, fence)
+		standIn.reply(fenceAgain, relayReplyReceived)
+		standIn.reply(fenceAgain, relayReplyDone)
+		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.noneThroughMarker(t, standIn, sessionID)
 		requireTooLargeLines(t, rig, sessionID, banded, bandSeq, 2)
 	})
