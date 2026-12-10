@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
@@ -178,7 +177,12 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 		if report.Identity != nil {
 			identity = *report.Identity
 		}
-		return compareCoverage(ctx, conn, oracleSQL, identity, report)
+		notIndexed := make([]notIndexedCount, 0, len(report.NotIndexed))
+		for _, k := range report.NotIndexed {
+			notIndexed = append(notIndexed, notIndexedCount{k.Kind, k.Items})
+		}
+		return compareCoverage(ctx, conn, oracleSQL, identity, coverageKinds(report.Kinds),
+			coverageKind{"total", report.Total}, notIndexed)
 	}
 	var detail string
 	for {
@@ -214,9 +218,18 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 	}
 }
 
+// notIndexedCount is one kind the coverage route names under not_indexed, with its item count.
+type notIndexedCount struct {
+	kind  string
+	items int64
+}
+
 // The oracle and the HTTP report read separate snapshots. Compare counts, not the age of
-// the oldest lacking item, whose elapsed seconds change even when nothing writes.
-func compareCoverage(ctx context.Context, conn *pgx.Conn, oracle, identity string, route model.SearchCoverage) (string, error) {
+// the oldest lacking item, whose elapsed seconds change even when nothing writes. kinds, total
+// and notIndexed are the route's report (dispatchCoverage.readCoverage), as coverageKinds lists
+// its kinds.
+func compareCoverage(ctx context.Context, conn *pgx.Conn, oracle, identity string, kinds []coverageKind,
+	total coverageKind, notIndexed []notIndexedCount) (string, error) {
 	rows, err := conn.Query(ctx, oracle, identity)
 	if err != nil {
 		return "", err
@@ -224,8 +237,8 @@ func compareCoverage(ctx context.Context, conn *pgx.Conn, oracle, identity strin
 	defer rows.Close()
 	type counts struct{ items, current, failed, lacking int64 }
 	indexed := make(map[string]counts, 5)
-	unindexed := make(map[string]int64, len(route.NotIndexed))
-	var total counts
+	unindexed := make(map[string]int64, len(notIndexed))
+	var oracleTotal counts
 	for rows.Next() {
 		var kind string
 		var idx bool
@@ -240,23 +253,23 @@ func compareCoverage(ctx context.Context, conn *pgx.Conn, oracle, identity strin
 		}
 		c.lacking = c.items - c.current - c.failed
 		indexed[kind] = c
-		total.items += c.items
-		total.current += c.current
-		total.failed += c.failed
-		total.lacking += c.lacking
+		oracleTotal.items += c.items
+		oracleTotal.current += c.current
+		oracleTotal.failed += c.failed
+		oracleTotal.lacking += c.lacking
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	compare := func(kind string, got model.SearchCoverageCounts, want counts) string {
-		c := counts{got.Items, got.Current, got.Failed, got.Lacking}
+	compare := func(got coverageKind, want counts) string {
+		c := counts{got.counts.Items, got.counts.Current, got.counts.Failed, got.counts.Lacking}
 		if c != want {
-			return fmt.Sprintf("coverage %s: route %+v, oracle %+v", kind, c, want)
+			return fmt.Sprintf("coverage %s: route %+v, oracle %+v", got.name, c, want)
 		}
 		return ""
 	}
-	for _, k := range coverageKinds(route.Kinds) {
-		if mismatch := compare(k.name, k.counts, indexed[k.name]); mismatch != "" {
+	for _, k := range kinds {
+		if mismatch := compare(k, indexed[k.name]); mismatch != "" {
 			return mismatch, nil
 		}
 		delete(indexed, k.name)
@@ -264,16 +277,16 @@ func compareCoverage(ctx context.Context, conn *pgx.Conn, oracle, identity strin
 	if len(indexed) != 0 {
 		return fmt.Sprintf("coverage route lacks kinds in oracle: %v", indexed), nil
 	}
-	for _, k := range route.NotIndexed {
-		if n, ok := unindexed[k.Kind]; !ok || n != k.Items {
-			return fmt.Sprintf("coverage %s: route %d, oracle %d (present=%t)", k.Kind, k.Items, n, ok), nil
+	for _, k := range notIndexed {
+		if n, ok := unindexed[k.kind]; !ok || n != k.items {
+			return fmt.Sprintf("coverage %s: route %d, oracle %d (present=%t)", k.kind, k.items, n, ok), nil
 		}
-		delete(unindexed, k.Kind)
+		delete(unindexed, k.kind)
 	}
 	if len(unindexed) != 0 {
 		return fmt.Sprintf("coverage route lacks unindexed kinds in oracle: %v", unindexed), nil
 	}
-	return compare("total", route.Total, total), nil
+	return compare(total, oracleTotal), nil
 }
 
 const replayPGCountersSQL = `
