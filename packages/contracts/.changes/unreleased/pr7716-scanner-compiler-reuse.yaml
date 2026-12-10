@@ -58,6 +58,14 @@ body: |-
   runs the command tests, followed by the independent `GOWORK=off` decoder. Installation
   generates nothing. Both Dispatch documents are generated whole under `generated/dispatch-api-v1`
   and `generated/dispatch-api-v2`.
+
+  The CI test inventory, `bazel/coverage-list.py`, reads a Bun script that runs one `bun test`
+  after the contracts prefix its package's depth allows as `.github/scripts/bun_test_run.py` runs
+  it: that `bun test` alone, with the step's or the target's own arguments. So the native step and
+  the Bazel target of such a suite, the root `test:e2e-lib` among them, hold the same test files,
+  and the step's exclusions hold on both. A script of two bun tests, or of a bun test after another
+  command, is still no such suite. The contracts caller's step target holds the step files of its
+  check job too, and each job whose Go setup reads `packages/envoy/go.mod` holds that file.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716

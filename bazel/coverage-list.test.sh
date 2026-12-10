@@ -576,4 +576,103 @@ for framework in go bun; do
   check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
 done
 
+# The checkout: a root script and a package script two levels down, each one `bun test` after the
+# contracts prefix its depth allows (.github/scripts/bun_test_run.py, CONTRACTS_PREFIX), each beside
+# a file its native step leaves out and a test file its target's data holds that its filter does not
+# reach; and three scripts the wrapper refuses to run: two bun tests after the prefix, a bun test
+# after another command, and the root's prefix in the package. Each script runs in a native job of
+# its own. The stand-in Bazel of --from-bep's cases answers the graph's one query with the targets
+# of the two suites.
+echo "case: a Bun script after the contracts prefix is one suite, on its native step and in its target"
+root="$work/root-prefixed"
+mkdir -p "$root/.github/workflows" "$root/suite" "$root/elsewhere" "$root/packages/pkg/src" "$root/packages/pkg/fixtures"
+touch "$root/suite/kept.test.ts" "$root/suite/skip.test.ts" "$root/elsewhere/unrelated.test.ts" \
+  "$root/packages/pkg/src/kept.test.ts" "$root/packages/pkg/src/skip.test.ts" "$root/packages/pkg/fixtures/unrelated.test.ts"
+cat > "$root/package.json" <<'JSON'
+{
+  "scripts": {
+    "test:suite": "bun run contracts && bun test --timeout 200000 suite",
+    "test:two": "bun run contracts && bun test suite/kept.test.ts && bun test suite/skip.test.ts",
+    "test:other": "bun run build && bun test suite"
+  }
+}
+JSON
+cat > "$root/packages/pkg/package.json" <<'JSON'
+{
+  "scripts": {
+    "test": "bun run --cwd ../.. contracts && bun test src",
+    "test:root-prefix": "bun run contracts && bun test src"
+  }
+}
+JSON
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Prefixed Bun scripts
+env:
+  CI_OK_EXEMPT: '[]'
+jobs:
+  changes:
+    outputs:
+      root_suite: ${{ github.event_name == 'merge_group' }}
+      package_suite: ${{ github.event_name == 'merge_group' }}
+      two_tests: ${{ github.event_name == 'merge_group' }}
+      other_first: ${{ github.event_name == 'merge_group' }}
+      misplaced: ${{ github.event_name == 'merge_group' }}
+  root-suite:
+    if: needs.changes.outputs.root_suite == 'true'
+    steps:
+      - name: Run the root suite
+        run: .github/scripts/bun_test_run.py suite bun run test:suite --path-ignore-patterns=suite/skip.test.ts
+  package-suite:
+    if: needs.changes.outputs.package_suite == 'true'
+    steps:
+      - name: Run the package suite
+        working-directory: packages/pkg
+        run: ../../.github/scripts/bun_test_run.py pkg bun run test --path-ignore-patterns=src/skip.test.ts
+  two-tests:
+    if: needs.changes.outputs.two_tests == 'true'
+    steps:
+      - run: bun run test:two
+  other-first:
+    if: needs.changes.outputs.other_first == 'true'
+    steps:
+      - run: bun run test:other
+  misplaced:
+    if: needs.changes.outputs.misplaced == 'true'
+    steps:
+      - working-directory: packages/pkg
+        run: bun run test:root-prefix
+YAML
+cat > "$work/prefixed-query.jsonl" <<'JSONL'
+{"type":"RULE","rule":{"name":"//:suite_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/bun:runner.sh"]},{"name":"data","stringListValue":["//suite:kept.test.ts","//suite:skip.test.ts","//elsewhere:unrelated.test.ts"]},{"name":"args","stringListValue":["$(rlocationpath @bun//:bun)","-",".","--junit","--","bun","run","test:suite","--path-ignore-patterns=suite/skip.test.ts"]}]}}
+{"type":"RULE","rule":{"name":"//packages/pkg:bun_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/bun:runner.sh"]},{"name":"data","stringListValue":["//packages/pkg:src/kept.test.ts","//packages/pkg:src/skip.test.ts","//packages/pkg:fixtures/unrelated.test.ts"]},{"name":"args","stringListValue":["$(rlocationpath @bun//:bun)","-","packages/pkg","--junit","--","bun","run","test","--path-ignore-patterns=src/skip.test.ts"]}]}}
+JSONL
+printf '{}\n' > "$work/prefixed-units.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/prefixed-stub.log" STUB_QUERY="$work/prefixed-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/prefixed-units.json" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the root suite's native step holds its file" \
+  "$(contains "$list" "^bun${tab}suite/kept.test.ts${tab}root-suite${tab}its native step \"Run the root suite\" of ")"
+check "the root suite's target holds the same file" "$(has "$list" "bun${tab}suite/kept.test.ts${tab}no-unit${tab}//:suite_test")"
+check "the root suite's native step holds that file alone" "$(is "$(count "$list" "^bun${tab}[^${tab}]*${tab}root-suite${tab}")" 1)"
+check "the root suite's target holds that file alone" "$(is "$(count "$list" "^bun${tab}.*${tab}//:suite_test$")" 1)"
+check "the root step's exclusion holds on both" "$(lacks "$list" "^bun${tab}suite/skip.test.ts${tab}")"
+check "a test file only the root target's data holds is not counted" "$(lacks "$list" "^bun${tab}elsewhere/unrelated.test.ts${tab}")"
+check "the package suite's native step holds its file" \
+  "$(contains "$list" "^bun${tab}packages/pkg/src/kept.test.ts${tab}package-suite${tab}its native step \"Run the package suite\" of ")"
+check "the package suite's target holds the same file" \
+  "$(has "$list" "bun${tab}packages/pkg/src/kept.test.ts${tab}no-unit${tab}//packages/pkg:bun_test")"
+check "the package suite's native step holds that file alone" "$(is "$(count "$list" "^bun${tab}[^${tab}]*${tab}package-suite${tab}")" 1)"
+check "the package suite's target holds that file alone" "$(is "$(count "$list" "^bun${tab}.*${tab}//packages/pkg:bun_test$")" 1)"
+check "the package step's exclusion holds on both" "$(lacks "$list" "^bun${tab}packages/pkg/src/skip.test.ts${tab}")"
+check "a test file only the package target's data holds is not counted" \
+  "$(lacks "$list" "^bun${tab}packages/pkg/fixtures/unrelated.test.ts${tab}")"
+for refused in "two-tests:two bun tests after the prefix" "other-first:a bun test after another command" \
+  "misplaced:the root's prefix in a package two levels down"; do
+  job=${refused%%:*}
+  check "${refused#*:} is a native job's step" "$(contains "$list" "^job${tab}$job${tab}$job${tab}native fallback")"
+  check "${refused#*:} runs no Bun file the list holds" "$(lacks "$list" "^bun${tab}[^${tab}]*${tab}$job${tab}")"
+done
+
 summary "coverage-list.py reads each shape of a run's record, a run's BEP files, and compares the two lists"

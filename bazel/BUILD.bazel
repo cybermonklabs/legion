@@ -45,12 +45,16 @@ harness_test(
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
 # files with a stand-in Bazel that answers its one query from
 # testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
+# coverage-list.py reads a Bun script's contracts prefix and its one `bun test` with the grammar of
+# .github/scripts/bun_test_run.py, which it imports, and that imports bun_test_record.py.
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:go_legs.py",

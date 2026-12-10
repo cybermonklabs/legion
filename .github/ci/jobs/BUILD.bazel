@@ -416,6 +416,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-broker-client.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -487,6 +488,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-claude-envoy.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -498,19 +500,28 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-conflicts-script.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
-# contracts: .github/workflows/ci-job-contracts.yaml.
+# contracts: .github/workflows/ci-job-contracts.yaml. The walk reads the steps of both its jobs, the
+# package unit's and the full check's, so this target holds the check's step files too;
+# contracts_check_steps holds the check job's own, for its unit.
 job_steps_test(
     name = "contracts_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_gotestsum",
         ":action_install_jj",
         ":action_setup_bazel",
+        ":action_setup_bun",
         "//:.github/workflows/ci-job-contracts.yaml",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:go_work",
+        "//scripts:contracts_command",
     ],
 )
 
@@ -731,6 +742,7 @@ job_steps_test(
         "//:reads_dispatch_census",
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
+        "//packages/envoy:go.mod",
         "//packages/envoy/cmd/dispatch:README.md",
     ],
 )
@@ -760,6 +772,7 @@ job_steps_test(
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-client.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1113,6 +1126,7 @@ job_steps_test(
         ":action_install_tmux",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-envoy.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1138,6 +1152,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-legion.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1150,6 +1165,7 @@ job_steps_test(
         ":action_install_jj",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-shared.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1262,6 +1278,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-test-fixtures.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1353,6 +1370,7 @@ job_steps_test(
         ":action_install_changie",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-test.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
