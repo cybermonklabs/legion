@@ -309,15 +309,24 @@ func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
 // With BROKER_NATS_STREAMS_OPERATOR_MADE on, every service's answer is what scopeGrant decides for
 // its entry, less any stream create, update, delete or restore: the kind and the projects are
 // scopeGrant's, read first, and natsgrant.ForCallout is applied to what it returns, never in its
-// place. A daemon entry held to its projects ("-") is answered as scopeGrant answers it: refused,
-// naming why, where the service reads no exchange projects, and natsgrant.WithinProjects of the
-// daemon's grant less stream calls where it does; neither the narrowing nor anything before it
-// refuses an entry scopeGrant admits.
+// place. The topology service's entry is the row whose scoped grant holds such calls
+// (natsgrant.Topology: the create, update and restore of each declared store), since no serving
+// kind's grant has held one since the cut, so its answer is the one the narrowing changes: it keeps
+// its reads and its declared consumers' calls, and loses every stream write. A daemon entry held to
+// its projects ("-") is answered as scopeGrant answers it: refused, naming why, where the service
+// reads no exchange projects, and natsgrant.WithinProjects of the daemon's grant less stream calls
+// where it does; neither the narrowing nor anything before it refuses an entry scopeGrant admits.
 func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 	t.Parallel()
-	const heldDaemon = "system:serviceaccount:legion:held-daemon"
+	const (
+		heldDaemon      = "system:serviceaccount:legion:held-daemon"
+		topologyAccount = "system:serviceaccount:envoy:topology"
+	)
 	now := time.Now()
-	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSDaemon, Account: inCluster(heldDaemon)})
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSDaemon, Account: inCluster(heldDaemon)},
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true},
+	)
 	tokens := map[string]platformToken{
 		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
 		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -326,6 +335,7 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
 		"held-daemon-token":      {account: heldDaemon, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	narrowed := 0
@@ -354,15 +364,22 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 // service's answer is what scopeGrant decides for its entry, a stream create or update included,
 // so a program that makes its own streams keeps the calls its start sends once it presents a token
 // to a hub beside the auth service; with it on, no such answer holds a stream create, update,
-// delete or restore. The services are decided as a broker whose BROKER_NATS_HOLD_READ is false
-// decides them (Hold nil). The operator's answer under a held row, natsgrant.Operator(held), which
-// holds ENVOY_MEASURE's create and update, is the same with the setting off and on.
+// delete or restore. The topology service's entry is the client whose scoped grant holds such
+// calls (natsgrant.Topology), since no serving kind's grant has held one since the cut: with the
+// setting off it is answered them, and with it on it is not. The services are decided as a broker
+// whose BROKER_NATS_HOLD_READ is false decides them (Hold nil). The operator's answer under a held
+// row, natsgrant.Operator(held), which holds ENVOY_MEASURE's create and update, is the same with
+// the setting off and on.
 //
 // It fails when the narrowing runs with the setting off, when it does not run with the setting on,
 // and when the setting reaches the operator's answer.
 func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
 	t.Parallel()
+	const topologyAccount = "system:serviceaccount:envoy:topology"
 	now := time.Now()
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true},
+	)
 	tokens := map[string]platformToken{
 		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
 		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -370,12 +387,13 @@ func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
 		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	// scoped is each client's grant as scopeGrant decides it for the entry listing its account.
 	scoped := map[string]natsgrant.Permissions{}
 	withStreamCalls := 0
 	for raw, token := range tokens {
-		entry := listedEntry(t, exampleServices, token)
+		entry := listedEntry(t, services, token)
 		grant, err := scopeGrant(entry, serviceGrant(entry))
 		require.NoError(t, err, "scopeGrant refused %s", entry.Name())
 		scoped[raw] = grant
@@ -397,7 +415,7 @@ func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
 		t.Run(setting.name, func(t *testing.T) {
 			deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: setting.on}
 			for raw, grant := range scoped {
-				decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
+				decision, err := Decide(t.Context(), deps, services, serviceRequest(raw))
 				require.NoError(t, err, "%s was refused", raw)
 				if setting.on {
 					require.Empty(t, streamWriters(decision.Grant), "%s's answer with the setting on holds a stream call", decision.Name)
