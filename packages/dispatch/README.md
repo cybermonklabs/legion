@@ -255,6 +255,7 @@ After `bun run build:web`, `bun run check:classes` (`web/scripts/check-classes.t
 `web/scripts/design-app.ts` gives `check:classes` and `copy-search` Dispatch's paths and exceptions.
 `check:font-hash` reads `web/dist` directly.
 `packages/design/README.md` ("Checks") says what each check refuses.
+`bun web/scripts/page-build-inputs.ts <scratch dir>` builds the page into that directory and prints each repository file outside `node_modules` that the build reads: the files lint's image-input check (`.github/scripts/check-image-build-inputs.sh`) holds the listener image's web step to.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
