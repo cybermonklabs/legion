@@ -818,8 +818,10 @@ export function createChannelDelivery(input: {
   let preparing = Promise.resolve()
   const waiting = new Set<WaitingPersonDelivery>()
   const reservations = new Set<WaitingPersonDelivery>()
-  // Attempts this process handed to the mod, retained as long as its handled-key history.
-  // An unread row reports only its message id, also after the handoff's frame settled.
+  // The attempts whose person's message this process handed the mod, retained as long as its
+  // handled-key history: an unread row reports only its message id, also after the handoff's
+  // frame settled. The mod's note withdraws only a person's rows (`../hooks/mod-writer.ts`), so a
+  // card's attempt is never one of them, nor is a withdrawn Send's (`handOver`).
   const modHandoffs = new Map<string, string>()
   const stopHolds = new Set<Promise<void>>()
   /** Each Stop of this server's that has not answered yet. The bridge answers a stop and the
@@ -1231,14 +1233,6 @@ export function createChannelDelivery(input: {
       const startHandoff = (): void => {
         checkRecipient()
         if (entry !== undefined) waiting.delete(entry)
-        if (input.unreadPersonMessages !== undefined && candidate !== undefined) {
-          rememberBoundedEntry(
-            modHandoffs,
-            handledAttemptKey(candidate.id, candidate.attempt),
-            recipient,
-            HANDLED_ATTEMPTS_MAX,
-          )
-        }
         lifetime.started()
       }
       const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
@@ -1291,7 +1285,22 @@ export function createChannelDelivery(input: {
                 lifetime.replyOnClose(settle)
                 return { settle }
               }
-              const turn = routing.router.prepare(rendered, checkRecipient, startHandoff, {
+              // The router starts this handoff just before it hands the mod the person's message
+              // (`inject`), or where an earlier handoff of the attempt is saved; a withdrawn Send's
+              // starts it too, and gives the mod nothing. A command starts its own handoff below,
+              // and a card (a retry whose accept Dispatch refused) starts its handoff in the run:
+              // neither gives the mod a person's row, which is all a Stop's note can name.
+              const handOver = (): void => {
+                startHandoff()
+                if (
+                  input.unreadPersonMessages !== undefined &&
+                  candidate !== undefined &&
+                  state.withdrawal(key) === undefined
+                ) {
+                  rememberBoundedEntry(modHandoffs, key, recipient, HANDLED_ATTEMPTS_MAX)
+                }
+              }
+              const turn = routing.router.prepare(rendered, checkRecipient, handOver, {
                 frame,
                 guardWrite,
                 handoffEnds: frameDone.promise,
@@ -1438,12 +1447,13 @@ export function createChannelDelivery(input: {
                 ? []
                 : [{ key, id: attempt.messageId, attempt: attempt.attempt }]
             })
+      const armedKeys = new Set<string>()
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
       stopsInFlight.add(answered.promise)
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
-          return [
+          const attempts = [
             ...captured
               .filter(
                 (entry) =>
@@ -1452,11 +1462,37 @@ export function createChannelDelivery(input: {
                   entry.lifetime.isOpen() &&
                   entry.canWithdraw(),
               )
-              .map((entry) => entry.delivery.id),
+              .map(({ delivery: { id, attempt } }) => ({ id, attempt })),
             ...restored
               .filter(({ key }) => routing !== undefined && canWithdraw(routing, key))
-              .map(({ id }) => id),
+              .map(({ id, attempt }) => ({ id, attempt })),
           ]
+          for (const { id, attempt } of attempts) armedKeys.add(handledAttemptKey(id, attempt))
+          return attempts
+        },
+        modWithdrawal(id) {
+          // Armed waiting attempts have no unread row. Resolve the row from the other attempts
+          // handed to the mod, retaining the legacy rule when none or several can account for it.
+          const attempts = new Set<number>()
+          const consider = (key: string): void => {
+            if (armedKeys.has(key)) return
+            const parsed = parseAttemptKey(key)
+            if (parsed?.messageId === id) attempts.add(parsed.attempt)
+          }
+          for (const [key, recipient] of modHandoffs) {
+            if (recipient === input.identity.id) consider(key)
+          }
+          for (const entry of reservations) {
+            if (entry.recipient === input.identity.id) consider(entry.key)
+          }
+          for (const key of routing?.state.receiptAttempts() ?? []) consider(key)
+          const attempt = attempts.size === 1 ? attempts.values().next().value : undefined
+          if (attempt === undefined) {
+            input.stderr(
+              `envoy-channel: cannot identify one attempt for mod-withdrawn message ${id}; Stop uses Dispatch's newest-attempt rule\n`,
+            )
+          }
+          return attempt === undefined ? { id } : { id, attempt }
         },
         async finish(stopped, named = []) {
           // In the order the answer names them: the Sends the bridge withdrew, the captured
@@ -1561,14 +1597,15 @@ export function createChannelDelivery(input: {
                 handledAttemptKey(id, attempt),
               ),
             )
+            const namedIds = new Set(named.map(({ id }) => id))
             const covered = new Set([
-              ...named,
+              ...namedIds,
               ...fromQueue.map(({ id }) => id),
               ...fromRestored.map(({ id }) => id),
             ])
             const unidentified: string[] = []
             for (const id of new Set(stopped)) {
-              if (named.includes(id)) continue
+              if (namedIds.has(id)) continue
               const held = new Map<
                 string,
                 Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
@@ -1662,33 +1699,7 @@ export function createChannelDelivery(input: {
             // withdrawal is left out and answered with an error reply instead.
             // An unknown bridge ID cannot be silently omitted or reported durably withdrawn.
             // Refuse this Stop explicitly, and settle all known withdrawals as unnamed instead.
-            // The mod's unread rows carry only ids. Resolve each from this session's actual
-            // handoffs and held reservations; guessing one of several attempts would withdraw
-            // the wrong Send. Unknown or ambiguous rows keep Dispatch's legacy rule.
-            const names: StopWithdrawal[] =
-              unidentified.length === 0
-                ? named.map((id) => {
-                    const attempts = new Set<number>()
-                    const consider = (key: string) => {
-                      const parsed = parseAttemptKey(key)
-                      if (parsed?.messageId === id) attempts.add(parsed.attempt)
-                    }
-                    for (const [key, recipient] of modHandoffs) {
-                      if (recipient === input.identity.id) consider(key)
-                    }
-                    for (const entry of reservations) {
-                      if (entry.recipient === input.identity.id) consider(entry.key)
-                    }
-                    for (const key of routing?.state.receiptAttempts() ?? []) consider(key)
-                    const attempt = attempts.size === 1 ? attempts.values().next().value : undefined
-                    if (attempt === undefined) {
-                      input.stderr(
-                        `envoy-channel: cannot identify one attempt for mod-withdrawn message ${id}; Stop uses Dispatch's newest-attempt rule\n`,
-                      )
-                    }
-                    return attempt === undefined ? { id } : { id, attempt }
-                  })
-                : []
+            const names: StopWithdrawal[] = unidentified.length === 0 ? [...named] : []
             const answer = new Set(
               names.flatMap(({ id, attempt }) =>
                 attempt === undefined ? [] : [handledAttemptKey(id, attempt)],

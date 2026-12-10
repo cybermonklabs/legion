@@ -991,9 +991,12 @@ The Legion bridge keeps no record of a Send it withdraws, so the server records 
 If the delivery socket closes after the Stop snapshots the queue, the server finds the actual attempt in its current durable reservations before recording the withdrawal.
 Stopped answers carry `withdrawn_attempts`, parallel to `withdrawn`, from the same recorded withdrawals.
 Each bridge-held, queued or restored attempt is a separate entry, even when several share a message id.
-A Stop that withdraws a restored older attempt leaves a newer handed attempt alone unless the bridge withdrew it too.
-For an unread row named by the terminal's mod, the server resolves its attempt from this session's handoffs and held reservations.
-When that identifies no attempt or more than one, the server logs the message id and omits `withdrawn_attempts` from the answer, leaving Dispatch's newest-attempt rule in effect.
+A Stop that withdraws a restored older attempt leaves a newer handed attempt alone unless the bridge withdrew it too or the terminal's mod withdrew its unread person row.
+For an unread row named by the terminal's mod, the server resolves its attempt from this session's person-message handoffs and held reservations before filtering armed waiting attempts by attempt key (`handledAttemptKey`), not message id.
+A retry that became a card contributes no person-message handoff: the mod's note withdraws only person rows, never cards.
+When no attempt or more than one can account for a row, the server logs the message id and sends `null` for that entry in `withdrawn_attempts`.
+Dispatch applies its newest-at-the-press rule only to that entry; every known entry keeps its attempt.
+Deploy the server that reads null entries before the plugin that sends them.
 A bridge ID that matches no unsettled attempt does not disappear from a successful answer: the server returns `cannot_stop` with the unidentified IDs and settles its known withdrawals through the unnamed error path.
 A Send whose record could not be written is left out of the Stop's answer, on the bridge path and on the tmux path, so Dispatch does not mark it Not run, and is answered with an error reply saying a Stop withdrew it; where that reply cannot be posted either, the frame returns to the listener and its next copy goes on as if the Stop came after it.
 No recovery pass hands it to Claude Code.

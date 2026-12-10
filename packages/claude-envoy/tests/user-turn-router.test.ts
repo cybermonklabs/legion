@@ -2733,7 +2733,7 @@ for (const held of [
     if (queued) await settled()
     else await pictureRead.promise
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await withdrawnSend).toBe("withdrawn")
     // The Stop's withdrawal is on disk before the frame settles.
@@ -3140,7 +3140,7 @@ for (const answer of ["200", "a lost answer"] as const) {
     try {
       await accepting.promise
       const stop = channel.markWaitingPersonMessages()
-      expect(await stop.ids?.()).toEqual([MESSAGE])
+      expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
       expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
       expect(await withdrawnSend).toBe("withdrawn")
       expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
@@ -3307,7 +3307,7 @@ for (const [stopAnswer, dispatchHolds] of [
       await until("the Send's accept", () => requests.includes(`accept ${MESSAGE}`))
       await settled()
       const stop = channel.markWaitingPersonMessages()
-      expect(await stop.ids?.()).toEqual([MESSAGE])
+      expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
       expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
       expect(await withdrawn).toBe("withdrawn")
       expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
@@ -3428,7 +3428,7 @@ async function openAcceptWithdrawalAfterRestart(
   try {
     await accepting.promise
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await withdrawn).toBe("withdrawn")
     expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
@@ -3535,7 +3535,10 @@ test("a Send a Stop withdrew while its prepare waited behind an earlier Send's o
   try {
     await accepting.promise
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([EARLIER_SEND, MESSAGE])
+    expect(await stop.ids?.()).toEqual([
+      { id: EARLIER_SEND, attempt: 1 },
+      { id: MESSAGE, attempt: 1 },
+    ])
     expect(await stop.finish([EARLIER_SEND, MESSAGE])).toEqual([
       { id: EARLIER_SEND, attempt: 1 },
       { id: MESSAGE, attempt: 1 },
@@ -3619,7 +3622,7 @@ for (const [name, dispatchHolds] of [
     const command = sendOf(channel)
     await until("the command's queued receipt", () => first.state.command(key) === "queued")
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await command).toBe("withdrawn")
     earlierTaken.resolve()
@@ -3679,7 +3682,7 @@ test("a slash Send's start waits for the action that holds its attempt, and a St
     expect(session.state.command(key)).toBe("queued")
     expect(mod.madeOf("command.run")).toEqual([])
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect((await readUserTurnState(session.stateFile)).withdrawn).toEqual([[key, ""]])
   } finally {
@@ -3733,7 +3736,7 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
   await until("the Send's accept", () => requests.includes(`accept ${MESSAGE}`))
   await settled()
   const stop = channel.markWaitingPersonMessages()
-  expect(await stop.ids?.()).toEqual([MESSAGE])
+  expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
   expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
   expect(await withdrawn).toBe("withdrawn")
   earlierTaken.resolve()
@@ -3848,7 +3851,10 @@ async function unreservedWithdrawal(
   try {
     await accepting.promise
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([EARLIER_SEND, MESSAGE])
+    expect(await stop.ids?.()).toEqual([
+      { id: EARLIER_SEND, attempt: 1 },
+      { id: MESSAGE, attempt: 1 },
+    ])
     expect(await stop.finish([EARLIER_SEND, MESSAGE])).toEqual([
       { id: EARLIER_SEND, attempt: 1 },
       { id: MESSAGE, attempt: 1 },
@@ -4083,7 +4089,7 @@ test("a Stop of a restored older attempt that the mod names by its message id le
     await prompted.promise
     expect(session.nativeRouter.holdsAttempt(handed)).toBe(true)
     const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(session.state.withdrawal(restored)).toBe("")
     expect(session.state.withdrawal(handed)).toBeUndefined()

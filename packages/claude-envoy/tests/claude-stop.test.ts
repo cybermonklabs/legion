@@ -7,7 +7,7 @@ import {
   legacyAgentSubject,
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -1161,6 +1161,8 @@ function terminalStop(
     readonly signal?: AbortSignal
     /** What the mod answers a cancel with: the withdrawal it already committed, if any. */
     readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
+    /** The messages the mod holds an unread row of, as its `session.state` answers. */
+    readonly unread?: () => readonly string[]
   } = {},
 ) {
   const watchers = new Set<(event: ModStopEvent) => void>()
@@ -1174,7 +1176,7 @@ function terminalStop(
   let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
   const mod: ModStopSession = {
     connected: () => input.connected ?? true,
-    stopState: async () => state,
+    stopState: async () => ({ ...state, unread: input.unread?.() ?? state.unread }),
     armStop: async (args) => {
       arms.push(args)
       if (args.turnId !== state.turnId) return false
@@ -1211,7 +1213,7 @@ function terminalStop(
     stopSocket: undefined,
     markWaiting:
       input.mark ??
-      (() => ({ finish: async (_stopped, named = []) => named.map((id) => ({ id })) })),
+      (() => ({ finish: async (_stopped, named = []) => named })),
     sessionId: input.sessionId ?? (() => SESSION),
     log: (line) => logs.push(line),
     tmux: { mod, pane },
@@ -1335,7 +1337,11 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   expect(terminal.keys).toEqual(["Escape"])
   expect(answered).toBe(false)
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
-  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10)] })
+  expect(await stop).toEqual({
+    outcome: "stopped",
+    withdrawn: [messageId(10)],
+    withdrawn_attempts: [null],
+  })
   expect(terminal.logs[0]).toContain('"path":"tmux"')
 })
 
@@ -1345,11 +1351,11 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
 test("a tmux stop's answer leaves out each armed waiting message whose withdrawal record is not on disk", async () => {
   const terminal = terminalStop({
     mark: () => ({
-      ids: async () => [messageId(20), messageId(21)],
+      ids: async () => [20, 21].map((sequence) => ({ id: messageId(sequence), attempt: 1 })),
       finish: async (stopped, named = []) =>
         stopped === undefined
           ? []
-          : [...named.map((id) => ({ id })), { id: messageId(20), attempt: 1 }],
+          : [...named, { id: messageId(20), attempt: 1 }],
     }),
   })
   const stop = terminal.stop.stopTurn(TURN)
@@ -1360,7 +1366,11 @@ test("a tmux stop's answer leaves out each armed waiting message whose withdrawa
     stopReason: "aborted",
     stop: { token, withdrawn: [messageId(10), messageId(20), messageId(21)] },
   })
-  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10), messageId(20)] })
+  expect(await stop).toEqual({
+    outcome: "stopped",
+    withdrawn: [messageId(10), messageId(20)],
+    withdrawn_attempts: [null, 1],
+  })
 })
 
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
@@ -1429,7 +1439,7 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
           finishes.push(stopped)
           return stopped === undefined
             ? []
-            : [...named.map((id) => ({ id })), { id: messageId(12), attempt: 1 }]
+            : [...named, { id: messageId(12), attempt: 1 }]
         },
       }),
     })
@@ -1442,7 +1452,11 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
     expect(terminal.cancelBounds).toEqual([1_000])
     expect(finishes).toEqual([])
     committing.resolve({ token, withdrawn: [messageId(11)] })
-    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(11), messageId(12)] })
+    expect(await stop).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(11), messageId(12)],
+      withdrawn_attempts: [null, 1],
+    })
     expect(finishes).toEqual([[messageId(11)]])
     expect(terminal.keys).toEqual(["Escape"])
     expect(terminal.logs).toHaveLength(1)
@@ -1491,11 +1505,38 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
   expect(finishes).toEqual([undefined, undefined])
 })
 
-test.each([false, true])(
-  "tmux Stop resolves a mod-named row's handed attempt, ambiguous: %s",
-  async (ambiguous) => {
+for (const [scenario, title, attempts, expectedAttempts] of [
+  ["single", "tmux Stop resolves a mod-named row's handed attempt, ambiguous: false", [7], [7]],
+  ["ambiguous", "tmux Stop resolves a mod-named row's handed attempt, ambiguous: true", [7, 8], [null]],
+  [
+    "card",
+    "a tmux Stop after a retry that became a card names the attempt whose unread row the mod withdrew, not the card's",
+    [1, 2],
+    [1],
+  ],
+  [
+    "restored",
+    "a tmux Stop names the retry's unread row the mod withdrew and the restored older attempt it armed, each by its attempt",
+    [2],
+    [2, 1],
+  ],
+  [
+    "mixed",
+    "a tmux Stop preserves a known attempt beside an unknown mod row",
+    [7],
+    [7, null],
+  ],
+] as const) {
+  test(title, async () => {
+    const ambiguous = scenario === "ambiguous"
+    const restored = scenario === "restored"
+    const card = scenario === "card"
+    const mixed = scenario === "mixed"
     const id = messageId(311)
+    const unknown = messageId(312)
     const logs: string[] = []
+    const cards: string[] = []
+    const unread: string[] = []
     let rows = 0
     const state = userTurnState(join(scratch(), "turns.json"), {
       handled: [],
@@ -1505,8 +1546,11 @@ test.each([false, true])(
     const session = modSession({
       link: {
         connected: () => true,
-        request: async <N extends ModCallName>(call: N) => {
+        request: async <N extends ModCallName>(call: N, args: ModCallArguments[N]) => {
           if (call !== "session.message") throw new Error(`unexpected call: ${call}`)
+          const { message } = args as ModCallArguments["session.message"]
+          if (message.kind !== "person") throw new Error("expected a person's message")
+          unread.push(message.messageId)
           return { as: "row", uuid: `row-${++rows}` } as ModCallResults[N]
         },
       },
@@ -1521,12 +1565,21 @@ test.each([false, true])(
       sessionId: () => SESSION,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => ({
-            message_id: id,
-            body: "person's words",
-            delivery: "steer",
-            write_receipt: "pending",
-          }),
+          acceptMessageDelivery: async (_id: string, attempt: number) => {
+            if (card && attempt === 2) {
+              throw new DispatchServiceError(
+                "ACCEPT_ALREADY_ACCEPTED",
+                409,
+                "attempt 1 was accepted",
+              )
+            }
+            return {
+              message_id: id,
+              body: "person's words",
+              delivery: "steer",
+              write_receipt: "pending",
+            }
+          },
           confirmMessageDeliveryWritten: async () => undefined,
         }) as unknown as DispatchClient,
       reply,
@@ -1537,39 +1590,55 @@ test.each([false, true])(
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, process.cwd()),
       notifier: {
-        notification: async () => {
-          throw new Error("not a card")
+        notification: async (notification) => {
+          if (!card) throw new Error("not a card")
+          cards.push(notification.content)
         },
       },
       routing: () => ({ router, state }),
-      unreadPersonMessages: async () => [],
+      unreadPersonMessages: async () => [...unread],
       reply,
       stderr: (line) => logs.push(line),
     })
-    for (const attempt of ambiguous ? [7, 8] : [7]) {
+    // The restored case uses the router test's reserved attempt 1, but hands the retry to the
+    // mod as an unread row rather than a prompt Claude Code already holds.
+    if (restored) await state.handle(`${id}#1`)
+    for (const attempt of attempts) {
       expect(await delivery.enqueue(send(311, { attempt }), openDelivery)).toBe(true)
     }
-    const terminal = terminalStop({ mark: delivery.markWaitingPersonMessages })
+    expect(cards).toHaveLength(card ? 1 : 0)
+    expect(unread).toHaveLength(ambiguous ? 2 : 1)
+    // A row inherited from an earlier server has no handed-attempt record in this process.
+    if (mixed) unread.push(unknown)
+    const terminal = terminalStop({
+      mark: delivery.markWaitingPersonMessages,
+      unread: () => unread,
+    })
     const pending = terminal.stop.stopTurn(TURN)
     await terminal.keyed
-    const { token } = await terminal.armed
-    terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id] } })
+    const { token, waiting } = await terminal.armed
+    expect(waiting).toEqual(restored ? [id] : [])
+    terminal.complete({
+      stopReason: "aborted",
+      stop: { token, withdrawn: mixed ? [id, unknown] : [id] },
+    })
     const outcome = await pending
     expect(outcome).toEqual({
       outcome: "stopped",
-      withdrawn: [id],
-      ...(ambiguous ? {} : { withdrawn_attempts: [7] }),
+      withdrawn: restored ? [id, id] : mixed ? [id, unknown] : [id],
+      withdrawn_attempts: expectedAttempts,
     })
     expect(parseAgentStreamInterruptAnswer({ v: 1, ...outcome })).not.toBeNull()
+    if (restored) expect(state.withdrawal(`${id}#1`)).toBe("")
     expect(logs.filter((line) => line.includes("cannot identify one attempt"))).toEqual(
-      ambiguous
+      ambiguous || mixed
         ? [
-            `envoy-channel: cannot identify one attempt for mod-withdrawn message ${id}; Stop uses Dispatch's newest-attempt rule\n`,
+            `envoy-channel: cannot identify one attempt for mod-withdrawn message ${mixed ? unknown : id}; Stop uses Dispatch's newest-attempt rule\n`,
           ]
         : [],
     )
-  },
-)
+  })
+}
 
 test("tmux counts the mod's unread rows after server reconnect, refuses 101 before accept, and holds the next Send until the note", async () => {
   const rows = Array.from({ length: 99 }, (_, index) => messageId(index + 1))
@@ -1638,7 +1707,11 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
   expect(accepted).toHaveLength(1)
   const withdrawn = rows.splice(0)
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn } })
-  expect(await stop).toEqual({ outcome: "stopped", withdrawn })
+  expect(await stop).toEqual({
+    outcome: "stopped",
+    withdrawn,
+    withdrawn_attempts: [...Array(99).fill(null), 1],
+  })
   expect(withdrawn).toHaveLength(100)
   expect(await after).toBe(true)
   expect(accepted).toEqual([100, 102].map(messageId))
