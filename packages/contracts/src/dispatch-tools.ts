@@ -1166,9 +1166,9 @@ export const PROJECT_KEY_RULE =
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
- *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one. A
- *  missing project is each schema's own refusal. */
+ *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
+ *  `dispatch_project_update` and `dispatch_plans`, which send it in the request path, and
+ *  `dispatch_search` past an empty one. A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -2048,7 +2048,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_comment",
-    example: { issue: "DSP-1", body: "Looks good." },
+    example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
       "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
       "Do not use it for an exact replacement; use " +
@@ -2089,11 +2089,17 @@ export const dispatchToolSpecs = [
       turn: z
         .enum(["agent", "human"])
         .describe(
-          "Only with reply_to_ask: who holds the turn after this reply. agent: a progress note - " +
-            "you keep the turn and the ask stays 'Waiting on agents' for the human; human (default): " +
-            "you need the human to act - the ask returns to 'Waiting on you'. human does not " +
-            "apply to an approval request a newer version moved: it stays with you until dispatch " +
-            "request-approval hands it back at the current version."
+          "Only with reply_to_ask, on an open ask: who holds the turn after this reply. agent: a " +
+            "progress note - you keep the turn and the ask stays 'Waiting on agents' for the human; " +
+            "human (default): you need the human to act - the ask returns to 'Waiting on you'. An " +
+            "answered or resolved ask has no turn: whatever turn says, a reply under it reaches the " +
+            "Inbox of each person who asked, answered or replied in its thread, so write one there " +
+            "only to answer what a person asked there, or with your own question, a disagreement, a " +
+            "correction, a fact a person needs to decide or act or a record line a skill fixes for a " +
+            "program to read, never an acknowledgement or a status update nobody asked for. Write " +
+            "to another agent by Envoy, not there; a record line keeps any mention its form names. " +
+            "human does not apply to an approval request a newer version moved: it stays with you " +
+            "until dispatch request-approval hands it back at the current version."
         )
         .optional(),
       mentions: z
@@ -2712,8 +2718,9 @@ export const dispatchToolSpecs = [
       "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
       "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
-      "`://`, a private or Dispatch host, or an issue key of one of its projects; the record keeps " +
-      "the whole reading. --dry-run prints the line the record would print, and records nothing. " +
+      "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
+      "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
+      "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +
       "role, and the command says so. The command sends no role. A call that names role is " +
@@ -3295,6 +3302,45 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: projectKeyValidation,
+  },
+  {
+    name: "dispatch_delivery_rank",
+    example: {
+      project: "CORE",
+      body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
+    },
+    description:
+      "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
+      "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+      "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
+      "It answers a decision or unread with a reason, never a partial decision. " +
+      "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+      body: z
+        .object(
+          {
+            returned: z
+              .array(z.string())
+              .describe("Issue keys of work that returned, in line order."),
+            starting: z.array(z.string()).describe("Issue keys of new starts."),
+            holding: z
+              .array(z.string())
+              .optional()
+              .describe("Issue keys that already hold a slot."),
+            waiting: z
+              .array(z.string())
+              .optional()
+              .describe("Keys in returned or starting that wait for a slot."),
+          },
+          { strict: true }
+        )
+        .describe(
+          "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
+        ),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
   },
   {
     name: "dispatch_issues",

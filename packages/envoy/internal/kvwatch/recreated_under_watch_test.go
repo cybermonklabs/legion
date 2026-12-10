@@ -7,13 +7,16 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recreateNoticeBound is how soon a watcher must find, by itself, that its bucket was deleted and
-// created again: well inside the listener's 30 s self-health tick, which is the only caller of
-// Check today and so the only thing that finds it.
+// recreateNoticeBound is the longest the watcher's own stream probe may wait before it finds, by
+// itself, that its bucket was deleted and created again: well inside the listener's 30 s
+// self-health tick, which is the only caller of Check today and so the only other thing that finds
+// it.
 const recreateNoticeBound = 20 * time.Second
 
 // A bucket deleted and created again under a live watcher is a new incarnation the copy no longer
@@ -21,10 +24,11 @@ const recreateNoticeBound = 20 * time.Second
 // stream's last sequence + 1, so it skips the new bucket's first records, every one of them when
 // the old stream was the longer. The copy must stop following before it applies any record of the
 // new bucket, and the watcher must read the new bucket whole by itself, with no Check and no
-// Rewatch, so a list never answers from a copy that silently misses records its bucket holds
-// (INFRA-261). Both shapes run: the old stream shorter than the new one (the reset consumer
+// Rewatch, so a list never answers from a copy that silently misses records its bucket holds.
+// Both shapes run: the old stream shorter than the new one (the reset consumer
 // delivers the new bucket's tail as if it were followed) and longer (it delivers nothing).
 func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []struct {
 		name       string
 		oldWrites  int
@@ -34,6 +38,7 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 		{name: "old stream longer", oldWrites: 200, newRecords: 40},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			uri := testnats.URL(t)
 			conn, kv := bucket(t, uri)
 			for i := range shape.oldWrites {
@@ -59,7 +64,9 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 					whileFollowed = append(whileFollowed, entry.Key())
 				}
 			}}
-			w = kvwatch.New("test cache", kv, into)
+			timers := &pending{}
+			w = kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()),
+				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)
@@ -76,34 +83,35 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 			}
 
 			// No Check and no Rewatch: the watcher alone must find the new incarnation and read it.
-			whole := func() bool {
-				if into.has("ghost") || !w.Following() || w.Epoch() != 1 {
-					return false
-				}
+			// The read's idle waits use their own hook. Of the waits armed by WithAfterFunc, the
+			// probe is the newest apart from a re-read and a discarded watcher's drain bound.
+			// This checks the delay the watcher asked for, whatever its default.
+			probe := timers.lastBut(t, rereadNow, bus.AbandonedWatcherDrain)
+			if probe.delay > recreateNoticeBound {
+				t.Fatalf("stream probe delay = %v, want at most %v", probe.delay, recreateNoticeBound)
+			}
+			probe.fire()
+			timers.last(t, rereadNow).fire()
+
+			whole := func() (string, bool) {
+				ghost, following, epoch := into.has("ghost"), w.Following(), w.Epoch()
+				missing := 0
 				for _, key := range keys {
 					if !into.has(key) {
-						return false
+						missing++
 					}
 				}
-				return true
+				mu.Lock()
+				applied := len(newApplied)
+				mu.Unlock()
+				reading := fmt.Sprintf("ghost kept %v, %d of %d new records missing, Following %v, Epoch %d (%d new records applied)",
+					ghost, missing, len(keys), following, epoch, applied)
+				return reading, !ghost && following && epoch == 1 && missing == 0
 			}
-			deadline := time.Now().Add(recreateNoticeBound)
-			for !whole() && time.Now().Before(deadline) {
-				time.Sleep(50 * time.Millisecond)
-			}
-			missing := 0
-			for _, key := range keys {
-				if !into.has(key) {
-					missing++
-				}
-			}
+			testwait.Until(t, "the new bucket to be read whole in epoch 1 without Check", whole)
 			mu.Lock()
-			applied, followed := len(newApplied), append([]string(nil), whileFollowed...)
+			followed := append([]string(nil), whileFollowed...)
 			mu.Unlock()
-			if !whole() {
-				t.Errorf("%s after the recreate: ghost kept %v, %d of %d new records missing, Following %v, Epoch %d (%d new records applied); want the new bucket read whole in epoch 1 with no Check",
-					recreateNoticeBound, into.has("ghost"), missing, len(keys), w.Following(), w.Epoch(), applied)
-			}
 			if len(followed) > 0 {
 				t.Errorf("%d records of the new bucket were applied while the copy still reported Following (first %q); want following stopped before any of them",
 					len(followed), followed[0])
