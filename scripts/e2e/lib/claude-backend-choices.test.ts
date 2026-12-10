@@ -24,13 +24,14 @@ import {
 } from "./script-functions";
 
 // Credential and trust boundaries of claude-backend-tmux.sh: mise's untrusted-config refusal,
-// removal of a Legion role's environment, and separation of the driver's proof-human gh from
-// every service. The GitHub route's rows check the roles' credentials, repository scope and TLS
-// trust on the proxy route, and their separation from the key route.
+// removal of a Legion role's environment, separation of the driver's proof-human gh from every
+// service, and the Postgres password's private env file rather than Docker arguments. The GitHub
+// route's rows check the roles' credentials, repository scope and TLS trust on the proxy route,
+// and their separation from the key route.
 // Each row runs the script's own functions, taken by name, under its `set -Eeuo pipefail` with
 // lib/rig.sh sourced first. A route's row sources lib/github-apps.sh, or lib/workflow.sh, which
 // sources it, as the script does. PATH holds the host's real programs and this file's stand-ins
-// for gh, mise, agent-secrets, bun and the daemon; each records how it was called.
+// for gh, mise, agent-secrets, bun, Docker and the daemon; each records how it was called.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
@@ -332,6 +333,39 @@ start_kept() { given_path "$@"; }
 start_daemon
 start_listener
 start_dispatch`;
+
+host.test("Postgres keeps its password in a private env file and out of Docker arguments", () => {
+  const dockerBin = join(dir, "docker-bin");
+  mkdirSync(dockerBin);
+  // Record every argument separately. Only port needs an answer; nothing listens on that port.
+  standIn(
+    join(dockerBin, "docker"),
+    `printf '%s\\0' "$@" | jq -cRs 'split("\\u0000")[:-1]' >>"$RECORDS/docker"
+case $1 in
+run|exec) exit 0 ;;
+port) printf '127.0.0.1:15432\\n' ;;
+*) exit 2 ;;
+esac`
+  );
+  const password = crypto.randomUUID();
+  const r = run(
+    `${fn("start_postgres")}
+${assignment("pg_container")}
+printf '%s' "$TEST_POSTGRES_PASSWORD" >"$work/postgres-password"
+start_postgres`,
+    [dockerBin, hostBin],
+    { TEST_POSTGRES_PASSWORD: password }
+  );
+  if (r.code !== 0) throw new Error(`start_postgres exited ${r.code}:\n${r.out}${r.err}`);
+  const calls = records(r, "docker").map((line) => JSON.parse(line) as string[]);
+  if (!calls.some((argv) => argv[0] === "run")) {
+    throw new Error("start_postgres made no docker run; its password arguments were not exercised");
+  }
+  const envFile = join(r.run, "work", "postgres.env");
+  expect(readFileSync(envFile, "utf8").split("\n")).toContain(`POSTGRES_PASSWORD=${password}`);
+  expect(statSync(envFile).mode & 0o777).toBe(0o600);
+  expect(calls.flat().some((arg) => arg.includes(password))).toBe(false);
+});
 
 host.describe("the real gh the daemon's PATH starts with (lib/rig.sh's real_bin_path)", () => {
   const link = `realbin=$(real_bin_path "$work/realbin" gh)
