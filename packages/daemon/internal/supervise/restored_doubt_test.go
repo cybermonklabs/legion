@@ -758,19 +758,31 @@ func TestARestoredDoubtEndsAtItsOwnResult(t *testing.T) {
 }
 
 // sentByAnEarlierDaemon is the crash of TestAstraCrashBetweenTurnStartAndDeliveryPersistence: the
-// daemon sent the task and the agent acknowledged it, and the daemon went down before it recorded
-// the turn the task started, so the stored row holds the task acknowledged and unconfirmed. The
-// daemon restarts with no shim connected. It answers the task's delivery id.
-func sentByAnEarlierDaemon(h *harness) string {
+// daemon sent deliver's task and the agent acknowledged it, and the daemon went down before it
+// recorded the turn the task started, so the stored row holds the task acknowledged and
+// unconfirmed. The daemon restarts with no shim connected. It answers the prompt that carried the
+// task.
+func sentByAnEarlierDaemon(h *harness, deliver RequestDeliver) fake.Prompt {
 	h.t.Helper()
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-	id := h.wantPrompts(1)[0].DeliveryID
-	if stored, ok := h.store.delivery(h.token); !ok || stored.ID != id || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-		h.t.Fatalf("fixture: the stored delivery is %+v (held %t), want %s acknowledged and unconfirmed", stored, ok, id)
+	h.must(deliver)
+	sent := h.wantPrompts(1)[0]
+	if stored, ok := h.store.delivery(h.token); !ok || stored.ID != sent.DeliveryID || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
+		h.t.Fatalf("fixture: the stored delivery is %+v (held %t), want %s acknowledged and unconfirmed", stored, ok, sent.DeliveryID)
 	}
 	restartWithNoShim(h)
-	return id
+	return sent
+}
+
+// theAgentsWord confirms the task by the question the hello's send asks.
+func theAgentsWord(h *harness, id string) {
+	h.t.Helper()
+	h.conn.SetStreaming(true)
+	h.connect()
+	h.wantState(StateWorking)
+	h.wantPrompts(1)
+	wantStoredConfirmed(h, id)
+	h.conn.SetStreaming(false)
 }
 
 // The restart's question confirms a stored task an earlier daemon's prompt carried on the agent's
@@ -788,16 +800,6 @@ func sentByAnEarlierDaemon(h *harness) string {
 //     turn is that prompt's and the confirmation is not in doubt: the turn's end retires the task,
 //     and neither line is logged.
 func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
-	// theAgentsWord confirms the task by the question the hello's send asks.
-	theAgentsWord := func(h *harness, id string) {
-		h.t.Helper()
-		h.conn.SetStreaming(true)
-		h.connect()
-		h.wantState(StateWorking)
-		h.wantPrompts(1)
-		wantStoredConfirmed(h, id)
-		h.conn.SetStreaming(false)
-	}
 	// aStartNamingNoDelivery confirms the task by a turn start the question takes for the task's.
 	aStartNamingNoDelivery := func(h *harness, id string) {
 		h.t.Helper()
@@ -820,7 +822,7 @@ func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			doubt := sentByAnEarlierDaemon(h)
+			doubt := sentByAnEarlierDaemon(h, RequestDeliver{Claim: h.token, Task: "implement the plan"}).DeliveryID
 			tc.confirm(h, doubt)
 
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -839,7 +841,7 @@ func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
 
 	t.Run("a turn start naming the pending delivery", func(t *testing.T) {
 		h := newHarness(t)
-		id := sentByAnEarlierDaemon(h)
+		id := sentByAnEarlierDaemon(h, RequestDeliver{Claim: h.token, Task: "implement the plan"}).DeliveryID
 		h.conns.Register(h.token, h.conn)
 		h.must(StreamTurnStart{Claim: h.token, DeliveryID: id})
 		h.wantState(StateWorking)

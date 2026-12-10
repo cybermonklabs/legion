@@ -422,21 +422,21 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it,
-and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
-anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
-writing to that server, the server's record and the client's sentence together. They share
-`test/dispatch-cli-live.ts` (also imported by relative path, not a package export), which holds the
-real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
-(one run of the CLI as the session a row names, with its exit status and both streams),
-`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
-person's and the machine's writes, and the issue and document a row writes about; each file keeps
-the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
-`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
-another tree's build for a negative control. A test that uses this stack runs only with
-`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
-the variable set it fails rather than skips. So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
+recorded result stores the role its session holds on the issue and not a role the request names,
+and what the CLI prints of it, and `src/__tests__/typed-block-insert.live.test.ts` proves that
+`dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
+requirement; each is the real CLI writing to that server, the server's record and the client's
+sentence together. They share `test/dispatch-cli-live.ts` (also imported by relative path, not a
+package export), which holds the real CLI's `docEdit`, `docEditOps` (one edit of the operations a
+row names) and `read`, `runAs` (one run of the CLI as the session a row names, with its exit status
+and both streams), `holdRoles` (an issue's role holders, published as the Legion daemon publishes
+them), the person's and the machine's writes, and the issue and document a row writes about; each
+file keeps the constants and the sentences that are its own. The CLI each row runs is this
+checkout's entry `bin/dispatch.ts`, or the built `dispatch` whose absolute path
+`DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative control. A test that uses
+this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL`
+and `go` on `PATH`; with the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
@@ -2187,6 +2187,13 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
+A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
+It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
+It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
+It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
