@@ -228,6 +228,10 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
       );
     });
     await page.goto("/agents");
+    await page.addStyleTag({
+      content: '[data-testid="inbox-drawer"], [data-testid="inbox-drawer"] * { overflow-anchor: none !important; }',
+    });
+    console.log("DIAG anchoring off in the drawer");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
