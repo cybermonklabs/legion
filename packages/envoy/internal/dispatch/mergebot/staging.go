@@ -290,6 +290,20 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if recovery := recoveryOf(jobs); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
+	if push.CompletedAt.IsZero() {
+		runs, err := b.GitHub.StagingRuns(ctx, s.Repo, s.SHA)
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
+			return false, nil
+		}
+		if _, err := b.Store.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+			return false, err
+		}
+		// Re-read the persisted observation before any verdict or first-failure write.
+		return true, nil
+	}
 	state := judgeRun(jobs)
 	if state == RunIncomplete {
 		return false, nil

@@ -19,7 +19,7 @@ const stagingSelect = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
  coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, s.refs_deleted_at,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
  (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)

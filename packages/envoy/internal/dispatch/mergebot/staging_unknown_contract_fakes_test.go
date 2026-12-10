@@ -16,3 +16,7 @@ func (s *finalReviewStore) StagingHold(context.Context, string, []Member) (Stagi
 func (s *finalReviewStore) StagingUnitHold(context.Context, string, []Member) (StagingHold, error) {
 	return StagingHold{}, errors.ErrUnsupported
 }
+
+func (s *finalReviewStore) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
+	return false, errors.ErrUnsupported
+}

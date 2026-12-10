@@ -44,3 +44,16 @@ func (s failGroupRecords) StagingUnitHold(context.Context, string, []mergebot.Me
 func (s *failCauseOnce) StagingUnitHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
 	return mergebot.StagingHold{}, errors.ErrUnsupported
 }
+
+func (s *failGroupOnce) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s failGroupRecords) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
+	return false, errors.ErrUnsupported
+}
