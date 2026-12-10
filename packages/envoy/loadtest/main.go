@@ -102,6 +102,8 @@ commands:
                    listener's POST /v1/oauth/introspect, and an edge's GET /v1/project-repositories,
                    for each identity of a run as the secrets broker answers it; prints the address
                    it serves on (envoyload/brokerstandin.go)
+  envoy-profiles   show -version <v> [-scale <1|10|fanout|topics>], or compare -version <v>
+                   -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles
   envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
                    -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, refusing
                    an unset private input; prints the run id (envoyload/job.go)
@@ -206,6 +208,8 @@ func main() {
 		err = envoyload.Capture(os.Args[2:], os.Stdout)
 	case "envoy-broker-standin":
 		err = envoyload.RunBrokerStandInCommand(os.Args[2:])
+	case "envoy-profiles":
+		err = envoyload.RunProfilesCommand(os.Args[2:])
 	case "envoy-job":
 		err = envoyload.RunJobCommand(os.Args[2:])
 	case "envoy-node":
