@@ -340,22 +340,11 @@ jobs:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
       # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
-      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
-      # is a line of its own, so that under bash -e a failed read fails the step.
+      # alone builds them, since the envoy-go jobs that run those tests run there.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux GOARCH=386 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
-          for store in $stores; do
-            CGO_ENABLED=0 GOOS=linux ci_log_guard go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
-          done
-        working-directory: packages/envoy
+        run: .github/scripts/agent-secrets-test-builds.sh
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-test-working-set"
@@ -562,18 +551,12 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
 
-      # envoy-go-build's vet, env and script as that step has them, so the entry holds each tag set
-      # it vets.
+      # envoy-go-build's vet, env and loop as that step has them, so the entry holds each tag set it
+      # vets.
       - name: Vet the envoy module for darwin, as envoy-go-build does
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 ci_log_guard go vet "$flag" ./...
-          done <<< "$flags"
+        run: ../../.github/scripts/go-vet-tag-sets.sh darwin arm64
         working-directory: packages/envoy
 
       - name: Delete the darwin build cache's entries the vet did not use
@@ -641,21 +624,7 @@ jobs:
       - name: Vet the envoy module for linux, its tagged and race files included
         env:
           GOCACHE: ${{ runner.temp }}/go-build-linux-vet
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          goarch=$(go env GOARCH)
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . linux "$goarch")
-          while IFS= read -r flag; do
-            echo "Vetting for linux with $flag"
-            GOOS=linux GOARCH="$goarch" ci_log_guard go vet "$flag" ./...
-          done <<< "$flags"
-          races=$(python3 ../../.github/scripts/go_build_tags.py --race . linux "$goarch")
-          if [ -n "$races" ]; then
-            while read -ra line; do
-              echo "Vetting for linux under -race with ${line[*]}"
-              CGO_ENABLED=1 GOOS=linux GOARCH="$goarch" ci_log_guard go vet -race "${line[@]}"
-            done <<< "$races"
-          fi
+        run: ../../.github/scripts/go-vet-tag-sets.sh --race linux
         working-directory: packages/envoy
 
       - name: Delete the linux vet cache's entries the vet did not use
