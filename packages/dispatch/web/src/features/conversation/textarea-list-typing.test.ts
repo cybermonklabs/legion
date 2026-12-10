@@ -4,7 +4,12 @@ import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing"
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import { listenListTyping, listTabEdit, listTypingEdit } from "./textarea-list-tab";
-import { applyEdit, expectMarked, markedBox, standInExecCommand } from "./textarea-list-tab-fixture";
+import {
+  applyEdit,
+  expectMarked,
+  markedBox,
+  standInExecCommand,
+} from "./textarea-list-tab-fixture";
 
 const engine = createHeadlessProof();
 

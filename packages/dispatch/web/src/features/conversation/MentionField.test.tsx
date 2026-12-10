@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -284,25 +284,21 @@ test("a door opens in a link's address, and a party picked there is its bare add
 // where the list's own command writes them in place of the paste, still comes back: the field
 // records that command's edit as the paste it stands in for, which is what `mapSpans` puts a held
 // block back for.
-test("a block's words cut and pasted before the inner marker of a line of two markers keep the block", () => {
+test("a block's words cut and pasted before the inner marker of a line of two markers keep the block", async () => {
   const before = "Zed\n\n- Alpha\n- - Bravo";
   const changes: MentionFieldChange[] = [];
+  const user = userEvent.setup();
   const { restore } = renderField(undefined, { body: before, changes });
   const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
   const { restore: restoreCommand } = standInExecCommand(field);
-  const beforeInput = (inputType: string, data?: string) =>
-    field.dispatchEvent(
-      new InputEvent("beforeinput", { bubbles: true, cancelable: true, data, inputType })
-    );
   try {
-    // The browser's cut of Zed's block, and then its paste of Zed before the inner marker.
+    // The cut of Zed's block, and then the paste of Zed before the inner marker.
+    await user.click(field);
     field.setSelectionRange(0, "Zed\n\n".length);
-    beforeInput("deleteByCut");
-    fireEvent.change(field, { target: { value: "- Alpha\n- - Bravo" } });
+    await user.cut();
+    expect(field.value).toBe("- Alpha\n- - Bravo");
     field.setSelectionRange("- Alpha\n- ".length, "- Alpha\n- ".length);
-    act(() => {
-      beforeInput("insertFromPaste", "Zed");
-    });
+    await user.paste("Zed");
     expect(field.value).toBe("- Alpha\n- Zed\n  - Bravo");
     expect(changes.map((change) => change.inputType)).toEqual(["deleteByCut", "insertFromPaste"]);
     let spans: BlockSpans = {
