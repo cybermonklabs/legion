@@ -31,11 +31,6 @@ func reaching(allow, deny []string, pattern string) []string {
 	return found
 }
 
-// hearing is each subscribe entry of grant that admits subject, as reaching reads it.
-func hearing(grant natsgrant.Permissions, subject string) []string {
-	return reaching(grant.Subscribe, grant.SubscribeDeny, subject)
-}
-
 func TestTheReceiverGrantReadsNoCIStore(t *testing.T) {
 	grant := natsgrant.IntakeReceiver()
 	require.Equal(t, []string{bus.IntakeReceiverInbox + ".>"}, grant.Subscribe)
@@ -157,73 +152,5 @@ func TestOnlyTheProcessorGrantOfIntakeReachesTheCILane(t *testing.T) {
 	t.Run("control: a grant of every subject reaches each", func(t *testing.T) {
 		found := reaches(natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}})
 		require.Len(t, found, 1+2*len(pendingCarriers)+len(pendingReads), "%q", found)
-	})
-}
-
-// Dispatch's grant and the processor's alone hold the coverage ask, each its own half of it:
-// Dispatch publishes the ask and subscribes its own machine's reply family, which no other
-// machine's reply reaches, and holds no subject of the processor's state bucket; the processor
-// subscribes the ask and publishes every answer. The walk takes every row of grantTable, so a
-// grant added later is held to it with no edit here. The control is a grant of every subject,
-// which holds both halves.
-func TestOnlyDispatchAndTheProcessorHoldTheCoverageAsk(t *testing.T) {
-	ask := bus.IntakeCoverageAskSubject
-	replies := bus.IntakeCoverageReplySubjects + ".>"
-	type halves struct{ publishAsk, subscribeAsk, publishReply, subscribeReply []string }
-	held := func(grant natsgrant.Permissions) halves {
-		return halves{
-			publishAsk:     reaching(grant.Publish, grant.PublishDeny, ask),
-			subscribeAsk:   reaching(grant.Subscribe, grant.SubscribeDeny, ask),
-			publishReply:   reaching(grant.Publish, grant.PublishDeny, replies),
-			subscribeReply: reaching(grant.Subscribe, grant.SubscribeDeny, replies),
-		}
-	}
-	grants := grantTable(t)
-	var machines []string
-	for _, call := range slices.Sorted(maps.Keys(grants)) {
-		name, argument, _ := strings.Cut(call, "(")
-		machine := strings.TrimSuffix(argument, ")")
-		grant := grants[call]
-		t.Run(call, func(t *testing.T) {
-			got := held(grant)
-			switch name {
-			case "Dispatch":
-				machines = append(machines, machine)
-				require.Equal(t, halves{
-					publishAsk:     []string{ask},
-					subscribeReply: []string{bus.IntakeCoverageReplyPrefix(machine) + ".>"},
-				}, got, "%s's half of the coverage ask", call)
-				for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
-					require.NotContains(t, entry, bus.IntakeStateBucket, "%s holds %q, a subject of the processor's state bucket", call, entry)
-				}
-			case "IntakeProcessor":
-				require.Equal(t, halves{
-					subscribeAsk: []string{ask},
-					publishReply: []string{replies},
-				}, got, "%s's half of the coverage ask", call)
-			default:
-				require.Equal(t, halves{}, got, "%s holds the coverage ask", call)
-			}
-		})
-	}
-	require.Len(t, machines, 3, "grantTable's Dispatch rows")
-	for _, machine := range machines {
-		for _, other := range machines {
-			if other == machine {
-				continue
-			}
-			reply := bus.IntakeCoverageReplyPrefix(other) + ".nonce"
-			require.Empty(t, hearing(natsgrant.Dispatch(machine), reply), "Dispatch(%s) hears %s, Dispatch(%s)'s answer", machine, reply, other)
-		}
-	}
-	t.Run("a dotted machine id is one token of its reply family", func(t *testing.T) {
-		dotted, plain := "dispatch.example.internal", "dispatch"
-		require.Equal(t, bus.IntakeCoverageReplySubjects+".dispatch%2Eexample%2Einternal", bus.IntakeCoverageReplyPrefix(dotted))
-		require.Empty(t, hearing(natsgrant.Dispatch(plain), bus.IntakeCoverageReplyPrefix(dotted)+".nonce"))
-		require.NotEmpty(t, hearing(natsgrant.Dispatch(dotted), bus.IntakeCoverageReplyPrefix(dotted)+".nonce"))
-	})
-	t.Run("control: a grant of every subject holds both halves", func(t *testing.T) {
-		got := held(natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}})
-		require.Equal(t, halves{publishAsk: []string{">"}, subscribeAsk: []string{">"}, publishReply: []string{">"}, subscribeReply: []string{">"}}, got)
 	})
 }

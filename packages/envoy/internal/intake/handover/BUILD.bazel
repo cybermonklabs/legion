@@ -2,20 +2,27 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "handover",
-    srcs = ["handover.go"],
+    srcs = [
+        "answer.go",
+        "handover.go",
+        "reader.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/intake/handover",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
 go_test(
     name = "handover_test",
     srcs = [
+        "answer_test.go",
         "marked_writes_test.go",
+        "reader_test.go",
         "state_table_test.go",
     ],
     deps = [

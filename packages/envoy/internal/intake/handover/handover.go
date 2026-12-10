@@ -7,21 +7,26 @@
 // no age limit, and from then on it starts those loops from the record and never waits for the
 // marker again: not after a restart, a rollout, the marker's expiry, or the removal of the
 // setting.
+//
+// Beside the gate (Handover) the package holds the hand-over's reader (Reader), which counts each
+// change of the CI state and redelivery buckets that neither the processor nor a Dispatch
+// replica's fallback marked, and the answerer of Dispatch's coverage asks (Answerer). No file of
+// it imports a Dispatch package: the names both sides read are written here as data.
 package handover
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
-
-// errNotBuilt is what each call answers until the hand-over is built.
-var errNotBuilt = errors.New("intake handover: not built")
 
 // The two keys the hand-over reads.
 const (
@@ -30,6 +35,9 @@ const (
 	// RecordKey is the taken-over record's key in envoy_intake_state.
 	RecordKey = "handover.taken"
 )
+
+// awaitPoll is how often Await reads the hand-over again while the loops wait.
+const awaitPoll = 5 * time.Second
 
 // State is what the processor reads of the hand-over.
 type State int
@@ -55,18 +63,88 @@ type Config struct {
 	// Logger and Metrics take the hand-over's lines and counts.
 	Logger  *slog.Logger
 	Metrics *metrics.Registry
+	// Cursors, where set, writes the reader's first cursor of each bucket (Reader.FirstCursors)
+	// with the record, so no change from before the hand-over is counted. A processor that runs
+	// its reader sets it.
+	Cursors func(ctx context.Context) error
+}
+
+// record is the taken-over record's value: when the processor first read the marker.
+type record struct {
+	At time.Time `json:"at"`
 }
 
 // Handover is one processor's hand-over.
-type Handover struct{}
+type Handover struct {
+	config Config
+}
 
-// New is the hand-over config describes.
-func New(config Config) (*Handover, error) { return nil, errNotBuilt }
+// New is the hand-over config describes. It refuses a config with no bucket.
+func New(config Config) (*Handover, error) {
+	if config.Redelivery == nil || config.State == nil {
+		return nil, errors.New("intake handover: the redelivery and the state buckets are required")
+	}
+	if config.Clock == nil {
+		config.Clock = clock.Real()
+	}
+	if config.Logger == nil {
+		config.Logger = slog.Default()
+	}
+	return &Handover{config: config}, nil
+}
 
 // Decide reads the record and, with none, the marker, writes the record where it reads the
-// marker with no record, and answers the state the loops are in.
-func (h *Handover) Decide(ctx context.Context) (State, error) { return Waiting, errNotBuilt }
+// marker with no record, and answers the state the loops are in. A record another processor
+// wrote first is the record: FromRecord.
+func (h *Handover) Decide(ctx context.Context) (State, error) {
+	if err := ctx.Err(); err != nil {
+		return Waiting, err
+	}
+	if _, err := h.config.State.Get(RecordKey); err == nil {
+		return FromRecord, nil
+	} else if !errors.Is(err, nats.ErrKeyNotFound) {
+		return Waiting, fmt.Errorf("intake handover: read %s: %w", RecordKey, err)
+	}
+	if _, err := h.config.Redelivery.Get(MarkerKey); errors.Is(err, nats.ErrKeyNotFound) {
+		return Waiting, nil
+	} else if err != nil {
+		return Waiting, fmt.Errorf("intake handover: read the stopped marker %s: %w", MarkerKey, err)
+	}
+	if h.config.Cursors != nil {
+		if err := h.config.Cursors(ctx); err != nil {
+			return Waiting, fmt.Errorf("intake handover: write the reader's first cursors: %w", err)
+		}
+	}
+	value, err := json.Marshal(record{At: h.config.Clock.Now().UTC()})
+	if err != nil {
+		return Waiting, err
+	}
+	if _, err := h.config.State.Create(RecordKey, value); errors.Is(err, nats.ErrKeyExists) {
+		return FromRecord, nil
+	} else if err != nil {
+		return Waiting, fmt.Errorf("intake handover: write %s: %w", RecordKey, err)
+	}
+	h.config.Logger.Info("intake handover: read the stopped marker and wrote the taken-over record; the processor's reconcile, its answers and its sweep start", "record", RecordKey)
+	return TookOver, nil
+}
 
 // Await returns once the loops may start (Decide answers TookOver or FromRecord), or with ctx's
-// error once ctx ends first.
-func (h *Handover) Await(ctx context.Context) error { return errNotBuilt }
+// error once ctx ends first. A read that fails is logged and read again.
+func (h *Handover) Await(ctx context.Context) error {
+	for {
+		state, err := h.Decide(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			h.config.Logger.Warn("intake handover: the hand-over could not be read; the loops wait", "error", err)
+		case state != Waiting:
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-h.config.Clock.After(awaitPoll):
+		}
+	}
+}

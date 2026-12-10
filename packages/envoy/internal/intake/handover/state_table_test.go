@@ -94,12 +94,13 @@ func awaitStarts(t *testing.T, h *handover.Handover) {
 	require.NoError(t, h.Await(ctx), "the loops wait though the hand-over lets them start")
 }
 
-// The hand-over on the processor's side (R11 of dispatch://INFRA-8421), its rows that read no
-// Dispatch loop: with no marker and no record the loops wait; the first read of the marker
-// writes the taken-over record and starts them; and from then on a processor that starts starts
-// them from the record, whether the marker has expired or is no longer rewritten. Each row runs on
-// the two buckets of the declaration on a NATS account of its own. The rows that count a Dispatch
-// loop while the record is present are held by the architect until the plan names the detector.
+// The hand-over on the processor's side (R11 of dispatch://INFRA-8421): with no marker and no
+// record the loops wait; the first read of the marker writes the taken-over record and starts
+// them; and from then on a processor that starts starts them from the record, whether the marker
+// has expired or is no longer rewritten. Each row runs on the stores of the declaration on a NATS
+// account of its own. The rows that read a change of a bucket while the record is present are the
+// reader's (handOverReaderRows, reader_test.go); its rows of envoy_ci_evidence wait for
+// dispatch://INFRA-8376's evidence bucket and helper.
 func TestTheHandOverStateTable(t *testing.T) {
 	t.Parallel()
 
@@ -157,4 +158,5 @@ func TestTheHandOverStateTable(t *testing.T) {
 		awaitStarts(t, again)
 		require.Equal(t, taken, rig.record(t), "a restart wrote the taken-over record again")
 	})
+	handOverReaderRows(t)
 }
