@@ -27,7 +27,7 @@ In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with 
 
 ## The start scan
 
-`lib/start-settings.test.ts` holds one rule: no start of an e2e script gives a service a secret in its command line, which every user of the machine reads for as long as the process runs.
+`lib/start-settings.test.ts` checks that a start does not put a secret-named `NAME=value` setting in a process's arguments, which every user of the machine can read while that process runs.
 Its rows are of three kinds.
 
 - The first group drives `lib/rig.sh`'s `start_with_settings`, and `start_held` with `--setting`, with a sentinel password.
@@ -37,24 +37,36 @@ Its rows are of three kinds.
   The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
 - The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan.
-  It reads every simple command of those files in any command position, behind `builtin` or `command` (and `command -p`), and every literal text that bash parses as shell: the text of `bash -c` or `sh -c`, of `trap`, of `mapfile -C` or `readarray -C`, and a declaration's quoted `NAME=…` (`declare 'NAME+=(…)'`).
-  A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name that ends in `_FILE` is a path.
-  The rule is that a form the reader does not read exactly is refused, by file and line, and never read as clean.
+  It visits every simple command and assignment in the syntax tree, in functions, branches, loops and substitutions too.
+  Its claim has three parts: the forms it reads, the forms it refuses by name, and the [named limits](#limits-and-the-real-scripts) below.
+  It is not a complete shell interpreter.
 
 - The third plants trees of its own and holds the scan to the shapes it must find and the ones it must leave alone, with one planted control for each refusal class.
 
 ### The reader of the second kind
 
-A word is read as the texts bash makes of it: its quoted pieces joined, each `$'…'` decoded, each brace expansion expanded, and each `${x…word}` both as the variable and as its word.
-A word whose text holds a secret-named `NAME=` followed by an expansion is a finding, glued forms such as `-eNAME=` and `--env=NAME=` included; a value written whole is in the repository already, so a `NAME=` of literal text is none.
-A word where an expansion builds the name before an `=` is refused, since it may be any name at run time.
-A variable, an array or a function's argument list that a write the reader sees fills with such a word carries it, and every argument that expands it is a finding (`NAME (through $x)`) or a refusal.
-The writes it reads are an assignment, before a command or in a declaration, a `for` variable, `read`, `mapfile`, `readarray`, `printf -v`, `set --`, a nameref, and the words a call gives a function of the scanned files.
-The value of a command substitution, and what `read` or `mapfile` takes from a here-string, a heredoc or a redirect, is read as the words of its commands or of that redirect.
-The reader reads all scanned files as one namespace, as one bash process does with the libraries it sources; a variable a function declares `local` is that function's own.
-It also refuses an `eval`, an expansion whose variable it cannot name (`${!x}`), a write or a declaration whose target name it cannot read of a value that carries a secret or an unread word (a `printf -v` glued to an expansion among them), a write of such a value through a nameref whose target it cannot name, and a word with an `=` that makes more than 64 texts; a nameref whose target it cannot name makes its variable unread, and so does a declaration option it cannot read, which may be `-n`.
-These commands put nothing in a process's arguments, since bash runs them itself, so the reader passes over them: an assignment before a command (`NAME=value cmd`), a declaration (`export`, `local`, `declare`, `typeset`, `readonly`), and the builtins `read`, `echo`, `printf -v`, and `printf` written as the bare command word.
-`command printf`, `env printf` and a path to a printf are read as any other command.
+A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name ending in `_FILE` is a path.
+A word is read with its quoted pieces joined and its `$'…'` quotes decoded.
+Where it holds an `=`, brace expansions and `${x…word}` alternatives are read too, up to 64 texts.
+A secret-named literal `NAME=` followed by an expansion is a finding, including glued `-eNAME=` and `--env=NAME=` forms.
+A setting whose value is written wholly as literal text is not a finding, whether that value is empty or not: the repository holds it already.
+A write of an empty `NAME=` still carries the name, since a later join can give it its value.
+A variable, array or function argument carries the findings and unread words of every write the reader sees, and each argument that expands it reports the carrier (`NAME (through $x)`) or the unread word.
+One word reader serves both writes and process arguments.
+The writes include assignments, declarations (`typeset` included), `for` variables, `${x:=word}`, `${x=word}`, `read`, `mapfile`, `readarray`, `printf -v`, `set --`, namerefs and function arguments.
+The reader parses builtin option clusters to find the variables that `read`, `mapfile` and `readarray` fill.
+Their input includes their own and enclosing redirects, the left side of a pipe, and a function caller's input.
+Substitution output and input data are approximated by the words of their commands or redirects, not by executing them.
+All scanned files share one variable namespace; a variable declared `local` is its function's own.
+The same walk reads literal shell programs after `bash -c` or `sh -c`, after their `--`, in `trap` or `mapfile -C` text, and in quoted declaration assignments.
+It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
+It also reads a shell's literal `-c` text among a wrapper's arguments.
+A function argument that names a shell keeps that fact even beside `-c`, since the function may reorder its arguments.
+Parameter defaults and array splices carry the variable's settings.
+Case operators also carry names that upper-casing makes secret-named; `${NAME@A}` reports a secret-named variable's assignment, and replacement words are read as words.
+These commands put no arguments in a new process because bash runs them itself: assignments before commands, declarations, `read`, `echo`, `printf -v`, and `printf` written as the bare command word.
+The reader still follows their writes.
+`command printf`, `env printf` and a path to a printf are read as other commands.
 A word of a settings channel goes to the service's environment alone, so the reader does not read it as an argument:
 
 | Command | Where a setting goes | Wrapper code |
@@ -66,19 +78,61 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:584-594`, the export at `:591` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
-A word counts as a channel's only where it stands before the command's first literal `--` and before any word that may itself be `--`, one that is only an expansion: bash ends the wrapper's settings at such a word, and each word after it is read as an argument.
-A whole quoted splice of an array stays in the channel only where every write of that array the reader sees is a literal array assignment of settings with literal names and no expansion outside quotes, or, for `start_held` and `start_kept`, of `--setting` pairs or a `setting_flags` call.
-Any other write of the array (`read`, `mapfile`, `printf -v`, a word that is only an expansion, a copy of another array) ends the channel at that splice.
-Shell text inside a heredoc is data: the guard reads the commands of the script itself, not those of a script a heredoc writes.
-A row holds the tree's exact refusals, each a named exception with the reason its words hold no secret in a process's arguments, and a new refusal or an exception the tree no longer refuses fails it.
-Another row holds the findings to the list under "Secret-named settings whose value is no credential", and a finding off the list or a listed site the scan no longer finds fails it.
-The source scan reads scripts in name order, so the rows do not depend on file-system order.
-Another row holds that the scan refuses nothing but the one `eval` of `plan-pointer-drive.sh`, which reads a stand-in's recorded arguments back by design, so a new library that the scan cannot read fails the suite.
+A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.
+Another definition, in that file or elsewhere, makes its arguments ordinary process arguments.
+The channel ends at its first literal `--`, or earlier at a word that may make no word or more than one.
+That is a word with an unquoted expansion, glob or brace expansion, or with a quoted splice that gives each value a word of its own, alone or inside a longer word: `"$@"`, `"${a[@]}"`, the keys `"${!a[@]}"`, the names `"${!prefix@}"`, or an indirect `"${!x}"`, which bash expands as `"${a[@]}"` where `x` holds `a[@]`.
+A quoted scalar, count or `*` join (`"$x"`, `"${#a[@]}"`, `"$*"`, `"${a[*]}"`) is one word.
+A held start's channel also ends at a word that can itself become `--`: one with an expansion before any text other than `-`.
+These checks cover a `--setting` value and each leading service-name, port or descriptor operand, and a leading operand that fails them leaves no channel.
+An exporting wrapper's channel word must also have a literal `NAME=`.
+A whole quoted array splice stays in the channel only if every write the reader sees is a literal list of such settings, or, for held starts, `--setting` pairs or a call of the cited `setting_flags`.
+`setting_flags` (lib/rig.sh's function, which fills the array `setting_flags`) is read through each call of it in every scanned file, since all scanned files share that one array.
+A copied array or any other write ends the channel at the splice, so its contents are read as arguments.
+Shell text a heredoc writes to a file is data, not a program of its writer.
 
-These are the limits of the reader.
-A word that only expands a variable, such as `env "$x"`, is read through the writes of `$x` the reader sees, so a setting in a variable that no scanned file writes, such as one of the environment the scripts start in, is unseen.
-A write whose target name the reader cannot read, of a value that carries nothing, is not followed, so it could put a `--` into an array that a channel splices.
-A value that a command makes is read as that command's words, so a setting whose name and `=` only a command's output joins, such as `$(printf '%s=%s' NAME "$v")` or a line of a file that `mapfile` reads, is unseen.
+### Forms refused by name
+
+The reader names each refusal with its file, line, unread word and reason.
+It refuses expansion-built setting names, including names built in a write, and carries those refusals to each use.
+It refuses `eval`, prompt expansion (`@P`), escape decoding (`@E`), replacements that write an `=` or can join one to a secret-named name, and words with more than 64 texts.
+A secret-named name followed by an expansion that can supply its `=` is refused, including a name a variable holds and an array's `[*]` join with IFS.
+An indirect expansion it cannot name, `$_` and `BASH_REMATCH` are unread, in writes as well as arguments.
+A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
+A declaration option that may be `-n` makes the declared nameref's target unread.
+A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.
+A command string that is not literal or does not parse is refused, as is a computed command whose writes name a shell, `eval`, `trap`, `mapfile`, `readarray` or `xargs`.
+`env -S` and `--split-string` are refused because env splits their text into words.
+An `xargs` command, and a shell that the reader places and that reads its program from standard input, are refused, rather than interpreting their input as arguments or shell.
+Behind a runner word the reader cannot place, such as an option it cannot read or a setting that may be no word or many, every later word may be the command, so a shell word there that may read its program from standard input is refused too.
+
+A row holds every real-tree refusal to an exact named exception with its checked reason.
+The reason either explains why no secret-named setting reaches process arguments or identifies a value outside this `NAME=` rule.
+In particular, `psql_env` gives psql a DSN that may carry a password; that argument is not a `NAME=value` setting, and this check does not make that leak safe.
+A new refusal or an exception no longer refused fails the row.
+Another row compares each complete finding, its carrier included, with the [no-credential list](#secret-named-settings-whose-value-is-no-credential); a new carrier at a listed line fails it too.
+The source scan reads scripts in name order.
+Its separate row permits only `plan-pointer-drive.sh`'s eval of a stand-in's recorded arguments, so an unread source elsewhere fails.
+
+### Limits and the real scripts
+
+An expansion with no write in a scanned file carries nothing known to this reader.
+Thus `env "$x"` can hide a setting from an inherited value, and a computed command can name a shell whose program is unseen when no write identifies it.
+The real starts write their settings arrays in the scanned files and use the listed exporting wrappers for credentials, not an inherited word holding a complete setting or shell program.
+A clean write to a target the reader cannot name is not followed and could put `--` into a channel array.
+The real computed clean targets assign ports, pids, timestamps or names; they do not insert delimiters into the arrays used as settings channels.
+Command output and file contents are not evaluated.
+A name and `=` assembled only by output, such as `$(printf '%s=%s' NAME "$v")`, or a setting read from a file can therefore be unseen.
+The reader also reads the following forms as clean; in the scanned scripts, none of them carries a secret-named setting or runs a shell.
+A shell behind a command that is not one of the reader's runners, such as `stdbuf -oL bash <<<"…"`, is not read, so its standard input is not refused.
+A shell option that a variable holds, as in `f=-c; bash "$f" '…'`, stops the reader at that word, so the command string after it is not read.
+Standard input that an earlier `exec <<<"…"` sets for later commands is not followed into their `read`.
+A literal value that a later word extends, as in `p=DATABASE_URL=a; env "$p$t"`, is not followed: only an empty `NAME=` carries its name to a join.
+A replacement that deletes characters, such as `${s/X/}` on `s="DATABASE_URLX=$t"`, is not read as making a secret-named name.
+An assigning default behind an indirect name, such as `${!n:=…}`, is not read as a write.
+A format string that supplies `NAME=`, as in `printf -v x 'DATABASE_URL=%s' "$t"` or `printf 'DATABASE_URL=%s\n' "$t" | { read -r x; …; }`, is not read, so the variable it fills carries no name.
+The password-formatting command at `claude-backend-tmux.sh:325` writes a private file, not an argument substitution; the environment-entry readers inspect process metadata rather than use those entries to start a service.
+These limits are not refusals and are not evidence that arbitrary shell forms are safe.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
 A program that keeps the rest of the script's environment, as `go test` of `dispatch-served-addresses.sh` does, takes its settings as assignments in front of its command (`NAME=value go test …`), which bash puts in its environment and in no process's arguments.
@@ -91,8 +145,9 @@ The row that asks for no finding holds the scan to exactly this table.
 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
-| `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN` | The word is the text of a wrapper script (`GH_TOKEN="$<var>" exec gh "$@"`), never the token: `run_gh` (`:497`) holds only that text, which `single_quoted` quotes for the wrapper that the bare `printf` of `:499` writes. |
-| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED` | `measure` hands its arguments to `python3 "$peak"`, and its callers below give it jj's test randomness seed, a fixed number. |
+| `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
+| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $label)` | The reader combines a function's positional arguments, so `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
+| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh:1498` | `JJ_RANDOMNESS_SEED` | `$seed` is `shim_rows`'s fifth argument (`:1493`), which its two callers give as `104` (`:1530`) and `203` (`:1635`). |
 | `scripts/e2e/pack-memory-probe.sh:1501` | `JJ_RANDOMNESS_SEED` | `$((seed + 1))`, one past the fixed seed of `:1498`. |
 | `scripts/e2e/pack-memory-probe.sh:1731` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1700`, `:1722`). |

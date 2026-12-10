@@ -299,54 +299,103 @@ function passedOver(
 }
 
 /** The settings channels: the words a start gives a service's environment alone, never a
- *  process's arguments (docs/lib/source-scan.md lists them). `setting_flags K=V…`
- *  (lib/rig.sh:190-194) makes each of its words a `--setting` value. `start_with_settings NAME
- *  K=V… --` (lib/rig.sh:175-183), `exec_with_env K=V… --` (packages/envoy/scripts/lib/
- *  exec-env.sh:50-56, the export at :111), `isolated_exec KEEP K=V… --`
- *  (envoy-session-delivery.sh:584-594, the export at :591) and `isolated K=V… --`
+ *  process's arguments (docs/lib/source-scan.md lists them), each with the one file whose
+ *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
+ *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
+ *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
+ *  KEEP K=V… --` (envoy-session-delivery.sh:584-594, the export at :591) and `isolated K=V… --`
  *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
  *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
  *  exports the word after each `--setting` before their first `--` (:238-247) through
- *  exec_with_env (:267). The channel ends at the command's first literal `--`, or before that at
- *  the first word that may itself be `--` (mayBeDashes): bash ends the wrapper's settings at such
- *  a `--`, so that word and each after it is read as any other. A splice of an array is a word of
- *  the channel only where `shapeOf` says every write of the array the reader sees can put no
- *  `--` there: a list of settings for the exporting wrappers, `--setting` pairs for start_held
- *  and start_kept. Answers the words of the channel. */
+ *  exec_with_env (:267). */
+const channels: Readonly<Record<string, string>> = {
+  setting_flags: "scripts/e2e/lib/rig.sh",
+  start_with_settings: "scripts/e2e/lib/rig.sh",
+  start_held: "scripts/e2e/lib/rig.sh",
+  start_kept: "scripts/e2e/lib/rig.sh",
+  exec_with_env: "packages/envoy/scripts/lib/exec-env.sh",
+  isolated_exec: "scripts/e2e/envoy-session-delivery.sh",
+  isolated: "scripts/e2e/nats-callout-sessions.sh",
+};
+
+/** The words of a command that a settings channel gives the service's environment. A command is
+ *  a channel only where `cited` says the scan's one definition of its name is in the file
+ *  `channels` cites. Its leading operands (the service's name, port and descriptor, or
+ *  isolated_exec's KEEP) are taken by position, so one that may be no word or many (oneWord)
+ *  leaves no channel. The channel ends at the command's first literal `--`, or before it at the
+ *  first word that may be no word, many words or `--`, a `--setting` value included: the
+ *  wrapper's settings may end there, so that word and each after it is read as any other. An
+ *  exporting wrapper's word must be a setting with a literal name (literalSetting). A splice of
+ *  an array is a word of the channel only where `shapeOf` says every write of the array the
+ *  reader sees can put no `--` there: a list of settings for the exporting wrappers, `--setting`
+ *  pairs for start_held and start_kept. */
 function channelOf(
   args: readonly ShellNode[],
   literals: readonly (string | undefined)[],
-  shapeOf: (array: string) => number
+  shapeOf: (array: string) => number,
+  cited: (command: string) => boolean
 ): Set<number> {
   const words = new Set<number>();
   const command = literals[0];
+  if (command === undefined || !cited(command)) return words;
   if (command === "setting_flags") {
     for (let at = 1; at < args.length; at++) words.add(at);
     return words;
   }
   const held = command === "start_held" || command === "start_kept";
-  const from = held
-    ? 4
-    : command === "start_with_settings" || command === "isolated_exec"
-      ? 2
-      : command === "exec_with_env" || command === "isolated"
-        ? 1
-        : -1;
-  const end = literals.indexOf("--", Math.max(from, 1));
-  if (from < 0 || end < 0) return words;
+  const from = held ? 4 : command === "start_with_settings" || command === "isolated_exec" ? 2 : 1;
+  for (let at = 1; at < from; at++) {
+    const operand = args[at];
+    if (operand === undefined || !oneWord(operand)) return words;
+  }
+  const end = literals.indexOf("--", from);
+  if (end < 0) return words;
   for (let at = from; at < end; at++) {
     const word = args[at] as ShellNode;
     const splice = wholeSplice(word);
     if (held && literals[at] === "--setting") {
-      if (at + 1 < end) words.add(++at);
+      const setting = args[at + 1];
+      if (at + 1 >= end || setting === undefined || !oneWord(setting)) break;
+      words.add(++at);
       continue;
     }
-    if (splice !== undefined && (shapeOf(splice) & (held ? pairsShape : settingsShape)) !== 0)
+    if (splice !== undefined && (shapeOf(splice) & (held ? pairsShape : settingsShape)) !== 0) {
       words.add(at);
-    else if (mayBeDashes(word)) break;
-    else if (!held) words.add(at);
+      continue;
+    }
+    if (held) {
+      if (!oneWord(word) || mayBeDashes(word)) break;
+      continue;
+    }
+    if (!literalSetting(word)) break;
+    words.add(at);
   }
   return words;
+}
+
+/** Whether bash gives a word as exactly one word: no expansion outside quotes, which splits, no
+ *  expansion that gives a word of its own for each value even in quotes (manyWords), no glob
+ *  character outside quotes, and no brace expansion. */
+function oneWord(word: ShellNode): boolean {
+  const found = tokens(word);
+  if (found.some((token) => "expansion" in token && !token.quoted)) return false;
+  if (expansionsIn(word).some(manyWords)) return false;
+  if (found.some((token) => "char" in token && !token.quoted && /[*?[]/.test(token.char)))
+    return false;
+  return braces(found)?.length === 1;
+}
+
+/** Whether an expansion gives a word of its own for each value even in quotes, and so may give
+ *  no word or many: `"$@"` and `"${a[@]}"` with any operator, the keys `"${!a[@]}"`, the names
+ *  `"${!prefix@}"`, and an indirect `"${!x}"`, which is `"${a[@]}"` where x holds `a[@]`. A
+ *  count (`"${#a[@]}"`), a `*` join and the last argument (`"${!#}"`) are one word. */
+function manyWords(part: ShellNode): boolean {
+  if (part.Type !== "ParamExp" || part.Length) return false;
+  const name = value(child(part, "Param"));
+  const index = literalWord(child(part, "Index"));
+  if (part.Names !== undefined) return part.Names === "@";
+  if (part.Excl) return index === undefined ? name !== "#" : index !== "*";
+  return name === "@" || index === "@";
 }
 
 /** The channel shapes of an array, as a mask: a list of settings, or of `--setting` pairs. */
@@ -563,51 +612,106 @@ const identifierChar = (token: Token | undefined): boolean =>
 /** The settings one text of a word gives: each secret-named `NAME=` whose name is literal text
  *  and whose value expands (a value written whole is in the repository already), and whether an
  *  `=` follows a name that an expansion builds, which may be any name at run time. An option's
- *  letters glued before the name (`-eNAME=`) are not part of it. */
-function settingsOf(text: readonly Token[]): { secrets: string[]; built?: "variable" | "other" } {
+ *  letters glued before the name (`-eNAME=`) are not part of it. In a value (`dangling`), a
+ *  `NAME=` that ends the text counts too, since a later join gives it its value; and a
+ *  secret-named name that an expansion follows before any `=` is `joined`, since that
+ *  expansion may supply the `=`. A name that is secret-named only once upper-cased is `cased`,
+ *  which `${x^^}` makes a setting, and a secret-named name that stands before such an `=` with
+ *  other text between is `near`, which a replacement (`${x/ /}`) may join to it. */
+function settingsOf(
+  text: readonly Token[],
+  dangling = false
+): {
+  secrets: string[];
+  cased: string[];
+  near: string[];
+  built?: "variable" | "other";
+  joined?: string;
+} {
   const secrets: string[] = [];
+  const cased: string[] = [];
+  const near: string[] = [];
   let built: "variable" | "other" | undefined;
-  text.forEach((token, at) => {
-    if (!("char" in token) || token.char !== "=") return;
+  let joined: string | undefined;
+  const nameBefore = (at: number): { name: string; start: number; before: Token | undefined } => {
     let start = at;
     while (start > 0 && identifierChar(text[start - 1])) start--;
     const before = text[start - 1];
-    if (before !== undefined && "expansion" in before) {
-      built ??= before.expansion.Type === "ParamExp" ? "variable" : "other";
-      return;
-    }
     let name = text
       .slice(start, at)
       .map((each) => ("char" in each ? each.char : ""))
       .join("");
     if (before !== undefined && "char" in before && before.char === "-")
       name = name.replace(/^[a-z]+(?=[A-Z_])/, "");
-    if (
-      name !== "" &&
-      secretName.test(name) &&
-      text.slice(at + 1).some((each) => "expansion" in each)
-    )
-      secrets.push(name);
+    return { name, start, before };
+  };
+  text.forEach((token, at) => {
+    if ("expansion" in token) {
+      const { name } = nameBefore(at);
+      if (name !== "" && secretName.test(name)) joined ??= name;
+      return;
+    }
+    if (token.char !== "=") return;
+    const { name, start, before } = nameBefore(at);
+    if (before !== undefined && "expansion" in before) {
+      built ??= before.expansion.Type === "ParamExp" ? "variable" : "other";
+      return;
+    }
+    const value = text.slice(at + 1);
+    if (!value.some((each) => "expansion" in each) && !(dangling && value.length === 0)) return;
+    if (name !== "" && secretName.test(name)) secrets.push(name);
+    else if (secretName.test(name.toUpperCase())) cased.push(name.toUpperCase());
+    for (let end = start; end > 0; ) {
+      const run = nameBefore(end);
+      if (run.name !== "" && secretName.test(run.name)) near.push(run.name);
+      end = run.start === end ? end - 1 : run.start;
+    }
   });
-  return { secrets, built };
+  return { secrets, cased, near, built, joined };
 }
 
-/** What a variable, an array or a function's arguments may hold: the secret-named settings, and
- *  the words the reader cannot read. */
+/** What a variable, an array or a function's arguments may hold: the secret-named settings, the
+ *  names that upper-casing makes secret-named (`cased`), the secret-named names that end a word
+ *  or stand before a later `=` (`tails`), which a join or a replacement may make a setting, the
+ *  words the reader cannot read, and whether a word of it names a program that runs text as shell
+ *  (`runs`: bash, sh, eval, trap, mapfile, xargs), so that a command whose command word expands
+ *  it may run text the reader cannot read. */
 interface Taint {
   names: Set<string>;
+  cased: Set<string>;
+  tails: Set<string>;
   unread: Set<string>;
+  runs: boolean;
 }
-const clean = (): Taint => ({ names: new Set(), unread: new Set() });
-const tainted = (taint: Taint): boolean => taint.names.size > 0 || taint.unread.size > 0;
+const clean = (): Taint => ({
+  names: new Set(),
+  cased: new Set(),
+  tails: new Set(),
+  unread: new Set(),
+  runs: false,
+});
+const tainted = (taint: Taint): boolean =>
+  taint.names.size > 0 || taint.cased.size > 0 || taint.tails.size > 0 || taint.unread.size > 0;
 
 /** Adds `from` to `into`; answers whether `into` changed. */
 function absorb(into: Taint, from: Taint): boolean {
-  const size = into.names.size + into.unread.size;
+  const sizes = (taint: Taint): number =>
+    taint.names.size + taint.cased.size + taint.tails.size + taint.unread.size;
+  const size = sizes(into);
   for (const name of from.names) into.names.add(name);
+  for (const name of from.cased) into.cased.add(name);
+  for (const name of from.tails) into.tails.add(name);
   for (const piece of from.unread) into.unread.add(piece);
-  return size !== into.names.size + into.unread.size;
+  const runs = into.runs || from.runs;
+  const changed = size !== sizes(into) || runs !== into.runs;
+  into.runs = runs;
+  return changed;
 }
+
+/** The programs that run text as shell, by the name a command word gives them. */
+const shells = /^(?:.*\/)?(?:bash|sh|dash|zsh|ksh|mksh)$/;
+const runsText = (name: string): boolean =>
+  shells.test(name) || ["eval", "trap", "mapfile", "readarray", "xargs"].includes(name);
 
 /** One piece of shell text the reader reads: a scanned file, or a command string that a command
  *  of one hands the shell, with the line its text starts on. */
@@ -620,24 +724,41 @@ interface Unit {
   scope: string;
 }
 
-/** Each simple command of a unit with the function it stands in: the unit's scope at its top. */
-function commandsOf(unit: Unit, visit: (node: ShellNode, scope: string) => void): void {
-  const walk = (node: unknown, scope: string): void => {
+/** A source of standard input that encloses a command: a statement whose redirects reach it, or
+ *  the left side of a pipe that it stands on the right of. */
+type Input = { readonly redirects?: ShellNode; readonly pipe?: ShellNode };
+
+/** Each node of a unit with the function it stands in (the unit's scope at its top) and the
+ *  inputs that enclose it. A function's body is walked with none: its callers give its input. */
+function commandsOf(
+  unit: Unit,
+  visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
+): void {
+  const walk = (node: unknown, scope: string, input: readonly Input[]): void => {
     if (Array.isArray(node)) {
-      for (const each of node) walk(each, scope);
+      for (const each of node) walk(each, scope, input);
       return;
     }
     if (typeof node !== "object" || node === null) return;
     const shell = node as ShellNode;
     if (shell.Type === "FuncDecl") {
-      visit(shell, scope);
-      walk(child(shell, "Body"), `function ${value(child(shell, "Name"))}`);
+      visit(shell, scope, input);
+      walk(child(shell, "Body"), `function ${value(child(shell, "Name"))}`, []);
       return;
     }
-    if ("Pos" in shell) visit(shell, scope);
-    for (const each of Object.values(shell)) if (typeof each === "object") walk(each, scope);
+    if ("Pos" in shell) visit(shell, scope, input);
+    if (shell.Type === "BinaryCmd" && (shell.Op === "|" || shell.Op === "|&")) {
+      walk(child(shell, "X"), scope, input);
+      walk(child(shell, "Y"), scope, [...input, { pipe: child(shell, "X") as ShellNode }]);
+      return;
+    }
+    const inner =
+      "Cmd" in shell && nodes(shell, "Redirs").length > 0
+        ? [...input, { redirects: shell }]
+        : input;
+    for (const each of Object.values(shell)) if (typeof each === "object") walk(each, scope, inner);
   };
-  walk(unit.tree, unit.scope);
+  walk(unit.tree, unit.scope, []);
 }
 
 /** What the reader knows of every variable, array and argument list of a scan, read over all
@@ -647,7 +768,8 @@ interface Reading {
   variables: Map<string, Taint>;
   /** A nameref with a literal target is that target; one without is unread. */
   aliases: Map<string, string | undefined>;
-  functions: Set<string>;
+  /** Every definition of each function, with its file; repeated definitions stay repeated. */
+  functions: Map<string, string[]>;
   locals: Map<string, Set<string>>;
   /** The channel shapes (channelOf) every write of an array that the reader sees leaves it. */
   shapes: Map<string, number>;
@@ -661,13 +783,18 @@ function shapeOf(reading: Reading, array: string, scope: string): number {
   return key === undefined ? 0 : (reading.shapes.get(key) ?? 0);
 }
 
+/** Whether `command` is a settings channel here: the scan's one definition of the name is in the
+ *  file that `channels` cites, so a scanned function of the same name elsewhere ends it. */
+function citedChannel(reading: Reading, command: string): boolean {
+  const files = reading.functions.get(command);
+  return files?.length === 1 && files[0] === channels[command];
+}
+
 /** Whether a word is one setting with a literal name, however bash expands it: `NAME=` in text
- *  first, and no expansion outside quotes after it, which could split it into more words. */
+ *  first, and one word (oneWord), which no split, glob, brace or quoted `@` splice makes into
+ *  none or many. */
 function literalSetting(word: ShellNode): boolean {
-  return (
-    /^[A-Za-z_][A-Za-z0-9_]*=/.test(leadingText(word)) &&
-    tokens(word).every((token) => !("expansion" in token) || token.quoted)
-  );
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(leadingText(word)) && oneWord(word);
 }
 
 /** The key of a variable as `scope` reads it: a function's own for a local, else the global
@@ -688,7 +815,7 @@ function resolved(reading: Reading, name: string, scope: string): string | undef
 /** A variable's taint, through its nameref. */
 function taintOf(reading: Reading, name: string, scope = ""): Taint {
   const target = resolved(reading, name, scope);
-  if (target === undefined) return { names: new Set(), unread: new Set([`$${name}`]) };
+  if (target === undefined) return { ...clean(), unread: new Set([`$${name}`]) };
   const known = reading.variables.get(target);
   if (known !== undefined) return known;
   const found = clean();
@@ -696,42 +823,206 @@ function taintOf(reading: Reading, name: string, scope = ""): Taint {
   return found;
 }
 
-/** The variable an expansion reads: its name, `scope` for an argument, or undefined where the
- *  reader cannot name it (an indirect `${!x}`). Undefined too for one that reads no value: a
- *  count, the names of keys, or `${x:+word}`, whose word is read as a text of its own. */
+/** The variable an expansion reads: its name, `scope` for an argument (`${!#}`, the last one,
+ *  included), or undefined where the reader cannot name it: an indirect `${!x}`, `$_`, which
+ *  every command writes, and BASH_REMATCH, which the last `[[ … =~ … ]]` the shell ran wrote,
+ *  in whichever function that was. Null for one that reads no value: a count, the names of keys,
+ *  the attributes (`@a`), or `${x:+word}`, whose word is read as a text of its own. */
 function expanded(part: ShellNode, scope: string): string | null | undefined {
   if (part.Type !== "ParamExp") return null;
   const name = value(child(part, "Param"));
   const index = literalWord(child(part, "Index"));
-  const op = child(part, "Exp")?.Op;
+  const exp = child(part, "Exp");
+  const op = exp?.Op;
   if (part.Length || part.Names || op === "+" || op === ":+") return null;
+  if (op === "@" && literalWord(child(exp, "Word")) === "a") return null;
+  if (part.Excl && name === "#") return scope;
   if (part.Excl) return index === "@" || index === "*" ? null : undefined;
   if (name === "@" || name === "*" || /^\d+$/.test(name)) return scope;
   if (name === "#" || name === "?" || name === "$" || name === "!" || name === "-") return null;
+  if (name === "_" || name === "BASH_REMATCH") return undefined;
   return name;
 }
 
-/** What one word holds: what each of its texts gives, what each expansion it holds reads, and
- *  what the commands of a substitution in it print, which the reader takes as their words. */
-function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: string): Taint {
-  const taint = clean();
+/** What a word gives a process's arguments, or a variable it is written to: each secret-named
+ *  setting, with the expansion that carries it (`through`), the secret-named names that end one
+ *  of its texts (`tails`), and each piece the reader cannot read, with why. A piece is the whole
+ *  word (`whole`), named after its command, or one expansion of it; one that a variable or a
+ *  substitution brings names the words it brings (`from`). */
+interface WordReading {
+  found: { name: string; through?: string }[];
+  cased: string[];
+  tails: string[];
+  unread: { text: string; why: string; whole?: boolean; from?: string[] }[];
+  runs: boolean;
+}
+
+/** A variable's taint where an expansion reads one the reader can name, else undefined. */
+function taintAt(reading: Reading, token: Token | undefined, scope: string): Taint | undefined {
+  if (token === undefined || !("expansion" in token)) return undefined;
+  const name = expanded(token.expansion, scope);
+  return typeof name === "string" ? taintOf(reading, name, scope) : undefined;
+}
+
+/** The one word reader: what each text of a word gives (settingsOf), what each expansion it
+ *  holds reads, and what the commands of a substitution in it print, which the reader takes as
+ *  their words. Both a command's arguments (readCommand) and every write read words here. An
+ *  operator that rewrites a value is read where the rewrite is known: lower-casing (`,,`, `@L`)
+ *  and `@Q`, `@K`, `@k` keep the variable's settings, upper-casing (`^^`, `@U`, `@u`) adds the
+ *  names it makes secret-named, `@A` gives a secret-named variable's own `NAME=`, and a
+ *  replacement's word is read as a word. `@P`, which runs its text as eval does, `@E`, which
+ *  decodes escapes, and a replacement whose text holds an `=` are refused. A secret-named name
+ *  that ends a variable's words, or stands before a later `=` (`tails`), is refused where another
+ *  expansion follows it, where a `[*]` or `$*` joins those words with IFS's first character, or
+ *  where a replacement rewrites them, since each may supply or join its `=`. `inValue` reads the
+ *  word as a value that a later join may extend (settingsOf). */
+function readWord(
+  reading: Reading,
+  unit: Unit,
+  word: ShellNode,
+  scope: string,
+  inValue: boolean
+): WordReading {
+  const result: WordReading = { found: [], cased: [], tails: [], unread: [], runs: false };
   const source = sourceOf(unit.text, word);
+  const joinedAt = (name: string): void => {
+    result.unread.push({
+      text: source,
+      why: `a secret-named name (${name}) that an expansion follows, which may supply its \`=\``,
+      whole: true,
+    });
+  };
   const each = texts(word);
-  if (each === undefined) taint.unread.add(source);
+  if (each === undefined)
+    result.unread.push({
+      text: source,
+      why: "a word with more texts than this reader reads",
+      whole: true,
+    });
   for (const text of each ?? []) {
-    const { secrets, built } = settingsOf(text);
-    for (const name of secrets) taint.names.add(name);
-    if (built !== undefined) taint.unread.add(source);
+    const { secrets, cased, near, built, joined } = settingsOf(text, inValue);
+    for (const name of secrets) result.found.push({ name });
+    result.cased.push(...cased);
+    result.tails.push(...near);
+    if (built !== undefined)
+      result.unread.push({
+        text: source,
+        why:
+          built === "variable"
+            ? "a setting whose name is a variable, known only at run time"
+            : "a setting whose name this reader does not read exactly",
+        whole: true,
+      });
+    if (joined !== undefined) joinedAt(joined);
+    text.forEach((token, at) => {
+      const before = taintAt(reading, text[at - 1], scope);
+      if ("expansion" in token && before !== undefined)
+        for (const name of before.tails) joinedAt(name);
+    });
+    // The name that ends this text: literal, or the last expansion's own.
+    let start = text.length;
+    while (start > 0 && identifierChar(text[start - 1])) start--;
+    const tail = text
+      .slice(start)
+      .map((token) => ("char" in token ? token.char : ""))
+      .join("");
+    if (secretName.test(tail)) result.tails.push(tail);
+    if (start === text.length)
+      result.tails.push(...(taintAt(reading, text.at(-1), scope)?.tails ?? []));
+    const literal = text.every((token) => "char" in token)
+      ? text.map((token) => ("char" in token ? token.char : "")).join("")
+      : undefined;
+    if (literal !== undefined && runsText(literal)) result.runs = true;
   }
+  const carried = (taint: Taint, spliced: string, label: string, why: string): void => {
+    for (const name of taint.names) result.found.push({ name, through: spliced });
+    result.cased.push(...taint.cased);
+    if (taint.runs) result.runs = true;
+    if (taint.unread.size > 0) result.unread.push({ text: label, why, from: [...taint.unread] });
+  };
   for (const part of expansionsIn(word)) {
+    const spliced = sourceOf(unit.text, part);
+    const piece = `"${spliced}"`;
     if (part.Type === "CmdSubst" || part.Type === "ProcSubst") {
-      for (const inner of wordsOf(part)) absorb(taint, taintOfWord(reading, unit, inner, scope));
+      const inner = clean();
+      for (const each of wordsOf(part)) absorb(inner, taintOfWord(reading, unit, each, scope));
+      // What a substitution prints is not its words, so they name no program it gives.
+      carried(
+        { ...inner, runs: false },
+        spliced,
+        JSON.stringify(spliced),
+        "a substitution whose words come at run time"
+      );
       continue;
     }
+    if (part.Type !== "ParamExp") continue;
+    const exp = child(part, "Exp");
+    const op = String(exp?.Op ?? "");
+    const letter = op === "@" ? literalWord(child(exp, "Word")) : undefined;
+    if (letter === "P") {
+      result.unread.push({
+        text: piece,
+        why: "a prompt expansion, which runs its text as eval does",
+      });
+      continue;
+    }
+    if (letter === "E") {
+      result.unread.push({
+        text: piece,
+        why: "an escape decoding, which may write an `=` into the value",
+      });
+      continue;
+    }
+    const replacement = child(child(part, "Repl"), "With");
+    if (replacement !== undefined && holdsEquals(replacement)) {
+      result.unread.push({ text: piece, why: "a replacement that writes an `=` into the value" });
+      continue;
+    }
+    if (replacement !== undefined) {
+      const replaced = taintOfWord(reading, unit, replacement, scope);
+      result.tails.push(...replaced.tails);
+      carried(replaced, spliced, piece, "a replacement whose words come at run time");
+    }
     const name = expanded(part, scope);
-    if (name !== undefined && name !== null) absorb(taint, taintOf(reading, name, scope));
+    if (name === null) continue;
+    if (name === undefined) {
+      result.unread.push({
+        text: piece,
+        why: "an expansion whose variable this reader cannot name",
+      });
+      continue;
+    }
+    // `${NAME@A}` is the assignment `NAME='value'`: a secret-named NAME gives that setting.
+    if (letter === "A" && secretName.test(name)) result.found.push({ name, through: spliced });
+    const taint = taintOf(reading, name, scope);
+    if (child(part, "Repl") !== undefined && taint.tails.size > 0)
+      result.unread.push({
+        text: piece,
+        why: `a replacement that may join a secret-named name (${[...taint.tails].join(" ")}) to an \`=\``,
+      });
+    if (["^", "^^"].includes(op) || ["U", "u"].includes(letter ?? ""))
+      for (const named of taint.cased) result.found.push({ name: named, through: spliced });
+    carried(taint, spliced, piece, "an array whose words come at run time");
+    const joins = literalWord(child(part, "Index")) === "*" || value(child(part, "Param")) === "*";
+    if (joins && taint.tails.size > 0)
+      result.unread.push({
+        text: piece,
+        why: `a join by IFS's first character after a secret-named name (${[...taint.tails].join(" ")}), which may supply its \`=\``,
+      });
   }
-  return taint;
+  return result;
+}
+
+/** A word as a value: what readWord finds, as one taint. */
+function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: string): Taint {
+  const read = readWord(reading, unit, word, scope, true);
+  return {
+    names: new Set(read.found.map(({ name }) => name)),
+    cased: new Set(read.cased),
+    tails: new Set(read.tails),
+    unread: new Set(read.unread.flatMap(({ text, from }) => from ?? [text])),
+    runs: read.runs,
+  };
 }
 
 /** Each expansion of a word, those in quotes and in a `${x…word}`'s word included, but not those
@@ -802,25 +1093,43 @@ function operandsOf(
         if (argument === undefined && glued === "") return undefined;
         targets.push(argument ?? { Parts: [{ Type: "Lit", Value: glued }] });
       }
-      if (flag === "C") callback = argument;
+      if (flag === "C") callback = argument ?? { Parts: [{ Type: "Lit", Value: glued }] };
       break;
     }
   }
   return { targets: [...targets, ...words.slice(at)], callback };
 }
 
-/** What feeds a command's standard input that the reader sees: a here-string, a heredoc whose
- *  text expands, or a process substitution's commands. */
-function inputOf(reading: Reading, unit: Unit, statement: ShellNode, scope: string): Taint {
+/** What feeds a command's standard input that the reader sees: its own redirects and those of
+ *  each statement that encloses it (a here-string, a heredoc, a file or a process substitution),
+ *  the words of the commands on the left of each pipe that it stands on the right of, and, in a
+ *  function, what the function's callers feed it (`stdin function NAME`, written by writes). */
+function inputOf(
+  reading: Reading,
+  unit: Unit,
+  statement: ShellNode,
+  scope: string,
+  input: readonly Input[]
+): Taint {
   const taint = clean();
-  for (const redirect of nodes(statement, "Redirs")) {
-    const op = String(redirect.Op ?? "");
-    const word = child(redirect, "Word");
-    const heredoc = child(redirect, "Hdoc");
-    if (op === "<<<" && word !== undefined) absorb(taint, taintOfWord(reading, unit, word, scope));
-    if (heredoc !== undefined) absorb(taint, taintOfWord(reading, unit, heredoc, scope));
-    if (op === "<" && word !== undefined) absorb(taint, taintOfWord(reading, unit, word, scope));
+  const redirected = (each: ShellNode): void => {
+    for (const redirect of nodes(each, "Redirs")) {
+      const op = String(redirect.Op ?? "");
+      const word = child(redirect, "Word");
+      const heredoc = child(redirect, "Hdoc");
+      if ((op === "<<<" || op === "<") && word !== undefined)
+        absorb(taint, taintOfWord(reading, unit, word, scope));
+      if (heredoc !== undefined) absorb(taint, taintOfWord(reading, unit, heredoc, scope));
+    }
+  };
+  redirected(statement);
+  for (const { redirects, pipe } of input) {
+    if (redirects !== undefined) redirected(redirects);
+    if (pipe !== undefined)
+      for (const word of wordsOf({ Stmts: [pipe] } as ShellNode))
+        absorb(taint, taintOfWord(reading, unit, word, scope));
   }
+  if (scope.startsWith("function ")) absorb(taint, taintOf(reading, `stdin ${scope}`));
   return taint;
 }
 
@@ -855,15 +1164,231 @@ function commandAt(literals: readonly (string | undefined)[]): number | undefine
   }
 }
 
+/** The commands that run the command their arguments name, with the options each reads before
+ *  it, as getopts reads them: the letters that take an argument and those that take none, the
+ *  long options that take one and those that take none, and the operands before the command
+ *  (timeout's duration). env also takes `NAME=value` words before its command. */
+const runners: Readonly<
+  Record<
+    string,
+    { takes: string; flags: string; longTakes: string[]; long: string[]; operands: number }
+  >
+> = {
+  env: {
+    takes: "uCS",
+    flags: "i0v",
+    longTakes: ["unset", "chdir", "split-string"],
+    long: [
+      "ignore-environment",
+      "null",
+      "debug",
+      "list-signal-handling",
+      "default-signal",
+      "ignore-signal",
+      "block-signal",
+    ],
+    operands: 0,
+  },
+  exec: { takes: "a", flags: "cl", longTakes: [], long: [], operands: 0 },
+  nice: { takes: "n", flags: "0123456789", longTakes: ["adjustment"], long: [], operands: 0 },
+  nohup: { takes: "", flags: "", longTakes: [], long: [], operands: 0 },
+  setsid: { takes: "", flags: "cfw", longTakes: [], long: ["ctty", "fork", "wait"], operands: 0 },
+  timeout: {
+    takes: "sk",
+    flags: "v",
+    longTakes: ["signal", "kill-after"],
+    long: ["preserve-status", "foreground", "verbose"],
+    operands: 1,
+  },
+};
+
+/** The index of the command a runner at `at` runs: past its options, its operands and, for env,
+ *  its settings. `split` where env's literal option prefix names string splitting (`-S`), even
+ *  with an expanded value; otherwise undefined for a word that is not literal text. */
+function runnerCommand(
+  args: readonly ShellNode[],
+  literals: readonly (string | undefined)[],
+  at: number
+): number | "split" | undefined {
+  const name = (literals[at] ?? "").replace(/^.*\//, "");
+  const runner = runners[name];
+  if (runner === undefined) return undefined;
+  let next = at + 1;
+  for (; next < args.length; next++) {
+    const literal = literals[next];
+    const option = literal ?? leadingText(args[next] as ShellNode);
+    if (option === "--") {
+      if (literal === undefined) return undefined;
+      next++;
+      break;
+    }
+    if (name === "env" && option === "-" && literal !== undefined) continue;
+    if (!option.startsWith("-") || option === "-") {
+      if (literal === undefined) return undefined;
+      break;
+    }
+    if (option.startsWith("--")) {
+      const long = option.slice(2).split("=")[0] ?? "";
+      if (
+        name === "env" &&
+        long === "split-string" &&
+        (literal !== undefined || option.includes("="))
+      )
+        return "split";
+      if (literal === undefined) return undefined;
+      if (runner.longTakes.includes(long)) {
+        if (!option.includes("=")) next++;
+        continue;
+      }
+      if (runner.long.includes(long)) continue;
+      return undefined;
+    }
+    for (let letter = 1; letter < option.length; letter++) {
+      const flag = option[letter] ?? "";
+      if (runner.flags.includes(flag)) continue;
+      if (!runner.takes.includes(flag)) return undefined;
+      if (name === "env" && flag === "S") return "split";
+      if (literal === undefined) return undefined;
+      if (letter + 1 === option.length) next++;
+      break;
+    }
+    if (literal === undefined) return undefined;
+  }
+  for (let operand = 0; operand < runner.operands; operand++, next++) {
+    const word = args[next];
+    if (word === undefined || !oneWord(word)) return undefined;
+  }
+  if (name === "env")
+    for (; next < args.length; next++) {
+      const word = args[next] as ShellNode;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(leadingText(word))) break;
+      if (!oneWord(word)) return undefined;
+    }
+  return next;
+}
+
+/** A program a simple command runs that the reader reads as text, or refuses: a `-c` string
+ *  of a shell with the words after it as its arguments (`own`), `trap`'s text, or `mapfile -C`'s
+ *  or `readarray -C`'s callback (`string`); a shell that reads its program from standard input
+ *  (`stdin`); `xargs`, which makes its input into arguments; env's `-S`, which splits a string
+ *  into words (`split`); and a command word that is not literal text (`word`), which may name a
+ *  shell. */
+type Program =
+  | { kind: "string"; command: string; text: ShellNode; args: readonly ShellNode[]; own: boolean }
+  | { kind: "stdin"; command: string }
+  | { kind: "xargs" }
+  | { kind: "split"; command: string }
+  | { kind: "word"; word: ShellNode };
+
+/** Each program a simple command may run (Program), found at its command word and at the
+ *  command of each runner before it (runners). Where a runner's options cannot be read, each
+ *  later word may be the command it runs, including one whose writes identify a shell and a
+ *  shell that reads its program from standard input. */
+function programsOf(args: readonly ShellNode[]): Program[] {
+  const literals = args.map(literalWord);
+  const first = commandAt(literals);
+  if (first === undefined) return [];
+  const found: Program[] = [];
+  const candidates: number[] = [];
+  for (let at = first; at < args.length; ) {
+    candidates.push(at);
+    const next = runnerCommand(args, literals, at);
+    if (next === "split") {
+      found.push({ kind: "split", command: `${literals[at]} -S` });
+      break;
+    }
+    if (next === undefined) {
+      if (runners[(literals[at] ?? "").replace(/^.*\//, "")] !== undefined)
+        for (let later = at + 1; later < args.length; later++) candidates.push(later);
+      break;
+    }
+    const skip = commandAt(literals.slice(next));
+    if (skip === undefined) break;
+    at = next + skip;
+  }
+  // A shell's program: its `-c` text and the words after it, or its standard input.
+  const shellAt = (at: number): void => {
+    let next = at + 1;
+    let string = false;
+    let stdin = false;
+    for (; next < args.length; next++) {
+      const option = literals[next];
+      if (option === undefined || option === "-" || !/^[-+]/.test(option)) break;
+      if (option === "--") {
+        next++;
+        break;
+      }
+      if (option.startsWith("--")) {
+        if (option === "--rcfile" || option === "--init-file") next++;
+        continue;
+      }
+      if (option.includes("c")) string = true;
+      if (option.includes("s")) stdin = true;
+      if (/[oO]/.test(option)) next++;
+    }
+    const operand = args[next];
+    const command = literals[at] ?? "a command word that may be a shell, with";
+    if (string && operand !== undefined)
+      found.push({ kind: "string", command, text: operand, args: args.slice(next + 1), own: true });
+    else if (!string && (stdin || operand === undefined)) found.push({ kind: "stdin", command });
+  };
+  for (const at of candidates) {
+    const word = args[at] as ShellNode;
+    const name = (literals[at] ?? "").replace(/^.*\//, "");
+    if (literals[at] === undefined) {
+      found.push({ kind: "word", word });
+      // A command word the reader cannot read may be a shell: a `-c` after it gives its text.
+      if (/^-[A-Za-z]*c/.test(literals[at + 1] ?? "")) shellAt(at);
+      continue;
+    }
+    if (name === "xargs") found.push({ kind: "xargs" });
+    if (name === "trap") {
+      const text = literals[at + 1] === "--" ? at + 2 : at + 1;
+      const given = literals[text];
+      if (args[text] !== undefined && given !== "-" && !/^-[lp]$/.test(given ?? ""))
+        found.push({
+          kind: "string",
+          command: name,
+          text: args[text] as ShellNode,
+          args: [],
+          own: false,
+        });
+    }
+    if (name === "mapfile" || name === "readarray") {
+      const callback = operandsOf(args.slice(at + 1), "dnOsuCc", "t")?.callback;
+      if (callback !== undefined)
+        found.push({ kind: "string", command: name, text: callback, args: [], own: false });
+    }
+    if (shells.test(name)) shellAt(at);
+  }
+  // A shell named among another command's arguments with a `-c` (a wrapper's `"$@"` runs it).
+  for (let at = first + 1; at < args.length; at++)
+    if (
+      !candidates.includes(at) &&
+      shells.test((literals[at] ?? "").replace(/^.*\//, "")) &&
+      /^-[A-Za-z]*c/.test(literals[at + 1] ?? "")
+    )
+      shellAt(at);
+  return found;
+}
+
 /** Every write of one statement that the reader sees, into `reading`: an assignment, before a
- *  command or in a declaration; a nameref; a `for` variable; `printf -v`, `read`, `mapfile` and
- *  `readarray` from their input; `setting_flags`; `set --`; and the arguments a call gives a
- *  function of the scan. A write whose target name the reader cannot read, of a tainted value,
- *  is refused by name. Each write also leaves its array the shapes its words have (shapeOfWords):
- *  a call of `setting_flags` gives that array `--setting` pairs, and stands for the writes of its
+ *  command or in a declaration; a nameref; a `for` variable; `${x:=word}` and `${x=word}`;
+ *  `printf -v`, `read`, `mapfile` and `readarray` from their input (inputOf); `setting_flags`;
+ *  `set --`; and the arguments and the input a call gives a function of the scan. A write whose
+ *  target name the reader cannot read, of a tainted value, is refused by name, and so is a
+ *  coproc of a simple command, which shfmt reads with its settings as assignments before its
+ *  command. Each write also leaves its array the shapes its words have (shapeOfWords): a call of
+ *  the cited `setting_flags` gives that array `--setting` pairs, and stands for the writes of its
  *  own body; every other write but a literal array assignment gives it none. Answers whether a
  *  taint or a shape changed. */
-function writes(reading: Reading, unit: Unit, node: ShellNode, scope: string): boolean {
+function writes(
+  reading: Reading,
+  unit: Unit,
+  node: ShellNode,
+  scope: string,
+  input: readonly Input[]
+): boolean {
   let changed = false;
   const at = `${unit.file}:${unit.line + lineOf(node)}`;
   const refuse = (why: string): void => {
@@ -880,7 +1405,12 @@ function writes(reading: Reading, unit: Unit, node: ShellNode, scope: string): b
       return;
     }
     if (absorb(taintOf(reading, name, scope), taint)) changed = true;
-    if (name === "setting_flags" && scope === "function setting_flags") return;
+    if (
+      name === "setting_flags" &&
+      scope === "function setting_flags" &&
+      citedChannel(reading, name)
+    )
+      return;
     const now = (reading.shapes.get(key) ?? settingsShape | pairsShape) & shape;
     if (reading.shapes.get(key) !== now) {
       reading.shapes.set(key, now);
@@ -968,6 +1498,16 @@ function writes(reading: Reading, unit: Unit, node: ShellNode, scope: string): b
     for (const item of nodes(node, "Items")) absorb(taint, taintOfWord(reading, unit, item, scope));
     write(value(child(node, "Name")), taint);
   }
+  if (node.Type === "ParamExp" && !node.Excl) {
+    const exp = child(node, "Exp");
+    const assigned = child(exp, "Word");
+    if ((exp?.Op === ":=" || exp?.Op === "=") && assigned !== undefined)
+      write(value(child(node, "Param")), taintOfWord(reading, unit, assigned, scope));
+  }
+  if (node.Type === "CoprocClause" && child(child(node, "Stmt"), "Cmd")?.Type === "CallExpr")
+    refuse(
+      `${sourceOf(unit.text, node)}: a coproc of a simple command, whose settings shfmt reads as assignments, which this reader does not read`
+    );
   if (!("Cmd" in node)) return changed;
   const command = child(node, "Cmd");
   if (command?.Type !== "CallExpr") return changed;
@@ -1003,22 +1543,22 @@ function writes(reading: Reading, unit: Unit, node: ShellNode, scope: string): b
     if (target !== undefined) into([target], taint, option === undefined ? "printf" : "printf -v");
   }
   if (name === "read" || name === "mapfile" || name === "readarray") {
-    const input = inputOf(reading, unit, node, scope);
+    const fed = inputOf(reading, unit, node, scope, input);
     const operands =
       name === "read" ? operandsOf(rest, "adinNptu", "ers", "a") : operandsOf(rest, "dnOsuCc", "t");
     if (operands === undefined) {
-      if (tainted(input))
+      if (tainted(fed))
         refuse(
           `${sourceOf(unit.text, command)}: a write whose target name this reader cannot read, of a tainted value`
         );
     } else {
       const targets = name === "read" ? operands.targets : operands.targets.slice(0, 1);
       const fallback = name === "read" ? "REPLY" : "MAPFILE";
-      if (targets.length === 0) write(fallback, input);
-      into(targets, input, name);
+      if (targets.length === 0) write(fallback, fed);
+      into(targets, fed, name);
     }
   }
-  if (name === "setting_flags" && first === 0) {
+  if (name === "setting_flags" && first === 0 && citedChannel(reading, name)) {
     const taint = clean();
     for (const word of rest) absorb(taint, taintOfWord(reading, unit, word, scope));
     write("setting_flags", taint, pairsShape);
@@ -1030,52 +1570,62 @@ function writes(reading: Reading, unit: Unit, node: ShellNode, scope: string): b
     write(scope, taint);
   }
   if (name !== undefined && first === 0 && reading.functions.has(name)) {
-    const channel = channelOf(args, args.map(literalWord), (array) =>
-      shapeOf(reading, array, scope)
+    const channel = channelOf(
+      args,
+      args.map(literalWord),
+      (array) => shapeOf(reading, array, scope),
+      (each) => citedChannel(reading, each)
     );
     const taint = clean();
     rest.forEach((word, index) => {
-      if (!channel.has(index + 1)) absorb(taint, taintOfWord(reading, unit, word, scope));
+      if (channel.has(index + 1)) return;
+      // A function may reorder its arguments, so a shell beside `-c` still marks a possible
+      // unread program even though programsOf reads the text where it stands in this call.
+      absorb(taint, taintOfWord(reading, unit, word, scope));
     });
     write(`function ${name}`, taint);
+    write(`stdin function ${name}`, inputOf(reading, unit, node, scope, input));
   }
   return changed;
 }
 
-/** A command string the shell runs: `bash -c` or `sh -c` text, with the words after it as its
- *  arguments; `trap`'s text; and `mapfile -C`'s or `readarray -C`'s callback. Undefined for any
- *  other command. `eval` is refused where it is read (readCommand). */
-function commandString(
-  args: readonly ShellNode[]
-): { text: ShellNode; args: ShellNode[]; own: boolean } | undefined {
-  const literals = args.map(literalWord);
-  const command = (literals[0] ?? "").replace(/^.*\//, "");
-  if (["bash", "sh", "dash", "zsh", "ksh"].includes(command)) {
-    let at = 1;
-    let string = false;
-    for (; at < args.length; at++) {
-      const option = literals[at];
-      if (option === undefined || !/^[-+]/.test(option) || option === "--") break;
-      if (/^-[A-Za-z]*c/.test(option)) string = true;
-      if (option === "-o" || option === "+o") at++;
-    }
-    if (string && args[at] !== undefined)
-      return { text: args[at] as ShellNode, args: args.slice(at + 1), own: true };
-  }
-  if (command === "trap") {
-    const at = literals[1] === "--" ? 2 : 1;
-    if (args[at] !== undefined && !/^-[lp]$/.test(literals[at] ?? ""))
-      return { text: args[at] as ShellNode, args: [], own: false };
-  }
-  if (command === "mapfile" || command === "readarray") {
-    const callback = operandsOf(args.slice(1), "dnOsuCc", "t")?.callback;
-    if (callback !== undefined) return { text: callback, args: [], own: false };
-  }
-  return undefined;
+/** The text a statement hands the shell to parse: each `string` program of a simple command
+ *  (programsOf), and each quoted `NAME=…` of a declaration (declaredAssignment). */
+function stringsOf(
+  node: ShellNode
+): { command: string; text: ShellNode; args: readonly ShellNode[]; own: boolean }[] {
+  if (node.Type === "CallExpr")
+    return programsOf(nodes(node, "Args")).flatMap((program) =>
+      program.kind === "string" ? [program] : []
+    );
+  if (node.Type !== "DeclClause") return [];
+  return nodes(node, "Args").flatMap((arg) => {
+    const word = child(arg, "Value");
+    return arg.Name === undefined &&
+      word !== undefined &&
+      declaredAssignment.test(literalWord(word) ?? "")
+      ? [{ command: value(child(node, "Variant")), text: word, args: [], own: false }]
+      : [];
+  });
 }
 
-/** The units of a scan: each file, and each literal command string of a unit, parsed as shell.
- *  A string that holds an expansion is no unit: it is a word of its command, read as any other. */
+/** The syntax tree of a string's literal text, or why there is none: it holds an expansion, so
+ *  its text is known only at run time, or it does not parse. */
+function parsedString(unit: Unit, text: ShellNode): ShellNode | string {
+  const literal = literalWord(text);
+  if (literal === undefined)
+    return "a command string that is not literal text, which this reader does not read";
+  const parsed = parseShellText(
+    `start-settings-string:${unit.file}:${String(child(text, "Pos")?.Offset)}:${literal}`,
+    literal
+  );
+  return "error" in parsed
+    ? "a command string that does not parse as shell, which this reader does not read"
+    : parsed.tree;
+}
+
+/** The units of a scan: each file, and each literal string of a unit that parses as shell
+ *  (stringsOf). A string the reader cannot parse is refused where it is read (readCommand). */
 function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }[]): Unit[] {
   const units: Unit[] = files.map(({ file, text, tree }) => ({
     file,
@@ -1087,34 +1637,14 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
   for (let index = 0; index < units.length; index++) {
     const unit = units[index] as Unit;
     commandsOf(unit, (node, scope) => {
-      const strings: { text: ShellNode; own: boolean }[] = [];
-      if (node.Type === "CallExpr") {
-        const string = commandString(nodes(node, "Args"));
-        if (string !== undefined) strings.push(string);
-      }
-      if (node.Type === "DeclClause")
-        for (const arg of nodes(node, "Args")) {
-          const word = child(arg, "Value");
-          if (
-            arg.Name === undefined &&
-            word !== undefined &&
-            declaredAssignment.test(literalWord(word) ?? "")
-          )
-            strings.push({ text: word, own: false });
-        }
-      for (const string of strings) {
-        const text = literalWord(string.text);
-        if (text === undefined) continue;
-        const parsed = parseShellText(
-          `start-settings-string:${unit.file}:${String(child(string.text, "Pos")?.Offset)}:${text}`,
-          text
-        );
-        if ("error" in parsed) continue;
+      for (const string of stringsOf(node)) {
+        const tree = parsedString(unit, string.text);
+        if (typeof tree === "string") continue;
         const line = unit.line + lineOf(string.text) - 1;
         units.push({
           file: unit.file,
-          text: Buffer.from(text),
-          tree: parsed.tree,
+          text: Buffer.from(literalWord(string.text) ?? ""),
+          tree,
           line,
           scope: string.own ? `string ${unit.file}:${line}` : scope,
         });
@@ -1131,14 +1661,17 @@ function readWrites(units: readonly Unit[]): Reading {
   const reading: Reading = {
     variables: new Map(),
     aliases: new Map(),
-    functions: new Set(),
+    functions: new Map(),
     locals: new Map(),
     shapes: new Map(),
     refused: new Map(),
   };
   for (const unit of units)
     commandsOf(unit, (node, scope) => {
-      if (node.Type === "FuncDecl") reading.functions.add(value(child(node, "Name")));
+      if (node.Type === "FuncDecl") {
+        const name = value(child(node, "Name"));
+        reading.functions.set(name, [...(reading.functions.get(name) ?? []), unit.file]);
+      }
       const variant = value(child(node, "Variant"));
       if (node.Type !== "DeclClause" || !scope.startsWith("function ")) return;
       const args = nodes(node, "Args");
@@ -1159,27 +1692,19 @@ function readWrites(units: readonly Unit[]): Reading {
   for (let round = 0; ; round++) {
     if (round === 32) throw new Error("the start reader's writes did not settle in 32 rounds");
     let changed = false;
-    for (const unit of units) {
-      commandsOf(unit, (node, scope) => {
-        if (writes(reading, unit, node, scope)) changed = true;
+    for (const unit of units)
+      commandsOf(unit, (node, scope, input) => {
+        if (writes(reading, unit, node, scope, input)) changed = true;
+        // A `-c` string's arguments are the words after its text.
+        for (const string of stringsOf(node)) {
+          if (!string.own) continue;
+          const taint = clean();
+          for (const word of string.args.slice(1))
+            absorb(taint, taintOfWord(reading, unit, word, scope));
+          const key = `string ${unit.file}:${unit.line + lineOf(string.text) - 1}`;
+          if (absorb(taintOf(reading, key), taint)) changed = true;
+        }
       });
-      // A `-c` string's arguments are the words after its text.
-      commandsOf(unit, (node, scope) => {
-        if (node.Type !== "CallExpr") return;
-        const string = commandString(nodes(node, "Args"));
-        if (string === undefined || !string.own) return;
-        const taint = clean();
-        for (const word of string.args.slice(1))
-          absorb(taint, taintOfWord(reading, unit, word, scope));
-        if (
-          absorb(
-            taintOf(reading, `string ${unit.file}:${unit.line + lineOf(string.text) - 1}`),
-            taint
-          )
-        )
-          changed = true;
-      });
-    }
     if (!changed) return reading;
   }
 }
@@ -1187,7 +1712,8 @@ function readWrites(units: readonly Unit[]): Reading {
 type CommandReading = { names: string[]; refused: string[] };
 
 /** One simple command, read: each secret-named setting its words give a process's arguments,
- *  directly or through a variable, and each word the reader cannot read, refused by name. */
+ *  directly or through a variable (readWord), each word the reader cannot read, and each
+ *  program it runs that the reader cannot read (programsOf), refused by name. */
 function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: string): CommandReading {
   const names: string[] = [];
   const refused: string[] = [];
@@ -1202,69 +1728,52 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
     refused.push(`${sourceOf(unit.text, call)}: eval runs text this reader does not read`);
     return { names, refused };
   }
+  for (const program of programsOf(args)) {
+    if (program.kind === "word") {
+      if (taintOfWord(reading, unit, program.word, scope).runs)
+        refused.push(
+          `"${sourceOf(unit.text, program.word)}": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read`
+        );
+    } else if (program.kind === "xargs")
+      refused.push("xargs: xargs makes its input into arguments, which this reader does not read");
+    else if (program.kind === "stdin")
+      refused.push(
+        `${program.command}: a shell that reads its program from standard input, which this reader does not read`
+      );
+    else if (program.kind === "split")
+      refused.push(
+        `${program.command}: env splits its text into words, which this reader does not read`
+      );
+    else {
+      const tree = parsedString(unit, program.text);
+      if (typeof tree === "string")
+        refused.push(`${program.command} ${sourceOf(unit.text, program.text)}: ${tree}`);
+    }
+  }
   const channel =
     first === 0
-      ? channelOf(args, literals, (array) => shapeOf(reading, array, scope))
+      ? channelOf(
+          args,
+          literals,
+          (array) => shapeOf(reading, array, scope),
+          (each) => citedChannel(reading, each)
+        )
       : new Set<number>();
   args.forEach((word, at) => {
     if (at < first || channel.has(at)) return;
-    const source = sourceOf(unit.text, word);
-    const each = texts(word);
-    if (each === undefined)
-      refused.push(`${command} ${source}: a word with more texts than this reader reads`);
-    let built: "variable" | "other" | undefined;
-    for (const text of each ?? []) {
-      const found = settingsOf(text);
-      names.push(...found.secrets);
-      built ??= found.built;
-    }
-    if (built !== undefined)
+    const read = readWord(reading, unit, word, scope, false);
+    for (const { name, through } of read.found)
+      names.push(through === undefined ? name : `${name} (through ${through})`);
+    for (const { text, why, whole, from } of read.unread)
       refused.push(
-        `${command} ${source}: ${built === "variable" ? "a setting whose name is a variable, known only at run time" : "a setting whose name this reader does not read exactly"}`
+        whole
+          ? `${command} ${text}: ${why}`
+          : from === undefined
+            ? `${text}: ${why}`
+            : `${text}: ${why}, from ${from.join(" ")}`
       );
-    for (const part of expansionsIn(word)) {
-      if (part.Type === "CmdSubst" || part.Type === "ProcSubst") {
-        const taint = clean();
-        for (const inner of wordsOf(part)) absorb(taint, taintOfWord(reading, unit, inner, scope));
-        for (const name of taint.names)
-          names.push(`${name} (through ${sourceOf(unit.text, part)})`);
-        if (taint.unread.size > 0)
-          refused.push(
-            `${JSON.stringify(sourceOf(unit.text, part))}: a substitution whose words come at run time, from ${[...taint.unread].join(" ")}`
-          );
-        continue;
-      }
-      const name = expanded(part, scope);
-      const spliced = sourceOf(unit.text, part);
-      if (name === null) continue;
-      if (name === undefined) {
-        refused.push(`"${spliced}": an expansion whose variable this reader cannot name`);
-        continue;
-      }
-      const taint = taintOf(reading, name, scope);
-      if (!tainted(taint)) continue;
-      for (const secret of taint.names) names.push(`${secret} (through ${spliced})`);
-      if (taint.unread.size > 0)
-        refused.push(
-          `"${spliced}": an array whose words come at run time, from ${[...taint.unread].join(" ")}`
-        );
-    }
   });
   return { names: [...new Set(names)], refused: [...new Set(refused)] };
-}
-
-/** The shape controls use the same reader as the file scan. */
-function secretArgumentNames(text: string): string[] {
-  const parsed = parseShellText(`start-settings-control:${text}`, text);
-  if ("error" in parsed) throw new Error(parsed.error);
-  const units = unitsOf([{ file: "line", text, tree: parsed.tree }]);
-  const reading = readWrites(units);
-  const names: string[] = [];
-  for (const unit of units)
-    commandsOf(unit, (node, scope) => {
-      if (node.Type === "CallExpr") names.push(...readCommand(reading, unit, node, scope).names);
-    });
-  return [...new Set(names)];
 }
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
@@ -1347,7 +1856,7 @@ function startsWithSecretArguments(tree: string = repoRoot): string[] {
   return [...byLine].map(([at, names]) => `${at}: ${names.join(" ")}`);
 }
 
-/** Every word or write the reader cannot read, by file and line, never an implicit clean reading. */
+/** Every word, write or program the reader refuses, by file and line. */
 function unreadableStarts(tree: string = repoRoot): string[] {
   return [
     ...new Set(
@@ -1358,29 +1867,29 @@ function unreadableStarts(tree: string = repoRoot): string[] {
   ].sort();
 }
 
-/** Each secret-named setting the scan finds in a process's arguments, as `file:line: NAME`, once
- *  per name and line, whether it is written there or reaches it through a variable. */
+/** Each finding the scan makes in a process's arguments, as `file:line: FINDING`, with the
+ *  expansion that carries it (`NAME (through $x)`) where one does. */
 function secretSettingsFound(tree: string = repoRoot): string[] {
   const found = new Set<string>();
   for (const { at, reading } of scannedCommands(tree))
-    for (const name of reading.names) found.add(`${at}: ${name.split(" ")[0]}`);
+    for (const name of reading.names) found.add(`${at}: ${name}`);
   return [...found];
 }
 
 /** The heading of the doc's list of settings whose name matches secretName and whose value is no
- *  credential, each a table row `| \`file:line\` | \`NAME\` | reason |`. */
+ *  credential, each a table row `| \`file:line\` | \`FINDING\` | reason |`. */
 const noCredentialHeading = "Secret-named settings whose value is no credential";
 
-/** The doc's no-credential list, as `file:line: NAME`. */
+/** The doc's no-credential list, as `file:line: FINDING`. */
 function noCredentialSettings(): string[] {
   const doc = readFileSync(
     join(repoRoot, "scripts", "e2e", "docs", "lib", "source-scan.md"),
     "utf8"
   );
   const section = doc.split(/^### /m).find((part) => part.startsWith(noCredentialHeading)) ?? "";
-  return [...section.matchAll(/^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*)` \| \S/gm)].map(
-    ([, at, name]) => `${at}: ${name}`
-  );
+  return [
+    ...section.matchAll(/^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*(?: \(through [^`]+\))?)` \| \S/gm),
+  ].map(([, at, finding]) => `${at}: ${finding}`);
 }
 
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
@@ -1393,9 +1902,24 @@ const controlTree = temporaryDirectories("start-settings-scan");
 /** The checkout, as a script in scripts/e2e binds it. */
 const bindRoot = 'root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)';
 
+/** The settings channels' definitions, each in the file the doc cites (channels), for a control
+ *  whose start uses one: a command is a channel only where the scan reads its definition there. */
+const channelLibraries: readonly { readonly path: string; readonly text: string }[] = [
+  {
+    path: "scripts/e2e/lib/rig.sh",
+    text: "setting_flags() { :; }\nstart_with_settings() { :; }\nstart_held() { :; }\nstart_kept() { :; }",
+  },
+  { path: "packages/envoy/scripts/lib/exec-env.sh", text: "exec_with_env() { :; }" },
+  {
+    path: "scripts/e2e/envoy-session-delivery.sh",
+    text: `${bindRoot}\n. "$root/packages/envoy/scripts/lib/exec-env.sh"\nisolated_exec() { :; }`,
+  },
+  { path: "scripts/e2e/nats-callout-sessions.sh", text: "isolated() { :; }" },
+];
+
 /** Writes `files`, each a path under a fresh tree and the text of a script, with the mark every
  *  plant carries, and runs `body` on that tree. A file directly in scripts/e2e is a script that
- *  runs, as the tree's are; any other is a library. */
+ *  runs, as the tree's are; any other is a library. A file's text starts on its second line. */
 function inTree(
   files: readonly { readonly path: string; readonly text: string }[],
   body: (tree: string) => void
@@ -1404,15 +1928,9 @@ function inTree(
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
   for (const { path, text } of files) {
     mkdirSync(dirname(join(tree, path)), { recursive: true });
-    // $bin is the controls' known command, not an unresolved setting source.
-    // Keep the binding on the first body line so the file:line assertions do not move.
-    writeFileSync(
-      join(tree, path),
-      `#!/usr/bin/env bash\nreadonly bin=/usr/bin/true; ${text}\n${controlPlantMark}\n`,
-      {
-        mode: /^scripts\/e2e\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644,
-      }
-    );
+    writeFileSync(join(tree, path), `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
+      mode: /^scripts\/e2e\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644,
+    });
   }
   body(tree);
 }
@@ -1458,212 +1976,458 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     expect(secretSettingsFound().sort()).toEqual([...listed].sort());
   });
 
-  // Each refusal of the real tree is a named exception with the reason its words hold no
-  // secret-named setting in a process's arguments, not a skip: a new refusal fails this row, and
-  // so does an exception the tree no longer refuses. The scan reads every file as one namespace
-  // (docs/lib/source-scan.md), so a variable or a function's arguments carry what any file writes
-  // there; the groups below say where each unread word comes from.
+  // Each refusal is a named exception with a checked reason: either no secret-named setting
+  // reaches a process's arguments, or the value is outside the NAME= rule (a DSN given to psql).
+  // A new refusal, or an exception no longer refused, fails this row. All files share one
+  // namespace, so each group names where its unread words originate.
   test("every start's settings can be read, but for the words named here", () => {
-    const runTime = (at: string, word: string, ...from: string[]): string =>
-      `${at}: ${word}: an array whose words come at run time, from ${from.join(" ")}`;
-    const substitution = (at: string, word: string, ...from: string[]): string =>
-      `${at}: ${word}: a substitution whose words come at run time, from ${from.join(" ")}`;
-    const variableName = (at: string, command: string, word: string): string =>
-      `${at}: ${command} ${word}: a setting whose name is a variable, known only at run time`;
-    const unnamed = (at: string, word: string): string =>
-      `${at}: ${word}: an expansion whose variable this reader cannot name`;
-    const computedName = (at: string, word: string): string =>
-      `${at}: ${word}: a declaration whose name this reader cannot read, of a tainted value`;
-    const delivery = "scripts/e2e/envoy-session-delivery.sh";
-    const probe = "scripts/e2e/leak-guard-image-probe.sh";
-    const tree = "scripts/e2e/lib/process-tree.sh";
-    const dsn = "scripts/e2e/lib/loopback-dsn.sh";
-    const label = '"$name=$path"';
-    const message = '"${input%%:*}=$value is not an executable file"';
-    const naming = '"$name=$dir"';
-    const identity = '"$dispatch_identity_audience=$dispatch_identity_principal=$token_file"';
-    const issuer =
-      '"${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}"';
-    const rum = '"$setting=${!setting}"';
-    const rules = [
-      '"$rules_var=$rule_file"',
-      '"$rules_var=$missing_rule_file"',
-      '"$rules_var=$unparseable_rule_file"',
-    ];
     const exceptions: { why: string; refused: string[] }[] = [
       {
-        why: "prebuilt_input's label is `NAME=path` (envoy-session-delivery.sh:385) for its refuse messages: the name of a variable that holds a build's path",
-        refused: [390, 391, 393, 394, 395, 396, 397, 400, 401, 403].map((line) =>
-          runTime(`${delivery}:${line}`, '"$label"', label)
-        ),
+        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings.",
+        refused: [
+          ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
+            (line) =>
+              "scripts/e2e/approved-version-news.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/approved-version-news.sh:352: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/approved-version-news.sh:354: "$passed": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/approved-version-news.sh:420: "$mark": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/approved-version-news.sh:423: "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/approved-version-news.sh:429: "<(printf \'%s\\\\n\' \\"${adders[@]}\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/approved-version-news.sh:430: "${adders[*]}": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[431, 432, 433].map(
+            (line) =>
+              "scripts/e2e/approved-version-news.sh:" +
+              line +
+              ': "$first": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/approved-version-news.sh:937: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" \\"$module\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/approved-version-news.sh:970: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" \\"$prompts_dir/roles\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[1483, 1515].map(
+            (line) =>
+              "scripts/e2e/claude-backend-tmux.sh:" +
+              line +
+              ': "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/dispatch-search-two-builds.sh:231: "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[151, 178, 181].map(
+            (line) =>
+              "scripts/e2e/dispatch-served-addresses.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[239, 242, 248, 250].map(
+            (line) =>
+              "scripts/e2e/hook-prompt-two-builds.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/issue-pod-start-kind.sh:432: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[34, 41, 59, 63, 66].map(
+            (line) =>
+              "scripts/e2e/lib/run-verdict.sh:" +
+              line +
+              ': "$1": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/lib/run-verdict.sh:66: "$(run_status \\"$1\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[228, 240, 241, 246].map(
+            (line) =>
+              "scripts/e2e/lib/two-builds.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/merger-queued-conflict.sh:185: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/merger-queued-conflict.sh:187: "$passed": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[390, 391, 392, 394, 395].map(
+            (line) =>
+              "scripts/e2e/merger-queued-conflict.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/plan-pointer-drive.sh:323: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/daemon)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[323, 324, 325, 326, 343, 351, 352, 368].map(
+            (line) =>
+              "scripts/e2e/plan-pointer-drive.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/plan-pointer-drive.sh:325: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/envoy)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+        ],
       },
       {
-        why: "messages to fail and note, whose `=` follows the name of a build input (DISPATCH_BIN, BASE_BIN, ISSUER_BIN) or of a prebuilt input's variable",
+        why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a news-mark name, a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
         refused: [
-          variableName("scripts/e2e/dispatch-served-addresses.sh:141", "fail", message),
-          variableName(
-            `${delivery}:681`,
-            "note",
-            `"$1 is the caller's build, not built here: $2=$3, sha256 $4"`
+          'scripts/e2e/approved-version-news.sh:411: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/approved-version-news.sh:414: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+          ...[142, 98].map(
+            (line) =>
+              "scripts/e2e/lib/loopback-dsn.sh:" +
+              line +
+              ': "${!2-}": an expansion whose variable this reader cannot name'
+          ),
+          'scripts/e2e/lib/loopback-dsn.sh:152: "${!1}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/rig.sh:202: "${!_pid_var}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/multi-repo-acceptance.sh:145: "${!name:-}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/nats-callout-sessions.sh:478: "${!required:-}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/repository-cache-burst-probe.sh:1103: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+        ],
+      },
+      {
+        why: "reading is the literal array at claude-backend-tmux.sh:1098-1103: timeout, env and bash run step-models-check.sh. Its settings hold paths, URLs and identifiers, with credentials given by *_FILE paths.",
+        refused: [
+          ...[1104, 1105].map(
+            (line) =>
+              "scripts/e2e/claude-backend-tmux.sh:" +
+              line +
+              ': ""${reading[@]}"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read'
           ),
         ],
       },
       {
-        why: "the messages above reach every fail or refuse function's `$*`, and every variable named reason, through the one namespace; each is a message to the run's log",
+        why: "exec_with_env forwards to exec_with_env_into (exec-env.sh:53), which removes the settings before -- (:62-70), exports them (:111), then execs the remaining words (:113). envoy-session-states.sh:1081-1094 puts ANTHROPIC_API_KEY in those settings and runs setsid/sh with the PID-recording program and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program; this exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
-          runTime(
-            "scripts/e2e/forward-count.sh:107",
-            '"${reason:-lib/operator-dispatch.ts failed}"',
-            label,
-            message
-          ),
-          runTime(
-            "scripts/e2e/lib/install-key-file-model-route.sh:255",
-            '"${reason:-$key_command exited $status and said nothing}"',
-            label,
-            message
-          ),
-          runTime("scripts/e2e/lib/install-model-gateway.sh:327", '"$reason"', label, message),
-          runTime(
-            "scripts/e2e/lib/install-model-gateway.sh:329",
-            '"${reason:-$key_command exited $status and said nothing}"',
-            label,
-            message
-          ),
-          runTime("scripts/e2e/nats-callout-sessions.sh:236", '"$*"', message, label),
-          runTime("scripts/e2e/tar-pin.sh:87", '"$*"', message, label),
+          'packages/envoy/scripts/lib/exec-env.sh:113: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
-        why: "the dev OIDC issuer's --token AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the path the issuer writes its token to (lib/dispatch-identity.sh:25-26, :33); start_process runs its words as the command (lib/rig.sh:444)",
+        why: "in_workspace's literal program (issue-pod-start-kind.sh:160) changes to the workspace, shifts its path, then execs the caller's command. Its callers run true (:293) or read_in_workspace (:165), which receives jj/git metadata queries (:300-307, :322) and sh -c programs counting tracked and present files (:309-311). Those inspected calls supply metadata commands and paths, not secret-named settings; the reader combines argument taints rather than reconstructing the command forwarded through $@.",
         refused: [
-          variableName("scripts/e2e/lib/dispatch-identity.sh:37", "start_process", identity),
-          variableName(`${delivery}:890`, "isolated_exec", issuer),
-          runTime("scripts/e2e/lib/rig.sh:444", '"$@"', identity),
+          'scripts/e2e/issue-pod-start-kind.sh:160: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
-        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names the loop at envoy-session-delivery.sh:980 lists, DISPATCH_RUM_CLIENT_TOKEN among them; isolated_exec exports each word before its `--` (:591) and execs only the words after it (:593), the issuer's arguments above and held-port.py's",
+        why: "native_build runs its combined arguments at dispatch-live-stop.sh:46. Its caller (:204) supplies bash, the archived tree's pack-plugin.sh, the package name and an output path, not secret-named settings. The reader retains the shell name but does not bind those positions or read that script as a shell program.",
         refused: [
-          runTime(`${delivery}:984`, '"${rum_env[@]}"', rum),
-          runTime(`${delivery}:593`, '"$@"', issuer, rum),
-          computedName(`${delivery}:591`, '"${1?}"'),
+          'scripts/e2e/dispatch-live-stop.sh:46: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
-        why: "push_env's unread words are the rule variable's name with three rule-file paths: rules_var holds LEGION_PRIVATE_NAME_RULES_FILE, a path's name",
-        refused: [430, 431, 432, 433, 434, 435, 436, 437, 438].map((line) =>
-          runTime(`${probe}:${line}`, '"${push_env[@]}"', ...rules)
-        ),
-      },
-      {
-        why: "jj's --named BRANCH=@-: a branch name and a revision",
+        why: "build-tmux.sh:200 gives run a build-step label, sh and build.sh from the GNU make source tree. run shifts the label (:111) and runs the remaining arguments (:112). The reader combines its arguments rather than binding a shell's script operand; these words name the build script, not a secret setting.",
         refused: [
-          variableName(`${probe}:434`, "env", '"$4=@-"'),
-          variableName(`${probe}:438`, "env", '"$4=@-"'),
-          variableName(`${probe}:460`, "jj", '"$3=@-"'),
+          'scripts/e2e/lib/build-tmux.sh:112: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
-        why: "kubectl's label selector and map_yaml's label KEY=VALUE: the run's own label key (pack-memory-run, repository-cache-burst-run) and its value",
+        why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:444. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
         refused: [
-          variableName(
-            "scripts/e2e/pack-memory-job.sh:407",
-            "setsid",
-            '"$run_label_key=$run_label"'
+          'scripts/e2e/lib/rig.sh:444: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "The command strings run readiness checks (a container log, a port, an issue and its claim), record a process's pid, enter a role's namespaces, mount an NFS server, compare package versions, or remove a scratch path. share-volumes-kind.sh:263's token is a written-by-pod timestamp, not a credential. github-apps.sh:489 runs the operator's token command, whose output is the credential, not its command text. The claim token used at claude-backend-tmux.sh:1440 is not a NAME= setting; this rule does not cover credentials in other argument forms.",
+        refused: [
+          "scripts/e2e/claude-backend-tmux.sh:1310: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
+          "scripts/e2e/claude-backend-tmux.sh:1440: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
+          "scripts/e2e/claude-backend-tmux.sh:364: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
+          'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
+          "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
+          ...[1090, 326].map(
+            (line) =>
+              "scripts/e2e/envoy-session-states.sh:" +
+              line +
+              ': sh "$record_pid_sh": a command string that is not literal text, which this reader does not read'
           ),
-          variableName(
-            "scripts/e2e/pack-memory-job.sh:413",
-            "setsid",
-            '"$run_label_key=$run_label"'
+          'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+          "scripts/e2e/repository-cache-burst-probe.sh:518: trap \"rm -rf '$dir'\": a command string that is not literal text, which this reader does not read",
+          'scripts/e2e/share-volumes-kind.sh:190: sh "mkdir -p /tmp/share-check && mount -t nfs $server:/team /tmp/share-check && cat /tmp/share-check/seed.txt; umount /tmp/share-check": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/share-volumes-kind.sh:240: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+          "scripts/e2e/share-volumes-kind.sh:264: sh \"printf '%s\\n' '$token' >/mnt/scratch/from-issue-pod && ls -ln /mnt/scratch/from-issue-pod\": a command string that is not literal text, which this reader does not read",
+          'scripts/e2e/share-volumes-kind.sh:76: sh "$shutdown": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-clone-kind.sh:341: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-clone-kind.sh:350: sh "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r \'master@origin\' -T \'commit_id ++ \\" \\" ++ description.first_line() ++ \\"\\\\n\\"\'": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-clone-kind.sh:359: sh "cd \\"$clone\\" && jj git fetch": a command string that is not literal text, which this reader does not read',
+          ...[408, 412].map(
+            (line) =>
+              "scripts/e2e/shared-clone-kind.sh:" +
+              line +
+              ': trap "rm -f \\"$tmp\\"": a command string that is not literal text, which this reader does not read'
           ),
-          variableName("scripts/e2e/pack-memory-job.sh:438", "map_yaml", '"$run_label_key=$1"'),
-          variableName(
-            "scripts/e2e/repository-cache-burst-job.sh:450",
-            "setsid",
-            '"$run_label_key=$run_label"'
-          ),
-          variableName(
-            "scripts/e2e/repository-cache-burst-job.sh:456",
-            "setsid",
-            '"$run_label_key=$run_label"'
-          ),
-          variableName(
-            "scripts/e2e/repository-cache-burst-job.sh:620",
-            "map_yaml",
-            '"$run_label_key=$1"'
-          ),
+          'scripts/e2e/tar-pin.sh:134: sh "$dpkg_answer": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
-        why: "procs_naming's grep patterns -e NAME=<run directory> (lib/process-tree.sh:516) name a run directory; the reader takes what a substitution's commands are given as what they print, so the pids, stat fields and start times read from grep's file names carry that text; ps -o FIELD= names a ps field",
+        why: "The fail/note words name a build input and its path or digest (DISPATCH_BIN, BASE_BIN, ISSUER_BIN), not a credential setting.",
         refused: [
-          runTime(`${tree}:76`, '"$stat"', naming),
-          runTime(`${tree}:80`, '"$1"', naming),
-          runTime(`${tree}:80`, '"$3"', naming),
-          variableName(`${tree}:80`, "ps", '"$3="'),
-          substitution(`${tree}:94`, '"$(proc_stat_field \\"$1\\" 3 state)"', naming),
-          runTime(`${tree}:94`, '"$1"', naming),
-          runTime(`${tree}:95`, '"$1"', naming),
-          runTime(`${tree}:99`, '"$stat"', naming),
-          runTime(`${tree}:101`, '"${fields[0]}"', naming),
-          runTime(`${tree}:384`, '"$dir"', naming),
-          runTime(`${tree}:525`, '"${naming_patterns[@]}"', naming),
-          runTime(`${tree}:526`, '"$naming"', naming),
-          runTime(`${tree}:537`, '"$pid"', naming),
-          runTime(`${tree}:538`, '"$pid"', naming),
-          runTime(`${tree}:539`, '"$before"', naming),
-          runTime(`${tree}:540`, '"$pid"', naming),
-          substitution(`${tree}:541`, '"$(proc_start \\"$pid\\")"', naming),
-          runTime(`${tree}:541`, '"$before"', naming),
-          runTime(`${tree}:541`, '"$pid"', naming),
+          'scripts/e2e/dispatch-served-addresses.sh:141: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:681: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
       {
-        why: "a tar pin's ARG values (TAR_VERSION and two SHA-256 digests) and the problems named with them, cut from its ARG NAME= lines",
+        why: "prebuilt_input's name=path label (:385) names a build input for diagnostics. Its indirect read (:387) yields the executable path, tree_sha256 hashes that path (:370, :402), and printf -v writes the path and digest to the caller-named variables (:405-406).",
         refused: [
-          runTime(
-            "scripts/e2e/lib/tar-pin-verdict.sh:84",
-            '"${values[i]}"',
-            '${line#"ARG ${names[i]}="}'
+          'scripts/e2e/envoy-session-delivery.sh:370: "$1": an array whose words come at run time, from "${!2:-}"',
+          ...[390, 391, 393, 394, 395, 396, 397, 400, 401, 403].map(
+            (line) =>
+              "scripts/e2e/envoy-session-delivery.sh:" +
+              line +
+              ': "$label": an array whose words come at run time, from "$name=$path" "${!2:-}"'
           ),
-          runTime(
-            "scripts/e2e/lib/tar-pin-verdict.sh:90",
-            '"$problems"',
-            '"; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one"',
-            '${line#"ARG ${names[i]}="}'
+          'scripts/e2e/envoy-session-delivery.sh:402: "$path": an array whose words come at run time, from "${!2:-}"',
+          'scripts/e2e/envoy-session-delivery.sh:405: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:406: printf -v "${1}_sha256": a write whose target name this reader cannot read, of a tainted value',
+        ],
+      },
+      {
+        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:370, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:525); none of that input is a setting.",
+        refused: [
+          "scripts/e2e/envoy-session-delivery.sh:370: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/lib/process-tree.sh:525: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
+        ],
+      },
+      {
+        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:980, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:591), then execs only the words after it (:593); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
+        refused: [
+          'scripts/e2e/envoy-session-delivery.sh:591: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:593: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:984: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+        ],
+      },
+      {
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:444.",
+        refused: [
+          'scripts/e2e/envoy-session-delivery.sh:890: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/rig.sh:444: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+        ],
+      },
+      {
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: news-mark names, a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
+        refused: [
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+        ],
+      },
+      {
+        why: "push_env's unread words join the name LEGION_PRIVATE_NAME_RULES_FILE, held in rules_var, to one of three rule-file paths; the seven case-arm writes and the plain write give no credential.",
+        refused: [
+          ...[430, 431, 432, 433, 434, 435, 436, 437, 438].map(
+            (line) =>
+              "scripts/e2e/leak-guard-image-probe.sh:" +
+              line +
+              ': "${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"'
           ),
         ],
       },
       {
-        why: "indirect expansions of a variable the caller names: a port (dispatch-live-stop.sh:398), a pid (lib/rig.sh:202), `[`'s operand, a builtin's (multi-repo-acceptance.sh:145, nats-callout-sessions.sh:478), and the DSN a caller's variable holds, given to this file's functions (lib/loopback-dsn.sh:98, :142) or to psql as its connection string (:152), a DSN and no NAME= setting",
+        why: "jj --named receives BRANCH=@-: a bookmark name and a revision, not a credential.",
         refused: [
-          unnamed("scripts/e2e/dispatch-live-stop.sh:398", '"${!2}"'),
-          unnamed("scripts/e2e/lib/rig.sh:202", '"${!_pid_var}"'),
-          unnamed("scripts/e2e/multi-repo-acceptance.sh:145", '"${!name:-}"'),
-          unnamed("scripts/e2e/nats-callout-sessions.sh:478", '"${!required:-}"'),
-          unnamed(`${dsn}:98`, '"${!2-}"'),
-          unnamed(`${dsn}:142`, '"${!2-}"'),
-          unnamed(`${dsn}:152`, '"${!1}"'),
+          ...[434, 438].map(
+            (line) =>
+              "scripts/e2e/leak-guard-image-probe.sh:" +
+              line +
+              ': env "$4=@-": a setting whose name is a variable, known only at run time'
+          ),
+          'scripts/e2e/leak-guard-image-probe.sh:460: jj "$3=@-": a setting whose name is a variable, known only at run time',
         ],
       },
       {
-        why: "_loopback_dsn exports the DSN under the name its caller gives, for python3's environment (lib/loopback-dsn.sh:214), and assigns python3's answer to the variable its caller names (:216)",
-        refused: [
-          computedName(`${dsn}:214`, '"$_name=$_dsn"'),
-          `${dsn}:216: printf -v "$_answer_var": a write whose target name this reader cannot read, of a tainted value`,
-        ],
-      },
-      {
-        why: "an eval: lib/arg-max-force.sh's old start form it must see fail, and plan-pointer-drive.sh's recorded arguments (the source scan's row below)",
+        why: "lib/arg-max-force.sh evaluates the old leaking start it must see fail; plan-pointer-drive.sh evaluates its stand-in's recorded arguments. These are controls and recorded command words, not service credentials.",
         refused: [
           'scripts/e2e/lib/arg-max-force.sh:63: eval "$old": eval runs text this reader does not read',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
       {
-        why: "kept is a nameref to head_dirs or base_dirs (plan-pointer-drive.sh:551), the run's kept directories",
-        refused: [runTime("scripts/e2e/plan-pointer-drive.sh:554", '"${kept[@]}"', "$kept")],
+        why: "require_app_inputs reads an App ID indirectly (:198), checks a numeric ID of at most 12 digits (:201), and printf -v writes implement_app_id or review_app_id (:202). An App ID is not the App's key.",
+        refused: [
+          'scripts/e2e/lib/github-apps.sh:202: printf -v "${role}_app_id": a write whose target name this reader cannot read, of a tainted value',
+        ],
+      },
+      {
+        why: "leftovers.sh:84-85 and :123-124 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start. repository-cache-burst-probe.sh:1028-1029 captures the numeric streams count, used as streams_now and streams_max (:1209).",
+        refused: [
+          ...[130, 67].map(
+            (line) =>
+              "scripts/e2e/lib/leftovers.sh:" +
+              line +
+              ': "$owner": an array whose words come at run time, from "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/leftovers.sh:24: "$stat": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/leftovers.sh:26: "${stat_fields[0]}": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/leftovers.sh:34: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/leftovers.sh:35: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/leftovers.sh:35: "$start": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/repository-cache-burst-probe.sh:1209: "$streams_max": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/repository-cache-burst-probe.sh:1209: "$streams_now": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+        ],
+      },
+      {
+        why: "The indirect DSN read reaches the loopback helpers' arguments (:87, :133) and _loopback_dsn's caller-named variable (:214); it exports that DSN for python3 and assigns python3's answer by printf -v (:216). These words contain a DSN or its variable's name, not a NAME= setting in a process's arguments. A DSN may carry a password; the psql argument below is outside this NAME= rule.",
+        refused: [
+          ...[133, 87].map(
+            (line) =>
+              "scripts/e2e/lib/loopback-dsn.sh:" +
+              line +
+              ': "$1": an array whose words come at run time, from "${!2-}"'
+          ),
+          ...[133, 87].map(
+            (line) =>
+              "scripts/e2e/lib/loopback-dsn.sh:" +
+              line +
+              ': "$2": an array whose words come at run time, from "${!2-}"'
+          ),
+          ...[133, 87].map(
+            (line) =>
+              "scripts/e2e/lib/loopback-dsn.sh:" +
+              line +
+              ': "$3": an array whose words come at run time, from "${!2-}"'
+          ),
+          ...[133, 87].map(
+            (line) =>
+              "scripts/e2e/lib/loopback-dsn.sh:" +
+              line +
+              ': "$4": an array whose words come at run time, from "${!2-}"'
+          ),
+          'scripts/e2e/lib/loopback-dsn.sh:133: "$5": an array whose words come at run time, from "${!2-}"',
+          'scripts/e2e/lib/loopback-dsn.sh:214: "$@": an array whose words come at run time, from "${!2-}"',
+          'scripts/e2e/lib/loopback-dsn.sh:214: "$_name": an array whose words come at run time, from "${!2-}"',
+          'scripts/e2e/lib/loopback-dsn.sh:214: "$_name=$_dsn": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/lib/loopback-dsn.sh:216: printf -v "$_answer_var": a write whose target name this reader cannot read, of a tainted value',
+        ],
+      },
+      {
+        why: "read_port_file's arguments are a port-file path, a caller-named output variable and a PID; the indirect PID read in rig.sh:202 reaches those arguments and the printf -v that writes the port.",
+        refused: [
+          'scripts/e2e/lib/port-file.sh:19: "$_port_file": an array whose words come at run time, from "${!_pid_var}"',
+          'scripts/e2e/lib/port-file.sh:21: printf -v "$_port_var": a write whose target name this reader cannot read, of a tainted value',
+          'scripts/e2e/lib/port-file.sh:24: "$_port_pid": an array whose words come at run time, from "${!_pid_var}"',
+        ],
+      },
+      {
+        why: "procs_naming's grep patterns are NAME=run-directory (:516). Reading substitution output as command words propagates them into pids, stat fields and start times; ps -o FIELD= names a ps field. Each site carries process metadata, not a credential.",
+        refused: [
+          'scripts/e2e/lib/process-tree.sh:101: "${fields[0]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:384: "$dir": an array whose words come at run time, from "$name=$dir"',
+          ...[388, 537, 538, 540, 541].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$pid": an array whose words come at run time, from "$name=$dir"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:525: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:526: "$naming": an array whose words come at run time, from "$name=$dir"',
+          ...[539, 541].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$before": an array whose words come at run time, from "$name=$dir"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:541: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir"',
+          ...[76, 99].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$stat": an array whose words come at run time, from "$name=$dir"'
+          ),
+          ...[80, 94, 95].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$1": an array whose words come at run time, from "$name=$dir"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:80: "$3": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:80: ps "$3=": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/process-tree.sh:94: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir"',
+        ],
+      },
+      {
+        why: "process_environ's nameref names the caller's entries array (:277); mapfile reads /proc/PID/environ (:282). The refused value here is the path containing the numeric PID propagated from procs_naming, not an environment value.",
+        refused: [
+          "scripts/e2e/lib/process-tree.sh:282: _environ: a write through a nameref whose target this reader cannot name, of a tainted value",
+        ],
+      },
+      {
+        why: "until_true's what and limit are a wait description and seconds, and its $@ is the readiness command. The indirect port value from dispatch-live-stop.sh:398 reaches them through function arguments; none is a secret-named setting.",
+        refused: [
+          ...[108, 115, 124].map(
+            (line) =>
+              "scripts/e2e/lib/rig.sh:" +
+              line +
+              ': "$what": an array whose words come at run time, from "${!2}"'
+          ),
+          ...[108, 115, 124].map(
+            (line) =>
+              "scripts/e2e/lib/rig.sh:" +
+              line +
+              ': "${limit}": an array whose words come at run time, from "${!2}"'
+          ),
+          ...[112, 122].map(
+            (line) =>
+              "scripts/e2e/lib/rig.sh:" +
+              line +
+              ': "$@": an array whose words come at run time, from "${!2}"'
+          ),
+        ],
+      },
+      {
+        why: "until_true shifts the seconds and description at rig.sh:106, then runs the readiness command at :112 and :122. Its sh -c callers inspect NATS logs, admission and claim generation (claude-backend-tmux.sh:364, :1310-1311, :1440-1442), or Dispatch health (dispatch-session-settings.sh:320). These command strings contain no secret-named NAME= setting; the claim token passed to jq --arg at :1442 is outside this rule. Their separate command-string refusals remain above; these two refusals retain the shell taint at the forwarding sites.",
+        refused: [
+          ...[112, 122].map(
+            (line) =>
+              "scripts/e2e/lib/rig.sh:" +
+              line +
+              ': ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read'
+          ),
+        ],
+      },
+      {
+        why: "The tar pin's ARG values are TAR_VERSION and two SHA-256 digests; problems reports malformed ARG NAME= lines, not a secret setting.",
+        refused: [
+          'scripts/e2e/lib/tar-pin-verdict.sh:84: "${values[i]}": an array whose words come at run time, from ${line#"ARG ${names[i]}="}',
+          'scripts/e2e/lib/tar-pin-verdict.sh:90: "$problems": an array whose words come at run time, from "; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one" ${line#"ARG ${names[i]}="}',
+        ],
+      },
+      {
+        why: "The indirect value is a repository owner/name checked against repo_shape_re, quoted only for the failure message (:163), not a credential.",
+        refused: [
+          'scripts/e2e/multi-repo-acceptance.sh:163: "$(printf \'%q\' \\"${!name}\\")": a substitution whose words come at run time, from "${!name}"',
+        ],
+      },
+      {
+        why: "The fail functions' $* joins diagnostic messages. The names CLEAN_SESSION_STOP_PG_DSN, LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are variable names required by require_loopback_env, not their DSN values.",
+        refused: [
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
+          'scripts/e2e/tar-pin.sh:87: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
+        ],
+      },
+      {
+        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run or repository-cache-burst-run) and its value.",
+        refused: [
+          ...[407, 413].map(
+            (line) =>
+              "scripts/e2e/pack-memory-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
+          ),
+          'scripts/e2e/pack-memory-job.sh:438: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+          ...[450, 456].map(
+            (line) =>
+              "scripts/e2e/repository-cache-burst-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
+          ),
+          'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+        ],
+      },
+      {
+        why: "kept is a nameref to head_dirs or base_dirs (plan-pointer-drive.sh:551), the run's kept directories.",
+        refused: [
+          'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
+        ],
       },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
@@ -1688,7 +2452,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       [
         {
           path: "packages/envoy/scripts/lib/pg-url.sh",
-          text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" "$bin"',
+          text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" true',
         },
         {
           path: "scripts/e2e/sourced-scan.sh",
@@ -1711,7 +2475,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("a library sourced through a variable is read through its binding, or fails the scan by name", () => {
     const library = {
       path: "packages/envoy/scripts/lib/pg-url.sh",
-      text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" "$bin"',
+      text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" true',
     };
     inTree(
       [
@@ -1747,7 +2511,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       [
         {
           path: "packages/envoy/scripts/lib/pg-url.sh",
-          text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" "$bin"',
+          text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" true',
         },
         {
           path: "scripts/e2e/sourced-scan.sh",
@@ -1770,82 +2534,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // The scan reads what it is pointed at: each shape it must find, and the ones it must leave
-  // alone, through the same function the scan uses.
-  test("control: the scan finds each shape that writes one, and reads the rest as none", () => {
-    expect(
-      [
-        'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" "$bin"',
-        'start_held dispatch port DISPATCH_LISTEN_FD -- env -i DISPATCH_AGENT_TOKEN="$t" "$bin"',
-        'start_kept dispatch keeper DISPATCH_LISTEN_FD -- env -i DISPATCH_SIGNING_KEY="$k" "$bin"',
-        'python3 "$held_port" exec --fd-env LISTEN_FD -- "$settings" ANTHROPIC_API_KEY="$k" "$b"',
-        'env -i PATH="$PATH" DISPATCH_TOKEN="$(cat "$f")" "$cli"',
-        // docker hands -e's value to the container, and holds it in its own arguments until then.
-        'docker run -d --name "$pg" -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/pw")" "$image"',
-        'docker run -d --env DATABASE_URL="$url" "$image"',
-        'docker create --env=DISPATCH_TOKEN="$token" "$image"',
-        // After a wrapper's first standalone --, a --setting is the service's own argument.
-        'start_held dispatch port DISPATCH_LISTEN_FD -- "$bin" --setting DATABASE_URL="$url"',
-        // A --pass that gives a value hands it to held-port.py as its own argument.
-        'python3 "$held_port" exec --fd-env LISTEN_FD --pass DISPATCH_TOKEN="$t" -- "$bin"',
-        // env without -i keeps the rest of its environment and takes each setting as its argument.
-        'env DISPATCH_TEST_DATABASE_URL="$dsn" TMPDIR="$work/tmp" go test ./cmd/dispatch',
-        // env takes its settings after its options, whichever they are.
-        'env -u X DATABASE_URL="$u" cmd',
-        'env -C "$d" DISPATCH_TOKEN="$t" "$bin"',
-        'env - DATABASE_URL="$u" "$bin"',
-        // A value is read as the shell reads its word: a quoted blank, an escaped blank and a quote
-        // before the name each keep the value whole.
-        'env -i PATH="$PATH" DISPATCH_TOKEN="Bearer $t" "$bin"',
-        'env DISPATCH_TOKEN=a\\ $t "$bin"',
-        'start_process svc env -i DATABASE_URL=x\\ $u "$bin"',
-        'env "DISPATCH_TOKEN=a $t" "$bin"',
-      ].map((line) => secretArgumentNames(line))
-    ).toEqual([
-      ["DATABASE_URL"],
-      ["DISPATCH_AGENT_TOKEN"],
-      ["DISPATCH_SIGNING_KEY"],
-      ["ANTHROPIC_API_KEY"],
-      ["DISPATCH_TOKEN"],
-      ["POSTGRES_PASSWORD"],
-      ["DATABASE_URL"],
-      ["DISPATCH_TOKEN"],
-      ["DATABASE_URL"],
-      ["DISPATCH_TOKEN"],
-      ["DISPATCH_TEST_DATABASE_URL"],
-      ["DATABASE_URL"],
-      ["DISPATCH_TOKEN"],
-      ["DATABASE_URL"],
-      ["DISPATCH_TOKEN"],
-      ["DISPATCH_TOKEN"],
-      ["DATABASE_URL"],
-      ["DISPATCH_TOKEN"],
-    ]);
-    expect(
-      [
-        // A --setting among the wrapper's own options: its value goes through the environment, and
-        // held-port.py's --pass carries the name alone.
-        'start_held dispatch port DISPATCH_LISTEN_FD --setting DATABASE_URL="$url" -- "$bin"',
-        // The name alone, which held-port.py hands on from its own environment.
-        'python3 "$held_port" exec --fd-env LISTEN_FD --pass DATABASE_URL -- "$bin"',
-        // An env setting whose name is no secret's.
-        'env LC_ALL=C sort "$file"',
-        // A value written whole in the script, which the repository holds already.
-        'env JJ_RANDOMNESS_SEED=100 "$jj" op log',
-        // A path to a credential, not the credential.
-        'env -i PATH="$PATH" ENVOY_TOKEN_FILE="$work/envoy-token" "$bin"',
-        // A comment naming the shape.
-        '# start_process dispatch env -i DATABASE_URL="$url" "$bin"',
-        // The name alone, whose value docker reads from its own environment.
-        'POSTGRES_PASSWORD="$(cat "$work/pw")" docker run -d -e POSTGRES_PASSWORD "$image"',
-        // A value written whole in the script, which the repository holds already.
-        'docker run -d -e POSTGRES_PASSWORD=legion "$image"',
-        // A value given to the container's command, not to docker's -e.
-        'docker run --rm "$image" sh -c "echo $HOME"',
-      ].map((line) => secretArgumentNames(line))
-    ).toEqual([[], [], [], [], [], [], [], [], []]);
-  });
-
   // A --setting an array holds is decided where the array is spliced, as one written on the line
   // is, at every splice of the start: among a wrapper's own options its value goes through the
   // environment, and after the wrapper's first standalone -- it is the service's own argument. An
@@ -1853,14 +2541,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("control: a --setting array spliced after a wrapper's -- is named, and one spliced among its options is not", () => {
     inTree(
       [
+        ...channelLibraries,
         {
           path: "scripts/e2e/setting-array.sh",
           text: [
             'settings=(--setting DATABASE_URL="$url")',
-            'start_held svc port LISTEN_FD -- "$bin" "${settings[@]}"',
-            'start_held svc port LISTEN_FD "${settings[@]}" -- "$bin"',
-            'start_held svc port LISTEN_FD "${settings[@]}" -- "$bin" "${settings[@]}"',
-            'start_held svc port LISTEN_FD -- "$bin" "${unknown[@]}"',
+            'start_held svc port LISTEN_FD -- true "${settings[@]}"',
+            'start_held svc port LISTEN_FD "${settings[@]}" -- true',
+            'start_held svc port LISTEN_FD "${settings[@]}" -- true "${settings[@]}"',
+            'start_held svc port LISTEN_FD -- true "${unknown[@]}"',
           ].join("\n"),
         },
       ],
@@ -1880,6 +2569,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("control: a setting_flags array spliced after a wrapper's -- is named, and one spliced among its options is not", () => {
     inTree(
       [
+        ...channelLibraries,
         {
           path: "scripts/e2e/setting-flags.sh",
           text: [
@@ -1911,18 +2601,18 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           text: [
             'inner=(DATABASE_URL="$u")',
             'copied=("${inner[@]}")',
-            'env -i "${copied[@]}" "$bin"',
+            'env -i "${copied[@]}" true',
             "made=($(cmd))",
-            'env -i "${made[@]}" "$bin"',
+            'env -i "${made[@]}" true',
             "read_in=()",
             'mapfile -t read_in <"$f"',
-            'env -i "${read_in[@]}" "$bin"',
+            'env -i "${read_in[@]}" true',
             'blind=("${unknown[@]}")',
-            'env -i "${blind[@]}" "$bin"',
+            'env -i "${blind[@]}" true',
             "filled=($(printf '%s' \"DATABASE_URL=$u\"))",
-            'env -i "${filled[@]}" "$bin"',
+            'env -i "${filled[@]}" true',
             "mapfile -t from_input < <(printf '%s\\n' \"DATABASE_URL=$u\")",
-            'env -i "${from_input[@]}" "$bin"',
+            'env -i "${from_input[@]}" true',
           ].join("\n"),
         },
       ],
@@ -1947,14 +2637,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           path: "scripts/e2e/env-forms.sh",
           text: [
             'settings=(PATH="$PATH" DATABASE_URL="$url")',
-            'env "${settings[@]}" "$bin"',
-            'env -u HOME "${unknown[@]}" "$bin"',
-            'env $words "$bin"',
-            'env JJ_RANDOMNESS_SEED=100 ${limit:+"DISPATCH_TOKEN=$t"} "$bin"',
+            'env "${settings[@]}" true',
+            'env -u HOME "${unknown[@]}" true',
+            "env $words true",
+            'env JJ_RANDOMNESS_SEED=100 ${limit:+"DISPATCH_TOKEN=$t"} true',
             'fill=("DATABASE_URL=$u")',
-            'env -u HOME "${fill[@]}" "$bin"',
+            'env -u HOME "${fill[@]}" true',
             'split="DISPATCH_TOKEN=$t"',
-            'env $split "$bin"',
+            "env $split true",
           ].join("\n"),
         },
       ],
@@ -2002,9 +2692,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         {
           path: "scripts/e2e/variable-env.sh",
           text: [
-            'env -i "$name=$value" "$bin"',
-            'env "${name}=$value" "$bin"',
-            'env "$name=$value" "${other}=$value" ${set:+"DISPATCH_TOKEN=$token"} "$bin"',
+            'env -i "$name=$value" true',
+            'env "${name}=$value" true',
+            'env "$name=$value" "${other}=$value" ${set:+"DISPATCH_TOKEN=$token"} true',
           ].join("\n"),
         },
       ],
@@ -2022,32 +2712,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // A quoted scalar is a command only when its binding proves a complete literal command.
-  test("control: env keeps a quoted variable command after its settings or on its own", () => {
-    inTree(
-      [
-        {
-          path: "scripts/e2e/variable-command.sh",
-          text: ['env -i PATH="$PATH" "$bin"', 'env "$bin"'].join("\n"),
-        },
-      ],
-      (tree) => {
-        expect(startsWithSecretArguments(tree)).toEqual([]);
-        expect(unreadableStarts(tree)).toEqual([]);
-      }
-    );
-  });
-
   // A --setting among a wrapper's own options gives its value through the environment, even
   // where its name is a variable.
   test("control: a wrapper's own --setting whose name is a variable is not refused", () => {
     inTree(
       [
+        ...channelLibraries,
         {
           path: "scripts/e2e/variable-setting.sh",
           text: [
-            'start_held svc port LISTEN_FD --setting "$n=$v" -- "$bin"',
-            'start_kept svc keeper LISTEN_FD --setting "${n}=$v" -- "$bin"',
+            'start_held svc port LISTEN_FD --setting "$n=$v" -- true',
+            'start_kept svc keeper LISTEN_FD --setting "${n}=$v" -- true',
           ].join("\n"),
         },
       ],
@@ -2063,14 +2738,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("a start that splices a settings array holding a secret is named, and one of names alone is not", () => {
     inTree(
       [
+        ...channelLibraries,
         {
           path: "scripts/e2e/spliced.sh",
           text: [
             'settings=(PATH="$PATH"',
             '  DATABASE_URL="$url")',
-            'start_process svc env -i "${settings[@]}" "$bin"',
+            'start_process svc env -i "${settings[@]}" true',
             'held=(--setting PATH="$PATH" --setting DISPATCH_TOKEN="$token")',
-            'start_held svc port LISTEN_FD "${held[@]}" -- "$bin"',
+            'start_held svc port LISTEN_FD "${held[@]}" -- true',
           ].join("\n"),
         },
       ],
@@ -2083,11 +2759,10 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 });
 
-// One planted tree per refusal class, with every finding and every refused word named: a
-// secret-named setting written in any command's arguments, glued options among them, one that a
-// write carries to its splice, and a form the reader cannot read. The round-four forms follow,
-// each read exactly or refused by name.
-describe("default-deny start settings controls", () => {
+// Each planted tree checks findings, refused words and source-scan refusals independently.
+// Settings in process arguments, writes that carry them, settings channels and named limits
+// all use the same reader as the real-tree rows.
+describe("start settings controls", () => {
   const secret = ["DISPATCH", "TOKEN"].join("_");
   const variableName = "a setting whose name is a variable, known only at run time";
   const unreadName = "a setting whose name this reader does not read exactly";
@@ -2102,7 +2777,83 @@ describe("default-deny start settings controls", () => {
     names: string[];
     refused: string[];
     scanRefused?: string[];
+    withChannels?: boolean;
   }[] = [
+    ...(
+      [
+        ['start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" true', "DATABASE_URL"],
+        [
+          'start_held dispatch port DISPATCH_LISTEN_FD -- env -i DISPATCH_AGENT_TOKEN="$t" true',
+          "DISPATCH_AGENT_TOKEN",
+        ],
+        [
+          'start_kept dispatch keeper DISPATCH_LISTEN_FD -- env -i DISPATCH_SIGNING_KEY="$k" true',
+          "DISPATCH_SIGNING_KEY",
+        ],
+        [
+          'python3 "$held_port" exec --fd-env LISTEN_FD -- "$settings" ANTHROPIC_API_KEY="$k" true',
+          "ANTHROPIC_API_KEY",
+        ],
+        ['env -i PATH="$PATH" DISPATCH_TOKEN="$(cat "$f")" true', "DISPATCH_TOKEN"],
+        [
+          'docker run -d --name "$pg" -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/pw")" "$image"',
+          "POSTGRES_PASSWORD",
+        ],
+        ['docker run -d --env DATABASE_URL="$url" "$image"', "DATABASE_URL"],
+        ['docker create --env=DISPATCH_TOKEN="$token" "$image"', "DISPATCH_TOKEN"],
+        [
+          'start_held dispatch port DISPATCH_LISTEN_FD -- true --setting DATABASE_URL="$url"',
+          "DATABASE_URL",
+        ],
+        [
+          'python3 "$held_port" exec --fd-env LISTEN_FD --pass DISPATCH_TOKEN="$t" -- true',
+          "DISPATCH_TOKEN",
+        ],
+        [
+          'env DISPATCH_TEST_DATABASE_URL="$dsn" TMPDIR="$work/tmp" go test ./cmd/dispatch',
+          "DISPATCH_TEST_DATABASE_URL",
+        ],
+        ['env -u X DATABASE_URL="$u" cmd', "DATABASE_URL"],
+        ['env -C "$d" DISPATCH_TOKEN="$t" true', "DISPATCH_TOKEN"],
+        ['env - DATABASE_URL="$u" true', "DATABASE_URL"],
+        ['env -i PATH="$PATH" DISPATCH_TOKEN="Bearer $t" true', "DISPATCH_TOKEN"],
+        ["env DISPATCH_TOKEN=a\\ $t true", "DISPATCH_TOKEN"],
+        ["start_process svc env -i DATABASE_URL=x\\ $u true", "DATABASE_URL"],
+        ['env "DISPATCH_TOKEN=a $t" true', "DISPATCH_TOKEN"],
+      ] as const
+    ).map(([line, name]) => ({
+      title: `an argument holds ${line}`,
+      lines: [line],
+      names: [`2: ${name}`],
+      refused: [],
+      // A start_held or start_kept row plants the channels' definitions, so its setting is found
+      // where a real channel leaves it to the arguments.
+      withChannels: line.startsWith("start_held ") || line.startsWith("start_kept "),
+    })),
+    ...[
+      'start_held dispatch port DISPATCH_LISTEN_FD --setting DATABASE_URL="$url" -- true',
+      'python3 "$held_port" exec --fd-env LISTEN_FD --pass DATABASE_URL -- true',
+      'env LC_ALL=C sort "$file"',
+      "env JJ_RANDOMNESS_SEED=100 jj op log",
+      'env -i PATH="$PATH" ENVOY_TOKEN_FILE="$work/envoy-token" true',
+      '# start_process dispatch env -i DATABASE_URL="$url" true',
+      'POSTGRES_PASSWORD="$(cat "$work/pw")" docker run -d -e POSTGRES_PASSWORD "$image"',
+      'docker run -d -e POSTGRES_PASSWORD=legion "$image"',
+    ].map((line) => ({
+      title: `a clean argument form: ${line}`,
+      lines: [line],
+      names: [],
+      refused: [],
+      withChannels: line.startsWith("start_held "),
+    })),
+    {
+      title: "a container's nonliteral shell program is refused rather than read as clean",
+      lines: ['docker run --rm "$image" sh -c "echo $HOME"'],
+      names: [],
+      refused: [
+        '2: sh "echo $HOME": a command string that is not literal text, which this reader does not read',
+      ],
+    },
     {
       title: "a secret-named setting in any command's arguments is named",
       lines: [
@@ -2128,13 +2879,66 @@ describe("default-deny start settings controls", () => {
     },
     {
       title: "a glued setting option is read as its setting",
+      withChannels: true,
       lines: [
         `docker run -e${secret}="$t" image`,
         `start_held svc port FD --env=${secret}="$t" -- true`,
+        `docker run -de ${secret}="$t" image`,
       ],
-      names: [`2: ${secret}`, `3: ${secret}`],
+      names: [2, 3, 4].map((line) => `${line}: ${secret}`),
       refused: [],
     },
+    // Docker's options and a wrapper's are read from the whole word.
+    {
+      title: "an option read from the whole word: docker -e with a quoted setting",
+      lines: [`payload="${secret}=$token"`, `docker run -e"${secret}=$token" image`],
+      names: [`3: ${secret}`],
+      refused: [],
+    },
+    {
+      title: "an option read from the whole word: docker -de with a quoted name",
+      lines: [`payload="${secret}=$token"`, `docker run -de'${secret}'="$token" image`],
+      names: [`3: ${secret}`],
+      refused: [],
+    },
+    {
+      title: "an option read from the whole word: docker -e glued to a variable",
+      lines: [`payload="${secret}=$token"`, 'docker run -e"$payload" image'],
+      names: [`3: ${secret} (through $payload)`],
+      refused: [],
+    },
+    {
+      // `""-S` is env's -S: the string it splits is still read, and the split is refused.
+      title: "an option read from the whole word: env -S after an empty quote",
+      lines: [`payload="${secret}=$token true"`, 'env ""-S "$payload"'],
+      names: [`3: ${secret} (through $payload)`],
+      refused: ["3: env -S: env splits its text into words, which this reader does not read"],
+    },
+    {
+      title: "an option read from the whole word: start_held --env with a quoted letter",
+      withChannels: true,
+      lines: [`payload="${secret}=$token"`, 'start_held svc port FD --e"nv=$payload" -- true'],
+      names: [`3: ${secret} (through $payload)`],
+      refused: [],
+    },
+    {
+      title: "an option read from the whole word: docker -e and --env with clean settings",
+      lines: ["docker run -e 'PATH' --env 'LC_ALL=C' image"],
+      names: [],
+      refused: [],
+    },
+    // Docker's global options are no grammar the reader needs: every word of the command is read.
+    ...["--unread-prefix argument", "--host endpoint", "-H endpoint", "--context context"].map(
+      (prefix) => ({
+        title: `a setting after the Docker global option ${prefix} is named`,
+        lines: [
+          `docker ${prefix} run -e ${secret}="$token" image`,
+          `docker ${prefix} create -e LC_ALL=C image`,
+        ],
+        names: [`2: ${secret}`],
+        refused: [],
+      })
+    ),
     {
       title: "a write carries a secret-named setting to every splice of what it writes",
       lines: [
@@ -2149,8 +2953,7 @@ describe("default-deny start settings controls", () => {
         'some_tool "${a[@]}"',
         'f() { some_tool "$1"; }',
         `f "${secret}=$t"`,
-        // Round six's writers: a loop variable, a nameref's declared name, a trap's text, a
-        // mapfile callback, a variable's own value under :-, and an ANSI-C quoted target.
+        // Loop and nameref writes, trap and mapfile text, defaults and quoted target names.
         `for settings in "${secret}=$t"; do env "\${settings[@]}" true; done`,
         `other=("${secret}=$t")`,
         'g() { local -n named=other; env "${named[@]}" true; }',
@@ -2207,9 +3010,8 @@ describe("default-deny start settings controls", () => {
       ],
     },
     {
-      // Round six's three false cleans: bash reads a quoted declaration's NAME=… as an
-      // assignment, `command -p` still runs printf, and -v glued to an expansion still names a
-      // target; a declaration option the reader cannot read may be -n.
+      // Bash parses quoted declaration text as an assignment; command -p still runs printf.
+      // A computed declaration option may be -n, and -v glued to an expansion names a target.
       title:
         "a quoted declaration, command -p, a glued printf -v and a computed declare option are read",
       lines: [
@@ -2235,6 +3037,7 @@ describe("default-deny start settings controls", () => {
     {
       title:
         "a channel's splice of an array that may hold -- ends its settings, and a literal one does not",
+      withChannels: true,
       lines: [
         "extra=()",
         'read -ra extra <<<"--"',
@@ -2250,11 +3053,54 @@ describe("default-deny start settings controls", () => {
       refused: [],
     },
     {
+      // A quoted splice may be no word or many, so no word after it has a known place: at a
+      // --setting value or an option the channel ends, at a leading operand there is none, and
+      // the setting after it is read as an argument.
+      title: "a channel word that a quoted splice may make no word or many ends the channel",
+      withChannels: true,
+      lines: [
+        `start_held svc port FD --setting "$@" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${a[@]}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${!a[@]}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${!p@}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${!n}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "X=$@" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "X=\${a[@]}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --env "PORT=\${a[@]}" --setting ${secret}="$t" -- true`,
+        `start_held "$@" port FD --setting ${secret}="$t" -- true`,
+        `start_kept svc "\${a[@]}" FD --setting ${secret}="$t" -- true`,
+        `isolated_exec "\${a[@]}" ${secret}="$t" -- true`,
+        `start_with_settings svc "X=\${a[@]}" ${secret}="$t" -- true`,
+        `exec_with_env "X=$@" ${secret}="$t" -- true`,
+      ],
+      names: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((line) => `${line}: ${secret}`),
+      refused: [`6: "\${!n}": ${unnamed}`],
+    },
+    {
+      // A scalar, a count, a `*` join and the last argument are one word in quotes, so the
+      // channel reads on past them.
+      title: "a channel word that bash gives as one word in quotes stays in the channel",
+      withChannels: true,
+      lines: [
+        `start_held svc port FD --setting "$x" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "$*" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${a[*]}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${#a[@]}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${!a[*]}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${!p*}" --setting ${secret}="$t" -- true`,
+        `start_held svc port FD --setting "\${!#}" --setting ${secret}="$t" -- true`,
+        `start_held "$x" port FD --setting ${secret}="$t" -- true`,
+        `exec_with_env "X=\${a[*]}" ${secret}="$t" -- true`,
+      ],
+      names: [],
+      refused: [],
+    },
+    {
       title: "names in quoted pieces are read as the shell joins them",
       lines: [
-        'env "DATABASE_URL"="$u" "$bin"',
+        'env "DATABASE_URL"="$u" true',
         "env 'DISPATCH_TOKEN'=\"$t\" cmd",
-        'env DATABASE_"URL"="$u" "$bin"',
+        'env DATABASE_"URL"="$u" true',
       ],
       names: ["2: DATABASE_URL", "3: DISPATCH_TOKEN", "4: DATABASE_URL"],
       refused: [],
@@ -2262,14 +3108,14 @@ describe("default-deny start settings controls", () => {
     {
       title: "expansion-built names are refused and later settings are still read",
       lines: [
-        'env -i "${prefix}_TOKEN=$t" "$bin"',
-        'env "DISPATCH_${kind}=$t" "$bin"',
-        'env "${name:-DISPATCH_TOKEN}=$t" "$bin"',
-        'env "$(printf TOKEN)=$t" "$bin"',
+        'env -i "${prefix}_TOKEN=$t" true',
+        'env "DISPATCH_${kind}=$t" true',
+        'env "${name:-DISPATCH_TOKEN}=$t" true',
+        'env "$(printf TOKEN)=$t" true',
         'arr=("${prefix}_TOKEN=$t")',
-        'env -i "${arr[@]}" "$bin"',
-        'env "${p}_X=1" ${set:+"DISPATCH_TOKEN=$t"} "$bin"',
-        'env ${set:+"DISPATCH_TOKEN=$t"} "${p}_X=1" "$bin"',
+        'env -i "${arr[@]}" true',
+        'env "${p}_X=1" ${set:+"DISPATCH_TOKEN=$t"} true',
+        'env ${set:+"DISPATCH_TOKEN=$t"} "${p}_X=1" true',
       ],
       names: ["4: DISPATCH_TOKEN", "8: DISPATCH_TOKEN", "9: DISPATCH_TOKEN"],
       refused: [
@@ -2284,7 +3130,7 @@ describe("default-deny start settings controls", () => {
     },
     {
       // The glued -S's letter is read into the name: the word holds the setting either way.
-      title: "env string-splitting options are read as the words they split",
+      title: "env string-splitting options are refused while their visible settings are named",
       lines: [
         'x="DISPATCH_TOKEN=$t cmd"',
         'env -S "$x"',
@@ -2292,34 +3138,25 @@ describe("default-deny start settings controls", () => {
         'env --split-string="DISPATCH_TOKEN=$t cmd"',
       ],
       names: ["3: DISPATCH_TOKEN (through $x)", "4: SDISPATCH_TOKEN", "5: DISPATCH_TOKEN"],
-      refused: [],
-    },
-    {
-      title: "glued docker and helper setting options are never read as clean",
-      lines: [
-        'docker run -eDATABASE_URL="$u" "$image"',
-        'docker run -de DATABASE_URL="$u" "$image"',
-        'start_held svc port FD --env=DATABASE_URL="$u" -- "$bin"',
-        'docker create --env=DISPATCH_TOKEN="$t" "$image"',
-      ],
-      names: ["2: DATABASE_URL", "3: DATABASE_URL", "4: DATABASE_URL", "5: DISPATCH_TOKEN"],
-      refused: [],
+      refused: [3, 4, 5].map(
+        (line) => `${line}: env -S: env splits its text into words, which this reader does not read`
+      ),
     },
     {
       title: "clustered builtin options and nested element indices are read as their fills",
       lines: [
         "a=()",
         'read -aa <<<"DATABASE_URL=$u"',
-        'env -i "${a[@]}" "$bin"',
+        'env -i "${a[@]}" true',
         "r=()",
         'read -ar a <<<"DATABASE_URL=$u"',
-        'env -i "${r[@]}" "$bin"',
+        'env -i "${r[@]}" true',
         "m=()",
         "mapfile -td '' m < <(printf '%s\\0' \"DATABASE_URL=$u\")",
-        'env -i "${m[@]}" "$bin"',
+        'env -i "${m[@]}" true',
         "e=()",
         'e[${#e[@]}]="DATABASE_URL=$u"',
-        'env -i "${e[@]}" "$bin"',
+        'env -i "${e[@]}" true',
       ],
       names: [
         "4: DATABASE_URL (through ${a[@]})",
@@ -2335,10 +3172,10 @@ describe("default-deny start settings controls", () => {
         "a=()",
         "flags=-aa",
         'read "$flags" <<<"DATABASE_URL=$u"',
-        'env -i "${a[@]}" "$bin"',
+        'env -i "${a[@]}" true',
         "flags=-td",
         "mapfile \"$flags\" '' a < <(printf '%s\\0' \"DATABASE_URL=$u\")",
-        'env -i "${a[@]}" "$bin"',
+        'env -i "${a[@]}" true',
       ],
       names: [],
       refused: [`4: read "$flags": ${computedWrite}`, `7: mapfile "$flags" '' a: ${computedWrite}`],
@@ -2347,11 +3184,11 @@ describe("default-deny start settings controls", () => {
       title: "splice operators are read through the array they splice, directly and through a copy",
       lines: [
         'a=(DATABASE_URL="$u")',
-        'env -i "${a[@]:0}" "$bin"',
-        'env -i "${a[@]:-}" "$bin"',
-        'env -i "${a[@]@Q}" "$bin"',
+        'env -i "${a[@]:0}" true',
+        'env -i "${a[@]:-}" true',
+        'env -i "${a[@]@Q}" true',
         'x=("${a[@]:1}")',
-        'env -i "${x[@]}" "$bin"',
+        'env -i "${x[@]}" true',
       ],
       names: [
         "3: DATABASE_URL (through ${a[@]:0})",
@@ -2366,11 +3203,11 @@ describe("default-deny start settings controls", () => {
       lines: [
         'x="DISPATCH_TOKEN=$t"',
         'a=("$x")',
-        'env -i "${a[@]}" "$bin"',
+        'env -i "${a[@]}" true',
         'set -- "DISPATCH_TOKEN=$t"',
-        'env -i "$@" "$bin"',
+        'env -i "$@" true',
         'b=("$@")',
-        'env -i "${b[@]}" "$bin"',
+        'env -i "${b[@]}" true',
       ],
       names: [
         "4: DISPATCH_TOKEN (through ${a[@]})",
@@ -2380,16 +3217,556 @@ describe("default-deny start settings controls", () => {
       ],
       refused: [],
     },
+    {
+      title: "a shell program: bash c dashdash",
+      lines: ['bash -c -- \'env DATABASE_URL="$1" true\' _ "$t"'],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: bash c variable",
+      lines: ["cmd='env DATABASE_URL=\"$t\" true'", 'bash -c "$cmd"'],
+      names: [],
+      refused: [
+        '3: bash "$cmd": a command string that is not literal text, which this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: bash heredoc",
+      lines: ["bash <<EOF", "env DATABASE_URL=$t true", "EOF"],
+      names: [],
+      refused: [
+        "2: bash: a shell that reads its program from standard input, which this reader does not read",
+      ],
+    },
+    {
+      title: "a shell program: bash s heredoc",
+      lines: ["bash -s <<'EOF' \"$t\"", 'env DATABASE_URL="$1" true', "EOF"],
+      names: [],
+      refused: [
+        "2: bash: a shell that reads its program from standard input, which this reader does not read",
+      ],
+    },
+    {
+      title: "a shell program: bash s herestring",
+      lines: ['bash -s <<<"env DATABASE_URL=$t true"'],
+      names: [],
+      refused: [
+        "2: bash: a shell that reads its program from standard input, which this reader does not read",
+      ],
+    },
+    {
+      title: "a shell program: command bash c",
+      lines: ["command bash -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: command trap",
+      lines: ["command trap 'env DATABASE_URL=\"$t\" true' EXIT"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: env bash c",
+      lines: ["env bash -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: exec a bash c",
+      lines: ["exec -a p bash -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: exec bash c",
+      lines: ["exec bash -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: mapfile callback variable",
+      lines: ["cb='env DATABASE_URL=\"$t\" true #'", 'mapfile -t -C "$cb" -c 1 a <<<x'],
+      names: [],
+      refused: [
+        '3: mapfile "$cb": a command string that is not literal text, which this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: nice bash c",
+      lines: ["nice -n 1 bash -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: nohup bash c",
+      lines: ["nohup bash -c 'env DATABASE_URL=\"$t\" true' >/dev/null 2>&1"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: pipe sh",
+      lines: ['echo "env DATABASE_URL=$t true" | sh'],
+      names: [],
+      refused: [
+        "2: sh: a shell that reads its program from standard input, which this reader does not read",
+      ],
+    },
+    {
+      title: "a shell program: setsid bash c",
+      lines: ["setsid -w bash -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: sh c substitution",
+      lines: ['sh -c "$(printf \'env DATABASE_URL=%s true\' "$t")"'],
+      names: [],
+      refused: [
+        '2: sh "$(printf \'env DATABASE_URL=%s true\' "$t")": a command string that is not literal text, which this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: shell array",
+      lines: ["run=(bash -c 'env DATABASE_URL=\"$1\" true' _)", '"${run[@]}" "$t"'],
+      names: [],
+      refused: [
+        '3: ""${run[@]}"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: shell variable",
+      lines: ["shell=bash", '"$shell" -c \'env DATABASE_URL="$t" true\''],
+      names: ["3: DATABASE_URL"],
+      refused: [
+        '3: ""$shell"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: a known shell behind unread runner options",
+      lines: [
+        "option=--",
+        "shell=bash",
+        "export t=sentinel",
+        'env "$option" "$shell" -c \'env DATABASE_URL="$t" true\'',
+      ],
+      names: ["5: DATABASE_URL"],
+      refused: [
+        '5: ""$shell"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      // A runner word the reader cannot place may leave any later word the command, so a shell
+      // there that may read its program from standard input is refused, and one with an operand
+      // is not.
+      title: "a shell program: a stdin shell behind a runner word the reader cannot place",
+      lines: [
+        'env "X=${a[@]}" bash <<<"env DATABASE_URL=$t true"',
+        'env "$opt" bash <<<"env DATABASE_URL=$t true"',
+        'env X=$y sh -s <<<"env DATABASE_URL=$t true"',
+        'timeout "$limit" bash <<<"env DATABASE_URL=$t true"',
+        'env "X=${a[@]}" bash "$script"',
+      ],
+      names: [],
+      refused: [
+        "2: bash: a shell that reads its program from standard input, which this reader does not read",
+        "3: bash: a shell that reads its program from standard input, which this reader does not read",
+        "4: sh: a shell that reads its program from standard input, which this reader does not read",
+        "5: bash: a shell that reads its program from standard input, which this reader does not read",
+      ],
+    },
+    {
+      title: "a shell program: a shell name passed through another function's arguments",
+      lines: ['run() { "$@"; }', "shell=bash", 'run "$shell" -c \'env DATABASE_URL="$t" true\''],
+      names: [],
+      refused: [
+        '2: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: a function reorders the arguments after a literal shell and -c",
+      lines: [
+        'run() { "$1" "$2" "$4"; }',
+        "export t=sentinel",
+        "run bash -c true 'env DATABASE_URL=\"$t\" true'",
+      ],
+      names: [],
+      refused: [
+        '2: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: timeout sh c",
+      lines: ["timeout 5 sh -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a shell program: trap variable",
+      lines: ["handler='env DATABASE_URL=\"$t\" true'", 'trap "$handler" EXIT'],
+      names: [],
+      refused: [
+        '3: trap "$handler": a command string that is not literal text, which this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: unparsed text",
+      lines: ["bash -c $'env DISPATCH_TOKEN=\"$T\" true\\n(('"],
+      names: [],
+      refused: [
+        "2: bash $'env DISPATCH_TOKEN=\"$T\" true\\n((': a command string that does not parse as shell, which this reader does not read",
+      ],
+    },
+    {
+      title: "a command's input: bash rematch",
+      lines: ['[[ "DATABASE_URL=$t" =~ (.*) ]]', 'env "${BASH_REMATCH[1]}" true'],
+      names: [],
+      refused: ['3: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name'],
+    },
+    {
+      title: "a command's input: block herestring",
+      lines: ['{ read -r x; env "$x" true; } <<<"DATABASE_URL=$t"'],
+      names: ["2: DATABASE_URL (through $x)"],
+      refused: [],
+    },
+    {
+      title: "a command's input: function stdin",
+      lines: ['f() { read -r x; env "$x" true; }', "printf '%s\\n' \"DATABASE_URL=$t\" | f"],
+      names: ["2: DATABASE_URL (through $x)"],
+      refused: [],
+    },
+    {
+      title: "a command's input: herestring xargs",
+      lines: ['xargs env true <<<"DATABASE_URL=$t"'],
+      names: [],
+      refused: ["2: xargs: xargs makes its input into arguments, which this reader does not read"],
+    },
+    {
+      title: "a command's input: last argument",
+      lines: ['echo "DATABASE_URL=$t" >/dev/null', 'env "$_" true'],
+      names: [],
+      refused: ['3: "$_": an expansion whose variable this reader cannot name'],
+    },
+    {
+      title: "a command's input: pipe block mapfile",
+      lines: ['printf \'%s\\n\' "DATABASE_URL=$t" | { mapfile -t a; env "${a[@]}" true; }'],
+      names: ["2: DATABASE_URL (through ${a[@]})"],
+      refused: [],
+    },
+    {
+      title: "a command's input: pipe while read",
+      lines: ['printf \'%s\\n\' "DATABASE_URL=$t" | while read -r s; do env "$s" true; done'],
+      names: ["2: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a command's input: pipe xargs 0",
+      lines: ["printf 'DATABASE_URL=%s\\0' \"$t\" | xargs -0 env true"],
+      names: [],
+      refused: ["2: xargs: xargs makes its input into arguments, which this reader does not read"],
+    },
+    {
+      title: "a command's input: pipe xargs",
+      lines: ['echo "DATABASE_URL=$t" | xargs env true'],
+      names: [],
+      refused: ["2: xargs: xargs makes its input into arguments, which this reader does not read"],
+    },
+    {
+      title: "a command's input: while read procsubst",
+      lines: ['while read -r x; do env "$x" true; done < <(printf \'%s\\n\' "DATABASE_URL=$t")'],
+      names: ["2: DATABASE_URL (through $x)"],
+      refused: [],
+    },
+    {
+      title: "a settings channel: exec with env brace",
+      withChannels: true,
+      lines: ["stub=env", 'exec_with_env {--,"$stub"} DATABASE_URL="$t" -- true'],
+      names: ["3: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a settings channel: exec with env split dashes",
+      withChannels: true,
+      lines: ['extra="x -- env DATABASE_URL=$t"', 'exec_with_env PATH="$PATH" X=$extra -- true'],
+      names: ["3: DATABASE_URL (through $extra)"],
+      refused: [],
+    },
+    {
+      title: "a settings channel: isolated defined here",
+      lines: ['isolated() { env "$@"; }', 'isolated DATABASE_URL="$t" -- true'],
+      names: ["2: DATABASE_URL (through $@)", "3: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a settings channel: start held split dashes",
+      withChannels: true,
+      lines: [
+        'extra="x -- env DATABASE_URL=$t"',
+        "start_held svc port FD --setting X=$extra -- true",
+      ],
+      names: ["3: DATABASE_URL (through $extra)"],
+      refused: [],
+    },
+    {
+      title: "a settings channel: start with settings defined here",
+      lines: [
+        'start_with_settings() { shift; env "$@"; }',
+        'start_with_settings svc DATABASE_URL="$t" -- true',
+      ],
+      names: ["2: DATABASE_URL (through $@)", "3: DATABASE_URL"],
+      refused: [],
+    },
+    {
+      title: "a settings channel: start with settings split dashes",
+      withChannels: true,
+      lines: [
+        'extra="x -- env DATABASE_URL=$t"',
+        'start_with_settings service PATH="$PATH" X=$extra -- true',
+      ],
+      names: ["3: DATABASE_URL (through $extra)"],
+      refused: [],
+    },
+    {
+      title: "a setting whose name or equals is joined: append joined",
+      lines: ["x=DATABASE_URL=", "x+=$t", 'env "$x" true'],
+      names: ["4: DATABASE_URL (through $x)"],
+      refused: [],
+    },
+    {
+      title: "a setting whose name or equals is joined: arguments joined",
+      lines: ['f() { env "$1$2" true; }', 'f DATABASE_URL= "$t"'],
+      names: ["2: DATABASE_URL (through $1) DATABASE_URL (through $2)"],
+      refused: [],
+    },
+    {
+      title: "a setting whose name or equals is joined: element joined",
+      lines: ["pre=(DATABASE_URL=)", 'env "${pre[0]}$t" true'],
+      names: ["3: DATABASE_URL (through ${pre[0]})"],
+      refused: [],
+    },
+    {
+      title: "a setting whose name or equals is joined: equals variable",
+      lines: ['eq="="', 'env "DATABASE_URL${eq}$t" true'],
+      names: [],
+      refused: [
+        '3: env "DATABASE_URL${eq}$t": a secret-named name (DATABASE_URL) that an expansion follows, which may supply its `=`',
+      ],
+    },
+    {
+      title: "a setting whose name or equals is joined: ifs join",
+      lines: ["IFS='='", 'a=(DATABASE_URL "$t")', 'env "${a[*]}" true'],
+      names: [],
+      refused: [
+        '4: "${a[*]}": a join by IFS\'s first character after a secret-named name (DATABASE_URL), which may supply its `=`',
+      ],
+    },
+    {
+      title: "a setting whose name or equals is joined: option joined",
+      lines: ["opt=--env=DATABASE_URL=", 'env true "$opt$t"'],
+      names: ["3: DATABASE_URL (through $opt)"],
+      refused: [],
+    },
+    {
+      title: "a setting whose name or equals is joined: prefix joined",
+      lines: ["prefix=DATABASE_URL=", 'env "$prefix$t" true'],
+      names: ["3: DATABASE_URL (through $prefix)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: assignment form",
+      lines: ["DATABASE_URL=$t", 'env "${DATABASE_URL@A}" true'],
+      names: ["3: DATABASE_URL (through ${DATABASE_URL@A})"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: default echo",
+      lines: ['echo "${s:=DATABASE_URL=$t}" >/dev/null', 'env "$s" true'],
+      names: ["3: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: default prefix",
+      lines: ["X=${s:=DATABASE_URL=$t} true", 'env "$s" true'],
+      names: ["3: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: default printf v",
+      lines: ['printf -v x %s "${s:=DATABASE_URL=$t}"', 'env "$s" true'],
+      names: ["3: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: default printf",
+      lines: ["printf '%s' \"${s:=DATABASE_URL=$t}\" >/dev/null", 'env "$s" true'],
+      names: ["3: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: default read",
+      lines: ['read -r x <<<"${s:=DATABASE_URL=$t}"', 'env "$s" true'],
+      names: ["3: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: default unset form",
+      lines: ['echo "${s=DATABASE_URL=$t}" >/dev/null', 'env "$s" true'],
+      names: ["3: DATABASE_URL (through $s)"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: prompt form",
+      lines: ["x='DATABASE_URL=$t'", 'env "${x@P}" true'],
+      names: [],
+      refused: ['3: "${x@P}": a prompt expansion, which runs its text as eval does'],
+    },
+    {
+      title: "a parameter operator: replace equals",
+      lines: ['s="DATABASE_URLX$t"', 'env "${s/X/=}" true'],
+      names: [],
+      refused: ['3: "${s/X/=}": a replacement that writes an `=` into the value'],
+    },
+    {
+      title: "a parameter operator: replace prefix",
+      lines: ["x=$t", 'env "${x/#/DATABASE_URL=}" true'],
+      names: [],
+      refused: ['3: "${x/#/DATABASE_URL=}": a replacement that writes an `=` into the value'],
+    },
+    {
+      title: "a parameter operator: upper case pattern",
+      lines: ['s="database_url=$t"', 'env "${s^^*}" true'],
+      names: ["3: DATABASE_URL (through ${s^^*})"],
+      refused: [],
+    },
+    {
+      title: "a parameter operator: upper case",
+      lines: ['s="database_url=$t"', 'env "${s^^}" true'],
+      names: ["3: DATABASE_URL (through ${s^^})"],
+      refused: [],
+    },
+    {
+      title: "an indirect write: indirect array",
+      lines: ['db="DATABASE_URL=$t"', "n=db", 'arr=("${!n}")', 'env "${arr[@]}" true'],
+      names: [],
+      refused: ['5: "${arr[@]}": an array whose words come at run time, from "${!n}"'],
+    },
+    {
+      title: "an indirect write: indirect assignment",
+      lines: ['db="DATABASE_URL=$t"', "n=db", "y=${!n}", 'env "$y" true'],
+      names: [],
+      refused: ['5: "$y": an array whose words come at run time, from "${!n}"'],
+    },
+    {
+      title: "an indirect write: indirect printf v",
+      lines: ['db="DATABASE_URL=$t"', "n=db", "printf -v y '%s' \"${!n}\"", 'env "$y" true'],
+      names: [],
+      refused: ['5: "$y": an array whose words come at run time, from "${!n}"'],
+    },
+    {
+      title: "a simple-command coproc: coproc",
+      lines: ['coproc env DATABASE_URL="$t" true', "wait"],
+      names: [],
+      refused: [
+        '2: coproc env DATABASE_URL="$t" true: a coproc of a simple command, whose settings shfmt reads as assignments, which this reader does not read',
+      ],
+    },
+    {
+      title: "a DSN outside the NAME= rule: psql dsn",
+      lines: [
+        'psql_env() { psql "${!1}" "${@:2}"; }',
+        'DSN="postgres://u:$t@h/db"',
+        "psql_env DSN -c 'select 1'",
+      ],
+      names: [],
+      refused: ['2: "${!1}": an expansion whose variable this reader cannot name'],
+    },
+    {
+      title: "a value carried by a write: xargs",
+      lines: ["printf 'DATABASE_URL=%s\\n' \"$t\" | xargs env true"],
+      names: [],
+      refused: ["2: xargs: xargs makes its input into arguments, which this reader does not read"],
+    },
+    {
+      title: "a value carried by a write: array",
+      lines: ['typeset -a s=("DATABASE_URL=$t")', 'env "${s[@]}" true'],
+      names: ["3: DATABASE_URL (through ${s[@]})"],
+      refused: [],
+    },
+    {
+      title: "a value carried by a write: replace append",
+      lines: ["n=DATABASE_URL", 'eq="="', 'env "${n/%/$eq}$t" true'],
+      names: [],
+      refused: [
+        '4: "${n/%/$eq}": a replacement that may join a secret-named name (DATABASE_URL) to an `=`',
+        '4: env "${n/%/$eq}$t": a secret-named name (DATABASE_URL) that an expansion follows, which may supply its `=`',
+      ],
+    },
+    {
+      title: "a value carried by a write: replace space",
+      lines: ['x="DATABASE_URL =$t"', 'env "${x// /}" true'],
+      names: [],
+      refused: [
+        '3: "${x// /}": a replacement that may join a secret-named name (DATABASE_URL) to an `=`',
+      ],
+    },
+    {
+      title: "a value carried by a write: replace unread",
+      lines: ["n=x", "y=${!n}", 'env "${s/a/$y}" true'],
+      names: [],
+      refused: ['4: "${s/a/$y}": a replacement whose words come at run time, from "${!n}"'],
+    },
+    {
+      title: "a value carried by a write: variable name join",
+      lines: ["n=DATABASE_URL", 'eq="="', 'env "$n$eq$t" true'],
+      names: [],
+      refused: [
+        '4: env "$n$eq$t": a secret-named name (DATABASE_URL) that an expansion follows, which may supply its `=`',
+      ],
+    },
+    {
+      title: "an unwritten variable command is a named limit, not a known shell program",
+      lines: ['env -i PATH="$PATH" "$command"', 'env "$command"'],
+      names: [],
+      refused: [],
+    },
+    {
+      title: "escape decoding of a parameter is refused",
+      lines: ["s='DATABASE_URL\\x3d'", 'env "${s@E}$t" true'],
+      names: [],
+      refused: ['3: "${s@E}": an escape decoding, which may write an `=` into the value'],
+    },
+    {
+      // 64 texts are read and a 65th refuses the word, by one brace sequence or by two.
+      title: "a word with more texts than this reader reads is refused just past the limit",
+      lines: [
+        'env DISPATCH_TOKEN="$t"{1..64} true',
+        'env DISPATCH_TOKEN="$t"{1..8}{1..8} true',
+        'env DISPATCH_TOKEN="$t"{1..65} true',
+        'env DISPATCH_TOKEN="$t"{1..5}{1..13} true',
+      ],
+      names: ["2: DISPATCH_TOKEN", "3: DISPATCH_TOKEN"],
+      refused: [
+        '4: env DISPATCH_TOKEN="$t"{1..65}: a word with more texts than this reader reads',
+        '5: env DISPATCH_TOKEN="$t"{1..5}{1..13}: a word with more texts than this reader reads',
+      ],
+    },
   ];
   for (const control of cases) {
     test(`control: ${control.title}`, () => {
       const path = "scripts/e2e/refusal-class.sh";
       const at = (each: string): string => `${path}:${each}`;
-      inTree([{ path, text: control.lines.join("\n") }], (tree) => {
-        expect(unreadable(tree)).toEqual((control.scanRefused ?? []).map(at));
-        expect([...startsWithSecretArguments(tree)].sort()).toEqual(control.names.map(at).sort());
-        expect(unreadableStarts(tree)).toEqual(control.refused.map(at).sort());
-      });
+      inTree(
+        [
+          ...(control.withChannels ? channelLibraries : []),
+          { path, text: control.lines.join("\n") },
+        ],
+        (tree) => {
+          expect(unreadable(tree)).toEqual((control.scanRefused ?? []).map(at));
+          expect([...startsWithSecretArguments(tree)].sort()).toEqual(control.names.map(at).sort());
+          expect(unreadableStarts(tree)).toEqual(control.refused.map(at).sort());
+        }
+      );
     });
   }
 
@@ -2419,6 +3796,7 @@ describe("default-deny start settings controls", () => {
   test("control: a settings channel and the passed-over builtins read as clean", () => {
     inTree(
       [
+        ...channelLibraries,
         {
           path: "scripts/e2e/clean-channels.sh",
           text: [
@@ -2514,7 +3892,7 @@ describe("default-deny start settings controls", () => {
     for (const [index, form] of forms.entries()) {
       const name = `a${index}`;
       lines.push(`${name}=(PATH="$PATH")`, ...form.replaceAll("ARRAY", name).split("\n"));
-      lines.push(`env "\${${name}[@]}" "$bin"`);
+      lines.push(`env "\${${name}[@]}" true`);
       names.push(
         `scripts/e2e/positions.sh:${lines.length + 1}: DATABASE_URL (through \${${name}[@]})`
       );
@@ -2529,12 +3907,13 @@ describe("default-deny start settings controls", () => {
   test("control: setting_flags calls after a condition are array assignments", () => {
     inTree(
       [
+        ...channelLibraries,
         {
           path: "scripts/e2e/flags-position.sh",
           text: [
             'setting_flags PATH="$PATH"',
             'test -n "$x" && setting_flags DATABASE_URL="$u"',
-            'start_held svc port FD -- "$bin" "${setting_flags[@]}"',
+            'start_held svc port FD -- true "${setting_flags[@]}"',
           ].join("\n"),
         },
       ],
@@ -2548,7 +3927,7 @@ describe("default-deny start settings controls", () => {
     );
   });
 
-  test("control: literal settings and a quoted variable command still read as clean", () => {
+  test("control: literal settings and the passed-over printf forms read as clean", () => {
     inTree(
       [
         {
@@ -2556,9 +3935,8 @@ describe("default-deny start settings controls", () => {
           text: [
             // The name is joined so that this file holds no line shaped like a credential assignment.
             `settings=(PATH="$PATH" LC_ALL=C ${["DISPATCH", "TOKEN"].join("_")}=already-in-the-script)`,
-            'env -i "${settings[@]}" "$bin"',
-            'env -i PATH="$PATH" LC_ALL=C "$bin"',
-            'env "$bin"',
+            'env -i "${settings[@]}" true',
+            'env -i PATH="$PATH" LC_ALL=C true',
             'printf "%s\\n" setting_flags DATABASE_URL="$u"',
             'printf "%s\\n" \'a=(DATABASE_URL="$u")\'',
           ].join("\n"),
@@ -2577,7 +3955,7 @@ describe("default-deny start settings controls", () => {
       [
         {
           path: "scripts/e2e/heredoc-data.sh",
-          text: ["cat <<'SCRIPT'", 'env DISPATCH_TOKEN="$t" "$bin"', "SCRIPT"].join("\n"),
+          text: ["cat <<'SCRIPT'", 'env DISPATCH_TOKEN="$t" true', "SCRIPT"].join("\n"),
         },
       ],
       (tree) => {
@@ -2593,7 +3971,12 @@ describe("the start reader reads every word through the writes it sees", () => {
   const secret = ["DISPATCH", "TOKEN"].join("_");
 
   test("control: a word that expands a written variable is read through it where settings or commands can stand", () => {
-    const forms: { lines: string[]; names: string[]; refused: string[] }[] = [
+    const forms: {
+      lines: string[];
+      names: string[];
+      refused: string[];
+      withChannels?: boolean;
+    }[] = [
       {
         lines: [`payload="${secret}=$token"`, 'env "$payload" true'],
         names: [`3: ${secret} (through $payload)`],
@@ -2618,6 +4001,7 @@ describe("the start reader reads every word through the writes it sees", () => {
         lines: [`payload="--env=${secret}=$token"`, 'start_held svc port FD "$payload" -- true'],
         names: [`3: ${secret} (through $payload)`],
         refused: [],
+        withChannels: true,
       },
       {
         lines: ["readonly command=/usr/bin/true", 'env "$command"', "env /usr/bin/true"],
@@ -2625,130 +4009,14 @@ describe("the start reader reads every word through the writes it sees", () => {
         refused: [],
       },
     ];
-    for (const { lines, names, refused } of forms) {
+    for (const { lines, names, refused, withChannels } of forms) {
       const path = "scripts/e2e/unread-env-command.sh";
-      inTree([{ path, text: lines.join("\n") }], (tree) => {
-        expect(unreadable(tree)).toEqual([]);
-        expect(startsWithSecretArguments(tree)).toEqual(names.map((each) => `${path}:${each}`));
-        expect(unreadableStarts(tree)).toEqual(refused.map((each) => `${path}:${each}`));
-      });
-    }
-  });
-
-  test("control: Docker's options and a wrapper's are read from the whole word", () => {
-    const forms: { lines: string[]; names: string[] }[] = [
-      {
-        lines: [`payload="${secret}=$token"`, `docker run -e"${secret}=$token" image`],
-        names: [`3: ${secret}`],
-      },
-      {
-        lines: [`payload="${secret}=$token"`, `docker run -de'${secret}'="$token" image`],
-        names: [`3: ${secret}`],
-      },
-      {
-        lines: [`payload="${secret}=$token"`, 'docker run -e"$payload" image'],
-        names: [`3: ${secret} (through $payload)`],
-      },
-      {
-        lines: [`payload="${secret}=$token true"`, 'env ""-S "$payload"'],
-        names: [`3: ${secret} (through $payload)`],
-      },
-      {
-        lines: [`payload="${secret}=$token"`, 'start_held svc port FD --e"nv=$payload" -- true'],
-        names: [`3: ${secret} (through $payload)`],
-      },
-      { lines: ["docker run -e 'PATH' --env 'LC_ALL=C' image"], names: [] },
-    ];
-    for (const { lines, names } of forms) {
-      const path = "scripts/e2e/attached-docker-setting.sh";
-      inTree([{ path, text: lines.join("\n") }], (tree) => {
-        expect(unreadable(tree)).toEqual([]);
-        expect(startsWithSecretArguments(tree)).toEqual(names.map((each) => `${path}:${each}`));
-        expect(unreadableStarts(tree)).toEqual([]);
-      });
-    }
-  });
-
-  // Docker's global options are no grammar the reader needs: every word of the command is read.
-  test("control: a setting after any Docker global option is named", () => {
-    for (const prefix of [
-      "--unread-prefix argument",
-      "--host endpoint",
-      "-H endpoint",
-      "--context context",
-    ]) {
-      const path = "scripts/e2e/docker-prefix.sh";
       inTree(
-        [
-          {
-            path,
-            text: `docker ${prefix} run -e ${secret}="$token" image\ndocker ${prefix} create -e LC_ALL=C image`,
-          },
-        ],
+        [...(withChannels ? channelLibraries : []), { path, text: lines.join("\n") }],
         (tree) => {
-          expect(startsWithSecretArguments(tree)).toEqual([`${path}:2: ${secret}`]);
-          expect(unreadableStarts(tree)).toEqual([]);
-        }
-      );
-    }
-  });
-
-  // The array's name is built at run time, so the reader cannot follow the write: it refuses the
-  // writer by name where the value carries a secret-named setting.
-  test("control: a writer whose target name is computed is refused by name", () => {
-    const path = "scripts/e2e/computed-writer.sh";
-    const forms: { form: string; refused: string }[] = [
-      {
-        form: `printf -v "$target[0]" '%s' "${secret}=$token"`,
-        refused:
-          'printf -v "$target[0]": a write whose target name this reader cannot read, of a tainted value',
-      },
-      {
-        form: `read -ra "$target" <<<"${secret}=$token"`,
-        refused:
-          'read "$target": a write whose target name this reader cannot read, of a tainted value',
-      },
-      {
-        form: `mapfile -t "$target" < <(printf '%s\\n' "${secret}=$token")`,
-        refused:
-          'mapfile -t "$target": a write whose target name this reader cannot read, of a tainted value',
-      },
-      {
-        form: `declare -n ref=$target; ref+=("${secret}=$token")`,
-        refused:
-          "ref: a write through a nameref whose target this reader cannot name, of a tainted value",
-      },
-      {
-        form: `eval "$target+=(${secret}=\\$token)"`,
-        refused: `eval "$target+=(${secret}=\\$token)": eval runs text this reader does not read`,
-      },
-    ];
-    for (const { form, refused } of forms) {
-      inTree(
-        [
-          {
-            path,
-            text: [
-              "settings=()",
-              "a=sett",
-              "b=ings",
-              "target=$a$b",
-              form,
-              'env "${settings[@]}" true',
-            ].join("\n"),
-          },
-        ],
-        (tree) => {
-          // The source scan refuses an eval of its own as well.
-          expect(unreadable(tree)).toEqual(
-            form.startsWith("eval")
-              ? [
-                  `${path}:6: ${form}: eval runs text this scan does not parse, which may source a library`,
-                ]
-              : []
-          );
-          expect(startsWithSecretArguments(tree)).toEqual([]);
-          expect(unreadableStarts(tree)).toEqual([`${path}:6: ${refused}`]);
+          expect(unreadable(tree)).toEqual([]);
+          expect(startsWithSecretArguments(tree)).toEqual(names.map((each) => `${path}:${each}`));
+          expect(unreadableStarts(tree)).toEqual(refused.map((each) => `${path}:${each}`));
         }
       );
     }
