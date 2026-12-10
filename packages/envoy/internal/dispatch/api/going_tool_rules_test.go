@@ -220,7 +220,7 @@ func TestEachPortedRuleRefusesThePartACallBreaks(t *testing.T) {
 		{"a reason with no retraction", "dispatch_result", map[string]any{"issue": "DSP-1", "reason": "Why."},
 			"reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason."},
 		{"a record missing its fields", "dispatch_result", map[string]any{"issue": "DSP-1", "check": "k1"},
-			"recording a result needs role, verdict, commit. " + goingResultRetractRule},
+			"recording a result needs verdict, commit. " + goingResultRetractRule},
 		{"an upload of path and content both", "dispatch_artifact", map[string]any{"issue": "DSP-1", "name": "notes.md", "path": "", "content": "# Notes\n"},
 			goingArtifactSourceRule},
 		{"an upload naming no extension", "dispatch_artifact", map[string]any{"project": "DSP", "name": "README", "content": "Words."}, ""},

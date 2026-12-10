@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_read_issue_summary = dispatchToolEntry{
-	next: &tool_dispatch_read_issue_references,
+	next: &tool_dispatch_read_issue_map,
 	tool: DispatchTool{
 		Name:        "dispatch_read_issue_summary",
 		Description: "Read what a reference to an issue shows without the whole issue: its key, project, title, status and documents, each document with its slug, kind and latest version.",

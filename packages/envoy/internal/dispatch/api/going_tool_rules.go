@@ -484,13 +484,14 @@ func goingReplaceOpsProblem(call goingRuleCall) string {
 	return strings.Join(problems, " ")
 }
 
-// goingResultFields is every argument a record of a result carries, the five it must carry first
-// (RESULT_RECORD_FIELDS, RESULT_REQUIRED_FIELDS).
-var goingResultFields = []string{"issue", "check", "role", "verdict", "commit", "surface", "run", "observed",
+// goingResultFields is every argument a record of a result carries, the four it must carry first
+// (RESULT_RECORD_FIELDS, RESULT_REQUIRED_FIELDS). role follows them: a record takes it for one
+// release and never needs it, since Dispatch records the role the recording session holds.
+var goingResultFields = []string{"issue", "check", "verdict", "commit", "role", "surface", "run", "observed",
 	"negative_control", "failed", "skipped", "excluded", "screenshots"}
 
 // goingResultRequired is how many of goingResultFields a record must carry.
-const goingResultRequired = 5
+const goingResultRequired = 4
 
 // goingResultProjectFields is every argument a CI job's record of a check of the spec files carries
 // beside project, the three it must carry first (RESULT_PROJECT_FIELDS, RESULT_PROJECT_REQUIRED).
@@ -509,7 +510,7 @@ var goingResultNotProjectFields = append(slices.DeleteFunc(slices.Clone(goingRes
 // CI job's result of a check of the spec files, with check, verdict and commit, observed beside
 // them, and no other argument; verdict could_not_run goes with project alone; a call with retract
 // retracts a result, with its reason and no other argument, and any other call records one, with
-// the five arguments a record must carry.
+// the four arguments a record must carry.
 func goingResultProblem(call goingRuleCall, _ string) string {
 	if call.has("project") {
 		others := slices.DeleteFunc(slices.Clone(goingResultNotProjectFields), func(field string) bool { return !call.has(field) })

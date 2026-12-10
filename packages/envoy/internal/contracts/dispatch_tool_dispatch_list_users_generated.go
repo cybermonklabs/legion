@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_list_users = dispatchToolEntry{
-	next: &tool_dispatch_list_person_nodes,
+	next: &tool_dispatch_list_people,
 	tool: DispatchTool{
 		Name:        "dispatch_list_users",
 		Description: "List everyone who has signed in to Dispatch, by lowercase email: the people an issue may be assigned to.",

@@ -1158,6 +1158,22 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/users"),
   },
   {
+    name: "dispatch_list_people",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the people of Dispatch",
+      past: "Listed the people of Dispatch",
+      count: "person",
+    },
+    example: {},
+    description:
+      "List everyone who has signed in to Dispatch, by email and name: the people an ask may name. A name is null until a sign-in supplies it.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v1/people"),
+  },
+  {
     name: "dispatch_list_person_nodes",
     label: {
       kind: "read",
@@ -1342,6 +1358,21 @@ export const dispatchRouteToolSpecs = [
     arguments: (z) => ({ issue: z.string().describe(ISSUE_KEY) }),
     strict: true,
     routes: get("/api/v1/issues/{key}/summary", { params: { key: "issue" } }),
+  },
+  {
+    name: "dispatch_read_issue_map",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the map of {issue}",
+      past: "Read the map of {issue}",
+    },
+    example: { issue: "DSP-1" },
+    description:
+      "Read the map of one issue tree in one request: its children and grandchildren as cards in lanes, each child with children of its own heading a lane, the blocked-by arrows between them, and the issues outside the tree that the cards wait on. Over 200 cards answers too_many with empty lanes; a tree of more than 10,000 issues is 422 MAP_TOO_LARGE.",
+    arguments: (z) => ({ issue: z.string().describe(ISSUE_KEY) }),
+    strict: true,
+    routes: get("/api/v1/issues/{key}/map", { params: { key: "issue" } }),
   },
   {
     name: "dispatch_read_issue_references",
@@ -1628,6 +1659,28 @@ export const dispatchRouteToolSpecs = [
     narrows: { limit: "page", offset: "page" },
     strict: true,
     routes: get("/api/v1/me/answers", { query: ["limit", "offset"] }),
+  },
+  {
+    name: "dispatch_list_my_reviews",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing your reviews of documents",
+      past: "Listed your reviews of documents",
+      count: "review",
+    },
+    example: {},
+    description: `List the reviews of documents the person you act for made without an approval ask, newest first, a page at a time: each with its document, version, state, reason and time. ${AS_DATA}`,
+    arguments: (z) => ({
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("How many reviews a page holds, 1 to 200; 50 by default.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("How many reviews to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v1/me/reviews", { query: ["limit", "offset"] }),
   },
   {
     name: "dispatch_read_definition",

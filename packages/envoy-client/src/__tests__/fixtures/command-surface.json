@@ -1,5 +1,5 @@
 {
-  "commands": 173,
+  "commands": 176,
   "refusals": 38,
   "runs": [
     {
@@ -2572,6 +2572,27 @@
       ]
     },
     {
+      "tool": "dispatch_list_my_reviews",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/me/reviews",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/me/reviews\"}"
+      ]
+    },
+    {
       "tool": "dispatch_list_near_copy_checks",
       "call": "valid",
       "args": {
@@ -2592,6 +2613,27 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/near-copy-checks\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_list_people",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/people",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/people\"}"
       ]
     },
     {
@@ -4164,6 +4206,29 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/issues/{key}/legion\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_issue_map",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/map",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/issues/{key}/map\"}"
       ]
     },
     {
