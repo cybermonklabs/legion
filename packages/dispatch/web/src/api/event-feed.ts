@@ -284,8 +284,9 @@ export function useEventFeed({
           // for, and every read after it, is asked past the hold (`hearLiveEvent`).
           hearLiveEvent(queryClient, event, viewer);
           // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
-          // read of the post whose refetch fails keeps the answer this marks.
-          markCorrectedPost(queryClient, event);
+          // read of the post whose refetch fails keeps the answer this marks. The viewer tells
+          // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
+          markCorrectedPost(queryClient, event, viewer);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           // A fault of this page's own cache writes, not of the event, which it read: the

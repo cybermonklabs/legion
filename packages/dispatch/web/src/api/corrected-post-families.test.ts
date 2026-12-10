@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ID_AMBIGUOUS } from "@legion/contracts";
 import {
+  type FetchStatus,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -15,6 +16,7 @@ import { MemoryRouter } from "react-router-dom";
 import * as ts from "typescript";
 
 import {
+  type CorrectionFeed,
   correction,
   correctionFeed,
   DELETION,
@@ -23,7 +25,10 @@ import {
 } from "../__tests__/correction-feed";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { sentRequest } from "../__tests__/stop-late-write";
 import { stripComments } from "../__tests__/strip-comments";
+import { heldSends } from "../features/conversation/held-sends";
+import { saveCommentEdit } from "../features/conversation/send-request";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";
@@ -1758,6 +1763,227 @@ test("an answer that lands carrying a later edit than a kept one keeps its own e
   await out;
   expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.edited_at).toBe(later);
   client.clear();
+});
+
+/** The words the post's edit saves, as its own read of the post answers them. */
+const NEW_WORDS = "Hold the deploy until Monday.";
+
+// The margin's save of an edit reads the issue's comments again once Dispatch has answered it
+// (`useMarginItems`'s `editComment`), so that read answers the edit, and the edit's own event can
+// arrive while it is out. The event is heard as the feed hears it, with the viewer the feed reads
+// (`markCorrectedPost`): it writes the edit's mark into the comments without giving that read up
+// or asking it again, and the mark stays in what the read lands, which here carries the new words
+// without it. The margin's other reads are seeded and fresh, so the comments read is the only one
+// out.
+test("the margin's read after its own save of an edit is neither given up nor asked again by the viewer's edit event, and lands with the edit's mark", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
+  client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(["comments", "CORE-1"], [commentOf()]);
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(["user-state"], {});
+  const read = Promise.withResolvers<CommentWithTrees[]>();
+  const listComments = spyOn(api, "listComments").mockReturnValue(read.promise);
+  const places = new Map();
+  const hook = renderHook(
+    () =>
+      useMarginItems({ key: "CORE-1", kind: "issue" }, "comments", SPEC, places, places, undefined),
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children)),
+    }
+  );
+  const shown = () => hook.result.current.commentRecords[0];
+  try {
+    act(() => {
+      void hook.result.current.editComment(POST, () =>
+        Promise.resolve({ body: NEW_WORDS, id: POST })
+      );
+    });
+    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
+
+    act(() => markCorrectedPost(client, correction("comment", POST, true), "alice"));
+    expect({ edited_at: shown()?.edited_at, reads: listComments.mock.calls.length }).toEqual({
+      edited_at: EDITED_AT,
+      reads: 1,
+    });
+    await act(async () => read.resolve([commentOf(POST, { body: NEW_WORDS })]));
+    await waitFor(() => expect(shown()?.body).toBe(NEW_WORDS));
+    expect(shown()?.edited_at).toBe(EDITED_AT);
+  } finally {
+    hook.unmount();
+    listComments.mockRestore();
+    client.clear();
+  }
+});
+
+/** CORE-1's comments: the list the edits below are of. */
+const ISSUE_COMMENTS = ["comments", "CORE-1"];
+
+/** CORE-1's comments as a page that runs the event feed reads them (`commentsPage`). */
+interface CommentsPage {
+  /** Each read after the first, out until the row answers it, in the order they went out. */
+  readonly asked: readonly PromiseWithResolvers<CommentWithTrees[]>[];
+  readonly client: QueryClient;
+  readonly feed: CorrectionFeed;
+  /** Unmounts the page and puts back its feed, its stub of the save and its cache. */
+  close(): void;
+  /** The post as the cache holds it. */
+  post(): CommentWithTrees | undefined;
+  /** Whether a read of the list is out (`fetching`), and how many reads of it have gone out. */
+  reading(): { readonly fetchStatus: FetchStatus | undefined; readonly reads: number };
+  /** Reads the list again, for a reason of the page's own. */
+  refetch(): void;
+}
+
+/**
+ * CORE-1's comments as a page that runs the event feed reads them (`useEventFeed`, on
+ * `correctionFeed`), on the page's own client, signed in as alice, who makes each correction
+ * (`correction`): the post and another comment, before any edit. The first read answers at once,
+ * and each later one stays out until the row answers it (`asked`), so the row reads how many
+ * reads went out (`reading`) and what each lands. A save of a comment's body is answered at once.
+ */
+async function commentsPage(): Promise<CommentsPage> {
+  const asked: PromiseWithResolvers<CommentWithTrees[]>[] = [];
+  let reads = 0;
+  const fetchComments = (): Promise<CommentWithTrees[]> => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve([commentOf(), commentOf(OTHER)]);
+    const read = Promise.withResolvers<CommentWithTrees[]>();
+    asked.push(read);
+    return read.promise;
+  };
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue({
+    body: NEW_WORDS,
+    id: POST,
+  });
+  const feed = correctionFeed(client);
+  const hook = renderHook(
+    () => {
+      useEventFeed();
+      return useQuery({ queryFn: fetchComments, queryKey: ISSUE_COMMENTS });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const close = () => {
+    hook.unmount();
+    feed.restore();
+    saveCommentBody.mockRestore();
+    client.clear();
+  };
+  try {
+    await waitFor(() => expect(hook.result.current.data).toBeDefined());
+    feed.start();
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return {
+    asked,
+    client,
+    close,
+    feed,
+    post: () =>
+      client
+        .getQueryData<CommentWithTrees[]>(ISSUE_COMMENTS)
+        ?.find((comment) => comment.id === POST),
+    reading: () => ({ fetchStatus: client.getQueryState(ISSUE_COMMENTS)?.fetchStatus, reads }),
+    refetch: () => void hook.result.current.refetch(),
+  };
+}
+
+/** Saves the post's edit through the held-send store, as an editor whose host gave it no save of
+ *  its own does (`saveCommentEdit`), and waits until the read of the comments its landing starts
+ *  (`refreshAfter`) is out: the list's second read. */
+async function saveTheEdit(page: CommentsPage): Promise<void> {
+  const edit = {
+    base: OLD_WORDS,
+    blocks: undefined,
+    id: POST,
+    ifMatch: '"1"',
+    save: saveCommentEdit,
+  };
+  act(() => {
+    heldSends(page.client).send(
+      ["comment-edit", POST],
+      sentRequest(NEW_WORDS, null, { edit, sendKey: "edit-send" })
+    );
+  });
+  await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 2 }));
+}
+
+// A save of a comment's body by this page reads the comments again once Dispatch has answered it
+// (`refreshAfter`), so that read answers the edit, and the edit's own event can arrive while it is
+// out. The event writes the edit's mark into the comments without giving that read up or asking
+// it again, so the edit sends no read but that one, and the mark stays in what the read lands,
+// which here carries the new words without it. A read the event gave up would have been asked
+// again in the same step, so the count of reads right after the event says whether it was.
+test("the viewer's edit event that arrives while the read their save's landing started is out sends no other read, and that read lands with the edit's mark", async () => {
+  const page = await commentsPage();
+  try {
+    await saveTheEdit(page);
+    page.feed.receive(correction("comment", POST, true));
+    expect({ edited_at: page.post()?.edited_at, ...page.reading() }).toEqual({
+      edited_at: EDITED_AT,
+      fetchStatus: "fetching",
+      reads: 2,
+    });
+    page.asked[0]?.resolve([commentOf(POST, { body: NEW_WORDS }), commentOf(OTHER)]);
+    await waitFor(() => expect(page.post()?.body).toBe(NEW_WORDS));
+    expect(page.post()?.edited_at).toBe(EDITED_AT);
+  } finally {
+    page.close();
+  }
+});
+
+// Only the viewer's own edit of the comment whose save started the read is an edit that read
+// already answers. An edit of another comment, or of the same comment by someone else, gives the
+// read up and asks it again in the same step, as any correction does to a read out of a query it
+// writes (`replaceQueryData`): the page never has two reads of one query out, so a third read
+// right after the event is the second given up and asked again.
+for (const [whose, edited] of [
+  ["of another comment", correction("comment", OTHER, true)],
+  [
+    "of the post by another person",
+    { ...correction("comment", POST, true), actor: { id: "bob", kind: "user" } } as DispatchEvent,
+  ],
+] as const) {
+  test(`an edit ${whose} that arrives while the read the viewer's save of the post started is out gives that read up and asks it again`, async () => {
+    const page = await commentsPage();
+    try {
+      await saveTheEdit(page);
+      page.feed.receive(edited);
+      expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 3 });
+    } finally {
+      page.close();
+    }
+  });
+}
+
+// A save's read answers the edit only while it is out. Once it has landed, a read the page asks
+// later for a reason of its own is out at the edit's event as any read can be, and the event gives
+// it up and asks it again.
+test("the viewer's edit event that arrives once the read their save started has landed gives a later read up and asks it again", async () => {
+  const page = await commentsPage();
+  try {
+    await saveTheEdit(page);
+    page.asked[0]?.resolve([commentOf(POST, { body: NEW_WORDS }), commentOf(OTHER)]);
+    await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "idle", reads: 2 }));
+    page.refetch();
+    await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 3 }));
+
+    page.feed.receive(correction("comment", POST, true));
+    expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 4 });
+  } finally {
+    page.close();
+  }
 });
 
 // A delete empties the anchor quote of the post's own cached events where it emptied the

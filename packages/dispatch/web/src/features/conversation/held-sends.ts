@@ -13,6 +13,7 @@ import {
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -200,7 +201,15 @@ function refreshAfter(
   if (owner.kind === "session") {
     keys.push(agentMessagesQuery(owner.sessionId).queryKey);
   } else {
-    keys.push(commentListKey(owner));
+    const comments = commentListKey(owner);
+    // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
+    // arriving while the read is out, writes its mark without giving the read up
+    // (`readAfterOwnEdit`).
+    if (request.edit === undefined) {
+      keys.push(comments);
+    } else {
+      void readAfterOwnEdit(client, comments, request.edit.id);
+    }
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {

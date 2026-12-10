@@ -57,6 +57,11 @@ export interface CorrectionFeed {
   /** Opens the socket the feed asked for and starts its events subscription with nothing to
    *  replay; called once the page has rendered and read what it shows. */
   start(): void;
+  /** Delivers `event` on the subscription as Dispatch sends it, and returns once the feed has
+   *  handled it: what the feed does at once - its cache writes, and a read such a write gives up
+   *  and asks again - is done, and the refresh it batches, which waits out the batch's window, is
+   *  not yet asked. */
+  receive(event: DispatchEvent): void;
   /**
    * Delivers `event` on the subscription as Dispatch sends it, a second after anything read so
    * far (`MIN_REFETCH_INTERVAL_MS`), so the scheduler holds back none of the reads it sends, and
@@ -90,6 +95,11 @@ export function correctionFeed(
         .filter((query) => query.isActive())
         .map((query) => query.state.errorUpdateCount)
     );
+  const receive = (event: DispatchEvent) => {
+    if (subscription === undefined) throw new Error("the feed was not started");
+    const { socket, sub } = subscription;
+    act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
+  };
   return {
     start() {
       const socket = sockets.latest();
@@ -98,13 +108,12 @@ export function correctionFeed(
       act(() => socket.receive({ type: "events_start", sub, since: "0", replay_complete: true }));
       subscription = { socket, sub };
     },
+    receive,
     async deliver(event, failing) {
-      if (subscription === undefined) throw new Error("the feed was not started");
-      const { socket, sub } = subscription;
       const before = failures(failing);
       expect(before.length, "the reads the delivery should fail are held").toBeGreaterThan(0);
       if (!fakeClock) setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
-      act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
+      receive(event);
       // Past the batch's window and the scheduler's interval behind it, which the fake clock
       // runs only as it is moved.
       if (fakeClock) await tick(2 * MIN_REFETCH_INTERVAL_MS);

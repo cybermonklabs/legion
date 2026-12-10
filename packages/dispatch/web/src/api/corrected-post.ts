@@ -7,6 +7,7 @@ import type {
 import {
   type InfiniteData,
   type Mutation,
+  partialMatchKey,
   type Query,
   type QueryClient,
   type QueryKey,
@@ -51,6 +52,7 @@ import type {
   SearchResult,
   Version,
 } from "./types";
+import { byViewer } from "./write-events";
 
 /** What a post's correction writes into each copy of the post: the time of an edit, or the mark
  *  of a delete, with whether the comment's anchor quote is empty as the delete left it
@@ -392,6 +394,16 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * any of them is out (`keepCorrection`), and the answer each of them lands is written with the
  * correction's facts.
  *
+ * One read out of a query this writes is not given up: a read this page asked after Dispatch
+ * answered its own save of the comment's body (`readAfterOwnEdit`), where the event is an edit of
+ * that comment by the viewer (`viewer`). Dispatch answers the save once the edit is committed, so
+ * that read reads the edit, and giving it up would only ask the same read again; where a read
+ * from before the save was still out, Dispatch's client asks that one after it
+ * (`DispatchQueryClient`). So the answer this writes is put in beside the read out
+ * (`setQueryData`), and the edit is kept while it is out, as for a read whose query this writes
+ * nothing, so the edit's mark stays in what it lands. The refresh the event asks for still reads
+ * the query again after it (`eventRefreshTargets`).
+ *
  * A refusal is no answer, so it is written in place of the one the query holds rather than by
  * `replaceQueryData`. A read out of a query that holds no answer has emptied the query's error
  * (TanStack's `fetchState`), so where such a read follows a failure, which may have been a
@@ -422,14 +434,25 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * one this server writes does; one that carried none would have no mark to write, and writes
  * nothing.
  */
-export function markCorrectedPost(queryClient: QueryClient, event: DispatchEvent): void {
+export function markCorrectedPost(
+  queryClient: QueryClient,
+  event: DispatchEvent,
+  viewer?: string
+): void {
   const post = correctedPost(event);
   if (post === undefined) {
     return;
   }
-  // The reads of a written family out at the event whose answer this writes nothing. A query it
-  // writes is read again by the write, after the correction, and is not one of them.
-  const unwritten = new Set<string>();
+  // The keys of the reads this page asked after its own save of the comment, where the event is
+  // the viewer's edit of it.
+  const ownReads =
+    event.type === "comment.edited" && byViewer(event, viewer)
+      ? (ownEditReads.get(queryClient)?.get(post.id) ?? [])
+      : [];
+  // The reads of a written family out at the event that the correction is kept for: each read of
+  // a query whose answer this writes nothing, and each read of the viewer's own edit this lets
+  // land. Every other query it writes is read again by the write, after the correction.
+  const out = new Set<string>();
   for (const query of queryClient.getQueryCache().getAll()) {
     const family = queryFamily(query.queryKey);
     const write = familyWrite(family);
@@ -440,7 +463,15 @@ export function markCorrectedPost(queryClient: QueryClient, event: DispatchEvent
     const refusal = refusalWrite(family);
     const refused = refusal !== undefined && ambiguousItems(query.state.error) !== undefined;
     if (marked !== undefined && !refused) {
-      replaceQueryData(queryClient, query.queryKey, marked);
+      if (
+        query.state.fetchStatus === "fetching" &&
+        ownReads.some((queryKey) => partialMatchKey(query.queryKey, queryKey))
+      ) {
+        queryClient.setQueryData(query.queryKey, marked);
+        out.add(query.queryHash);
+      } else {
+        replaceQueryData(queryClient, query.queryKey, marked);
+      }
       continue;
     }
     // A refusal's correction that gave up every read of the query from before the correction, and
@@ -448,7 +479,7 @@ export function markCorrectedPost(queryClient: QueryClient, event: DispatchEvent
     const askedAgain =
       refusal !== undefined && correctRefusal(queryClient, query, refusal, post, marked);
     if (!askedAgain && query.state.fetchStatus === "fetching") {
-      unwritten.add(query.queryHash);
+      out.add(query.queryHash);
     }
   }
   // The optimistic writes out at the event: each mutation still pending that holds what its
@@ -460,7 +491,38 @@ export function markCorrectedPost(queryClient: QueryClient, event: DispatchEvent
       status: "pending",
     })
   );
-  keepCorrection(queryClient, { out: unwritten, post, rollbacks });
+  keepCorrection(queryClient, { out, post, rollbacks });
+}
+
+/** Per QueryClient, by comment id, the key of each read this page asked after its own save of
+ *  that comment's body that has not answered yet (`readAfterOwnEdit`). */
+const ownEditReads = new WeakMap<QueryClient, Map<string, QueryKey[]>>();
+
+/**
+ * Reads again every query under `queryKey` (`invalidateQueries`) once Dispatch has answered this
+ * page's save of comment `commentId`'s body, and answers once that read has. Dispatch answers the
+ * save once the edit is committed, so the read reads the edit: while it is out, the edit's own
+ * event, by the viewer, writes its mark over the queries the read reads without giving the read
+ * up (`markCorrectedPost`), where giving it up would ask the same read again. Each host's save of
+ * an edit reads the comments again through this, and so does the save's landing (`refreshAfter`
+ * in `held-sends.ts`).
+ */
+export function readAfterOwnEdit(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  commentId: string
+): Promise<void> {
+  const reads = ownEditReads.get(queryClient) ?? new Map<string, QueryKey[]>();
+  ownEditReads.set(queryClient, reads);
+  const keys = reads.get(commentId) ?? [];
+  reads.set(commentId, keys);
+  keys.push(queryKey);
+  return queryClient.invalidateQueries({ queryKey }).finally(() => {
+    keys.splice(keys.indexOf(queryKey), 1);
+    if (keys.length === 0) {
+      reads.delete(commentId);
+    }
+  });
 }
 
 /** The family of `queryKey`, as `CORRECTED_POST_FAMILIES` names one: its first element, with its
@@ -592,17 +654,19 @@ function correctedRefusal(
 
 /**
  * The most corrections a page keeps at once (`keepCorrection`). Each is kept only while a read
- * that was out at its arrival, of a query whose answer it wrote nothing, is still out, or an
- * optimistic write that was out at its arrival is still pending, so a page holds many only under
- * a burst of corrections that arrives while one such read is slow or one such write is out. Past
- * this the oldest goes, and such a read that lands, or such a write's rollback, after a hundred
- * corrections since can bring its post's old words back, until a read of the query after it lands.
+ * that was out at its arrival, of a query whose answer it wrote nothing or one its write let land,
+ * is still out, or an optimistic write that was out at its arrival is still pending, so a page
+ * holds many only under a burst of corrections that arrives while one such read is slow or one
+ * such write is out. Past this the oldest goes, and such a read that lands, or such a write's
+ * rollback, after a hundred corrections since can bring its post's old words back, until a read
+ * of the query after it lands.
  */
 const KEPT_CORRECTIONS_MAX = 100;
 
 /** A correction the cache keeps, with what it is kept for: the reads of a written family that were
- *  out when it arrived and whose answer it wrote nothing, by query hash, each until its fetch is no
- *  longer out; and the optimistic writes that were out then, each until it is no longer pending. */
+ *  out when it arrived and whose answer it wrote nothing or that its write let land, by query
+ *  hash, each until its fetch is no longer out; and the optimistic writes that were out then, each
+ *  until it is no longer pending. */
 interface KeptCorrection {
   readonly post: CorrectedPost;
   readonly out: Set<string>;
@@ -615,14 +679,15 @@ const keptCorrections = new WeakMap<QueryClient, KeptCorrection[]>();
 /**
  * Keeps `correction` while any read of its `out` is still out or any write of its `rollbacks` is
  * still pending, for the cache subscriptions (`keptCorrectionsOf`) to write its facts into what
- * each of them puts in the cache, which was composed before the correction:
- * - `correction.out` holds the reads whose query the correction wrote nothing into
- *   (`markCorrectedPost`). The answer such a read lands is written with the correction's facts,
- *   and so is the refusal it lands where its family's read can be refused with a list of posts
- *   (`REFUSAL_FAMILIES`). No other answer of a read is: a read of a query the correction wrote
- *   is given up by that write (`replaceQueryData`), which leaves no answer of it composed before
- *   the correction to land, and a read that begins after the event is answered as the server
- *   reads the corrected post.
+ * each of them puts in the cache, which can have been composed before the correction:
+ * - `correction.out` holds the reads whose query the correction wrote nothing into, and the reads
+ *   of the viewer's own edit that its write let land (`markCorrectedPost`, `readAfterOwnEdit`).
+ *   The answer such a read lands is written with the correction's facts, and so is the refusal it
+ *   lands where its family's read can be refused with a list of posts (`REFUSAL_FAMILIES`). No
+ *   other answer of a read is: a read of any other query the correction wrote is given up by that
+ *   write (`replaceQueryData`), which leaves no answer of it composed before the correction to
+ *   land, and a read that begins after the event is answered as the server reads the corrected
+ *   post.
  * - `correction.rollbacks` holds the optimistic writes out at the event: mutations still pending
  *   that hold what their `onMutate` answered, read before the correction, which TanStack hands
  *   their `onError` to put back. `onError` runs before the mutation leaves `pending` (`execute`
