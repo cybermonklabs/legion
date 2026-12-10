@@ -327,8 +327,9 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // It adds no index of its own, and the answer is read once a minute. It lists only an issue
 // whose open check the gate counts: one in verifying, or one out of the workflow by its phase or
 // its status (pods.InWorkflowNotLingering). An issue running again with an earlier run's check
-// still open is the live part's while its tree runs, and no candidate under a linger, whose
-// close suspends it. The statement is the union
+// still open is the live part's while its tree runs, and no candidate under a linger: the root's
+// close that began the linger suspended it, since a member that runs again is never spared
+// (workflow's beginLinger). The statement is the union
 // of three parts, so that each keeps the index that serves it. The partial index issues_live
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
 // i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the

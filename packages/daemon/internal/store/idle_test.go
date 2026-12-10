@@ -545,9 +545,10 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 // the wake of a finding that retro published stands for the hour Envoy keeps the message
 // (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that hour ago
 // is not. An open production check is the other exception, only where the gate counts it: an issue
-// verifying, or closed, with its check open is a candidate even under a linger, and a member of a
-// lingering tree that runs again while its earlier run's check stays open is not, since the gate
-// (pods.InWorkflowNotLingering) would hold it as unowned_tree_not_live on every pass.
+// verifying, closed, or out of the workflow by its status at a phase short of done (moved to
+// backlog in the middle of a run), with its check open, is a candidate even under a linger, and a
+// member of a lingering tree that runs again while its earlier run's check stays open is not,
+// since the gate (pods.InWorkflowNotLingering) would hold it as unowned_tree_not_live on every pass.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -564,6 +565,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		checkRunsAgain = "LEGION-310"
 		checkVerifying = "LEGION-311"
 		checkClosed    = "LEGION-312"
+		checkParked    = "LEGION-313"
 	)
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -581,9 +583,10 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		($10, $10, 'LEGION', 'a lingering root whose own retro after its close ended a minute ago', 'done', 1, 'done', 'J', now() + interval '1 hour', 1),
 		($11, $1, 'LEGION', 'a member of the lingering tree running again with its earlier check open', 'implementing', 2, 'in_progress', 'K', null, 1),
 		($12, $1, 'LEGION', 'a member of the lingering tree verifying with its check open', 'verifying', 1, 'in_progress', 'L', null, 1),
-		($13, $13, 'LEGION', 'an issue closed with its check open', 'done', 1, 'done', 'M', null, 1)`,
+		($13, $13, 'LEGION', 'an issue closed with its check open', 'done', 1, 'done', 'M', null, 1),
+		($14, $14, 'LEGION', 'an issue moved to backlog while it ran again, its check open', 'implementing', 2, 'backlog', 'N', null, 1)`,
 		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive, retroRoot, retroOpen, retroEnded, retroJustDone,
-		checkRunsAgain, checkVerifying, checkClosed); err != nil {
+		checkRunsAgain, checkVerifying, checkClosed, checkParked); err != nil {
 		t.Fatalf("seed the project's issues: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into run_retros
@@ -600,8 +603,9 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at) values
 		($1, 'LEGION', $4, 'acme/widgets', 310, 'a310', now(), now() + interval '336 hours'),
 		($2, 'LEGION', $4, 'acme/widgets', 311, 'a311', now(), now() + interval '336 hours'),
-		($3, 'LEGION', $3, 'acme/widgets', 312, 'a312', now(), now() + interval '336 hours')`,
-		checkRunsAgain, checkVerifying, checkClosed, lingeringRoot); err != nil {
+		($3, 'LEGION', $3, 'acme/widgets', 312, 'a312', now(), now() + interval '336 hours'),
+		($5, 'LEGION', $5, 'acme/widgets', 313, 'a313', now(), now() + interval '336 hours')`,
+		checkRunsAgain, checkVerifying, checkClosed, lingeringRoot, checkParked); err != nil {
 		t.Fatalf("seed the open production checks: %v", err)
 	}
 	for _, c := range []supervise.Claim{
@@ -618,6 +622,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Token: claim.Token("legion-legion-legion-310-tester"), Issue: checkRunsAgain, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-311-tester"), Issue: checkVerifying, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-312-tester"), Issue: checkClosed, Tree: checkClosed, Role: claim.RoleTester, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-313-tester"), Issue: checkParked, Tree: checkParked, Role: claim.RoleTester, State: supervise.StateSuspended},
 	} {
 		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -628,8 +633,8 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying and closed issues whose open check the gate counts", candidates, want)
+	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed, checkParked}; !slices.Equal(candidates, want) {
+		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and parked issues whose open check the gate counts", candidates, want)
 	}
 }
 
