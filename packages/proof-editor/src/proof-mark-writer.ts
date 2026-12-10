@@ -5,14 +5,17 @@
  * `writeSpanMark`.
  *
  * The fork's handler (`proofMarkHandler` in proof-sdk's `src/formats/remark-proof-marks.ts`) and
- * the ask's renderer write the span's words with an inline renderer of their own, which writes a
+ * the ask's renderer write the span's content with an inline renderer of their own. It writes a
  * text node as it is: `**Zed**` under the authorship mark was written as `<span …>**Zed**</span>`,
- * and both readers read bold `Zed`.
+ * and both readers read bold `Zed`. It writes each mark inside the span its own way too: it drops
+ * a link's title, breaks a link whose address holds a space or `)`, and loses a code span's edge
+ * spaces.
  *
- * `writeSpanMark` keeps the tags those renderers write and writes the words through the writer's
- * own phrasing (`containerPhrasing`), with the characters around the span. The words get the
- * escapes the same text gets without the mark, with one exception: the closing tag is part of the
- * line too, so a trailing backslash that would escape its `<` is written escaped.
+ * `writeSpanMark` keeps the tags those renderers write and writes the content through the
+ * writer's own phrasing (`containerPhrasing`), with the characters around the span. The content,
+ * its text and each mark in it, takes the bytes the same content takes without the mark, with one
+ * exception: the closing tag is part of the line too, so a trailing backslash that would escape
+ * its `<` is written escaped.
  */
 
 import type { Info, State } from "mdast-util-to-markdown";
