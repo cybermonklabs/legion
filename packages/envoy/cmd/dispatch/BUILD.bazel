@@ -7,12 +7,10 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
     "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
-    "TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
-    "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
 ]
 
 go_library(
