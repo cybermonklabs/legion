@@ -293,7 +293,8 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			}
 		}
 	}
-	if push.Reason == PushRetry {
+	// Recovery changes the ref, not the evidence a previous retry still owes.
+	if len(push.Retry) > 0 {
 		executed, err := b.GitHub.ExecutedTargets(ctx, s.Repo, push.Run)
 		if err != nil {
 			return false, err
@@ -395,7 +396,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 			return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, numbers, LeftCancelledThrice, strings.Join(works, ", "), nil)
 		}
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, nil)
+	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)
 }
 func splitStaging(members []Member) [][]int {
 	var units [][]int
