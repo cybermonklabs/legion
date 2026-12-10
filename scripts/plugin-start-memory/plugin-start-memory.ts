@@ -1,13 +1,20 @@
 // Measures the anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an omp
-// process at start. Each run starts omp in RPC mode from an empty HOME and a scrubbed environment,
-// with no plugin, one or both, and probe.ts last; the probe reads the process's memory 25 s after
-// the spawn, and this program prints the readings, each arm's median and the difference the
-// plugins make. The plugins come from a directory as they are, or are packed from a commit of
-// this repository as the worker image packs them. README.md beside this file gives every option,
-// the conditions and what the output means.
+// process at start. Each measured start runs omp in RPC mode from a fresh HOME and a scrubbed
+// environment, with no plugin or with the plugins, and probe.ts last; the probe reads the
+// process's memory 25 s after the spawn. The work is split into subcommands, so that each command
+// starts at most two omp processes, one after the other, and stays short:
 //
-//   bun scripts/plugin-start-memory/plugin-start-memory.ts (--plugins <dir> | --commit <rev>) [options]
+//   pack     packs both plugins from a commit of this repository as the worker image packs them;
+//   prime    starts omp once with both plugins to fill Oh My Pi's parse cache, checks it, keeps it;
+//   pair     measures one pair of starts, the no-plugin arm and the plugin arm, in the given order;
+//   combine  takes five pairs and prints each arm's median and the difference the plugins make.
+//
+// README.md beside this file gives every option, the protocol these implement, what the output
+// means and the refusals.
+//
+//   bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine> [options]
 
+import { Database } from "bun:sqlite";
 import {
   accessSync,
   constants,
@@ -23,7 +30,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 import { READING_AT_MS, type Reading } from "./probe.ts";
@@ -34,21 +41,35 @@ const DEFAULT_OMP = "/opt/omp/bin/omp.real";
 /** The fixed model; the harness sends no RPC request, and startup has only a dummy API key. */
 const MODEL = "anthropic/claude-opus-5-5";
 const OMP_FLAGS = ["--mode", "rpc", "--no-session", "--no-extensions", "--model", MODEL];
+/** The only variables a started omp gets; the probe reads the last two. */
+const ENV_NAMES = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "ANTHROPIC_API_KEY",
+  "PLUGIN_START_MEMORY_SPAWNED_AT",
+  "PLUGIN_START_MEMORY_OUT",
+];
 /** A reading taken later than this past READING_AT_MS means omp's load ran past the reading time. */
 const LATE_MS = 1_000;
-/** How long after the spawn a run waits for its reading. */
+/** How long after the spawn a start waits for its reading. */
 const DEADLINE_MS = 60_000;
 const POLL_MS = 200;
 /** How long omp gets to end after SIGTERM before SIGKILL. */
 const TERM_GRACE_MS = 5_000;
-const MAX_RUNS = 20;
-/** The most the two plugins together may add to the median anonymous memory, in MiB. */
-const BOUND_MIB = 120;
+/** combine's default bound: the most the plugin arm's median may exceed the no-plugin one, in MiB. */
+const DEFAULT_BOUND_MIB = 40;
 const STDERR_TAIL_LINES = 20;
 /** The line omp's extension loader writes for an extension it could not import or start. */
 const LOAD_FAILURE = "Failed to load extension";
-/** Oh My Pi's extension parse cache, under HOME: the one file --warm-parse-cache carries over. */
-const PARSE_CACHE = join(".omp", "cache", "legacy-pi-extension-cache.db");
+/** Where under HOME Oh My Pi keeps its extension parse cache, and the cache's files. */
+const PARSE_CACHE_DIR = join(".omp", "cache");
+const PARSE_CACHE_DB = "legacy-pi-extension-cache.db";
+const PARSE_CACHE_TABLE = "extension_parse_cache";
+const PARSE_CACHE_FILES = [PARSE_CACHE_DB, `${PARSE_CACHE_DB}-wal`, `${PARSE_CACHE_DB}-shm`];
+/** What pack writes beside the plugins, and what prime writes beside the cache it checked. */
+const PACKED_JSON = "packed.json";
+const PRIMED_JSON = "primed.json";
 
 /** Each plugin: its directory name in a plugins directory, its package and its packed bundle. */
 const PLUGINS = [
@@ -62,44 +83,96 @@ const PLUGINS = [
 ] as const;
 type PluginDir = (typeof PLUGINS)[number]["dir"];
 
-/** The plugins each arm loads, in load order; the probe loads after them. */
-const ARMS = {
-  none: [],
+/** The plugins each plugin arm loads, in load order; the probe loads after them. */
+const PLUGIN_ARMS = {
+  both: ["pi-envoy", "pi-legion"],
   envoy: ["pi-envoy"],
   legion: ["pi-legion"],
-  both: ["pi-envoy", "pi-legion"],
 } as const satisfies Record<string, readonly PluginDir[]>;
-type Arm = keyof typeof ARMS;
+type PluginArm = keyof typeof PLUGIN_ARMS;
+/** A measured start's arm: `none` loads the probe alone. */
+type Arm = "none" | PluginArm;
 
-const COLUMNS = [
+const ORDERS = ["none-first", "both-first"] as const;
+type Order = (typeof ORDERS)[number];
+/** The orders of the five pairs combine takes, pair 1 first. */
+const PAIR_ORDERS: readonly Order[] = [
+  "none-first",
+  "both-first",
+  "none-first",
+  "both-first",
+  "none-first",
+];
+
+const READING_COLUMNS = [
   "arm",
-  "run",
   "anonMiB",
   "rssMiB",
   "heapMiB",
   "heapCapacityMiB",
   "extraMiB",
   "functions",
+  "moduleRecords",
   "msAfterSpawn",
 ];
 
-/** A bad option or option value: exit 2. */
+/** A bad subcommand, option or option value: exit 2. */
 class UsageError extends Error {}
 
-/** A build or a run that measured nothing: exit 1. */
+/** A build, a start or a cache that measured or kept nothing: exit 1. */
 class RunFailure extends Error {}
 
-type Source =
-  | { kind: "commit"; sha: string; keep: string | undefined }
-  | { kind: "plugins"; dir: string };
+/** A plugins directory: its path, each plugin's name@version, and the commit pack recorded. */
+interface Plugins {
+  dir: string;
+  versions: Record<PluginDir, string>;
+  packedCommit: string | null;
+}
 
-interface Options {
+/** A file omp parses at start, with the content hash its parse cache key ends with. */
+interface StartFile {
+  path: string;
+  hash: string;
+}
+
+/** packed.json. */
+interface Packed {
+  commit: string;
+  plugins: Record<PluginDir, string>;
+  time: string;
+}
+
+/** primed.json. */
+interface Primed {
+  plugins: string;
+  commit: string | null;
   omp: string;
-  source: Source;
-  runs: number;
-  arms: Arm[];
-  warmParseCache: boolean;
-  json: string | undefined;
+  ompSha256: string;
+  files: StartFile[];
+  time: string;
+}
+
+/** What pair writes. */
+interface PairResult {
+  conditions: {
+    omp: string;
+    ompSha256: string;
+    plugins: string;
+    versions: Record<PluginDir, string>;
+    packedCommit: string | null;
+    pluginArm: PluginArm;
+    parseCache: { dir: string; primed: Primed } | null;
+    order: Order;
+    argv: Record<string, string[]>;
+    env: string[];
+    readingAtMs: number;
+    lateMs: number;
+    time: string;
+  };
+  /** The two readings in the order the starts ran. */
+  readings: Array<{ arm: Arm; reading: Reading }>;
+  /** The plugin arm's anonKiB less the no-plugin arm's, in MiB. */
+  differenceMiB: number;
 }
 
 interface Launch {
@@ -109,108 +182,94 @@ interface Launch {
   stderr: string;
 }
 
-interface Measured {
-  arm: Arm;
-  run: number;
-  reading: Reading;
-}
-
 /** Every scratch path not yet removed, and the omp now running: a signal removes and ends them. */
 const scratch = new Set<string>();
 let running: Subprocess | undefined;
 
 const progress = (line: string) => console.error(`plugin-start-memory: ${line}`);
 const mib = (kib: number) => (kib / 1024).toFixed(1);
+const now = () => new Date().toISOString();
 
-function parseOptions(argv: string[]): Options {
+/**
+ * Parses one subcommand's options: every option takes a value, at most once, and none may be
+ * empty. Positionals are refused unless `positionals` is set.
+ */
+function parse(
+  command: string,
+  argv: string[],
+  names: string[],
+  positionals = false
+): { values: Record<string, string | undefined>; positionals: string[] } {
   try {
-    const { values } = parseArgs({
+    const parsed = parseArgs({
       args: argv,
-      options: {
-        omp: { type: "string", default: DEFAULT_OMP },
-        commit: { type: "string" },
-        plugins: { type: "string" },
-        "keep-plugins": { type: "string" },
-        runs: { type: "string", default: "3" },
-        arms: { type: "string", default: "none,both" },
-        "warm-parse-cache": { type: "boolean", default: false },
-        json: { type: "string" },
-      },
+      options: Object.fromEntries(names.map((name) => [name, { type: "string" as const }])),
       strict: true,
-      allowPositionals: false,
+      allowPositionals: positionals,
+      tokens: true,
     });
-
-    for (const [option, value] of Object.entries(values)) {
-      if (typeof value === "string" && value.length === 0) {
-        throw new UsageError(`--${option} must not be empty`);
-      }
+    const seen = new Set<string>();
+    for (const token of parsed.tokens) {
+      if (token.kind !== "option") continue;
+      if (seen.has(token.name)) throw new UsageError(`${command}: --${token.name} is given twice`);
+      seen.add(token.name);
     }
-
-    const omp = resolve(values.omp);
-    let executable = false;
-    try {
-      executable = statSync(omp).isFile();
-      accessSync(omp, constants.X_OK);
-    } catch {
-      executable = false;
+    const values = parsed.values as Record<string, string | undefined>;
+    for (const [name, value] of Object.entries(values)) {
+      if (value === "") throw new UsageError(`${command}: --${name} must not be empty`);
     }
-    if (!executable) throw new UsageError(`--omp ${omp} is not an executable file`);
-
-    if ((values.commit === undefined) === (values.plugins === undefined)) {
-      throw new UsageError("give exactly one of --commit <rev> and --plugins <dir>");
-    }
-    const keep = values["keep-plugins"] === undefined ? undefined : resolve(values["keep-plugins"]);
-    if (keep !== undefined && values.commit === undefined) {
-      throw new UsageError("--keep-plugins applies only with --commit");
-    }
-    if (keep !== undefined && existsSync(keep)) {
-      if (!statSync(keep).isDirectory() || readdirSync(keep).length > 0) {
-        throw new UsageError(`--keep-plugins ${keep} exists and is not an empty directory`);
-      }
-    }
-    let source: Source;
-    if (values.commit !== undefined) {
-      source = { kind: "commit", sha: resolveCommit(values.commit), keep };
-    } else {
-      const dir = resolve(values.plugins ?? "");
-      for (const plugin of PLUGINS) {
-        const why = unloadable(join(dir, plugin.dir));
-        if (why !== null) throw new UsageError(`--plugins ${dir}: ${why}`);
-      }
-      source = { kind: "plugins", dir };
-    }
-
-    const runs = Number(values.runs);
-    if (!/^\d+$/.test(values.runs) || runs < 1 || runs > MAX_RUNS) {
-      throw new UsageError(`--runs must be an integer from 1 to ${MAX_RUNS}: ${values.runs}`);
-    }
-
-    const arms: Arm[] = [];
-    for (const arm of values.arms.split(",")) {
-      if (!Object.hasOwn(ARMS, arm)) {
-        throw new UsageError(
-          `--arms: "${arm}" is no arm; the arms are ${Object.keys(ARMS).join(", ")}`
-        );
-      }
-      if (arms.includes(arm as Arm)) throw new UsageError(`--arms names ${arm} twice`);
-      arms.push(arm as Arm);
-    }
-
-    const json = values.json === undefined ? undefined : resolve(values.json);
-    if (json !== undefined) {
-      if (!existsSync(dirname(json)) || !statSync(dirname(json)).isDirectory()) {
-        throw new UsageError(`--json ${json}: its parent is not a directory`);
-      }
-      if (existsSync(json) && !statSync(json).isFile()) {
-        throw new UsageError(`--json ${json}: it is not a file`);
-      }
-    }
-
-    return { omp, source, runs, arms, warmParseCache: values["warm-parse-cache"], json };
+    return { values, positionals: parsed.positionals };
   } catch (error) {
     // parseArgs throws a TypeError naming the option for an unknown one or a missing value.
-    throw error instanceof UsageError ? error : new UsageError((error as Error).message);
+    throw error instanceof UsageError
+      ? error
+      : new UsageError(`${command}: ${(error as Error).message}`);
   }
+}
+
+function required(command: string, values: Record<string, string | undefined>, name: string) {
+  const value = values[name];
+  if (value === undefined) throw new UsageError(`${command} needs --${name}`);
+  return value;
+}
+
+function oneOf<T extends string>(option: string, value: string, allowed: readonly T[]): T {
+  if (!(allowed as readonly string[]).includes(value)) {
+    throw new UsageError(`${option} must be one of ${allowed.join(", ")}: ${value}`);
+  }
+  return value as T;
+}
+
+function ompOption(value: string): string {
+  const omp = resolve(value);
+  let executable = false;
+  try {
+    executable = statSync(omp).isFile();
+    accessSync(omp, constants.X_OK);
+  } catch {
+    executable = false;
+  }
+  if (!executable) throw new UsageError(`--omp ${omp} is not an executable file`);
+  return omp;
+}
+
+/** The directory `value` names, refused unless it does not exist or is empty. */
+function freshDir(option: string, value: string): string {
+  const path = resolve(value);
+  if (existsSync(path) && (!statSync(path).isDirectory() || readdirSync(path).length > 0)) {
+    throw new UsageError(`${option} ${path} exists and is not an empty directory`);
+  }
+  return path;
+}
+
+/** The file `value` names, refused when it exists or its parent is not a directory. */
+function newFile(option: string, value: string): string {
+  const path = resolve(value);
+  if (existsSync(path)) throw new UsageError(`${option} ${path} already exists`);
+  if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) {
+    throw new UsageError(`${option} ${path}: its parent is not a directory`);
+  }
+  return path;
 }
 
 /**
@@ -221,9 +280,12 @@ function parseOptions(argv: string[]): Options {
 function unloadable(dir: string): string | null {
   const path = join(dir, "package.json");
   if (!existsSync(path)) return `${path} is not there`;
-  const manifest = JSON.parse(readFileSync(path, "utf8")) as {
-    omp?: { extensions?: unknown };
-  };
+  let manifest: { omp?: { extensions?: unknown } };
+  try {
+    manifest = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    return `${path} is not JSON: ${(error as Error).message}`;
+  }
   const entries = manifest.omp?.extensions;
   if (!Array.isArray(entries) || entries.length === 0) {
     return `${path} names no omp.extensions, so omp would load no plugin`;
@@ -232,10 +294,151 @@ function unloadable(dir: string): string | null {
     if (typeof entry !== "string") return `${path}: omp.extensions has a non-string entry`;
     const file = join(dir, entry);
     if (!existsSync(file) || !statSync(file).isFile()) {
-      return `${path}: omp.extensions names ${entry}, not a file, so omp would skip it and the run would measure nothing`;
+      return `${path}: omp.extensions names ${entry}, not a file, so omp would skip it and the start would measure nothing`;
     }
   }
   return null;
+}
+
+/** Each plugin's `name@version` from its package.json in plugins directory `dir`. */
+function pluginVersions(dir: string): Record<PluginDir, string> {
+  const versions: Partial<Record<PluginDir, string>> = {};
+  for (const plugin of PLUGINS) {
+    const { name, version } = JSON.parse(
+      readFileSync(join(dir, plugin.dir, "package.json"), "utf8")
+    );
+    versions[plugin.dir] = `${name}@${version}`;
+  }
+  return versions as Record<PluginDir, string>;
+}
+
+/** The plugins directory `value` names, refused unless both plugins in it would load. */
+function readPlugins(value: string): Plugins {
+  const dir = resolve(value);
+  for (const plugin of PLUGINS) {
+    const why = unloadable(join(dir, plugin.dir));
+    if (why !== null) throw new UsageError(`--plugins ${dir}: ${why}`);
+  }
+  let packedCommit: string | null = null;
+  const packedPath = join(dir, PACKED_JSON);
+  if (existsSync(packedPath)) {
+    let commit: unknown;
+    try {
+      commit = (JSON.parse(readFileSync(packedPath, "utf8")) as Partial<Packed>).commit;
+    } catch {
+      commit = undefined;
+    }
+    if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) {
+      throw new UsageError(`--plugins ${dir}: ${packedPath} names no full commit sha`);
+    }
+    packedCommit = commit;
+  }
+  return { dir, versions: pluginVersions(dir), packedCommit };
+}
+
+function within(dir: string, path: string): boolean {
+  const rel = relative(dir, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
+ * The files omp parses at a start of the named plugins in `dir`, each with its content hash: the
+ * probe, which every start loads, the no-plugin arm's too; every manifest entry; and every file
+ * such a file imports, transitively, by a relative literal specifier (`import`, `export ... from`,
+ * `import("./...")`). A packed plugin loads only `.js` files under its dist/, so a file elsewhere
+ * is refused rather than left unchecked.
+ */
+async function startFiles(dir: string, plugins: readonly PluginDir[]): Promise<StartFile[]> {
+  const transpiler = new Bun.Transpiler({ loader: "js" });
+  // Oh My Pi keys a parsed file by its extension and Bun.hash of its text.
+  const probeText = await Bun.file(PROBE).text();
+  const files: StartFile[] = [{ path: PROBE, hash: Bun.hash(probeText).toString(16) }];
+  for (const plugin of plugins) {
+    const root = join(dir, plugin);
+    const dist = join(root, "dist");
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      omp: { extensions: string[] };
+    };
+    const queue = manifest.omp.extensions.map((entry) => ({
+      path: join(root, entry),
+      from: `${join(root, "package.json")} omp.extensions entry ${entry}`,
+    }));
+    for (let i = 0; i < queue.length; i++) {
+      const { path, from } = queue[i];
+      if (files.some((file) => file.path === path)) continue;
+      if (!within(dist, path) || extname(path) !== ".js") {
+        throw new UsageError(
+          `--plugins ${dir}: ${from} names ${path}, not a .js file under ${dist}, so the parse cache check would not cover it`
+        );
+      }
+      if (!existsSync(path) || !statSync(path).isFile()) {
+        throw new UsageError(`--plugins ${dir}: ${from} names ${path}, which is not a file`);
+      }
+      const text = await Bun.file(path).text();
+      files.push({ path, hash: Bun.hash(text).toString(16) });
+      let imports: Bun.Import[];
+      try {
+        imports = transpiler.scanImports(text);
+      } catch (error) {
+        throw new UsageError(`--plugins ${dir}: ${path} does not parse: ${String(error)}`);
+      }
+      for (const { kind, path: specifier } of imports) {
+        if (kind !== "import-statement" && kind !== "dynamic-import") continue;
+        if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
+        queue.push({
+          path: resolve(dirname(path), specifier),
+          from: `${path} imports ${specifier}`,
+        });
+      }
+    }
+  }
+  return files;
+}
+
+/** Copies the parse cache files present in `from` into `to`, and returns their names. */
+function copyCache(from: string, to: string): string[] {
+  mkdirSync(to, { recursive: true });
+  const copied: string[] = [];
+  for (const name of PARSE_CACHE_FILES) {
+    if (!existsSync(join(from, name))) continue;
+    copyFileSync(join(from, name), join(to, name));
+    copied.push(name);
+  }
+  return copied;
+}
+
+/**
+ * One line for each of `files` the parse cache in `dir` holds no key for, or one line saying why
+ * the cache cannot be read; none when it holds them all. It reads a copy, since SQLite can refuse
+ * a database another process holds open.
+ */
+function cacheGaps(dir: string, files: StartFile[]): string[] {
+  const copy = mkdtempSync(join(tmpdir(), "psm-cache-"));
+  scratch.add(copy);
+  let hashes: Set<string>;
+  try {
+    copyCache(dir, copy);
+    const db = new Database(join(copy, PARSE_CACHE_DB));
+    try {
+      const rows = db.query(`SELECT cache_key FROM ${PARSE_CACHE_TABLE}`).all() as Array<{
+        cache_key: string;
+      }>;
+      // A key is `<version>:<extension>:<hash>`.
+      hashes = new Set(
+        rows.map(({ cache_key }) => cache_key.slice(cache_key.lastIndexOf(":") + 1))
+      );
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return [`${join(dir, PARSE_CACHE_DB)} cannot be read: ${(error as Error).message}`];
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+    scratch.delete(copy);
+  }
+  return files
+    .filter(({ hash }) => !hashes.has(hash))
+    .map(({ path, hash }) => `${path}: no key ends with :${hash}`);
 }
 
 function resolveCommit(rev: string): string {
@@ -323,22 +526,22 @@ async function packPlugins(sha: string, work: string, stage: string): Promise<vo
   rmSync(tree, { recursive: true, force: true });
 }
 
+/** The command line of one start: the plugins in `extensions`, in that order, then the probe. */
+function ompArgv(omp: string, extensions: string[]): string[] {
+  return [omp, ...OMP_FLAGS, ...extensions.flatMap((dir) => ["-e", dir]), "-e", PROBE];
+}
+
 /**
- * Starts omp once with HOME and TMPDIR at `home`, waits for the probe's reading or omp's end, then
- * ends omp (SIGTERM, SIGKILL after TERM_GRACE_MS) and waits for its exit. With `readAfterLoad`
- * the probe is told omp was spawned READING_AT_MS earlier, so it reads as soon as it has loaded.
+ * Starts omp once, with command line `argv` and HOME and TMPDIR at `home`, waits for the probe's
+ * reading or omp's end, then ends omp (SIGTERM, SIGKILL after TERM_GRACE_MS) and waits for its
+ * exit. With `readAfterLoad` the probe is told omp was spawned READING_AT_MS earlier, so it reads
+ * as soon as it has loaded.
  */
-async function launch(
-  omp: string,
-  extensions: string[],
-  home: string,
-  readAfterLoad: boolean
-): Promise<Launch> {
+async function launch(argv: string[], home: string, readAfterLoad: boolean): Promise<Launch> {
   const out = join(home, "reading.json");
   const stderrPath = join(home, "omp.stderr");
   const cwd = join(home, "work");
   mkdirSync(cwd);
-  const argv = [omp, ...OMP_FLAGS, ...extensions.flatMap((dir) => ["-e", dir]), "-e", PROBE];
   const spawnedAt = Date.now();
   const child = Bun.spawn(argv, {
     cwd,
@@ -383,14 +586,14 @@ async function launch(
   };
 }
 
-/** The launch's reading; a run that loaded no extension, read nothing or read late is refused. */
+/** The launch's reading; a start that loaded no extension, read nothing or read late is refused. */
 function accept(label: string, launched: Launch, checkLateness: boolean): Reading {
   const tail = launched.stderr.trimEnd().split("\n").slice(-STDERR_TAIL_LINES).join("\n");
   const stderr = `\nomp's stderr, last ${STDERR_TAIL_LINES} lines:\n${tail || "(empty)"}`;
   const failures = launched.stderr.split("\n").filter((line) => line.includes(LOAD_FAILURE));
   if (failures.length > 0) {
     throw new RunFailure(
-      `${label}: omp did not load an extension, so the run measures nothing:\n${failures.join("\n")}${stderr}`
+      `${label}: omp did not load an extension, so the start measures nothing:\n${failures.join("\n")}${stderr}`
     );
   }
   const { reading } = launched;
@@ -409,56 +612,15 @@ function accept(label: string, launched: Launch, checkLateness: boolean): Readin
   return reading;
 }
 
-/**
- * Fills `home`'s parse cache: omp starts once with the same extensions in a HOME of its own, ends
- * once its probe has read, and only the cache's files are copied from there into `home`. Every
- * other file that start wrote stays behind, so the measured run differs from a cold one only in
- * that cache.
- */
-async function primeParseCache(
-  omp: string,
-  extensions: string[],
-  home: string,
-  label: string
-): Promise<void> {
-  const primer = mkdtempSync(join(tmpdir(), "psm-prime-"));
-  scratch.add(primer);
+/** Runs `body` with a new scratch directory, and removes the directory after it. */
+async function withScratch<T>(prefix: string, body: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratch.add(dir);
   try {
-    progress(`${label}: priming the parse cache`);
-    accept(
-      `${label} (priming the parse cache)`,
-      await launch(omp, extensions, primer, true),
-      false
-    );
-    const cache = join(primer, PARSE_CACHE);
-    if (!existsSync(cache)) {
-      throw new RunFailure(`${label} (priming the parse cache): omp left no ${PARSE_CACHE}`);
-    }
-    mkdirSync(dirname(join(home, PARSE_CACHE)), { recursive: true });
-    for (const suffix of ["", "-wal", "-shm"]) {
-      if (existsSync(cache + suffix))
-        copyFileSync(cache + suffix, join(home, PARSE_CACHE) + suffix);
-    }
+    return await body(dir);
   } finally {
-    rmSync(primer, { recursive: true, force: true });
-    scratch.delete(primer);
-  }
-}
-
-async function measure(options: Options, root: string, arm: Arm, run: number): Promise<Reading> {
-  const label = `arm ${arm} run ${run}`;
-  const extensions = ARMS[arm].map((dir) => join(root, dir));
-  const home = mkdtempSync(join(tmpdir(), "psm-"));
-  scratch.add(home);
-  try {
-    if (options.warmParseCache && extensions.length > 0) {
-      await primeParseCache(options.omp, extensions, home, label);
-    }
-    progress(`${label}: measuring`);
-    return accept(label, await launch(options.omp, extensions, home, false), true);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-    scratch.delete(home);
+    rmSync(dir, { recursive: true, force: true });
+    scratch.delete(dir);
   }
 }
 
@@ -468,132 +630,371 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function row(cells: Array<string | number>): string {
+/**
+ * One table row: the first `left` cells left-aligned, the rest right-aligned under `columns`. A
+ * left-aligned cell is at least 10 wide, room for an order such as `none-first`.
+ */
+function row(columns: string[], cells: Array<string | number>, left = 1): string {
   return cells
     .map((cell, i) => {
-      const width = Math.max(COLUMNS[i].length, 6);
-      return i === 0 ? String(cell).padEnd(width) : String(cell).padStart(width);
+      const width = Math.max(columns[i].length, i < left ? 10 : 6);
+      return i < left ? String(cell).padEnd(width) : String(cell).padStart(width);
     })
     .join(" ");
 }
 
-/**
- * Packs both plugins from commit `sha` into scratch and returns the directory that holds them, or,
- * with `keep`, copies them into `keep` and returns that.
- */
-async function stagePlugins(sha: string, keep: string | undefined): Promise<string> {
-  const work = mkdtempSync(join(tmpdir(), "psm-build-"));
-  scratch.add(work);
-  const stage = join(work, "stage");
-  mkdirSync(stage);
-  await packPlugins(sha, work, stage);
-  for (const plugin of PLUGINS) {
-    const why = unloadable(join(stage, plugin.dir));
-    if (why !== null) throw new RunFailure(`the plugins packed from ${sha}: ${why}`);
+function printPlugins(plugins: Plugins): void {
+  console.log(`commit: ${plugins.packedCommit ?? `none (no ${PACKED_JSON} in ${plugins.dir})`}`);
+  for (const { dir } of PLUGINS) {
+    console.log(`${dir}: ${plugins.versions[dir]} ${join(plugins.dir, dir)}`);
   }
-  if (keep === undefined) return stage;
-  mkdirSync(keep, { recursive: true });
-  for (const plugin of PLUGINS) {
-    cpSync(join(stage, plugin.dir), join(keep, plugin.dir), {
-      recursive: true,
-      preserveTimestamps: true,
-      verbatimSymlinks: true,
-    });
-  }
-  progress(`kept the packed plugins in ${keep}`);
-  return keep;
 }
 
-async function main(argv: string[]): Promise<void> {
-  const options = parseOptions(argv);
-  const { source } = options;
-  const commit = source.kind === "commit" ? source.sha : null;
-  const ompSha256 = await sha256(options.omp);
-  const root = source.kind === "commit" ? await stagePlugins(source.sha, source.keep) : source.dir;
-  const plugins = Object.fromEntries(
-    PLUGINS.map(({ dir }) => {
-      const { name, version } = JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8"));
-      return [dir, { dir: join(root, dir), name: String(name), version: String(version) }];
-    })
-  );
+async function pack(argv: string[]): Promise<void> {
+  const { values } = parse("pack", argv, ["commit", "out"]);
+  const sha = resolveCommit(required("pack", values, "commit"));
+  const out = freshDir("--out", required("pack", values, "out"));
+  await withScratch("psm-build-", async (work) => {
+    const stage = join(work, "stage");
+    mkdirSync(stage);
+    await packPlugins(sha, work, stage);
+    for (const plugin of PLUGINS) {
+      const why = unloadable(join(stage, plugin.dir));
+      if (why !== null) throw new RunFailure(`the plugins packed from ${sha}: ${why}`);
+    }
+    mkdirSync(out, { recursive: true });
+    for (const plugin of PLUGINS) {
+      cpSync(join(stage, plugin.dir), join(out, plugin.dir), {
+        recursive: true,
+        preserveTimestamps: true,
+        verbatimSymlinks: true,
+      });
+    }
+  });
+  const packed: Packed = { commit: sha, plugins: pluginVersions(out), time: now() };
+  writeFileSync(join(out, PACKED_JSON), `${JSON.stringify(packed, null, 2)}\n`);
+  console.log(`commit: ${sha}`);
+  for (const { dir } of PLUGINS) console.log(`${dir}: ${packed.plugins[dir]} ${join(out, dir)}`);
+  progress(`wrote ${join(out, PACKED_JSON)}`);
+}
 
-  console.log(`omp: ${options.omp} sha256 ${ompSha256}`);
-  console.log(`commit: ${commit ?? "none (--plugins)"}`);
-  for (const { dir } of PLUGINS) {
-    const plugin = plugins[dir];
-    console.log(`${dir}: ${plugin.name}@${plugin.version} ${plugin.dir}`);
+async function prime(argv: string[]): Promise<void> {
+  const { values } = parse("prime", argv, ["omp", "plugins", "out"]);
+  const omp = ompOption(values.omp ?? DEFAULT_OMP);
+  const plugins = readPlugins(required("prime", values, "plugins"));
+  const out = freshDir("--out", required("prime", values, "out"));
+  const files = await startFiles(plugins.dir, PLUGIN_ARMS.both);
+  const ompSha256 = await sha256(omp);
+  console.log(`omp: ${omp} sha256 ${ompSha256}`);
+  printPlugins(plugins);
+
+  const copied = await withScratch("psm-prime-", async (home) => {
+    progress("priming the parse cache: one omp start with both plugins, read once they load");
+    const extensions = PLUGIN_ARMS.both.map((dir) => join(plugins.dir, dir));
+    accept("the priming start", await launch(ompArgv(omp, extensions), home, true), false);
+    // launch returns once omp has exited, so the cache's files are whole.
+    const cache = join(home, PARSE_CACHE_DIR);
+    if (!existsSync(join(cache, PARSE_CACHE_DB))) {
+      throw new RunFailure(`the priming start left no ${join(PARSE_CACHE_DIR, PARSE_CACHE_DB)}`);
+    }
+    mkdirSync(out, { recursive: true });
+    return copyCache(cache, out);
+  });
+  const gaps = cacheGaps(out, files);
+  if (gaps.length > 0) {
+    for (const name of copied) rmSync(join(out, name), { force: true });
+    throw new RunFailure(
+      `the parse cache the priming start left lacks files omp parses at start, so a measured start would parse them; ${out} keeps nothing:\n${gaps.join("\n")}`
+    );
   }
-  console.log(
-    `arms: ${options.arms.join(",")}; runs per arm: ${options.runs}; parse cache: ${options.warmParseCache ? "warm" : "cold"}; reading at ${READING_AT_MS} ms after spawn`
-  );
-  console.log(row(COLUMNS));
+  const primed: Primed = {
+    plugins: plugins.dir,
+    commit: plugins.packedCommit,
+    omp,
+    ompSha256,
+    files,
+    time: now(),
+  };
+  writeFileSync(join(out, PRIMED_JSON), `${JSON.stringify(primed, null, 2)}\n`);
+  for (const { path, hash } of files) console.log(`cached: ${path} ${hash}`);
+  console.log(`primed: ${out} (${copied.join(", ")})`);
+  progress(`wrote ${join(out, PRIMED_JSON)}`);
+}
 
-  const measured: Measured[] = [];
-  for (let run = 1; run <= options.runs; run++) {
-    for (const arm of options.arms) {
-      const reading = await measure(options, root, arm, run);
-      measured.push({ arm, run, reading });
-      console.log(
-        row([
-          arm,
-          run,
-          mib(reading.anonKiB),
-          mib(reading.rssKiB),
-          mib(reading.heapSize / 1024),
-          mib(reading.heapCapacity / 1024),
-          mib(reading.extraMemorySize / 1024),
-          reading.functions,
-          reading.msAfterSpawn,
-        ])
+/**
+ * The parse cache directory `value` names, refused unless prime wrote it and it holds a key for
+ * every file in `files`.
+ */
+function readParseCache(value: string, files: StartFile[]): { dir: string; primed: Primed } {
+  const dir = resolve(value);
+  if (!existsSync(join(dir, PARSE_CACHE_DB))) {
+    throw new UsageError(`--parse-cache ${dir} holds no ${PARSE_CACHE_DB}; prime writes one`);
+  }
+  let primed: Primed;
+  try {
+    primed = JSON.parse(readFileSync(join(dir, PRIMED_JSON), "utf8"));
+  } catch (error) {
+    throw new UsageError(
+      `--parse-cache ${dir}: ${PRIMED_JSON} cannot be read (${(error as Error).message}); prime writes it once it has checked the cache`
+    );
+  }
+  const gaps = cacheGaps(dir, files);
+  if (gaps.length > 0) {
+    throw new UsageError(
+      `--parse-cache ${dir} lacks files the plugin arm parses at start, so that start would parse them:\n${gaps.join("\n")}`
+    );
+  }
+  return { dir, primed };
+}
+
+async function pair(argv: string[]): Promise<void> {
+  const { values } = parse("pair", argv, [
+    "omp",
+    "plugins",
+    "order",
+    "out",
+    "parse-cache",
+    "plugin-arm",
+  ]);
+  const omp = ompOption(values.omp ?? DEFAULT_OMP);
+  const plugins = readPlugins(required("pair", values, "plugins"));
+  const order = oneOf("--order", required("pair", values, "order"), ORDERS);
+  const pluginArm = oneOf(
+    "--plugin-arm",
+    values["plugin-arm"] ?? "both",
+    Object.keys(PLUGIN_ARMS) as PluginArm[]
+  );
+  const out = newFile("--out", required("pair", values, "out"));
+  const cacheValue = values["parse-cache"];
+  const parseCache =
+    cacheValue === undefined
+      ? null
+      : readParseCache(cacheValue, await startFiles(plugins.dir, PLUGIN_ARMS[pluginArm]));
+  const ompSha256 = await sha256(omp);
+  const arms: Arm[] = order === "none-first" ? ["none", pluginArm] : [pluginArm, "none"];
+  const argvs: Record<string, string[]> = {};
+  for (const arm of arms) {
+    const extensions = arm === "none" ? [] : PLUGIN_ARMS[arm].map((dir) => join(plugins.dir, dir));
+    argvs[arm] = ompArgv(omp, extensions);
+  }
+
+  console.log(`omp: ${omp} sha256 ${ompSha256}`);
+  printPlugins(plugins);
+  console.log(
+    `parse cache: ${parseCache === null ? "cold (each start's HOME is empty)" : `${parseCache.dir} (primed ${parseCache.primed.time})`}`
+  );
+  console.log(
+    `order: ${order}; plugin arm: ${pluginArm} (${PLUGIN_ARMS[pluginArm].join(", ")}); reading at ${READING_AT_MS} ms after spawn`
+  );
+  console.log(row(READING_COLUMNS, READING_COLUMNS));
+
+  const readings: PairResult["readings"] = [];
+  for (const arm of arms) {
+    const label = `arm ${arm}`;
+    const reading = await withScratch("psm-", async (home) => {
+      // Every arm's HOME gets the same cache, the no-plugin arm's too, so no arm parses at start.
+      if (parseCache !== null) copyCache(parseCache.dir, join(home, PARSE_CACHE_DIR));
+      progress(`${label}: measuring`);
+      return accept(label, await launch(argvs[arm], home, false), true);
+    });
+    readings.push({ arm, reading });
+    console.log(
+      row(READING_COLUMNS, [
+        arm,
+        mib(reading.anonKiB),
+        mib(reading.rssKiB),
+        mib(reading.heapSize / 1024),
+        mib(reading.heapCapacity / 1024),
+        mib(reading.extraMemorySize / 1024),
+        reading.functions,
+        reading.moduleRecords,
+        reading.msAfterSpawn,
+      ])
+    );
+  }
+  const anonKiB = Object.fromEntries(readings.map(({ arm, reading }) => [arm, reading.anonKiB]));
+  const differenceMiB = (anonKiB[pluginArm] - anonKiB.none) / 1024;
+  console.log(`difference (${pluginArm} - none): ${differenceMiB.toFixed(1)} MiB`);
+
+  const result: PairResult = {
+    conditions: {
+      omp,
+      ompSha256,
+      plugins: plugins.dir,
+      versions: plugins.versions,
+      packedCommit: plugins.packedCommit,
+      pluginArm,
+      parseCache,
+      order,
+      argv: argvs,
+      env: ENV_NAMES,
+      readingAtMs: READING_AT_MS,
+      lateMs: LATE_MS,
+      time: now(),
+    },
+    readings,
+    differenceMiB,
+  };
+  // "wx" refuses a file that appeared while the starts ran.
+  writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
+  progress(`wrote ${out}`);
+}
+
+/** The pair file at `path`, refused unless it holds what pair writes. */
+function readPair(path: string): PairResult {
+  let result: PairResult;
+  try {
+    result = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new UsageError(`${path} cannot be read as JSON: ${(error as Error).message}`);
+  }
+  const conditions = result?.conditions;
+  const anonKiB = new Map(
+    (Array.isArray(result?.readings) ? result.readings : []).map((r) => [
+      r?.arm,
+      r?.reading?.anonKiB,
+    ])
+  );
+  if (
+    typeof conditions?.ompSha256 !== "string" ||
+    typeof conditions.versions !== "object" ||
+    !Object.hasOwn(PLUGIN_ARMS, conditions.pluginArm) ||
+    !(ORDERS as readonly string[]).includes(conditions.order) ||
+    typeof anonKiB.get("none") !== "number" ||
+    typeof anonKiB.get(conditions.pluginArm) !== "number"
+  ) {
+    throw new UsageError(`${path} is not a file pair wrote`);
+  }
+  return result;
+}
+
+/** The conditions the five pairs must share, by the name a refusal gives each. */
+function shared(result: PairResult): Record<string, unknown> {
+  const { conditions } = result;
+  return {
+    "omp sha256": conditions.ompSha256,
+    "plugin versions": conditions.versions,
+    "packed commit": conditions.packedCommit,
+    "plugin arm": conditions.pluginArm,
+    "parse cache (its primed.json, or null when cold)": conditions.parseCache?.primed ?? null,
+  };
+}
+
+async function combine(argv: string[]): Promise<void> {
+  const { values, positionals } = parse("combine", argv, ["bound-mib", "out"], true);
+  const boundText = values["bound-mib"] ?? String(DEFAULT_BOUND_MIB);
+  if (!/^\d+$/.test(boundText) || Number(boundText) < 1) {
+    throw new UsageError(`--bound-mib must be an integer of at least 1: ${boundText}`);
+  }
+  const boundMiB = Number(boundText);
+  const out = values.out === undefined ? undefined : newFile("--out", values.out);
+  if (positionals.length !== PAIR_ORDERS.length) {
+    throw new UsageError(
+      `combine takes exactly ${PAIR_ORDERS.length} pair files, pair 1 first; it was given ${positionals.length}`
+    );
+  }
+  const files = positionals.map((value) => resolve(value));
+  const pairs = files.map(readPair);
+  pairs.forEach((result, i) => {
+    if (result.conditions.order !== PAIR_ORDERS[i]) {
+      throw new UsageError(
+        `pair ${i + 1}, ${files[i]}, ran ${result.conditions.order}; the five pairs must have run ${PAIR_ORDERS.join(", ")}, in the order given`
       );
     }
-  }
+  });
+  const first = shared(pairs[0]);
+  pairs.forEach((result, i) => {
+    for (const [name, value] of Object.entries(shared(result))) {
+      if (JSON.stringify(value) !== JSON.stringify(first[name])) {
+        throw new UsageError(
+          `pair ${i + 1}, ${files[i]}, differs from pair 1 in its ${name}: ${JSON.stringify(value)}, not ${JSON.stringify(first[name])}`
+        );
+      }
+    }
+  });
 
-  const medians = Object.fromEntries(
-    options.arms.map((arm) => {
-      const anonKiB = median(measured.filter((m) => m.arm === arm).map((m) => m.reading.anonKiB));
-      return [arm, { anonKiB, anonMiB: Number(mib(anonKiB)) }];
-    })
-  );
-  for (const arm of options.arms)
-    console.log(`median anonMiB ${arm}: ${mib(medians[arm].anonKiB)}`);
-  let difference: { bothMinusNoneMiB: number; boundMiB: number; pass: boolean } | null = null;
-  if (medians.none !== undefined && medians.both !== undefined) {
-    const bothMinusNoneMiB = (medians.both.anonKiB - medians.none.anonKiB) / 1024;
-    difference = { bothMinusNoneMiB, boundMiB: BOUND_MIB, pass: bothMinusNoneMiB <= BOUND_MIB };
-    console.log(`difference (both - none medians): ${bothMinusNoneMiB.toFixed(1)} MiB`);
-    console.log(`bound ${BOUND_MIB} MiB: ${difference.pass ? "pass" : "fail"}`);
-  }
-
-  if (options.json !== undefined) {
-    const result = {
-      conditions: {
-        omp: options.omp,
-        ompSha256,
-        commit,
-        plugins,
-        arms: Object.fromEntries(options.arms.map((arm) => [arm, ARMS[arm]])),
-        runs: options.runs,
-        warmParseCache: options.warmParseCache,
-        argv: [options.omp, ...OMP_FLAGS, "[-e <plugin dir>]...", "-e", PROBE],
-        env: [
-          "PATH",
-          "HOME",
-          "TMPDIR",
-          "ANTHROPIC_API_KEY",
-          "PLUGIN_START_MEMORY_SPAWNED_AT",
-          "PLUGIN_START_MEMORY_OUT",
-        ],
-        readingAtMs: READING_AT_MS,
-        lateMs: LATE_MS,
-      },
-      readings: measured,
-      medians,
-      difference,
+  const { conditions } = pairs[0];
+  const pluginArm = conditions.pluginArm;
+  const rows = pairs.map((result, i) => {
+    // readPair has checked that both arms' readings are there.
+    const anonKiB = new Map(result.readings.map(({ arm, reading }) => [arm, reading.anonKiB]));
+    const none = anonKiB.get("none") ?? Number.NaN;
+    const plugin = anonKiB.get(pluginArm) ?? Number.NaN;
+    return {
+      pair: i + 1,
+      file: files[i],
+      order: result.conditions.order,
+      noneAnonKiB: none,
+      pluginAnonKiB: plugin,
+      differenceMiB: (plugin - none) / 1024,
     };
-    writeFileSync(options.json, `${JSON.stringify(result, null, 2)}\n`);
-    progress(`wrote ${options.json}`);
+  });
+  const medianNone = median(rows.map((r) => r.noneAnonKiB));
+  const medianPlugin = median(rows.map((r) => r.pluginAnonKiB));
+  const differenceMiB = (medianPlugin - medianNone) / 1024;
+  const pass = differenceMiB <= boundMiB;
+
+  const columns = [
+    "pair",
+    "order",
+    "none anonMiB",
+    `${pluginArm} anonMiB`,
+    `${pluginArm} - none MiB`,
+  ];
+  console.log(`omp sha256: ${conditions.ompSha256}`);
+  console.log(`commit: ${conditions.packedCommit ?? "none (no packed.json)"}`);
+  for (const { dir } of PLUGINS) console.log(`${dir}: ${conditions.versions[dir]}`);
+  console.log(
+    `plugin arm: ${pluginArm} (${PLUGIN_ARMS[pluginArm].join(", ")}); parse cache: ${conditions.parseCache === null ? "cold" : `primed ${conditions.parseCache.primed.time}`}`
+  );
+  console.log(row(columns, columns, 2));
+  for (const r of rows) {
+    const cells = [r.pair, r.order, mib(r.noneAnonKiB), mib(r.pluginAnonKiB)];
+    console.log(row(columns, [...cells, r.differenceMiB.toFixed(1)], 2));
   }
+  console.log(`median anonMiB none: ${mib(medianNone)}`);
+  console.log(`median anonMiB ${pluginArm}: ${mib(medianPlugin)}`);
+  console.log(`difference (${pluginArm} - none medians): ${differenceMiB.toFixed(1)} MiB`);
+  console.log(`bound ${boundMiB} MiB: ${pass ? "pass" : "fail"}`);
+
+  if (out !== undefined) {
+    const summary = {
+      conditions: {
+        ompSha256: conditions.ompSha256,
+        versions: conditions.versions,
+        packedCommit: conditions.packedCommit,
+        pluginArm,
+        primed: conditions.parseCache?.primed ?? null,
+      },
+      pairs: rows,
+      medians: {
+        noneAnonKiB: medianNone,
+        noneAnonMiB: Number(mib(medianNone)),
+        pluginAnonKiB: medianPlugin,
+        pluginAnonMiB: Number(mib(medianPlugin)),
+      },
+      difference: { mib: differenceMiB, boundMiB, pass },
+      time: now(),
+    };
+    writeFileSync(out, `${JSON.stringify(summary, null, 2)}\n`, { flag: "wx" });
+    progress(`wrote ${out}`);
+  }
+}
+
+const COMMANDS: Record<string, (argv: string[]) => Promise<void>> = {
+  pack,
+  prime,
+  pair,
+  combine,
+};
+
+async function main(argv: string[]): Promise<void> {
+  const [command, ...rest] = argv;
+  if (command === undefined || !Object.hasOwn(COMMANDS, command)) {
+    const given = command === undefined ? "none was given" : `"${command}" is none`;
+    throw new UsageError(`the subcommand is one of ${Object.keys(COMMANDS).join(", ")}; ${given}`);
+  }
+  await COMMANDS[command](rest);
 }
 
 function removeScratch(): void {

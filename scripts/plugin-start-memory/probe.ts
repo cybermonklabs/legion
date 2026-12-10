@@ -38,6 +38,9 @@ export interface Reading {
   objectCount: number;
   /** objectTypeCounts.Function: the functions alive on the heap. */
   functions: number;
+  /** objectTypeCounts.ModuleRecord: the ES modules this process has loaded, Oh My Pi's own among
+   *  them, so an import that makes the host evaluate more of itself shows here. */
+  moduleRecords: number;
   /** The most numerous object types and their counts, largest first. */
   topTypes: Record<string, number>;
 }
@@ -78,6 +81,7 @@ function takeReading(spawnedAt: number, out: string): void {
     extraMemorySize: stats.extraMemorySize,
     objectCount: stats.objectCount,
     functions: stats.objectTypeCounts.Function ?? 0,
+    moduleRecords: stats.objectTypeCounts.ModuleRecord ?? 0,
     topTypes: Object.fromEntries(
       Object.entries(stats.objectTypeCounts).sort(largestFirst).slice(0, TOP_TYPES)
     ),
