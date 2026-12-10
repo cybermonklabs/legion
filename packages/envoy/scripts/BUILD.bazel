@@ -729,8 +729,9 @@ all_files()
 
 # Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
 # backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# .github/scripts/check-ci-images.sh reads image references out of), the historical web builder
+# //packages/dispatch:e2e_data reads, and the database URL helper the browser legs of
+# //packages/dispatch and the docs site's build (//docs/site:build) run.
 # keep
 exports_files(
     [
