@@ -574,3 +574,10 @@ filegroup(
     srcs = glob(["*_test.go"]),
     visibility = ["//.github/scripts:__pkg__"],
 )
+
+# The rules harness checks its selectors against the actual listener series inventory.
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)

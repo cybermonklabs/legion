@@ -1,0 +1,50 @@
+# The rule of each alert on the listener's registration and consumer series and on the delivery
+# probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
+# each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
+# A change here commits its render, delivery.rules.rendered.yaml, in the same change
+# (TestTheCommittedRenderIsAFreshRender).
+rules:
+  - name: envoy_registration_refused
+    summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+    expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+    for: 0s
+    params:
+      count:
+        value: 100
+        reason: About twice the 55 refusals in 10 minutes (0.091 a second) of the one refusal cause measured on the in-cluster listener before this counter, until a 7-day reading of the counter by cause revises it.
+
+  - name: envoy_session_without_consumer
+    summary: A session has had no consumer on its listener for 10 minutes.
+    expr: sum(envoy_sessions_without_consumer) > ${sessions}
+    for: 10m
+    params:
+      sessions:
+        value: 0
+        reason: A session's next registration, about 103 s away by the same measurement, makes its consumer, so one still missing after 10 minutes is a fault.
+
+  - name: envoy_session_consumer_restart
+    summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
+    expr: sum(increase(envoy_session_consumer_restarts_total{reason=~"lost|repair"}[10m])) > ${count}
+    for: 0s
+    params:
+      count:
+        value: 50
+        reason: A placeholder that no reading supports, not a measured threshold, kept until a reading of the new counter sets it. The rule leaves redeliver out, since a paused relay recreates its consumer about every 5 seconds at first, which is the routine work of every stalled session.
+
+  - name: envoy_probe_delivery_overdue
+    summary: A delivery probe message had no receipt 60 seconds after its send.
+    expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery. The counter keeps a message whose receipt came at 62 s, which the gauge envoy_probe_overdue_messages would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase.
+
+  - name: envoy_probe_stopped
+    summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
+    for: 0s
+    params:
+      seconds:
+        value: 120
+        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.

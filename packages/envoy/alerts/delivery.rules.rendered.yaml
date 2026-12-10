@@ -1,0 +1,28 @@
+groups:
+  - name: envoy_delivery
+    rules:
+      - alert: envoy_registration_refused
+        expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
+        for: 0s
+        annotations:
+          summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+      - alert: envoy_session_without_consumer
+        expr: sum(envoy_sessions_without_consumer) > 0
+        for: 10m
+        annotations:
+          summary: A session has had no consumer on its listener for 10 minutes.
+      - alert: envoy_session_consumer_restart
+        expr: sum(increase(envoy_session_consumer_restarts_total{reason=~"lost|repair"}[10m])) > 50
+        for: 0s
+        annotations:
+          summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
+      - alert: envoy_probe_delivery_overdue
+        expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > 0
+        for: 0s
+        annotations:
+          summary: A delivery probe message had no receipt 60 seconds after its send.
+      - alert: envoy_probe_stopped
+        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
+        for: 0s
+        annotations:
+          summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.

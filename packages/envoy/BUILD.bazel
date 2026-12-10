@@ -61,6 +61,9 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/envoy/agentloop:all_files",
+        "//packages/envoy/alertrules:all_files",
+        "//packages/envoy/alerts:all_files",
+        "//packages/envoy/alerts/check:all_files",
         "//packages/envoy/awsbody:all_files",
         "//packages/envoy/cipheraddr:all_files",
         "//packages/envoy/cipherclient:all_files",
@@ -447,6 +450,9 @@ filegroup(
     srcs = [
         ":context_files",
         "//packages/envoy/agentloop:context_files",
+        "//packages/envoy/alertrules:context_files",
+        "//packages/envoy/alerts:context_files",
+        "//packages/envoy/alerts/check:context_files",
         "//packages/envoy/awsbody:context_files",
         "//packages/envoy/cipheraddr:context_files",
         "//packages/envoy/cipherclient:context_files",
@@ -1356,6 +1362,7 @@ go_srcs(
     name = "go_tree_srcs",
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/alertrules",
         "//packages/envoy/awsbody",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -1713,6 +1720,8 @@ filegroup(
         ":go_files",
         ":go_tree_srcs",
         "//packages/envoy/agentloop:go_files",
+        "//packages/envoy/alertrules:go_files",
+        "//packages/envoy/alerts:go_files",
         "//packages/envoy/awsbody:go_files",
         "//packages/envoy/cipheraddr:go_files",
         "//packages/envoy/cipherclient:go_files",

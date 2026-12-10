@@ -65,6 +65,7 @@ jobs:
         //packages/envoy/loadtest:vm_test
         //packages/envoy/deploy/scripts:all
         //packages/envoy/infra/scripts:operator_token_minters_test
+        //packages/envoy/alerts:test_rules
         //packages/envoy/scripts/approve:bun_test
         //packages/envoy/scripts:all
         -//packages/envoy/scripts:callout_check_stack_test
@@ -112,6 +113,9 @@ jobs:
       # took 40.6 s, 60.0 s and 52.1 s that way in three jobs. It is a step before Bazel's, whose
       # tests take the PATH the steps before them left (.bazelrc's --test_env=PATH).
       - uses: ./.github/actions/install-helm
+      # The alert rules harness, packages/envoy/alerts/test-rules.sh, runs this promtool, the
+      # version its PROMTOOL_VERSION= line pins, rather than fetching the release archive itself.
+      - uses: ./.github/actions/install-promtool
       # The deploy tests' URL cases run under en_US.UTF-8, where bash's [[ =~ ]] ranges reach past
       # ASCII, to hold the deployer's URL grammar to ASCII; their groups refuse to run without that
       # locale.
@@ -130,7 +134,7 @@ jobs:
           job: envoy-go-checks
           export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
-      # infra/scripts, scripts) and the approve-check scan Bun suite.
+      # infra/scripts, alerts, scripts) and the approve-check scan Bun suite.
       - name: Run the reached envoy script harnesses with Bazel
         uses: ./.github/actions/bazel-test
         with:

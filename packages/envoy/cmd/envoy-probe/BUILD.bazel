@@ -68,3 +68,10 @@ go_srcs(
     name = "probe_go_srcs",
     deps = [":envoy-probe"],
 )
+
+# The rules harness checks its selectors against the actual probe series inventory.
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
