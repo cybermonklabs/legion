@@ -31,7 +31,7 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	js, err := jetstream.New(owner.Connection())
+	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

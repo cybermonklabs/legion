@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -35,7 +36,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +104,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -171,7 +172,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh, tc.edge.connectOptions()...)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -240,7 +241,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 			t.Run(name, func(t *testing.T) {
 				r := newDurableRig(t, consumernames.ModeFresh)
 				ctx := context.Background()
-				js, err := r.conn.JetStream()
+				js, err := r.conn.JetStream(testnats.MaxWait(t))
 				if err != nil {
 					t.Fatal(err)
 				}

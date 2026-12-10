@@ -100,7 +100,7 @@ func newLiveStoreAt(t *testing.T, uri string, state *StoreState, replicas int) *
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 	// Control: nats.go's Create over a deleted key reads the delete marker by direct get after its
 	// refused write. On a full grant it recreates the key; on this one the read is refused and the
 	// create fails.
-	adminJS, err := jetstream.New(admin)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,11 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	// The reduced grant denies $JS.API.DIRECT.GET, so the server drops the Create's fallback read
+	// below with no reply, and nats.go fails no pending request on a permissions violation: that
+	// Create ends only by this context's timeout, which the row expects. So the wait is fixed at
+	// nats.go's own default, 5 s, not the test's deadline. The other requests on it are answered.
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

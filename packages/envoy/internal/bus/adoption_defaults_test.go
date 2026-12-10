@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A candidate the server stored from its family's own create needs no correction: the correction
@@ -23,7 +24,7 @@ func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
-	js, err := jetstream.New(owner.Connection())
+	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
