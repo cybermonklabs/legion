@@ -1054,10 +1054,11 @@ const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
 const SessionClaimStale = ${SESSION_CLAIM_STALE_MS} * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
-// ListenerCallRetryDelay the pause before the next attempt, and ListenerCallAttempts how many
-// attempts one call makes. Together they are a whole call's budget, which the heartbeat interval
+// ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
+// uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call
+// makes. Together they give the most a whole call takes, its budget, which the heartbeat interval
 // is set to leave room for. Generated from LISTENER_CALL_TIMEOUT_MS, LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's cost and every check of that
+// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's timing and every check of that
 // budget are computed from one set of numbers.
 const ListenerCallTimeout = ${LISTENER_CALL_TIMEOUT_MS} * time.Millisecond
 const ListenerCallRetryDelay = ${LISTENER_CALL_RETRY_DELAY_MS} * time.Millisecond

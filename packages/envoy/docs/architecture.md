@@ -1251,8 +1251,9 @@ send route's answer for an agent subject above). The bus refuses on no list it r
 publish asked: during a roll the newer build's start gives the stream back a subject a narrowing
 took, and the publish's own read finds it. A read that cannot be made refuses nothing, and the
 publish goes to JetStream. The caller may send it again later: `envoy-client` sends it once more
-250 ms later and then hands the caller the error, which no wait that short outlasts. The refusal
-ends with the first publish whose read finds the stream capturing the topic again.
+after a uniform random wait of 125–250 ms and then hands the caller the error, which no wait that
+short outlasts. The refusal ends with the first publish whose read finds the stream capturing the
+topic again.
 
 The role lane, a core-NATS queue subscriber in each listener, carries a role topic a client
 publishes straight onto NATS rather than through the route. It resolves the holder at delivery
