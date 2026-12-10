@@ -11,8 +11,8 @@
 --   kind         the kind of row the pass is walking (texttreefill's kind constants), or null for
 --                a pass that has stored no batch by key yet, which starts at the first kind.
 --   after_owner  the first part of the last key it stored of that kind: a component's project,
---                the one kind whose key is a pair; '' for every other kind, and null where no
---                batch has moved the row yet.
+--                the one kind whose key is a pair; '' for every other kind and at the start of
+--                the component kind, and null where no batch has moved the row yet.
 --   after_id     the last key it stored of that kind, or its second part for a component; null
 --                where no batch has moved the row yet, and '' where a batch ended as the kind
 --                before ran out and moved the row to the start of this one. The fill reads null

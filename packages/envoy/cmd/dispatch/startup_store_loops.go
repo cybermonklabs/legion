@@ -149,8 +149,9 @@ func (startup *startupState) startStoreLoops() {
 	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
 	// Every stored text written before display trees were stored, and every stored text at all
 	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
-	// open it; once that fill has finished, the same pass drops the trees of every version before
-	// the two newest, which is what lets a rolling deploy and a rollback read each other's rows.
+	// open it; once that fill has finished, the same pass drops the trees of every version below
+	// both the older of the two newest and this build's own (texttreefill's retainBoundQuery), which
+	// is what lets a rolling deploy and a rollback read each other's rows.
 	// Both rest after a batch as long as it ran (texttreefill's pacer).
 	// DISPATCH_TEXT_TREE_FILL=off starts neither: the lease it would take stays reserved, the
 	// cursor stays where the last pass left it, and a read of a text with no tree still reads the
