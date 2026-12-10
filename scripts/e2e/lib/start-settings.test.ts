@@ -1902,6 +1902,16 @@ function noCredentialSettings(): string[] {
   ].map(([, at, finding]) => `${at}: ${finding}`);
 }
 
+/** Each of `entries` without its line, sorted: `file:line: rest` becomes `file:: rest`, every
+ *  other byte kept, and an entry with no line (`path: why`, a file the scan cannot parse) stays
+ *  as it is. A row that holds the checkout to a list compares these on both sides, so a line
+ *  another change adds above a listed site fails nothing, while a new word, finding or reason in
+ *  any file still adds an entry. Each entry maps to one key and none is dropped or merged: the
+ *  same word at two lines is two keys, and both sorted lists must hold each key as many times. */
+function withoutLines(entries: readonly string[]): string[] {
+  return entries.map((entry) => entry.replace(/^([^:]*:)\d+(?=: )/, "$1")).sort();
+}
+
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
  *  is read by every scan of it that runs beside it on another worker, as a script of the tree: the
  *  rows above would report its planted leak or its refused source as real ones, or fail on a file
@@ -1980,16 +1990,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // reason, in the doc's "Secret-named settings whose value is no credential". The row holds the
   // scan to that list exactly: a listed site the scan no longer finds fails it, and so does a
   // secret-named setting in a process's arguments that the list does not name.
+  // A site matches by its file and complete finding, not by its line (withoutLines).
   test("no start writes a secret-named setting in the arguments it gives, but for the doc's no-credential list", () => {
     const listed = noCredentialSettings();
     expect(listed.length).toBeGreaterThan(0);
-    expect(secretSettingsFound().sort()).toEqual([...listed].sort());
+    expect(withoutLines(secretSettingsFound())).toEqual(withoutLines(listed));
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting
   // reaches a process's arguments, or the value is outside the NAME= rule (a DSN given to psql).
   // A new refusal, or an exception no longer refused, fails this row. All files share one
   // namespace, so each group names where its unread words originate.
+  // A refusal matches by its file, word and reason (withoutLines): a line written below says
+  // where it was found when it was named, and the row does not check it.
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
@@ -2454,18 +2467,23 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
-    expect(unreadableStarts()).toEqual(exceptions.flatMap(({ refused }) => refused).sort());
+    expect(withoutLines(unreadableStarts())).toEqual(
+      withoutLines(exceptions.flatMap(({ refused }) => refused))
+    );
   });
 
   // One script runs text no reading of this tree can know, by design: plan-pointer-drive.sh reads a
   // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
-  // refusal, exactly as the scan writes it, is all it may refuse: a new refusal anywhere, in that
-  // script too, fails this row, and so does this one once it no longer occurs. (lib/arg-max-force.sh
-  // also runs an eval, in a function no script of scripts/e2e calls, which the walk never reaches.)
+  // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
+  // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
+  // longer occurs. (lib/arg-max-force.sh also runs an eval, in a function no script of scripts/e2e
+  // calls, which the walk never reaches.)
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
-    expect(unreadable()).toEqual([
-      'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
-    ]);
+    expect(withoutLines(unreadable())).toEqual(
+      withoutLines([
+        'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
+      ])
+    );
   });
 
   // The first direction: a library sourced by a path the scan resolves is read, so a start that

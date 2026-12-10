@@ -107,7 +107,7 @@ A command string that is not literal or does not parse is refused, as is a compu
 An `xargs` command, and a shell that the reader places and that reads its program from standard input, are refused, rather than interpreting their input as arguments or shell.
 Behind a runner word the reader cannot place, such as an option it cannot read or a setting that may be no word or many, every later word may be the command, so a shell word there that may read its program from standard input is refused too.
 
-A row holds every real-tree refusal to an exact named exception with its checked reason.
+A row matches every real-tree refusal to its named exception by file, unread word and reason, not line.
 The reason either explains why no secret-named setting reaches process arguments or identifies a value outside this `NAME=` rule.
 In particular, `psql_env` gives psql a DSN that may carry a password; that argument is not a `NAME=value` setting, and this check does not make that leak safe.
 A new refusal or an exception no longer refused fails the row.
@@ -142,7 +142,7 @@ A `docker run` gives a container a generated password through `--env-file`, a fi
 ### Secret-named settings whose value is no credential
 
 The scan finds these settings in a process's arguments, and each name matches the secret pattern, but no value is a credential.
-The row that asks for no finding holds the scan to exactly this table.
+The row that asks for no finding matches this table by file and finding, not by source line.
 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
