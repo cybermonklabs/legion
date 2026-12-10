@@ -161,7 +161,7 @@ def tracked():
 
 @cache
 def shell_pins():
-    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin"] + sorted(
+    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin", ".codex-pin"] + sorted(
         path for path in tracked() if path == "lean-toolchain" or path.endswith("/lean-toolchain")
     )
 

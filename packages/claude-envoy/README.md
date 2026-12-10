@@ -472,8 +472,10 @@ and does not register.
 
 ### Native Codex checks
 
-`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
+CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the package against npm's registry integrity before running its native binary.
+Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
+Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
 
 ```bash
@@ -481,7 +483,7 @@ cd packages/claude-envoy
 LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
 ```
 
-The first row's session-record and readiness `until` waits end at the deadline that script's `--timeout` and row-deadline preload set.
+The first row's session-record and readiness `until` waits end at the deadline that script's `--timeout` and row-deadline preload set, or at once where `codex exec` has ended before the fact each waits for.
 Its first row proves that the `SessionStart` hook records the session where the MCP server reads it, and that a line waiting in the session's inbox reaches the model through the `PostToolUse` hook in the request after the next tool call, beside that call's output.
 Once it has read that record, the MCP server removes every line waiting in the session's inbox.
 So the row puts its line there only after the server has answered the stand-in's `envoy_whoami` call that Envoy is off, an answer it gives only once that removal has ended.

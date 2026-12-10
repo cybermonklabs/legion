@@ -1,0 +1,66 @@
+name: Install the pinned native Codex
+description: >-
+  Installs the @openai/codex Linux ARM64 package at the version .codex-pin pins (the
+  repository's one default version, on one line) into the runner's temporary directory.
+  Fetches the npm registry's metadata of that version and its tarball with ci_tools_curl of
+  .github/scripts/ci-tools.sh, under that function's retry ladder and the 60 s attempt bound
+  every row of .github/ci-tools.yaml carries. Verifies the tarball against the registry's
+  integrity before extracting or executing it, checks the native binary's exact version, and
+  exports its absolute path as LEGION_TEST_CODEX. A refusal names its cause: a download that
+  fails, a tarball that does not match, a package with no executable native Codex at
+  vendor/*/bin/codex, or a binary that prints another version. Needs the repository checked out,
+  curl, jq, OpenSSL and tar on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned native Codex
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        pin=$(<.codex-pin)
+        test -n "$pin"
+        package="@openai/codex@$pin-linux-arm64"
+        started=$(date +%s)
+        directory="$RUNNER_TEMP/codex-$pin"
+        mkdir -p "$directory"
+        metadata="$directory/metadata.json"
+        status=0
+        ci_tools_curl "$metadata" 60 "https://registry.npmjs.org/@openai%2Fcodex/$pin-linux-arm64" || status=$?
+        if [ "$status" -ne 0 ]; then
+          echo "::error::install-codex: the npm registry's metadata of $package did not download (curl exit $status), so nothing is installed" >&2
+          rm -f "$metadata"
+          exit 1
+        fi
+        integrity=$(jq -er '.dist.integrity' "$metadata")
+        tarball=$(jq -er '.dist.tarball' "$metadata")
+        rm -f "$metadata"
+        archive="$directory/codex.tgz"
+        ci_tools_curl "$archive" 60 "$tarball" || status=$?
+        if [ "$status" -ne 0 ]; then
+          echo "::error::install-codex: the tarball of $package did not download from $tarball (curl exit $status), so nothing is installed" >&2
+          rm -f "$archive"
+          exit 1
+        fi
+        actual="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+        if [[ $actual != "$integrity" ]]; then
+          echo "::error::install-codex: $package does not match the registry's integrity" >&2
+          exit 1
+        fi
+        tar -xzf "$archive" -C "$directory" --strip-components=1 --no-same-owner
+        rm -f "$archive"
+        installed=("$directory"/vendor/*/bin/codex)
+        codex=${installed[0]}
+        if [[ ! -f $codex || ! -x $codex ]]; then
+          echo "::error::install-codex: $package holds no executable native Codex at vendor/*/bin/codex, so it is not run" >&2
+          exit 1
+        fi
+        printed=$("$codex" --version)
+        if [[ $printed != "codex-cli $pin" ]]; then
+          echo "::error::install-codex: expected 'codex-cli $pin', got '$printed'" >&2
+          exit 1
+        fi
+        echo "$printed"
+        echo "installed $package in $(( $(date +%s) - started ))s"
+        echo "LEGION_TEST_CODEX=$codex" >> "$GITHUB_ENV"

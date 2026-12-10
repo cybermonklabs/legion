@@ -7,7 +7,10 @@
 // question runs in an ephemeral fork with the plugin off.
 //
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
-// skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0 and 0.171.0.
+// skips, except on GitHub Actions, where a skip would hide the only run of the check
+// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). CI's claude-envoy-share lane
+// installs the release .codex-pin names through .github/actions/install-codex. Measured on Codex
+// CLI 0.154.0 and 0.171.0.
 
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -22,6 +25,13 @@ import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox
 import { codexSessionRecordFile, readCodexSessionRecord } from "../src/codex/codex-session-record"
 
 const codex = process.env["LEGION_TEST_CODEX"]
+const onActions = process.env["GITHUB_ACTIONS"] === "true"
+const skipped = codex === undefined && !onActions
+const binary = (): string => {
+  if (codex === undefined) throw new Error("LEGION_TEST_CODEX is unset on GitHub Actions")
+  return codex
+}
+
 const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const WAIT_MS = 60_000
@@ -54,7 +64,7 @@ function whoamiListed(tools: readonly Record<string, unknown>[] | undefined): bo
   return Array.isArray(listed) && listed.some((tool) => tool?.["name"] === "envoy_whoami")
 }
 
-describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary", () => {
+describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
   const requests: ModelRequest[] = []
   let model: Server<undefined> | undefined
   let codexHome = ""
@@ -188,7 +198,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       ["plugin", "marketplace", "add", market],
       ["plugin", "add", "codex-envoy@legion-test"],
     ]) {
-      const ran = Bun.spawnSync([codex as string, ...argv], { env: environment(), stderr: "pipe" })
+      const ran = Bun.spawnSync([binary(), ...argv], { env: environment(), stderr: "pipe" })
       if (ran.exitCode !== 0) throw new Error(`codex ${argv.join(" ")}: ${ran.stderr.toString()}`)
     }
     pluginData = join(codexHome, "plugins", "data", "codex-envoy-legion-test")
@@ -216,7 +226,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     published = publication.promise
     const exec = Bun.spawn(
       [
-        codex as string,
+        binary(),
         "exec",
         "--skip-git-repo-check",
         "--dangerously-bypass-hook-trust",
@@ -232,9 +242,15 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     })
     // The record lands under the codex process, the hook's parent.
     const recordFile = codexSessionRecordFile(pluginData, exec.pid)
-    const record = await until("the SessionStart hook's session record", () =>
-      readCodexSessionRecord(recordFile),
-    )
+    // The exit is read before the record, so a record the hook wrote before codex ended counts,
+    // and a codex that ended with none written ends the wait at once.
+    const record = await until("the SessionStart hook's session record", async () => {
+      const ended = exec.exitCode ?? exec.signalCode
+      const written = await readCodexSessionRecord(recordFile)
+      if (written === undefined && ended !== null)
+        throw new Error(`codex exec ended (${ended}) before SessionStart recorded the session`)
+      return written
+    })
     expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
     expect(record.transcript_path).toContain(record.session_id)
     // Once it has read that record, the plugin's MCP server removes every line waiting in the
@@ -280,7 +296,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       if (record === undefined) return
       const transcript = readFileSync(record.transcript_path ?? "", "utf8")
       const answerText = await askSideQuestion(
-        { codexHome, env: environment(), executable: codex as string },
+        { codexHome, env: environment(), executable: binary() },
         record.session_id,
         "BTW what is this?",
         WAIT_MS,
@@ -363,7 +379,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         const before = requests.length
         const exec = Bun.spawn(
           [
-            codex as string,
+            binary(),
             "exec",
             "--skip-git-repo-check",
             "--dangerously-bypass-hook-trust",
