@@ -2721,7 +2721,8 @@ Two processes at their ceiling hold 256, past a default Postgres's `max_connecti
 The default deployment tier has 497 usable connections: three app pods at their ceiling use 384; four would need 512 and are not admitted.
 On another tier, compare the number of pods that can overlap during a rollout with `SHOW max_connections`, accounting for reserved slots and other clients.
 
-The Dispatch test suite's limit on concurrent servers, and the connections they need, are `internal/dispatch/testlimits`' (`MaxProcessesAtOnce`, `FullSizeServerConnections`); CI's `max_connections` follows them (`.github/scripts/postgres-service-settings.sh`).
+The Dispatch test suite's limit on concurrent servers, and the connections they need, are `internal/dispatch/testlimits`' (`MaxProcessesAtOnce`, `FullSizeServerConnections`).
+CI's `max_connections` is set in `.github/scripts/postgres-service-settings.sh`, and `.github/scripts/pg-connection-ceiling.sh` fails a lane whose server allows less than `FullSizeServerConnections` plus the reserve.
 
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
@@ -3265,7 +3266,7 @@ One process at a time takes the renewable `search-upkeep` hold on the lease pool
 With the fleet gate on, the worker selects up to 500 committed marks to start a batch, rereads affected issues' marks under their locks, and commits queue and count changes together with the deletion of applied marks.
 It reads only `issue_text`, `issue_item`, `count` and `window` marks, and does not consume keyword marks.
 If an older process is live while the kept triggers stand, the worker disables marking and discards leftover marks of its own sources rather than applying them.
-When no older process is live and `older_seen_at` is absent or at least 150 s old, the worker enables marking and waits for earlier write transactions to finish.
+When no older process is live and `older_seen_at` is absent or at least 150 s old, the worker enables marking and waits for the client transactions open when marking began, and logs how many and for how long.
 It then reconciles the new queue with the old pending and dead rows if the kept triggers stand, fills stored-window ages when needed, and fills issue state and base counts before setting `search_upkeep_state.activated_at`.
 If the kept triggers have already been dropped, activation skips the old queue and leaves existing queue rows in place.
 
@@ -3324,7 +3325,7 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   Dispatch processes connect as one login, so their parallel query workers do not count.
   Without `pg_read_all_stats`, a parallel worker of a different login can count because PostgreSQL hides its backend type.
   The fill pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS`, a positive integer read at boot, and takes the next batch when the count falls below it.
-  The default, 2, is the smallest count that at most 1 % of the seconds of the load-test calibration reached: `main` at 9b729523 replaying production's write mix read 1 or more in 5.84 % of 7,020 seconds and 2 or more in 0.56 % (`textversions.DefaultPauseBackends`; the calibration's archives and `calibration.json` are under the build bucket's `out/INFRA-7301/infra7301-cal-260de79b/3b1b88fb-b540-426b-8c84-47b67af30219/`).
+  The default, 2, is the smallest count that at most 1 % of the seconds of the load-test calibration reached: `main` replaying production's write mix read 1 or more in 5.84 % of 7,020 seconds and 2 or more in 0.56 % (`textversions.DefaultPauseBackends`).
   A failed read counts as at the bound; the fill logs the error and checks again a second later.
   Each pause and resumption logs the count and bound.
   A batch already in flight is not interrupted.
@@ -5137,7 +5138,7 @@ Such a repository is one with an open or merged linked pull request that GitHub 
 The results read compares an `after_merge` or `default_branch` result with that repository's branches where the column names one, and reads a `before_merge` result's pull requests through it.
 A nullable column with no default rewrites no row; the ALTER holds ACCESS EXCLUSIVE on `check_results` for the catalog write alone, the previous release neither reads nor writes the column, and its census answers `0`.
 
-Migration `20261128161114_check_results_no_role` widens the role check of `check_results` to take the empty string beside every role of a-z and - it took: the role of a result stored with no role, which is a session's that holds no role of its recording issue, a session's whose credential does not prove it on a project that records proven sessions, and a person's (dispatch://INFRA-3994).
+Migration `20261128161114_check_results_no_role` widens the role check of `check_results` to take the empty string beside every role of a-z and - it took: the role of a result stored with no role, which is a session's that holds no role of its recording issue, a session's whose credential does not prove it on a project that records proven sessions, and a person's.
 It drops `check_results_role_check` without `cascade` and adds it back `not valid`, so it reads no stored row: none can fail a check wider than the one it was written under.
 Both are the census's catalog-only `alter table` forms, so the migration is exempt from the table size limit at any size, it holds `check_results` `ACCESS EXCLUSIVE` for the catalog write alone, and its census answers `0`.
 The release before it writes only roles of a-z and -, which the wider check takes, so the two run against it at once.
@@ -10213,7 +10214,7 @@ Each item below names a path with its method and identity, then its purpose.
   - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z0-9-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
 
-  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_session_holders`, `PUT /api/v2/issues/{key}/role-holder-session-set` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
+  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_session_holders`, `PUT /api/v2/issues/{key}/role-holder-session-set` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session.
     While the project of `{key}` records proven sessions (`PUT /api/v1/projects/<project>/proven-sessions`), a session's role is taken only from a credential that proves that session (`model.Actor.Proven`), as the spec-writer check and the P0 check of a new child take an architect's: a credential that proves no session, such as the shared token, records with no role whatever session it names.
     It is the recording issue's role, not the check's issue's: a child's session that records its parent's check records it on the child, under its role there.
     A `role` the request names is never stored and refuses nothing: the answer says what Dispatch recorded instead (`role_notice` below), and each such write is counted in `envoy_dispatch_result_roles_named_total`, labelled `held="yes"` where the named role is the role Dispatch stored and `held="no"` where it is not (the session holds another role or none, or its credential does not prove it on a project that records proven sessions), and logged as `dispatch: a result write named its role` with the issue, the session and `held`.

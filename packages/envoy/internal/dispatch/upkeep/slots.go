@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Slot is the source of an embedding item. An issue uses its key; a window uses the
@@ -41,4 +44,18 @@ func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
 		return fmt.Errorf("lock search upkeep slots: %w", err)
 	}
 	return nil
+}
+
+// LockIssues takes the owner lock of each issue of keys (store.LockOwners), then its slot
+// (LockSlots), in that order, as every writer of an issue's vectors and queue row does. It takes
+// nothing for no keys.
+func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) error {
+	owners, slots := make([]store.Owner, len(keys)), make([]Slot, len(keys))
+	for i, key := range keys {
+		owners[i], slots[i] = store.IssueOwner(key), ItemSlot("issue", key)
+	}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return err
+	}
+	return LockSlots(ctx, tx, slots...)
 }

@@ -90,7 +90,7 @@ func runUpkeepApplied(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen upkeep-applied -step <step dir>")
 		fmt.Fprintln(fs.Output(), "Writes "+upkeepAppliedFileName+": the batches, issue text marks, superseded marks and their")
-		fmt.Fprintln(fs.Output(), "markdown bytes of the step's \"dispatch upkeep: applied\" lines.")
+		fmt.Fprintf(fs.Output(), "markdown bytes of the step's %q lines.\n", upkeep.AppliedMessage)
 		fs.PrintDefaults()
 	}
 	if err := parseArgs(fs, args); err != nil {

@@ -380,7 +380,7 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	must(t, tx.Commit(t.Context()))
 
 	activate()
-	// The release before's heartbeat of a live row (Registration.renew at main 71324478).
+	// The release before's heartbeat of a live row (Registration.renew).
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, earlier)
 	requireOn("(c) a heartbeat of the release before's process", f.Pool)
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() - interval '1 hour' where instance = $1`, earlier)

@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // AppliedMessage is the message of the line the worker logs for each batch it commits, which
@@ -94,15 +92,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		issues = len(keys)
 		deltas := make(map[Class]int64)
 		if len(keys) != 0 {
-			owners := make([]store.Owner, len(keys))
-			slots := make([]Slot, len(keys))
-			for i, key := range keys {
-				owners[i], slots[i] = store.IssueOwner(key), ItemSlot("issue", key)
-			}
-			if err := store.LockOwners(ctx, tx, owners...); err != nil {
-				return err
-			}
-			if err := LockSlots(ctx, tx, slots...); err != nil {
+			if err := LockIssues(ctx, tx, keys); err != nil {
 				return err
 			}
 			applied, err = r.applyIssues(ctx, tx, keys)

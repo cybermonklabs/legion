@@ -47,6 +47,10 @@ var (
 	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
 	// test's hook in a server process of its own, before the counts loop starts. No test of this
 	// package writes it.
+	//
+	// It is sized as coverageRecountTimeout's comment says (upkeep_recount.go). In the scale run
+	// that comment names, the longest fill was the server's own at its first start, 39,039 ms; the
+	// scale test's fill took 19,212 ms. Four times 39,039 ms, rounded up, is 160 s.
 	coverageFillTimeout = 160 * time.Second
 	// coverageFillFailures is how many fills from now on fail before their first statement
 	// (errFillMadeToFail): 0 but under cmd/dispatch's DISPATCH_TEST_COVERAGE_FILL_FAILURES

@@ -40,12 +40,11 @@ const CoverageFirstBackoff = 10 * time.Second
 // bound cut a run, the bound is at least 120 s.
 //
 // The scale run at scale 3.6 of scripts/coverage-scale.sh's corpus held 3,582,232 items, 2.2 times
-// production's 1,622,093. Its longest fill was the server's own at its first start, 39,039 ms; the
-// scale test's fill took 19,212 ms. Four times 39,039 ms, rounded up, is 160 s. Its longest whole
-// recount took 18,167 ms, in the state where no page of embeddings is all-visible ("all"), and the
-// server's recount at its second start 8,472 ms. Four times 18,167 ms, rounded up, is 80 s. A raise
-// of the recount's bound lengthens the span coverageDeltaBound is sized over, one recount bound and
-// one fold period.
+// production's 1,622,093. Its longest whole recount took 18,167 ms, in the state where no page of
+// embeddings is all-visible ("all"), and the server's recount at its second start 8,472 ms. Four
+// times 18,167 ms, rounded up, is 80 s. A raise of the recount's bound lengthens the span
+// coverageDeltaBound is sized over, one recount bound and one fold period. The fill's times in
+// that run are at coverageFillTimeout (counts.go).
 //
 // coverageRecountTimeout is T, the one deadline of a whole recount (CountsDeps.recount) and of a
 // whole upkeep recount (CountsDeps.recountUpkeep); the recounts' spacing follows from it
@@ -394,7 +393,10 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 	if err != nil {
 		return measured, fmt.Errorf("measure unapplied marks: %w", err)
 	}
-	measured.issues, err = collectRecountRows(ctx, tx, pgx.RowTo[string], upkeepIssueDrift, marked)
+	rows, err := tx.Query(ctx, upkeepIssueDrift, marked)
+	if err == nil {
+		measured.issues, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
 	if err != nil {
 		return measured, fmt.Errorf("find stale issue coverage state: %w", err)
 	}
@@ -405,14 +407,6 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 	return measured, tx.Commit(ctx)
 }
 
-func collectRecountRows[T any](ctx context.Context, tx pgx.Tx, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
-	rows, err := tx.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, scan)
-}
-
 // Read only owned marks through the source index, then restore the planner's choices
 // before reading the full source tables. An issue mark needs only its distinct key.
 func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepRecount) ([]string, error) {
@@ -420,7 +414,7 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	if err != nil {
 		return nil, err
 	}
-	if _, err := probe.Exec(ctx, `set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
+	if _, err := probe.Exec(ctx, planGuard); err != nil {
 		return nil, err
 	}
 	rows, err := probe.Query(ctx, upkeepRecountMarks, upkeep.OwnSources)
@@ -448,6 +442,10 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	return marked, probe.Rollback(ctx)
 }
 
+// planGuard turns sequential and bitmap scans off for the rest of the transaction, or of the
+// savepoint, it runs in, so the statements after it read through indexes.
+const planGuard = `set local enable_seqscan = off; set local enable_bitmapscan = off`
+
 const upkeepRecountMarks = `with marks as materialized (
 	select source, kind, key, items from search_upkeep_marks where source = any($1::text[])
 ), ` + markedIssues + `,
@@ -473,21 +471,14 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if _, err := tx.Exec(ctx, upkeepRecountInputs); err != nil {
 		return err
 	}
-	owners, slots := make([]store.Owner, len(keys)), make([]upkeep.Slot, len(keys))
-	for i, key := range keys {
-		owners[i], slots[i] = store.IssueOwner(key), upkeep.ItemSlot(issueKind, key)
-	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return err
-	}
-	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
+	if err := upkeep.LockIssues(ctx, tx, keys); err != nil {
 		return err
 	}
 	same, err := sameUpkeepActivation(ctx, tx, at)
 	if err != nil || !same {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
+	if _, err := tx.Exec(ctx, planGuard); err != nil {
 		return err
 	}
 	return upkeep.RepairIssueClasses(ctx, tx, keys)

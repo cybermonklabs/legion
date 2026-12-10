@@ -101,10 +101,10 @@ func (p TextVersionParts) Whole() string {
 // deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
 // messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
 // null on every version of a post that stands and of an issue or an ask: no read gives a deleted
-// post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
-// reader leaves out or marks each version that carries it, as the present search stamps a
-// deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// post's words, the words it held before its delete included, so a reader leaves out or marks
+// each version that carries it, as the present search stamps a deleted post's hit. It is read by
+// the post's primary key, only for a row the reader takes, and an id that is no uuid, which names
+// no post, answers null rather than failing the cast.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one

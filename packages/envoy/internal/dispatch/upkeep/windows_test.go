@@ -172,6 +172,15 @@ const releaseBeforeEmbeddingScan = `
 	)
 	select (select count(*) from claimed), (select count(*) from settled)`
 
+// tryLockSlot takes slot's row of search_upkeep_window_slots with nowait on a pool connection,
+// outside every transaction of the test, and lets it go when the statement ends: it answers the
+// lock-not-available error (55P03) while a transaction holds the slot.
+func tryLockSlot(t *testing.T, f *fixture, slot upkeep.Slot) error {
+	var locked int
+	return f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
+		where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+}
+
 func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 	f := openFixture(t, false)
 	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
@@ -205,17 +214,14 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 		t.Fatalf("claim changed marks or stored ages:\nbefore %s\nafter  %s", before, after)
 	}
 	slot := upkeep.ItemSlot(kind, id)
-	const lockSlot = `select slot from search_upkeep_window_slots
-		where slot = search_upkeep_slot($1, $2) for update nowait`
-	var locked int
-	must(t, f.Pool.QueryRow(t.Context(), lockSlot, slot.Kind, slot.Owner).Scan(&locked))
+	must(t, tryLockSlot(t, f, slot))
 	must(t, claim.Rollback(t.Context()))
 
 	// Changing an input still takes the same slot, even if this pending window's
 	// unmatched class happens to stay the same.
 	write := begin(t, f, pgx.ReadCommitted)
 	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
-	sqlState(t, f.Pool.QueryRow(t.Context(), lockSlot, slot.Kind, slot.Owner).Scan(&locked), "55P03")
+	sqlState(t, tryLockSlot(t, f, slot), "55P03")
 }
 
 func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
@@ -259,10 +265,7 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					tx := begin(t, f, pgx.ReadCommitted)
 					exec(t, tx, `update `+table+` set `+tc.set+` where kind = $1 and id = $2`, kind, id)
-					slot := upkeep.ItemSlot(kind, id)
-					var locked int
-					err := f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
-						where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+					err := tryLockSlot(t, f, upkeep.ItemSlot(kind, id))
 					if tc.locks {
 						sqlState(t, err, "55P03")
 					} else {
@@ -321,12 +324,10 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 				t.Fatalf("settling left %d marks, matched delta %d and unmatched delta %d; want 2, -1 and 1",
 					marks, matched, unmatched)
 			}
-			if !marking && marks != 0 || ages != 0 {
+			if (!marking && marks != 0) || ages != 0 {
 				t.Fatalf("settling left %d marks and %d ages; want no marks while the gate is off and no ages", marks, ages)
 			}
-			var locked int
-			err := f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
-				where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+			err := tryLockSlot(t, f, slot)
 			if marking {
 				sqlState(t, err, "55P03")
 			} else {
@@ -433,10 +434,7 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 			exec(t, tx, `update `+table+` set next_attempt_at = now() + interval '2 minutes', `+set+`
 				where kind = 'document_block' and id = any($2::text[])`, changed, ids)
 			for _, id := range ids {
-				slot := upkeep.ItemSlot(kind, id)
-				var locked int
-				err := f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
-					where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+				err := tryLockSlot(t, f, upkeep.ItemSlot(kind, id))
 				if id == changed {
 					sqlState(t, err, "55P03")
 				} else {
