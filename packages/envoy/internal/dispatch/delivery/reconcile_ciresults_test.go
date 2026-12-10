@@ -1,14 +1,20 @@
 package delivery
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
@@ -146,9 +152,10 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	}
 
 	h.pass()
-	first := h.github.windows(0)
+	asked := h.github.windows(0)
+	first := h.afterTheRecentListing(asked, start)
 	if len(first) < 3 || !first[0].since.Equal(start.Add(-repairSweepReach)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-repairSweepReach))
+		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-repairSweepReach))
 	}
 	h.requireReads(25)
 	for id := int64(8001); id <= 8025; id++ {
@@ -158,7 +165,7 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 
 	h.advance(ReconcileInterval)
 	h.pass()
-	second := h.github.windows(len(first))
+	second := h.github.windows(len(asked))
 	newest := first[len(first)-1]
 	if len(second) == 0 || !second[0].since.Equal(newest.since.Add(-time.Second)) || !second[0].until.Equal(start.Add(ReconcileInterval)) {
 		t.Fatalf("the second pass asked for %v, want its first window from %s, a second before the first pass's newest window %v, to %s",
@@ -241,11 +248,12 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	if _, found := h.readOf(8030); found || read == 0 || read >= 40 {
 		t.Fatalf("the first pass read %d runs and recorded run 8030 %v, want some runs read and 8030 unread", read, found)
 	}
-	first := h.github.windows(0)
+	asked := h.github.windows(0)
+	first := h.afterTheRecentListing(asked, start)
 
 	h.advance(ReconcileInterval)
 	h.pass()
-	second := h.github.windows(len(first))
+	second := h.github.windows(len(asked))
 	if len(second) == 0 || !second[0].since.After(first[0].since) || second[0].since.After(created(8030)) {
 		t.Fatalf("the second pass asked for %v, want its first window from after the first pass's %s and no later than run 8030's creation, %s",
 			second, first[0].since, created(8030))
@@ -269,15 +277,16 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	h.github.addAt(8003, "completed", start.Add(-time.Hour))
 
 	h.pass()
-	first := h.github.windows(0)
+	asked := h.github.windows(0)
+	first := h.afterTheRecentListing(asked, start)
 	if len(first) == 0 || !first[0].since.Equal(start.Add(-repairSweepReach)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-repairSweepReach))
+		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-repairSweepReach))
 	}
 	h.requireRecorded(8003, 8004)
 
 	h.advance(2 * time.Hour)
 	h.pass()
-	second := h.github.windows(len(first))
+	second := h.github.windows(len(asked))
 	if floor := start.Add(2*time.Hour - repairRetention); len(second) == 0 || !second[0].since.Equal(floor) {
 		t.Fatalf("the second pass asked for %v, want windows from %s, 7 days before it, and not from run 8002's creation", second, floor)
 	}
@@ -294,14 +303,15 @@ func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 	h.github.addAt(8002, "completed", start.Add(-time.Hour))
 
 	h.pass()
-	first := h.github.windows(0)
+	asked := h.github.windows(0)
+	first := h.afterTheRecentListing(asked, start)
 	if len(first) == 0 || !first[0].since.Equal(start.Add(-repairSweepReach)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-repairSweepReach))
+		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-repairSweepReach))
 	}
 
 	h.advance(2 * time.Hour)
 	h.pass()
-	second := h.github.windows(len(first))
+	second := h.github.windows(len(asked))
 	if floor := start.Add(2*time.Hour - repairSweepReach); len(second) == 0 || !second[0].since.Equal(floor) {
 		t.Fatalf("the second pass asked for %v, want windows from %s, 72 days before it, and not from run 8001's creation, where the sweep stopped", second, floor)
 	}
@@ -318,21 +328,24 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 
 	h.pass()
 	h.requireReads(repairReadsPerPass)
-	for k := int64(6); k <= 105; k++ {
-		h.requireRecorded(9000 - k)
-	}
-	for k := int64(1); k <= 5; k++ {
-		if stored, found := h.readOf(9000 - k); found {
-			t.Fatalf("the cap recorded %+v, want the newest 5 runs left unread", stored)
+	// The recent listing reads run 8999 first. The sweep then reads the oldest 99; the cap
+	// leaves runs 8994 through 8998, not the recent run.
+	for k := int64(1); k <= 105; k++ {
+		if 1 < k && k <= 6 {
+			if stored, found := h.readOf(9000 - k); found {
+				t.Fatalf("the cap recorded %+v, want runs 8994 through 8998 left unread", stored)
+			}
+			continue
 		}
+		h.requireRecorded(9000 - k)
 	}
 	first := h.github.windows(0)
 
 	h.advance(ReconcileInterval)
 	h.pass()
 	second := h.github.windows(len(first))
-	if len(second) == 0 || !second[0].since.Equal(created(5)) {
-		t.Fatalf("the second pass asked for %v, want windows from the 101st run's creation, %s", second, created(5))
+	if len(second) == 0 || !second[0].since.Equal(created(6)) {
+		t.Fatalf("the second pass asked for %v, want windows from the oldest run the cap left, %s", second, created(6))
 	}
 	h.requireReads(5)
 	for k := int64(1); k <= 105; k++ {
@@ -510,10 +523,12 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 				t.Errorf("the pass asked GitHub for run %d %d times, want the second attempt read once", rerun, again)
 			}
 			want, from := created, "the run's creation, where the sweep stopped"
+			next := h.github.windows(asked)
 			if restart {
 				want, from = now.Add(-repairSweepReach), "72 days ago: the restarted process's first pass is a sweep"
+				next = h.afterTheRecentListing(next, now)
 			}
-			if next := h.github.windows(asked); len(next) == 0 || !next[0].since.Equal(want) {
+			if len(next) == 0 || !next[0].since.Equal(want) {
 				t.Errorf("the pass after the attempt completed asked for %v, want windows from %s, %s", next, want, from)
 			}
 
@@ -592,7 +607,7 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 		older, stop, failing int64
 		firstRead, nextRead  int
 	}{
-		{name: "by the read cap", older: 110, stop: 10, firstRead: repairReadsPerPass, nextRead: 12},
+		{name: "by the read cap", older: 110, stop: 11, firstRead: repairReadsPerPass, nextRead: 12},
 		{name: "by a failed read", older: 12, stop: 3, failing: 8003, firstRead: 14, nextRead: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -673,10 +688,11 @@ func TestACIResultsRepairFailureSetsNoDeliveryError(t *testing.T) {
 	for _, row := range []struct {
 		name, path string
 		limited    bool
+		asked      int
 	}{
-		{name: "a failed listing", path: repairListing(contracts.CIResultsPath)},
-		{name: "a failed run read", path: repairRunRead(8001)},
-		{name: "a rate-limited run read", path: repairRunRead(8001), limited: true},
+		{name: "a failed listing", path: repairListing(contracts.CIResultsPath), asked: 2},
+		{name: "a failed run read", path: repairRunRead(8001), asked: 2},
+		{name: "a rate-limited run read", path: repairRunRead(8001), limited: true, asked: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -693,8 +709,8 @@ func TestACIResultsRepairFailureSetsNoDeliveryError(t *testing.T) {
 			}
 
 			h.pass()
-			if asked := h.github.countPath(h.lastSent, row.path); asked != 1 {
-				t.Fatalf("the repair attempted %s %d times, want once: a missing repair cannot pass the delivery-error check", row.path, asked)
+			if asked := h.github.countPath(h.lastSent, row.path); asked != row.asked {
+				t.Fatalf("the repair attempted %s %d times, want %d across the recent listing and sweep: a missing repair cannot pass the delivery-error check", row.path, asked, row.asked)
 			}
 			if stored, found := h.readOf(8001); found {
 				t.Fatalf("the failed repair recorded %+v, want no read", stored)
@@ -709,5 +725,173 @@ func TestACIResultsRepairFailureSetsNoDeliveryError(t *testing.T) {
 				t.Fatalf("the settings after the repair failed = %+v, %v; want no delivery error and last_reconcile_at advanced to %s", settings, err, h.moments.Now())
 			}
 		})
+	}
+}
+
+// A secondary GraphQL limit holds this installation's REST calls too. Repair must therefore
+// record the unseen run before a merged-PR backlog reaches that limit, in this same pass.
+func TestACIResultsRunIsReadInAPassBehindADeliveryBacklog(t *testing.T) {
+	t.Parallel()
+	h := newRepairRig(t)
+	settings := seedDeliverySettings(t, h.ctx, h.pool)
+	start := h.moments.Now()
+	h.github.add(8001, "completed")
+	// The deploy repository, its excluded search population and the CI-results repository all
+	// belong to installation 1. Excluded PRs cost no completing GitHub reads after the search.
+	h.github.fake.installationRepos = []string{deliveryRepo, "acme/playground"}
+	const backlog = 1200
+	const limitedPage = 9
+	var pages, cursorPages atomic.Int64
+	limits := h.limitedClient(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+			return false
+		}
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return true
+		}
+		if pages.Add(1) == limitedPage {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit"}`)
+			return true
+		}
+		var since, until time.Time
+		var err error
+		for _, field := range strings.Fields(variables["q"].(string)) {
+			if window, found := strings.CutPrefix(field, "merged:"); found {
+				since, until, err = parseCreatedWindow(window)
+				break
+			}
+		}
+		if err != nil || since.IsZero() || until.IsZero() {
+			refuseRequest(t, w, "merged-PR query has no valid window: %v, %v", variables, err)
+			return true
+		}
+		var nodes []map[string]any
+		for i := range backlog {
+			merged := start.Add(-BackfillWindow + time.Duration(i)*(BackfillWindow/backlog) + time.Second)
+			if merged.Before(since) || merged.After(until) {
+				continue
+			}
+			node := searchNodeJSON(i+1, "an excluded repository's merge", "octocat",
+				merged.Add(-time.Hour).Format(time.RFC3339), merged.Format(time.RFC3339))
+			node["url"] = fmt.Sprintf("https://github.com/acme/playground/pull/%d", i+1)
+			nodes = append(nodes, node)
+		}
+		offset := 0
+		if cursor, _ := variables["after"].(string); cursor != "" {
+			cursorPages.Add(1)
+			offset, err = strconv.Atoi(cursor)
+			if err != nil || offset < 0 || offset >= len(nodes) {
+				refuseRequest(t, w, "invalid merged-PR cursor %q for %d nodes", cursor, len(nodes))
+				return true
+			}
+		}
+		end := min(offset+100, len(nodes))
+		mustEncode(t, w, searchResponseJSON(len(nodes), nodes[offset:end], end < len(nodes), strconv.Itoa(end)))
+		return true
+	})
+	token, err := h.github.client.RepositoryToken(h.ctx, "acme", "widgets")
+	if err != nil || h.github.client.TokenScope(token) != githubapp.InstallationScope(1) {
+		t.Fatalf("resolve the shared installation's token: scope %q, %v", h.github.client.TokenScope(token), err)
+	}
+
+	h.pass()
+
+	if pages.Load() != limitedPage || cursorPages.Load() < 2 {
+		t.Fatalf("the search read %d pages, %d with a cursor, want multiple pages before its secondary limit on page %d", pages.Load(), cursorPages.Load(), limitedPage)
+	}
+	through, err := ReconcileProgressThrough(h.ctx, h.pool, mergedPullRequestsStep(1), searchProgressScope(settings))
+	if err != nil || !through.After(start.Add(-BackfillWindow)) || !through.Before(start) {
+		t.Fatalf("search progress = %s, %v; want a completed older window and backlog left before %s", through, err, start)
+	}
+	if held, found, err := limits.InForce(h.ctx, githubapp.InstallationScope(1)); err != nil || !found {
+		t.Fatalf("the secondary search limit did not hold the shared installation: %+v, %t, %v", held, found, err)
+	}
+	if primary, found, err := limits.Get(h.ctx, githubapp.GraphQLInstallationScope(1)); err != nil || found {
+		t.Fatalf("the search recorded a primary GraphQL-only limit instead of a secondary installation limit: %+v, %t, %v", primary, found, err)
+	}
+	sent := h.github.count()
+	_, _, _, err = h.github.client.Read(h.ctx, token, repairRunRead(8001))
+	if held, ok := githubapp.AsRateLimit(err); !ok || !held.Held || held.Scope != githubapp.InstallationScope(1) {
+		t.Fatalf("a REST read after the search's secondary limit = %v; want the shared installation's held limit", err)
+	}
+	if asked := h.github.count() - sent; asked != 0 {
+		t.Fatalf("the held REST read sent %d HTTP requests, want none", asked)
+	}
+	h.requireRecorded(8001)
+}
+
+// The repair has its own one-minute deadline, not a deadline on the delivery pass. Its oldest-
+// first sweep must leave a resume position at that deadline while delivery still records a run.
+func TestACIResultsSweepLongerThanItsBoundStopsThereAndTheDeliveryStepsRun(t *testing.T) {
+	t.Parallel()
+	h := newRepairRig(t)
+	settings := seedDeliverySettings(t, h.ctx, h.pool)
+	start := h.moments.Now()
+	const deployRun = int64(9001)
+	deploy := &backfillFake{t: t, runs: []map[string]any{backfillRun(deployRun, start.Add(-time.Hour))}, perPage: 10}
+	h.limitedClient(func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/repos/" + deliveryRepo + "/actions/workflows/" + settings.DeployWorkflowPath + "/runs":
+			deploy.list(w, r)
+			return true
+		case fmt.Sprintf("/repos/%s/actions/runs/%d/jobs", deliveryRepo, deployRun):
+			mustEncode(t, w, map[string]any{"total_count": 0, "jobs": []any{}})
+			return true
+		}
+		return false
+	})
+	// Every old run already has a read, so the 100-read cap cannot stop this sweep. Its 640
+	// runs require more than 120 pages at ten runs per window, hence more than a minute at
+	// the real 500 ms request pace. None is inside the process-first recent window.
+	const sweptRuns = 640
+	for i := range sweptRuns {
+		id := int64(10000 + i)
+		h.github.addAt(id, "completed", start.Add(-repairSweepReach+time.Hour+time.Duration(i)*(71*24*time.Hour/sweptRuns)))
+		if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
+			RunKey: specresults.RunKey{Repository: deliveryRepo, RunID: id, Attempt: 1}, Project: repairProject,
+			WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: ciResultsHead,
+		}, "READ_BEFORE", "an earlier process read the run"); err != nil {
+			t.Fatalf("record the earlier read of run %d: %v", id, err)
+		}
+	}
+	requireRecordedDeployRun(t, h, deployRun, 0)
+
+	bound := h.passAtRepairBound()
+
+	if !bound.reached || !errors.Is(bound.atBound, context.DeadlineExceeded) {
+		t.Fatalf("at the repair's one-minute bound: reached=%t, repair context error=%v; want its own deadline reached, without cancelling delivery", bound.reached, bound.atBound)
+	}
+	requireRecordedDeployRun(t, h, deployRun, 1)
+	// The deploy row is the durable witness; both its listing and the repair used the real App
+	// client and installation 1's ledger. The sweep's private position must survive this pass.
+	key := ciRunsKey{repository: deliveryRepo, path: contracts.CIResultsPath}
+	position := h.reconciler.ciRuns[key]
+	if position.resume.IsZero() || !position.resume.After(start.Add(-repairSweepReach)) || !position.sweptAt.IsZero() {
+		t.Fatalf("the bounded sweep's state = %+v; want an unfinished sweep with forward progress", position)
+	}
+	if reads := h.github.reads(h.lastSent); reads != 0 {
+		t.Fatalf("the sweep re-read %d runs whose reads were already recorded, want none", reads)
+	}
+	asked := len(h.github.windows(0))
+	h.advance(ReconcileInterval)
+
+	nextBound := h.passAtRepairBound()
+
+	if nextBound.reached && !errors.Is(nextBound.atBound, context.DeadlineExceeded) {
+		t.Fatalf("the next repair exceeded its own bound: %v", nextBound.atBound)
+	}
+	next := h.github.windows(asked)
+	if len(next) == 0 || !next[0].since.Equal(position.resume.Truncate(time.Second)) {
+		t.Fatalf("the next pass asked for %v; want the sweep resumed from %s, not restarted at its floor", next, position.resume)
+	}
+	after := h.reconciler.ciRuns[key]
+	if after.sweptAt.IsZero() && !after.resume.After(position.resume) {
+		t.Fatalf("the resumed sweep made no progress: before %+v, after %+v", position, after)
+	}
+	if got := storedRunIDs(t, h.reconciler); !slices.Equal(got, []int64{deployRun}) {
+		t.Fatalf("delivery's stored runs = %v, want only the unseen deploy run %d", got, deployRun)
 	}
 }

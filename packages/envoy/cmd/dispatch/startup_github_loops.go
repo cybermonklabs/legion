@@ -80,8 +80,9 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
 	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
 	// events write, so beside a listener that marks records a pass with no unread head reads
-	// nothing of GitHub for heads. The CI-results runs no event brought are the delivery
-	// reconcile's to repair (startDelivery).
+	// nothing of GitHub for heads. A process's first pass takes up first the heads whose record
+	// its start read found missing, newest first, then the rest, newest first. The CI-results runs
+	// no event brought are the delivery reconcile's to repair (startDelivery).
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval

@@ -60,6 +60,12 @@ const CIResultsRunTimeLimit = 35 * 24 * time.Hour
 // fell behind that limit.
 const CIResultsSweepReach = CIResultsRerunLimit + CIResultsRunTimeLimit + CIResultsRetention
 
+// CIResultsRecentReach is how far beyond one loop period before a process's first pass its
+// recent listing reaches (Reconcile.recentSince). Listing that hour ahead of any older sweep
+// windows reads runs created around a restart without waiting for the whole sweep. An hour
+// exceeds both the loop period and the half hour allowed to a push run's jobs.
+const CIResultsRecentReach = time.Hour
+
 // CIResultsReadsPerPass is the most CI-results runs one pass reads from GitHub (readRun): a read is
 // several requests, so the first pass after a restart, which sweeps CIResultsSweepReach of runs no
 // read may be recorded of, would spend the App's shared budget on them alone. A run whose read is
@@ -109,17 +115,25 @@ type ciRunsKey struct {
 // ciRunsListing is what a process keeps of the listings of one workflow's runs of one repository:
 // from, the watermark, the creation time the next listing starts at outside a sweep (advance);
 // resume, the creation time an unfinished sweep goes on from (sweepTo), zero where none is
-// unfinished; and sweptAt, when a sweep last finished its range (CIResultsSweepInterval), zero
-// before the process's first has.
+// unfinished; sweptAt, when a sweep last finished its range (CIResultsSweepInterval), zero
+// before the process's first has; and recent, whether its recent listing finished (readRecentRuns).
 type ciRunsListing struct {
 	from, resume, sweptAt time.Time
+	recent                bool
+}
+
+// ciResultsRepository is a default repository whose runs the repair lists, with the first project
+// by key that defaults to it and its current GitHub owner and name.
+type ciResultsRepository struct {
+	project, owner, name string
 }
 
 // ciResultsCounts is what one pass's repair did, as its one INFO line reports it
 // (repairCIResultsRuns). calls counts its calls of GitHub, each page of a listing and each read of
 // a run, a read sending several requests one after another, and pages the pages alone. listed
-// counts the completed runs the listings named, and read those of them whose latest attempt no
-// read was recorded of, which it read (CIResults.Read). Of the runs read, recorded is those whose
+// counts the completed runs the listings named, a run named by both recent listing and sweep
+// counted twice, and read those whose latest attempt no read was recorded of (CIResults.Read).
+// Of the runs read, recorded is those whose
 // read recorded the run's results, refused those whose read refused the run and pending those
 // GitHub had not completed; a run another reader recorded in between is none of these. failed
 // counts the runs whose read failed, and those whose record of a read the repair could not ask
@@ -171,6 +185,11 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, until time.Time) {
 // pairs: the read refuses a run of a repository two projects default to, naming them. It reads at
 // most CIResultsReadsPerPass runs, and lists nothing more once it has.
 //
+// Before any watermark listing or sweep, every repository's workflows get their process-first
+// recent listing (readRecentRuns). It moves neither watermark nor sweep position, and its reads
+// count among this pass's CIResultsReadsPerPass. A listing left unfinished retries the same fixed
+// window in the next pass.
+//
 // It leaves its pace before each page of a listing and each read but its first (paceCIResults).
 // The end of the pass's context ends it where it stands. A rate limit, one GitHub answers or one
 // the shared ledger holds, which the client refuses the request with (githubapp's Limits), ends it
@@ -187,6 +206,7 @@ func (r *Reconcile) readCIResultsRuns(ctx context.Context, c *ciResultsCounts, u
 		return nil, ""
 	}
 	renames := r.ciResults.Renames()
+	var repositories []ciResultsRepository
 	for _, repository := range namesNow(renames, defaults) {
 		projects, err := specresults.DefaultRepositoryProjects(ctx, r.pool, renames, repository)
 		if err != nil {
@@ -194,7 +214,7 @@ func (r *Reconcile) readCIResultsRuns(ctx context.Context, c *ciResultsCounts, u
 				slog.Warn("dispatch delivery: read no projects to read the CI-results runs of a repository for", "repository", repository, "error", err)
 				githubreads.NoteFailuref(ctx, "read the projects to read the CI-results runs of %s for: %w", repository, err)
 			}
-			return nil, ""
+			break
 		}
 		if len(projects) == 0 {
 			continue
@@ -204,12 +224,18 @@ func (r *Reconcile) readCIResultsRuns(ctx context.Context, c *ciResultsCounts, u
 			slog.Warn("dispatch delivery: lists no CI-results runs of a repository whose name GitHub does not allow", "repository", repository, "error", err)
 			continue
 		}
-		for _, path := range ciResultsPaths {
-			if c.read >= CIResultsReadsPerPass {
-				return nil, ""
-			}
-			if limit, where, ended := r.readRunsOf(ctx, c, projects[0], owner, name, path, until); ended {
-				return limit, where
+		repositories = append(repositories, ciResultsRepository{project: projects[0], owner: owner, name: name})
+	}
+	listings := [...]func(context.Context, *ciResultsCounts, string, string, string, string, time.Time) (*githubapp.RateLimitError, string, bool){r.readRecentRuns, r.readRunsOf}
+	for _, list := range listings {
+		for _, repository := range repositories {
+			for _, path := range ciResultsPaths {
+				if c.read >= CIResultsReadsPerPass {
+					return nil, ""
+				}
+				if limit, where, ended := list(ctx, c, repository.project, repository.owner, repository.name, path, until); ended {
+					return limit, where
+				}
 			}
 		}
 	}
@@ -236,6 +262,29 @@ func namesNow(renames refs.Renames, defaults []string) []string {
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+// readRecentRuns lists this process's fixed recent window before its watermark listings and
+// sweeps. Each workflow of each repository gets one finished listing in the process's life; a
+// listing that failed or ended early retries the same window at the next pass. Neither the
+// watermark nor the sweep position moves, and each read counts toward CIResultsReadsPerPass.
+func (r *Reconcile) readRecentRuns(ctx context.Context, c *ciResultsCounts, project, owner, name, path string, until time.Time) (limit *githubapp.RateLimitError, where string, ended bool) {
+	repository := owner + "/" + name
+	key := ciRunsKey{repository: repository, path: path}
+	if r.ciRuns[key].recent {
+		return nil, "", false
+	}
+	if r.recentUntil.IsZero() {
+		r.recentUntil = until
+	}
+	finished, limit, where, ended := r.listRuns(ctx, c, project, owner, name, key, r.recentSince, r.recentUntil,
+		"the listing of the recent "+path+" runs of "+repository, "dispatch delivery: listed no recent CI-results runs of a workflow", nil)
+	if finished {
+		state := r.ciRuns[key]
+		state.recent = true
+		r.rememberCIRuns(key, state)
+	}
+	return limit, where, ended
 }
 
 // readRunsOf lists the runs of path of owner/name created from the listing's watermark, or from
@@ -275,7 +324,6 @@ func namesNow(renames refs.Renames, defaults []string) []string {
 // CIResultsSweepReach again.
 func (r *Reconcile) readRunsOf(ctx context.Context, c *ciResultsCounts, project, owner, name, path string, until time.Time) (limit *githubapp.RateLimitError, where string, ended bool) {
 	repository := owner + "/" + name
-	listing := "the listing of the " + path + " runs of " + repository
 	key := ciRunsKey{repository: repository, path: path}
 	state := r.ciRuns[key]
 	// ordinary is where the listing starts outside a sweep, and where a sweep's range ends: the
@@ -292,11 +340,26 @@ func (r *Reconcile) readRunsOf(ctx context.Context, c *ciResultsCounts, project,
 	// start (walkWindowed starts each window a second after the one before ends), so the watermark
 	// never passes a run of the window.
 	windowStart := since
-	// open is the creation time of the oldest run the listing has seen and not finished, zero for
-	// none. capped is how many runs the cap had left before this listing.
+	_, limit, where, ended = r.listRuns(ctx, c, project, owner, name, key, since, until,
+		"the listing of the "+path+" runs of "+repository, "dispatch delivery: listed no CI-results runs of a workflow",
+		func(windowUntil, open time.Time) {
+			r.advance(key, since, open, windowStart)
+			if sweep {
+				sweep = !r.sweepTo(key, ordinary, open, windowUntil, until)
+			}
+			windowStart = windowUntil
+		})
+	return limit, where, ended
+}
+
+// listRuns walks the windows of key's runs oldest first, reading each completed run with no
+// recorded read. afterWindow, when non-nil, advances the watermark and sweep after a whole
+// window. open is the oldest run still unfinished. A context end, rate limit or read cap cuts the
+// listing short; a failed listing retries later. A missing workflow counts as finished.
+func (r *Reconcile) listRuns(ctx context.Context, c *ciResultsCounts, project, owner, name string, key ciRunsKey, since, until time.Time, listing, warning string, afterWindow func(windowUntil, open time.Time)) (finished bool, limit *githubapp.RateLimitError, where string, ended bool) {
 	var open time.Time
 	capped := c.capped
-	err := ListWorkflowRuns(ctx, r.clock, r.github, owner, name, path, since, until, ciResultsRunsPerWindow, func() error {
+	err := ListWorkflowRuns(ctx, r.clock, r.github, owner, name, key.path, since, until, ciResultsRunsPerWindow, func() error {
 		if ctx.Err() != nil {
 			ended = true
 			return errRunsEnded
@@ -318,40 +381,38 @@ func (r *Reconcile) readRunsOf(ctx context.Context, c *ciResultsCounts, project,
 			if run.RunAttempt != nil {
 				attempt = int64(*run.RunAttempt)
 			}
-			finished, runLimit, runWhere, stopped := r.readRun(ctx, c, project, specresults.RunKey{Repository: repository, RunID: run.RunID, Attempt: attempt})
+			done, runLimit, runWhere, stopped := r.readRun(ctx, c, project, specresults.RunKey{Repository: key.repository, RunID: run.RunID, Attempt: attempt})
 			if stopped {
 				limit, where, ended = runLimit, runWhere, true
 				return errRunsEnded
 			}
-			if !finished {
+			if !done {
 				open = earlierOf(open, run.CreatedAt)
 			}
 		}
-		r.advance(key, since, open, windowStart)
-		if sweep {
-			sweep = !r.sweepTo(key, ordinary, open, windowUntil, until)
+		if afterWindow != nil {
+			afterWindow(windowUntil, open)
 		}
 		if c.capped > capped {
 			return errRunsCapped
 		}
-		windowStart = windowUntil
 		return nil
 	})
 	if err == nil || errors.Is(err, errRunsEnded) || errors.Is(err, errRunsCapped) {
-		return limit, where, ended
+		return err == nil, limit, where, ended
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
-		return limited, listing, true
+		return false, limited, listing, true
 	}
 	if ctx.Err() != nil {
-		return nil, "", true
+		return false, nil, "", true
 	}
 	if noRunsListed(err) {
-		return nil, "", false
+		return true, nil, "", false
 	}
 	githubreads.NoteFailure(ctx, err)
-	slog.Warn("dispatch delivery: listed no CI-results runs of a workflow", "repository", repository, "path", path, "error", err)
-	return nil, "", false
+	slog.Warn(warning, "repository", key.repository, "path", key.path, "error", err)
+	return false, nil, "", false
 }
 
 // paceCIResults leaves ciResultsPace on the pass's clock before each call of GitHub the repair

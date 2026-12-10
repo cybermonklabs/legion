@@ -70,6 +70,12 @@
 // projects default to with the App's installations, and names at WARN each one the App is missing
 // from (checkApp).
 //
+// A process's first pass reads the records of the heads it takes up from the CI bucket alone
+// before it takes up any, logs what the bucket holds of them, and takes up first the heads with no
+// record at all (readStart); every pass logs each head whose read repaired its record
+// (noteRepair). So the log shows what a new process started with and what its passes mended,
+// which the pass line's counts do not.
+//
 // A deployment bounds one pass at its loop's interval (Reconciler.PassTimeout).
 // A test process can end it at its own give-up instead (Reconciler.PassDeadline).
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
@@ -228,10 +234,12 @@ type Reconciler struct {
 	servingSince time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). Only Pass touches
-	// them.
+	// repositories projects default to with the App's installations (checkApp). startRead says
+	// this process's start read has run (readStart), at its first pass that read the heads it
+	// takes up. Only Pass touches them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
+	startRead    bool
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
 	// Only Verify touches it.
 	readsListedAt time.Time
@@ -331,4 +339,13 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 		return r.passClock
 	}
 	return clock.Real()
+}
+
+// period is the period of the loop the pass runs in, the interval it runs the pass on:
+// PassTimeout, which its caller sets to that interval (cmd/dispatch), else Interval.
+func (r *Reconciler) period() time.Duration {
+	if r.PassTimeout > 0 {
+		return r.PassTimeout
+	}
+	return Interval
 }

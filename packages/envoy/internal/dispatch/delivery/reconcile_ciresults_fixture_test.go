@@ -31,6 +31,7 @@ const (
 	repairRerunLimit    = 30 * 24 * time.Hour
 	repairSweepReach    = (30 + 35 + 7) * 24 * time.Hour
 	repairSweepInterval = 24 * time.Hour
+	repairRecentReach   = time.Hour
 	repairReadsPerPass  = 100
 	repairRunsPerWindow = 10
 	repairProject       = "CIR1"
@@ -230,6 +231,17 @@ func (g *repairGitHub) windows(from int) []repairWindow {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.asked[from:])
+}
+
+// afterTheRecentListing checks the process-first recent window before returning the sweep's
+// windows. Its fixed start is one loop period and an hour before the first pass.
+func (h *repairRig) afterTheRecentListing(windows []repairWindow, at time.Time) []repairWindow {
+	h.t.Helper()
+	since := at.Add(-h.reconciler.tickInterval() - repairRecentReach)
+	if len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
+		h.t.Fatalf("the process's first pass asked for %v, want the recent window from %s to %s first", windows, since, at)
+	}
+	return windows[1:]
 }
 
 func (g *repairGitHub) count() int {

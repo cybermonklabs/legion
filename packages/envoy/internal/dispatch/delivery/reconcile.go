@@ -81,6 +81,12 @@ type Reconcile struct {
 	// in memory alone, so a process's first pass sweeps. Only runOnce touches them.
 	ciResults *CIResults
 	ciRuns    map[ciRunsKey]ciRunsListing
+	// recentSince and recentUntil fix the creation window of this process's first listings
+	// (readRecentRuns), including retries in later passes. The first pass sets recentSince one
+	// loop period and CIResultsRecentReach before its start. The first recent listing fixes
+	// recentUntil at the repair's start. Neither end moves while a listing remains unfinished.
+	// Runs created outside this window are still the watermark's and the sweep's to list.
+	recentSince, recentUntil time.Time
 }
 
 // reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), and the waits of
@@ -216,8 +222,11 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
+	if r.recentSince.IsZero() {
+		r.recentSince = now.Add(-r.tickInterval() - CIResultsRecentReach)
+	}
 	r.reconcileTimeline(ctx, now)
-	r.repairCIResultsRuns(ctx, now)
+	r.repairCIResultsRuns(ctx, r.clock.Now())
 }
 
 // reconcileTimeline runs the delivery timeline's steps of the pass at now: it refreshes pull

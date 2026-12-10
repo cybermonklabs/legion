@@ -3,9 +3,12 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"iter"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -70,6 +73,61 @@ type Marks struct {
 	// cursor it was given: the cursor was the zero one, older than since, or past the bucket's
 	// newest revision (a bucket deleted and made again numbers its revisions from 1).
 	Whole bool
+	// Spellings is the spellings of the repositories every record key names (KeySpellings), which
+	// a whole read takes from the keys its scan of the records' metadata visits, and nothing for a
+	// read past a cursor, which visits only the keys written since it.
+	Spellings KeySpellings
+}
+
+// KeySpellings is the distinct owner and repository segments of the record keys one whole read of
+// the marks visited (Marks.Spellings), each as Key writes it: how the bucket spells each
+// repository it holds a record of. Key keeps letter case, so the bucket can spell one repository
+// in more than one case, the name GitHub gives it on records a webhook or a read that learned that
+// name wrote and a reader's own lower-cased spelling on records written before it learned it, and
+// a reader that knows only its own spelling finds every one here (Of). It is the scan's keys
+// alone: taking it costs no request and decodes no value.
+type KeySpellings struct {
+	segments map[string]struct{}
+}
+
+// add takes the owner and repository segments of key, a record key (Key's four tokens), once for
+// each spelling. A segment already held costs no copy; a new one is copied out of the key, so the
+// set holds the segments alone and not every key it was taken from.
+func (s *KeySpellings) add(key string) {
+	owner, rest, found := strings.Cut(key, ".")
+	repo, _, more := strings.Cut(rest, ".")
+	if !found || !more {
+		return
+	}
+	segments := key[:len(owner)+1+len(repo)]
+	if _, held := s.segments[segments]; held {
+		return
+	}
+	if s.segments == nil {
+		s.segments = map[string]struct{}{}
+	}
+	s.segments[strings.Clone(segments)] = struct{}{}
+}
+
+// Of yields each spelling the keys hold of the repository owner/repo names, letter case aside: each
+// segment is compared as Key writes it (cievidence.Segment), without letter case, and yielded as it
+// is stored, so passing it through Key again preserves the spelling. A record of the repository
+// is under one of them, or under none where the scan saw no matching key, unless it was written
+// since the scan under a spelling the scan did not see. The order is no order of preference:
+// a reader that looks for a head's record looks under each.
+func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
+	wanted := cievidence.Segment(owner) + "." + cievidence.Segment(repo)
+	return func(yield func(owner, repo string) bool) {
+		for segments := range s.segments {
+			if !strings.EqualFold(segments, wanted) {
+				continue
+			}
+			keyOwner, keyRepo, _ := strings.Cut(segments, ".")
+			if !yield(keyOwner, keyRepo) {
+				return
+			}
+		}
+	}
 }
 
 // ReadMarks reads the webhook marks of the records the bucket changed past cursor, or, where the
@@ -87,9 +145,10 @@ type Marks struct {
 // holds nothing newer. Both begin with one read of the bucket's stream (ReadStreamState), and each
 // scan is kvwatch.ScanExistingKeys's, which fails a read that did not reach the end of what the
 // bucket held. A value that does not decode as a record holds no mark ReadMarks can read, and is
-// passed over. ctx and MarksWait bound the whole read. now is when the read begins, which the
-// answer's cursor keeps. A read that fails answers the zero Marks with its error, and the caller
-// keeps the cursor it had.
+// passed over. The read since a time also answers the spellings of the repositories its scan of
+// the metadata visits the keys of (Spellings), from the keys alone. ctx and MarksWait bound the
+// whole read. now is when the read begins, which the answer's cursor keeps. A read that fails
+// answers the zero Marks with its error, and the caller keeps the cursor it had.
 func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor MarksCursor) (Marks, error) {
 	ctx, cancel := context.WithTimeout(ctx, MarksWait)
 	defer cancel()
@@ -100,8 +159,9 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 	}
 	whole := cursor.At.IsZero() || cursor.Revision > stream.LastSeq || cursor.At.Before(since)
 	revision := stream.LastSeq
+	var spellings KeySpellings
 	answer := func(newest int64) Marks {
-		marks := Marks{Cursor: MarksCursor{Revision: revision, At: now}, Whole: whole}
+		marks := Marks{Cursor: MarksCursor{Revision: revision, At: now}, Whole: whole, Spellings: spellings}
 		if newest > 0 {
 			marks.Newest = time.UnixMilli(newest)
 		}
@@ -122,6 +182,7 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 	if whole {
 		from = 0
 		if err := scan(func(entry kvwatch.Entry) {
+			spellings.add(entry.Key)
 			if !entry.Created.Before(since) && (from == 0 || entry.Revision < from) {
 				from = entry.Revision
 			}
