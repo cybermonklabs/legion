@@ -295,7 +295,7 @@ func renderTextSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSourc
 }
 
 // renderValidTextSources records sources beside a validated fork's rendering and, for a warm
-// fork, the layout its replica takes. Both come from the same render of tree.
+// fork, the layout the room's commit note takes. Both come from the same render of tree.
 func renderValidTextSources(tree pmdoc.ValidDocument, warm bool) (renderedTree, error) {
 	rendered, err := renderValidSources(tree, warm)
 	return rendered, documentSchemaError(err)

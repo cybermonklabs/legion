@@ -9,14 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type sourceWriterFixture struct {
@@ -165,11 +163,6 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 	watch := watchSourceReadWork(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// Keep docs/replica.go's weak load rendering alive until the counted reads: a read
-			// that starts the room's replica after a collection took that rendering renders the
-			// document once more (renderedReplica.startAt), a render no version writer makes.
-			old := debug.SetGCPercent(-1)
-			testcleanup.Add(t, func() { debug.SetGCPercent(old) })
 			f := newSourceWriter(t, row.document, row.comment)
 			if row.write != nil {
 				row.write(t, f)
