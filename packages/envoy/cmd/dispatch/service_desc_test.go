@@ -9,14 +9,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const wantServiceDescLink = `</api/v2/openapi>; rel="service-desc"`
@@ -43,7 +43,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		return routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin})
 	}
 	serve := func(inner http.Handler) http.Handler {
-		return dispatchHandler(inner, metrics.New(), database, clocktest.New(time.Now()), nil, nil, nil, "", nil, nil, issuers{}, nil)
+		return dispatchHandler(inner, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), nil, nil, nil, "", nil, nil, issuers{}, nil)
 	}
 	// The test client sees the redirect itself, not the answer at its Location. The proxy row
 	// uses a recorder because its peer must be in the trusted range, not on loopback.

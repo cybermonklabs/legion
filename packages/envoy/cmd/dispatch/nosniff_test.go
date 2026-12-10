@@ -4,12 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every answer the server writes carries X-Content-Type-Options: nosniff, whichever mount wrote
@@ -26,7 +26,7 @@ func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
-	handler := dispatchHandler(router, metrics.New(), database, clocktest.New(time.Now()), nil, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(router, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), nil, nil, nil, "", nil, nil, issuers{}, nil)
 	const person = "alice@example.com"
 	for _, row := range []struct {
 		name    string

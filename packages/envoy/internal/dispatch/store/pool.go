@@ -37,7 +37,7 @@ import (
 //
 // So work that genuinely needs a connection of its own while a transaction is open takes it
 // from a pool of its own - the rooms pool (Pool.Rooms) for a document load, the health pool
-// (Pool.HealthyOn) for the load balancer's probe - not from here. Everything else reads through
+// (Pool.HealthyOnBy) for the load balancer's probe - not from here. Everything else reads through
 // the transaction it is already inside.
 //
 // This error makes the rule enforce itself. Every entry point that opens one of this pool's
@@ -377,10 +377,11 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 // Healthy reports the highest schema migration Postgres has applied, read within
 // healthProbeTimeout on a connection of a pool nothing else uses; the read is the reachability
 // probe too, so an error means the database did not answer. /healthz makes this read through
-// HealthyOn, on the clock its handler is given (clock.Real in a deployment), and it must never
-// queue behind a writer: proving the shared pool has a free connection is the wrong question,
-// because during a busy period it legitimately has none. Like the rooms pool this one is outside
-// the nested-acquire guard, because a separate pool cannot close the cycle the guard prevents.
+// HealthyOnBy on clock.Real, under the end its handler is given (the zero value, healthProbeTimeout,
+// in a deployment), and it must never queue behind a writer: proving the shared pool has a free
+// connection is the wrong question, because during a busy period it legitimately has none. Like
+// the rooms pool this one is outside the nested-acquire guard, because a separate pool cannot
+// close the cycle the guard prevents.
 //
 // The version is read from schema_migrations on every call rather than remembered from this
 // process's own Migrate, so it reports what the database holds: a deploy check compares it with
@@ -406,7 +407,7 @@ func (p *Pool) HealthyOn(ctx context.Context, c clock.Clock) (int, error) {
 	return p.HealthyOnBy(ctx, c, clock.Deadline{})
 }
 
-// HealthyOnBy is HealthyOn with its bound the end a test process gave it (d, a clock.Deadline) in
+// HealthyOnBy is HealthyOn with its bound the end a test gave it (d, a clock.Deadline) in
 // healthProbeTimeout's place, armed on c as d.WithTimeout arms it: the zero value keeps
 // healthProbeTimeout, a moment bounds the read there on c, and no end arms nothing, so only the
 // caller's context bounds the read. A deployment passes the zero value.
