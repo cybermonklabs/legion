@@ -4844,21 +4844,25 @@ function InboxBody({
         />
       );
     }
+    // The props every short row takes, at either width and of every kind; each row adds its own
+    // item and what else it draws, and React's `key` stays on the element the list keys.
+    const shortRowProps: InboxRowProps & ShortRowProps = {
+      group: bandKey,
+      marked: rowMarked,
+      onMark: markRow,
+      onRelease,
+      onSelect: selectRow,
+      ordinal,
+      row,
+      section,
+      selected,
+    };
     if (phonePage) {
       if (row.kind === "ask") {
         return (
           <InAskRowContext key={id} value>
             <PhoneAskRow
               ask={row.ask}
-              group={bandKey}
-              marked={rowMarked}
-              onMark={markRow}
-              onRelease={onRelease}
-              onSelect={selectRow}
-              ordinal={ordinal}
-              row={row}
-              section={section}
-              selected={selected}
               writeNotes={
                 <AskRowWriteNotes
                   ask={row.ask}
@@ -4867,6 +4871,7 @@ function InboxBody({
                   viewer={viewer}
                 />
               }
+              {...shortRowProps}
             />
           </InAskRowContext>
         );
@@ -4875,35 +4880,19 @@ function InboxBody({
         return (
           <PhoneAnsweredRow
             answered={row.answered}
-            group={bandKey}
             handled={handled?.word}
             key={id}
-            marked={rowMarked}
-            onMark={markRow}
-            onRelease={onRelease}
-            onSelect={selectRow}
-            ordinal={ordinal}
-            row={row}
-            section={section}
-            selected={selected}
+            {...shortRowProps}
           />
         );
       }
       return (
         <PhoneThreadRow
-          group={bandKey}
           handled={handled?.word}
           key={id}
-          marked={rowMarked}
-          onMark={markRow}
-          onRelease={onRelease}
-          onSelect={selectRow}
-          ordinal={ordinal}
-          row={row}
-          section={section}
-          selected={selected}
           thread={row.thread}
           writeNotes={<ThreadRowWriteNote selected={selected} thread={row.thread} />}
+          {...shortRowProps}
         />
       );
     }
@@ -4916,17 +4905,9 @@ function InboxBody({
         <InAskRowContext key={id} value>
           <AskShortRow
             ask={row.ask}
-            group={bandKey}
-            marked={rowMarked}
-            onMark={markRow}
-            onRelease={onRelease}
-            onSelect={selectRow}
-            ordinal={ordinal}
-            row={row}
-            section={section}
-            selected={selected}
             tapOpensRow={mode !== "cards"}
             viewer={viewer}
+            {...shortRowProps}
           />
         </InAskRowContext>
       );
@@ -4935,39 +4916,36 @@ function InboxBody({
       return (
         <AnsweredShortRow
           answered={row.answered}
-          group={bandKey}
           handled={handled}
           key={id}
-          marked={rowMarked}
-          onMark={markRow}
-          onRelease={onRelease}
-          onSelect={selectRow}
-          ordinal={ordinal}
-          row={row}
-          section={section}
-          selected={selected}
           tapOpensRow={mode !== "cards"}
+          {...shortRowProps}
         />
       );
     }
     return (
       <ThreadShortRow
-        group={bandKey}
         handled={handled}
         key={id}
-        marked={rowMarked}
-        onMark={markRow}
-        onRelease={onRelease}
-        onSelect={selectRow}
-        ordinal={ordinal}
-        row={row}
-        section={section}
-        selected={selected}
         tapOpensRow={mode !== "cards"}
         thread={row.thread}
+        {...shortRowProps}
       />
     );
   };
+
+  // The **Show more** of the dismissed threads' next page, held while that page loads
+  // (`heldPress`): the dismissed view's own, and Done's while the dismissed read is the one behind.
+  const dismissedShowMore = (showMore: () => void): ReactNode => (
+    <button
+      className={SHOW_MORE_BUTTON}
+      data-inbox-show-more="dismissed"
+      {...heldPress(threads.showingMore, showMore)}
+      type="button"
+    >
+      {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+    </button>
+  );
 
   // One list, keyed by row id, with the band headings as items between the rows: a row that
   // changes band moves within the same parent, so React moves its node instead of remounting
@@ -5115,29 +5093,15 @@ function InboxBody({
               )}
             </ul>
           )}
-          {showDismissed && threads.showMore !== undefined ? (
-            <button
-              className={SHOW_MORE_BUTTON}
-              data-inbox-show-more="dismissed"
-              {...heldPress(threads.showingMore, threads.showMore)}
-              type="button"
-            >
-              {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-            </button>
-          ) : null}
+          {showDismissed && threads.showMore !== undefined
+            ? dismissedShowMore(threads.showMore)
+            : null}
           {/* Done's own **Show more** (the panels design, 6.7): the next page of whichever read
             is behind - the dismissed threads, read from the cursor the last page named, or the
             answers - rather than rows this page is holding back, held while that page loads
             (`heldPress`). It names the read's own page. */}
           {done?.behind === "dismissed" && threads.showMore !== undefined ? (
-            <button
-              className={SHOW_MORE_BUTTON}
-              data-inbox-show-more="dismissed"
-              {...heldPress(threads.showingMore, threads.showMore)}
-              type="button"
-            >
-              {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-            </button>
+            dismissedShowMore(threads.showMore)
           ) : done?.behind === "answers" ? (
             <button
               className={SHOW_MORE_BUTTON}
