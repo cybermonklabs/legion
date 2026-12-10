@@ -554,9 +554,23 @@ Outside witness mode, the one-process file's negative controls use one seed shap
 The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
 The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
 Witness mode runs every control, and every case in every order, in both files.
-Each content-measuring row asserts `no loss` after attaching its record.
+Each content-measuring row asserts `no loss` after attaching its record; a row whose order deletes a word on purpose (below) asserts exactly that loss instead.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
 A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
+
+The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
+A case whose step replaces the block a word is typed in (a header-row delete, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
+`placementOf` (`e2e/witness/placement.ts`) reads one tree against one placement.
+A placement names its target, a table cell by its row and column or a list item by the text its first paragraph starts with, which no step changes.
+It requires the target to stand once, to read exactly the expected text, to carry on each character of each of its words exactly the marks that word names, and, for an item, to hold the expected box.
+It requires the table's header rows and every other cell's text, or the list's type, items, boxes and nesting with the target in its place, to be as named.
+No word it names may stand in the tree more often than its table or list holds it, inside the target or outside it, and no word the order deletes on purpose may stand anywhere.
+Each failure names its kind (`missing target`, `duplicated target`, `wrong target`, `order`, `text`, `mark`, `checked`, `header rows`, `table shape`, `list shape`, `duplicate` or `deleted word kept`) and what the tree holds instead.
+`witnessRow` (`e2e/witness/rows.ts`) holds the order's placement after the judge's verdict, on each surface the record keeps: the stored state, each process's live text and newest version, parsed again as `markdownTree` parsed them for the judge, each reloaded page and each fresh reader.
+The room observers keep frames and not a tree, and a writer's page is read only once reloaded, so the judge alone reads the rooms.
+T-two-header-deletes requires its header cells to read exactly `A1` and `A2`, with `A1` strong.
+K-markdown-replace's fixture producer writes item 2 as `KTARGET` alone: while the API's write is held the page's `KEPT` is carried into the replaced item, and in `page-before-api` the replace rewrites the item after `KEPT` reached the room, so that order's placement names `KEPT` as deleted on purpose.
+Its row expects the judge to lose `KEPT` on every surface it judged and nothing else, and its placement to find `KEPT` nowhere.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
 The record keeps each attempted producer's tree and the reason it did not make the step.

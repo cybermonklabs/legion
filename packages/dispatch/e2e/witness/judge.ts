@@ -13,7 +13,8 @@
  *  duplicated fragment, not a lost `A1` and a new word. So a word is kept where a surface's text
  *  holds it, inside a longer run or not, and whatever is left over once every kept word is taken
  *  out is a whole word again (duplicated), a piece of a fixture word (a duplicated fragment) or
- *  text of no fixture word (extra).
+ *  text of no fixture word (extra). Which block a word stands in, and whether `AA1` is the text
+ *  that block must read, is the placement's question (`placement.ts`), not the judge's.
  *
  *  Everything here is pure over its arguments, so the unit rows of
  *  `e2e/__tests__/witness-judge.test.ts` read it with no browser. */
@@ -141,7 +142,7 @@ export function judgeNotProducible(
 }
 
 /** One block of text of a tree: its text, and for each character the marks it carries. */
-interface TextBlock {
+export interface TextBlock {
   readonly text: string;
   readonly marks: readonly (readonly string[])[];
 }
@@ -164,23 +165,34 @@ function tokens(text: string): string[] {
   return text.split(WHITESPACE).filter((token) => token !== "");
 }
 
-/** Reads `tree` into its text blocks and its list items. A node whose children hold text is a
- *  text block (a paragraph, a heading, a code block); a hard break reads as a space. */
+/** Whether `node` is a text block: a node whose children hold text (a paragraph, a heading, a
+ *  code block). */
+export function isTextBlock(node: DocumentJSON): boolean {
+  return (node.content ?? []).some((child) => child.type === "text");
+}
+
+/** The text of the text block `node`, with the marks of each of its characters; a hard break
+ *  reads as a space. */
+export function textBlockOf(node: DocumentJSON): TextBlock {
+  let text = "";
+  const marks: string[][] = [];
+  for (const child of node.content ?? []) {
+    const piece = child.type === "text" ? (child.text ?? "") : " ";
+    const names = (child.marks ?? []).map((mark) => mark.type);
+    text += piece;
+    for (let index = 0; index < piece.length; index += 1) marks.push(names);
+  }
+  return { marks, text };
+}
+
+/** Reads `tree` into its text blocks (`isTextBlock`) and its list items. */
 function readTree(tree: DocumentJSON): TreeRead {
   const blocks: TextBlock[] = [];
   const items: ItemRead[] = [];
   const visit = (node: DocumentJSON): TextBlock[] => {
     const children = node.content ?? [];
-    if (children.some((child) => child.type === "text")) {
-      let text = "";
-      const marks: string[][] = [];
-      for (const child of children) {
-        const piece = child.type === "text" ? (child.text ?? "") : " ";
-        const names = (child.marks ?? []).map((mark) => mark.type);
-        text += piece;
-        for (let index = 0; index < piece.length; index += 1) marks.push(names);
-      }
-      const block = { marks, text };
+    if (isTextBlock(node)) {
+      const block = textBlockOf(node);
       blocks.push(block);
       return [block];
     }

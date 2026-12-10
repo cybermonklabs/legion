@@ -13,17 +13,25 @@
  *  own tree must show before the run takes the producer (`step-edits.ts`), what it deletes on
  *  purpose and the words it adds. The judge (`judge.ts`) holds every surface to the seed's words,
  *  marks and box states less what the steps deleted and with what they added. Content cases and
- *  controls expect no loss: no row asserts a loss, and a measured loss on `main` is marked in
- *  `knownLoss` (`known-losses.ts`) from its record. The two-paragraph cell request and its
- *  writer-alone controls instead record that the live schema cannot produce the step, with no
+ *  controls expect no loss: no row asserts a loss but the delete an order makes on purpose of a
+ *  word another writer typed (`PlacementExpectation.deleted`), and a measured loss on `main` is
+ *  marked in `knownLoss` (`known-losses.ts`) from its record. The two-paragraph cell request and
+ *  its writer-alone controls instead record that the live schema cannot produce the step, with no
  *  content-loss conclusion. The drag onto a cell makes the table-shape change a person's drag
  *  makes, a new cell and the empty cells table repair adds, which its record names apart from the
  *  judgement (`record.ts`).
+ *
+ *  A case whose step replaces the block a word is typed in (a header-row delete, a Tab, a
+ *  Shift-Tab, a list's retype or a Markdown replace) also names, for each order it runs in, where
+ *  that word must stand once the run ends: the cell or item, its exact text, each word's marks,
+ *  the item's box, and the table's or list's shape (`placement`, `placement.ts`). Each of its
+ *  writer-alone controls names the same of its writer alone.
  *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
 
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
+import type { ItemShape, ListShape, PlacedWord, PlacementExpectation } from "./placement";
 
 /** The class a case belongs to; `report.ts` groups records by class and process count. */
 export type WitnessClass =
@@ -181,6 +189,10 @@ export interface WitnessCase {
     readonly twoProcesses: readonly OrderId[];
   };
   readonly expected: "no loss" | "not producible";
+  /** Where the case's typed word must stand on every surface once its run in each order has
+   *  ended (`placementOf`, `placement.ts`), held after the judge's verdict (`witnessRow`). An
+   *  order it names no placement for is held to the verdict alone. */
+  readonly placement?: Readonly<Partial<Record<OrderId, PlacementExpectation>>>;
 }
 
 /** The kinds of list item: plain, checked and unchecked. */
@@ -236,6 +248,20 @@ const aloneOrders = { oneProcess: ["alone"], twoProcesses: ["alone"] } as const;
 
 function deleting(words: readonly string[], more: Partial<Deletion> = {}): Deletion {
   return { boxes: more.boxes ?? [], marks: more.marks ?? [], words };
+}
+
+/** `placement` in each order `orders` names, on one process and on two. */
+function inEveryOrder(
+  orders: WitnessCase["orders"],
+  placement: PlacementExpectation
+): Partial<Record<OrderId, PlacementExpectation>> {
+  const every = [...orders.oneProcess, ...orders.twoProcesses];
+  return Object.fromEntries(every.map((order) => [order, placement]));
+}
+
+/** A word of a placement's target with the marks each of its characters carries. */
+function placed(word: string, ...marks: string[]): PlacedWord {
+  return { marks, word };
 }
 
 const STRONG_DELTA: MarkExpectation = { mark: "strong", word: "DELTA" };
@@ -391,17 +417,61 @@ const typeKeptInFirstBodyCell: WitnessStep = {
   writer: "B",
 };
 
-/** One table case. `T-api-delete-row`'s row 0 is the header row, the index `delete_row` takes
- *  for it (`pmdoc.DeleteTableRow`), and the page types into the first body cell, which that
- *  delete promotes into the header as the table menu's does. */
-function tableCase(id: string, steps: readonly WitnessStep[], api: boolean): WitnessCase {
+/** The first body cell, `**A1**`, as the seed holds it; and with KEPT typed at its start, which
+ *  takes the strong mark of the text it is typed before, so the cell reads `**KEPTA1**`. */
+const strongA1: readonly PlacedWord[] = [placed("A1", "strong")];
+const keptA1: readonly PlacedWord[] = [placed(KEPT, "strong"), ...strongA1];
+
+/** The table once its header row is deleted, which promotes the first body row into the header:
+ *  its first header cell, the one the placement names, holds `first`'s words with no space
+ *  between them, and it holds every other cell once. */
+function promotedHeader(first: readonly PlacedWord[]): PlacementExpectation {
+  return {
+    cell: { column: 0, row: 0 },
+    table: {
+      headerRows: 1,
+      rows: [
+        [first.map(({ word }) => word).join(""), "A2"],
+        ["B1", "B2"],
+      ],
+    },
+    words: first,
+  };
+}
+
+/** The table the typist leaves alone: the header row kept, and KEPT at the start of `**A1**`. */
+const typedBelowHeader: PlacementExpectation = {
+  cell: { column: 0, row: 1 },
+  table: {
+    headerRows: 1,
+    rows: [
+      ["H1", "H2"],
+      [`${KEPT}A1`, "A2"],
+      ["B1", "B2"],
+    ],
+  },
+  words: keptA1,
+};
+
+/** One table case, held in every order to `placement` where it names one. `T-api-delete-row`'s
+ *  row 0 is the header row, the index `delete_row` takes for it (`pmdoc.DeleteTableRow`), and the
+ *  page types into the first body cell, which that delete promotes into the header as the table
+ *  menu's does. */
+function tableCase(
+  id: string,
+  steps: readonly WitnessStep[],
+  api: boolean,
+  placement?: PlacementExpectation
+): WitnessCase {
+  const orders = api ? apiOrders : pageOrders;
   return {
     className: "tables",
     expected: "no loss",
     fixture: tableFixture,
     id,
     line: 3,
-    orders: api ? apiOrders : pageOrders,
+    orders,
+    ...(placement === undefined ? {} : { placement: inEveryOrder(orders, placement) }),
     seed: TABLE_SEED,
     steps,
     uses: [],
@@ -409,8 +479,19 @@ function tableCase(id: string, steps: readonly WitnessStep[], api: boolean): Wit
 }
 
 const tableCases: WitnessCase[] = [
-  tableCase("T-menu-delete-type", [headerMenuDelete("A"), typeKeptInFirstBodyCell], false),
-  tableCase("T-two-header-deletes", [headerMenuDelete("A"), headerMenuDelete("B")], false),
+  tableCase(
+    "T-menu-delete-type",
+    [headerMenuDelete("A"), typeKeptInFirstBodyCell],
+    false,
+    promotedHeader(keptA1)
+  ),
+  // Each promotion writes the row it promotes; the two must leave each cell once, A1 strong.
+  tableCase(
+    "T-two-header-deletes",
+    [headerMenuDelete("A"), headerMenuDelete("B")],
+    false,
+    promotedHeader(strongA1)
+  ),
   tableCase(
     "T-drag-empty-type",
     [
@@ -439,7 +520,8 @@ const tableCases: WitnessCase[] = [
       },
       typeKeptInFirstBodyCell,
     ],
-    true
+    true,
+    promotedHeader(keptA1)
   ),
 ];
 
@@ -570,10 +652,45 @@ const typeKeptInTarget: WitnessStep = {
   writer: "B",
 };
 
+/** A plain item of a list's shape, with the list nested in it where it holds one. */
+function item(text: string, list?: ListShape): ItemShape {
+  return list === undefined ? { checked: null, text } : { checked: null, list, text };
+}
+
+/** The seed's list as a bullet list, its item 2 reading `target`: KFIRST, `target`, KLAST. */
+function bulletList(target: string): ListShape {
+  return { items: [item("KFIRST"), item(target), item("KLAST")], type: "bullet_list" };
+}
+
+/** The same list retyped to an ordered list. */
+function orderedList(target: string): ListShape {
+  return { ...bulletList(target), type: "ordered_list" };
+}
+
+/** The bullet list with item 2, reading `target`, nested in item 1 (`witness-K-nested`). */
+function nestedList(target: string): ListShape {
+  const nested: ListShape = { items: [item(target)], type: "bullet_list" };
+  return { items: [item("KFIRST", nested), item("KLAST")], type: "bullet_list" };
+}
+
+/** Item 2 as a placement's target: `words` its text, KTARGET alone or with KEPT typed at its end,
+ *  in the list `shape` makes of that text. */
+function itemTwo(
+  shape: (target: string) => ListShape,
+  words: readonly PlacedWord[]
+): PlacementExpectation {
+  return { item: "KTARGET", list: shape(words.map(({ word }) => word).join("")), words };
+}
+
+const typedTarget: readonly PlacedWord[] = [placed("KTARGET"), placed(KEPT)];
+const untouchedTarget: readonly PlacedWord[] = [placed("KTARGET")];
+
+/** One list case, held in each order to its entry of `placement`. */
 function listCase(
   id: string,
   seed: string,
   step: WitnessStep,
+  placement: Readonly<Partial<Record<OrderId, PlacementExpectation>>>,
   uses: readonly string[] = []
 ): WitnessCase {
   return {
@@ -583,6 +700,7 @@ function listCase(
     id,
     line: 5,
     orders: step.writer === "api" ? apiOrders : pageOrders,
+    placement,
     seed,
     steps: [step, typeKeptInTarget],
     uses,
@@ -601,32 +719,54 @@ const listKindCases: WitnessCase[] = [
       producers: ["api-markdown-replace"],
       writer: "api",
     },
+    {
+      "api-while-held": itemTwo(bulletList, typedTarget),
+      // The page's KEPT reaches the room before the replace is seen, and the fixture's Markdown
+      // reads item 2 as KTARGET alone, so the replace rewrites that item's text: KEPT is deleted
+      // on purpose.
+      "page-before-api": { ...itemTwo(bulletList, untouchedTarget), deleted: [KEPT] },
+    },
     ["witness-K-ordered"]
   ),
-  listCase("K-set-markup", "witness-K-bullet", {
-    adds: [],
-    deletes: deleting([]),
-    does: "changes the list to an ordered list with a programmatic setNodeMarkup, since no command changes a list's type in place",
-    edit: { kind: "list-retyped", text: "KTARGET", type: "ordered_list" },
-    producers: ["programmatic-set-node-markup"],
-    writer: "A",
-  }),
-  listCase("K-tab", "witness-K-bullet", {
-    adds: [],
-    deletes: deleting([]),
-    does: "presses Tab in item 2, KTARGET (list-tab.ts)",
-    edit: { kind: "item-sunk", text: "KTARGET" },
-    producers: ["keyboard-tab"],
-    writer: "A",
-  }),
-  listCase("K-shift-tab", "witness-K-nested", {
-    adds: [],
-    deletes: deleting([]),
-    does: "presses Shift-Tab in the nested item, KTARGET",
-    edit: { kind: "item-lifted", text: "KTARGET" },
-    producers: ["keyboard-shift-tab"],
-    writer: "A",
-  }),
+  listCase(
+    "K-set-markup",
+    "witness-K-bullet",
+    {
+      adds: [],
+      deletes: deleting([]),
+      does: "changes the list to an ordered list with a programmatic setNodeMarkup, since no command changes a list's type in place",
+      edit: { kind: "list-retyped", text: "KTARGET", type: "ordered_list" },
+      producers: ["programmatic-set-node-markup"],
+      writer: "A",
+    },
+    inEveryOrder(pageOrders, itemTwo(orderedList, typedTarget))
+  ),
+  listCase(
+    "K-tab",
+    "witness-K-bullet",
+    {
+      adds: [],
+      deletes: deleting([]),
+      does: "presses Tab in item 2, KTARGET (list-tab.ts)",
+      edit: { kind: "item-sunk", text: "KTARGET" },
+      producers: ["keyboard-tab"],
+      writer: "A",
+    },
+    inEveryOrder(pageOrders, itemTwo(nestedList, typedTarget))
+  ),
+  listCase(
+    "K-shift-tab",
+    "witness-K-nested",
+    {
+      adds: [],
+      deletes: deleting([]),
+      does: "presses Shift-Tab in the nested item, KTARGET",
+      edit: { kind: "item-lifted", text: "KTARGET" },
+      producers: ["keyboard-shift-tab"],
+      writer: "A",
+    },
+    inEveryOrder(pageOrders, itemTwo(bulletList, typedTarget))
+  ),
 ];
 
 /** The cases of lines 1 to 5. */
@@ -638,20 +778,62 @@ export const witnessCases: readonly WitnessCase[] = [
   ...listKindCases,
 ];
 
-function control(of: WitnessCase, id: string, steps: readonly WitnessStep[]): WitnessCase {
+/** A control of `of`, `id` among its controls, making `steps` alone and held to the placement
+ *  `alone` where it names one. It runs in none of its case's orders, so it takes none of the
+ *  case's placements. */
+function control(
+  of: WitnessCase,
+  id: string,
+  steps: readonly WitnessStep[],
+  alone?: PlacementExpectation
+): WitnessCase {
+  const { placement: _ofTheCase, ...shape } = of;
   return {
-    ...of,
+    ...shape,
     control: { id, of: of.id },
     id: `control:${of.id}:${id}`,
     line: 6,
     orders: aloneOrders,
+    ...(alone === undefined ? {} : { placement: { alone } }),
     steps,
   };
 }
 
-/** Each writer of `of` alone, with the producer its case selected. */
+type WriterPlacements = Partial<Record<Writer, PlacementExpectation>>;
+
+/** Where each writer's step of a case that names a placement leaves the case's text alone, for
+ *  that writer's control: a header-row delete promotes A1 and A2, A1 strong; KEPT typed alone
+ *  stands at the start of `**A1**` below the header row it kept, or at the end of KTARGET in the
+ *  seed's list; and each list step moves or retypes KTARGET as it is. */
+const alonePlacements: Readonly<Partial<Record<string, WriterPlacements>>> = {
+  "K-markdown-replace": {
+    api: itemTwo(bulletList, untouchedTarget),
+    B: itemTwo(bulletList, typedTarget),
+  },
+  "K-set-markup": {
+    A: itemTwo(orderedList, untouchedTarget),
+    B: itemTwo(bulletList, typedTarget),
+  },
+  "K-shift-tab": {
+    A: itemTwo(bulletList, untouchedTarget),
+    B: itemTwo(nestedList, typedTarget),
+  },
+  "K-tab": {
+    A: itemTwo(nestedList, untouchedTarget),
+    B: itemTwo(bulletList, typedTarget),
+  },
+  "T-api-delete-row": { api: promotedHeader(strongA1), B: typedBelowHeader },
+  "T-menu-delete-type": { A: promotedHeader(strongA1), B: typedBelowHeader },
+  "T-two-header-deletes": { A: promotedHeader(strongA1), B: promotedHeader(strongA1) },
+};
+
+/** Each writer of `of` alone, with the producer its case selected, held to the placement its
+ *  writer leaves alone where the case names one (`alonePlacements`). */
 function aloneControls(of: WitnessCase): WitnessCase[] {
-  return of.steps.map((step) => control(of, `${step.writer}-alone`, [step]));
+  const placements = alonePlacements[of.id];
+  return of.steps.map((step) =>
+    control(of, `${step.writer}-alone`, [step], placements?.[step.writer])
+  );
 }
 
 function caseNamed(id: string): WitnessCase {
@@ -770,15 +952,16 @@ export interface CaseOrder {
 
 /** The cases the two-process file runs outside witness mode, each in an order whose frames cross
  *  the relay between the two processes: one case with no measured loss from each class that has
- *  one (a cell producer, an API typing case, the drag over the header cells and a plain item
- *  holding an ordered list). The one-process rows run every case and guard each case's content,
- *  and the witness Jobs run every case in every order on two processes, so a run outside witness
- *  mode takes one case of each such class on two processes. */
+ *  one (a cell producer, an API typing case, the drag over the header cells, a plain item holding
+ *  an ordered list and a Tab in a list). The one-process rows run every case and guard each case's
+ *  content, and the witness Jobs run every case in every order on two processes, so a run outside
+ *  witness mode takes one case of each such class on two processes. */
 export const twoProcessCiCases: readonly CaseOrder[] = [
   { case: caseNamed("C-enter"), order: "a-first" },
   { case: caseNamed("A-plain-type-p2"), order: "api-while-held" },
   { case: caseNamed("T-drag-empty-type"), order: "a-first" },
   { case: caseNamed("L-plain-ordered-list-only"), order: "a-first" },
+  { case: caseNamed("K-tab"), order: "a-first" },
 ];
 
 /** One real-stack control (`witness control:<id>`, `stack-controls.ts`): its seed, what that seed
