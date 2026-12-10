@@ -1,0 +1,3451 @@
+{
+  "GET /api/v1/artifacts/{id}/changes?from=1&to=2": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "blocks": [],
+      "decision_only": false,
+      "from": 1,
+      "sections": [
+        {
+          "after_heading": "More elements",
+          "after_occurrence": 0,
+          "change": "changed",
+          "heading": "",
+          "occurrence": 0,
+          "place": "after_section"
+        }
+      ],
+      "to": 2,
+      "unchanged": false
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/changes>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/changes?from=2&to=3": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "blocks": [],
+      "decision_only": false,
+      "from": 2,
+      "sections": [],
+      "to": 3,
+      "unchanged": true
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/changes>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/reviews": {
+    "body": [
+      {
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "artifact_id": "<id 1>",
+        "ask_id": null,
+        "carries_version": 1,
+        "content_sha256": "78918ccbf8f5250b5996829738e640f14b0e296773cfd7bda344597c9e260d14",
+        "content_sha256_source": "insert",
+        "created_at": "<time 1>",
+        "id": "<id 2>",
+        "kind": "person",
+        "reason": "Carried forward from the approval of version 1: this version's text is that version's, unchanged.",
+        "state": "approved",
+        "version": 4
+      },
+      {
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "artifact_id": "<id 1>",
+        "ask_id": null,
+        "carries_version": null,
+        "content_sha256": "78918ccbf8f5250b5996829738e640f14b0e296773cfd7bda344597c9e260d14",
+        "content_sha256_source": "insert",
+        "created_at": "<time 2>",
+        "id": "<id 3>",
+        "kind": "person",
+        "reason": null,
+        "state": "approved",
+        "version": 1
+      }
+    ],
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/reviews>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/spec-form?version=1": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "finding_lines": [],
+      "findings": [],
+      "findings_total": 0,
+      "in_scope": false,
+      "name": "notes.md",
+      "plays": "",
+      "refuses_approval": false,
+      "root": null,
+      "scope": "no_root",
+      "terms": [],
+      "texts": {
+        "claim": 1,
+        "definition": 0,
+        "failing_example": 0,
+        "name": 0,
+        "procedure": 0,
+        "purpose": 0,
+        "statement": 1
+      },
+      "unread": [],
+      "version": 1
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/spec-form?version=2": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "finding_lines": [],
+      "findings": [],
+      "findings_total": 0,
+      "in_scope": false,
+      "name": "notes.md",
+      "plays": "",
+      "refuses_approval": false,
+      "root": null,
+      "scope": "no_root",
+      "terms": [],
+      "texts": {
+        "claim": 1,
+        "definition": 0,
+        "failing_example": 0,
+        "name": 0,
+        "procedure": 0,
+        "purpose": 0,
+        "statement": 1
+      },
+      "unread": [],
+      "version": 2
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/spec-form?version=3": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "finding_lines": [],
+      "findings": [],
+      "findings_total": 0,
+      "in_scope": false,
+      "name": "notes.md",
+      "plays": "",
+      "refuses_approval": false,
+      "root": null,
+      "scope": "no_root",
+      "terms": [],
+      "texts": {
+        "claim": 1,
+        "definition": 0,
+        "failing_example": 0,
+        "name": 0,
+        "procedure": 0,
+        "purpose": 0,
+        "statement": 1
+      },
+      "unread": [],
+      "version": 3
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/text?as_of={the cut between versions 1 and 2}": {
+    "body": {
+      "asks": [
+        {
+          "block_id": "tb-ask",
+          "state": "open"
+        }
+      ],
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n",
+      "token": "sha256:24d9ccc8372adc0b082d26d5dab01693dac0b4b83cfdfdd07402873981faa851",
+      "unsettled": false,
+      "version": 1
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Dispatch-As-Of": [
+        "<time 3>"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>?include=text>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees",
+        "Dispatch-Asks"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "created_at": "<time 4>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n",
+      "named": false,
+      "number": 1,
+      "sha256": "78918ccbf8f5250b5996829738e640f14b0e296773cfd7bda344597c9e260d14",
+      "size": 1507,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1 with Dispatch-Trees: 1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "created_at": "<time 4>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n",
+      "markdown_tree": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "---\ntitle: Stored formats\n---",
+                "type": "text"
+              }
+            ],
+            "type": "frontmatter"
+          },
+          {
+            "content": [
+              {
+                "text": "Stored formats",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Marks and links",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "A paragraph with ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "strong"
+                  }
+                ],
+                "text": "strong text",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "emphasis"
+                  }
+                ],
+                "text": "emphasis",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "inline code",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ],
+                "text": "struck text",
+                "type": "text"
+              },
+              {
+                "text": " and a ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "href": "https://example.com/stored-formats"
+                    },
+                    "type": "link"
+                  }
+                ],
+                "text": "link",
+                "type": "text"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Lists",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "A nested item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "list_item"
+                      }
+                    ],
+                    "type": "bullet_list"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "bullet_list"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "ordered_list"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Table",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Element",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Kind",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  }
+                ],
+                "type": "table_header_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "heading",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "block",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "emphasis",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "mark",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              }
+            ],
+            "type": "table"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Code",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "language": "go"
+            },
+            "content": [
+              {
+                "text": "func stored() string { return \"format\" }",
+                "type": "text"
+              }
+            ],
+            "type": "code_block"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Quote",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A quoted line of synthetic text.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "blockquote"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "More elements",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "Before the rule.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "type": "hr"
+          },
+          {
+            "content": [
+              {
+                "text": "After the rule.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "A line that ends in a hard break",
+                "type": "text"
+              },
+              {
+                "type": "hardbreak"
+              },
+              {
+                "text": "and the line after it.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "alt": "A synthetic image",
+                  "src": "https://example.com/stored-formats.png",
+                  "title": null
+                },
+                "type": "image"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "Inline ",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "value": "<kbd>"
+                },
+                "type": "html"
+              },
+              {
+                "text": "HTML",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "value": "</kbd>"
+                },
+                "type": "html"
+              },
+              {
+                "text": " stays as written.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "A claim with a footnote.",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "label": "note"
+                },
+                "type": "footnote_reference"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "label": "note"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The footnote of the synthetic document.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "footnote_definition"
+          },
+          {
+            "content": [
+              {
+                "text": "Every typed block",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-callout",
+              "kind": "note",
+              "title": ""
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The callout block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "callout"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-ask",
+              "multiple": false,
+              "urgency": "med"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The ask block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "First: The first choice.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  },
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Second: The second choice.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  }
+                ],
+                "type": "bullet_list"
+              }
+            ],
+            "type": "ask"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-requirement"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The requirement block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "requirement"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-plan_task"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The plan_task block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "plan_task"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-check",
+              "when": "before_merge"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The check block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "check"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-decision",
+              "replaced": false
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The decision block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              },
+              {
+                "attrs": {
+                  "blockId": "tb-reading"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The reading block says one thing.",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "reading"
+              }
+            ],
+            "type": "decision"
+          }
+        ],
+        "type": "doc"
+      },
+      "named": false,
+      "number": 1,
+      "sha256": "78918ccbf8f5250b5996829738e640f14b0e296773cfd7bda344597c9e260d14",
+      "size": 1507,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1?blocks=true": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "blocks": [
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "kind",
+              "value": "note"
+            },
+            {
+              "kind": "string",
+              "name": "title",
+              "value": ""
+            }
+          ],
+          "from": 916,
+          "id": "tb-callout",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 998,
+          "token": "sha256:28b5929afbca8e9c8ade769c5042a8bc9ecb2d80cee7e00553bea2beb1875d3f",
+          "type": "callout"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "urgency",
+              "value": "med"
+            },
+            {
+              "kind": "bool",
+              "name": "multiple",
+              "value": "false"
+            }
+          ],
+          "from": 1000,
+          "id": "tb-ask",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1137,
+          "token": "sha256:4f325eda8c3aa9d31fd32e281e6c27a1808bc0a0011b7c9a9c1c4040c4c07d2a",
+          "type": "ask"
+        },
+        {
+          "from": 1139,
+          "id": "tb-requirement",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1212,
+          "token": "sha256:3b387d50eee8d27c828a03cbe4ff240c34f1faf290f8b2d4173f2ceaae51b6c3",
+          "type": "requirement"
+        },
+        {
+          "from": 1214,
+          "id": "tb-plan_task",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1281,
+          "token": "sha256:843278b838457f041f3071239350600278b88f35088f1a0bdf8a822efe04dcb8",
+          "type": "plan_task"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "when",
+              "value": "before_merge"
+            }
+          ],
+          "from": 1283,
+          "id": "tb-check",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1358,
+          "token": "sha256:63e224bd8e509d2455d2eae3b0ba52eb62b8955373dbd2cfaf53727a15423551",
+          "type": "check"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "bool",
+              "name": "replaced",
+              "value": "false"
+            }
+          ],
+          "from": 1360,
+          "id": "tb-decision",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1506,
+          "token": "sha256:c991a22973876dfa1cff3a4c9ae3433693b874c359e3ffb80d7e953130da43c8",
+          "type": "decision"
+        },
+        {
+          "from": 1440,
+          "id": "tb-reading",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1501,
+          "token": "sha256:4c9361b0ae4a3dc49f42b01e3435a7d8c2aef7ad8ad91864c7ba07e506b641bf",
+          "type": "reading"
+        }
+      ],
+      "created_at": "<time 4>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n",
+      "named": false,
+      "number": 1,
+      "sha256": "78918ccbf8f5250b5996829738e640f14b0e296773cfd7bda344597c9e260d14",
+      "size": 1507,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1?download=true": {
+    "header": {
+      "Cache-Control": [
+        "private, no-cache"
+      ],
+      "Content-Disposition": [
+        "attachment; filename=\"notes-v1.md\"; filename*=UTF-8''notes-v1.md"
+      ],
+      "Content-Length": [
+        "1507"
+      ],
+      "Content-Type": [
+        "text/markdown; charset=utf-8"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200,
+    "text": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n"
+  },
+  "GET /api/v1/artifacts/{id}/versions/2": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "created_at": "<time 5>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n",
+      "named": false,
+      "number": 2,
+      "sha256": "0f500734e2619c004150bc6f2b1fe93ccd33c1cb8e4072ad30ac25650faa925c",
+      "size": 1545,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/2 with Dispatch-Trees: 1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "created_at": "<time 5>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n",
+      "markdown_tree": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "---\ntitle: Stored formats\n---",
+                "type": "text"
+              }
+            ],
+            "type": "frontmatter"
+          },
+          {
+            "content": [
+              {
+                "text": "Stored formats",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Marks and links",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "A paragraph with ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "strong"
+                  }
+                ],
+                "text": "strong text",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "emphasis"
+                  }
+                ],
+                "text": "emphasis",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "inline code",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ],
+                "text": "struck text",
+                "type": "text"
+              },
+              {
+                "text": " and a ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "href": "https://example.com/stored-formats"
+                    },
+                    "type": "link"
+                  }
+                ],
+                "text": "link",
+                "type": "text"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Lists",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "A nested item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "list_item"
+                      }
+                    ],
+                    "type": "bullet_list"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "bullet_list"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "ordered_list"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Table",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Element",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Kind",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  }
+                ],
+                "type": "table_header_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "heading",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "block",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "emphasis",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "mark",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              }
+            ],
+            "type": "table"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Code",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "language": "go"
+            },
+            "content": [
+              {
+                "text": "func stored() string { return \"format\" }",
+                "type": "text"
+              }
+            ],
+            "type": "code_block"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Quote",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A quoted line of synthetic text.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "blockquote"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "More elements",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "Before the rule.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "type": "hr"
+          },
+          {
+            "content": [
+              {
+                "text": "After the rule.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "A line that ends in a hard break",
+                "type": "text"
+              },
+              {
+                "type": "hardbreak"
+              },
+              {
+                "text": "and the line after it.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "alt": "A synthetic image",
+                  "src": "https://example.com/stored-formats.png",
+                  "title": null
+                },
+                "type": "image"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "Inline ",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "value": "<kbd>"
+                },
+                "type": "html"
+              },
+              {
+                "text": "HTML",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "value": "</kbd>"
+                },
+                "type": "html"
+              },
+              {
+                "text": " stays as written.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "A claim with a footnote.",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "label": "note"
+                },
+                "type": "footnote_reference"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "label": "note"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The footnote of the synthetic document.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "footnote_definition"
+          },
+          {
+            "content": [
+              {
+                "text": "Every typed block",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-callout",
+              "kind": "note",
+              "title": ""
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The callout block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "callout"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-ask",
+              "multiple": false,
+              "urgency": "med"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The ask block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "First: The first choice.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  },
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Second: The second choice.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  }
+                ],
+                "type": "bullet_list"
+              }
+            ],
+            "type": "ask"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-requirement"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The requirement block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "requirement"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-plan_task"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The plan_task block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "plan_task"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-check",
+              "when": "before_merge"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The check block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "check"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-decision",
+              "replaced": false
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The decision block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              },
+              {
+                "attrs": {
+                  "blockId": "tb-reading"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The reading block says one thing.",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "reading"
+              }
+            ],
+            "type": "decision"
+          },
+          {
+            "content": [
+              {
+                "text": "The replacement adds this paragraph.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "type": "doc"
+      },
+      "named": false,
+      "number": 2,
+      "sha256": "0f500734e2619c004150bc6f2b1fe93ccd33c1cb8e4072ad30ac25650faa925c",
+      "size": 1545,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/2?blocks=true": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "blocks": [
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "kind",
+              "value": "note"
+            },
+            {
+              "kind": "string",
+              "name": "title",
+              "value": ""
+            }
+          ],
+          "from": 916,
+          "id": "tb-callout",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 998,
+          "token": "sha256:28b5929afbca8e9c8ade769c5042a8bc9ecb2d80cee7e00553bea2beb1875d3f",
+          "type": "callout"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "urgency",
+              "value": "med"
+            },
+            {
+              "kind": "bool",
+              "name": "multiple",
+              "value": "false"
+            }
+          ],
+          "from": 1000,
+          "id": "tb-ask",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1137,
+          "token": "sha256:4f325eda8c3aa9d31fd32e281e6c27a1808bc0a0011b7c9a9c1c4040c4c07d2a",
+          "type": "ask"
+        },
+        {
+          "from": 1139,
+          "id": "tb-requirement",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1212,
+          "token": "sha256:3b387d50eee8d27c828a03cbe4ff240c34f1faf290f8b2d4173f2ceaae51b6c3",
+          "type": "requirement"
+        },
+        {
+          "from": 1214,
+          "id": "tb-plan_task",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1281,
+          "token": "sha256:843278b838457f041f3071239350600278b88f35088f1a0bdf8a822efe04dcb8",
+          "type": "plan_task"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "when",
+              "value": "before_merge"
+            }
+          ],
+          "from": 1283,
+          "id": "tb-check",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1358,
+          "token": "sha256:63e224bd8e509d2455d2eae3b0ba52eb62b8955373dbd2cfaf53727a15423551",
+          "type": "check"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "bool",
+              "name": "replaced",
+              "value": "false"
+            }
+          ],
+          "from": 1360,
+          "id": "tb-decision",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1506,
+          "token": "sha256:c991a22973876dfa1cff3a4c9ae3433693b874c359e3ffb80d7e953130da43c8",
+          "type": "decision"
+        },
+        {
+          "from": 1440,
+          "id": "tb-reading",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1501,
+          "token": "sha256:4c9361b0ae4a3dc49f42b01e3435a7d8c2aef7ad8ad91864c7ba07e506b641bf",
+          "type": "reading"
+        }
+      ],
+      "created_at": "<time 5>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n",
+      "named": false,
+      "number": 2,
+      "sha256": "0f500734e2619c004150bc6f2b1fe93ccd33c1cb8e4072ad30ac25650faa925c",
+      "size": 1545,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/2?download=true": {
+    "header": {
+      "Cache-Control": [
+        "private, no-cache"
+      ],
+      "Content-Disposition": [
+        "attachment; filename=\"notes-v2.md\"; filename*=UTF-8''notes-v2.md"
+      ],
+      "Content-Length": [
+        "1545"
+      ],
+      "Content-Type": [
+        "text/markdown; charset=utf-8"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200,
+    "text": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n"
+  },
+  "GET /api/v1/artifacts/{id}/versions/3": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "created_at": "<time 6>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n",
+      "named": true,
+      "number": 3,
+      "sha256": "0f500734e2619c004150bc6f2b1fe93ccd33c1cb8e4072ad30ac25650faa925c",
+      "size": 1545,
+      "summary": "Captured stored format"
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/3 with Dispatch-Trees: 1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "created_at": "<time 6>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n",
+      "markdown_tree": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "---\ntitle: Stored formats\n---",
+                "type": "text"
+              }
+            ],
+            "type": "frontmatter"
+          },
+          {
+            "content": [
+              {
+                "text": "Stored formats",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Marks and links",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "A paragraph with ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "strong"
+                  }
+                ],
+                "text": "strong text",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "emphasis"
+                  }
+                ],
+                "text": "emphasis",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "inline code",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ],
+                "text": "struck text",
+                "type": "text"
+              },
+              {
+                "text": " and a ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "href": "https://example.com/stored-formats"
+                    },
+                    "type": "link"
+                  }
+                ],
+                "text": "link",
+                "type": "text"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Lists",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "A nested item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "list_item"
+                      }
+                    ],
+                    "type": "bullet_list"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "bullet_list"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "ordered_list"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Table",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Element",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Kind",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  }
+                ],
+                "type": "table_header_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "heading",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "block",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "emphasis",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "mark",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              }
+            ],
+            "type": "table"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Code",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "language": "go"
+            },
+            "content": [
+              {
+                "text": "func stored() string { return \"format\" }",
+                "type": "text"
+              }
+            ],
+            "type": "code_block"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Quote",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A quoted line of synthetic text.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "blockquote"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "More elements",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "Before the rule.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "type": "hr"
+          },
+          {
+            "content": [
+              {
+                "text": "After the rule.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "A line that ends in a hard break",
+                "type": "text"
+              },
+              {
+                "type": "hardbreak"
+              },
+              {
+                "text": "and the line after it.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "alt": "A synthetic image",
+                  "src": "https://example.com/stored-formats.png",
+                  "title": null
+                },
+                "type": "image"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "Inline ",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "value": "<kbd>"
+                },
+                "type": "html"
+              },
+              {
+                "text": "HTML",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "value": "</kbd>"
+                },
+                "type": "html"
+              },
+              {
+                "text": " stays as written.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "content": [
+              {
+                "text": "A claim with a footnote.",
+                "type": "text"
+              },
+              {
+                "attrs": {
+                  "label": "note"
+                },
+                "type": "footnote_reference"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "label": "note"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The footnote of the synthetic document.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "footnote_definition"
+          },
+          {
+            "content": [
+              {
+                "text": "Every typed block",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-callout",
+              "kind": "note",
+              "title": ""
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The callout block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "callout"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-ask",
+              "multiple": false,
+              "urgency": "med"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The ask block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "First: The first choice.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  },
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Second: The second choice.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  }
+                ],
+                "type": "bullet_list"
+              }
+            ],
+            "type": "ask"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-requirement"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The requirement block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "requirement"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-plan_task"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The plan_task block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "plan_task"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-check",
+              "when": "before_merge"
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The check block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "check"
+          },
+          {
+            "attrs": {
+              "blockId": "tb-decision",
+              "replaced": false
+            },
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The decision block says one thing.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              },
+              {
+                "attrs": {
+                  "blockId": "tb-reading"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The reading block says one thing.",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "reading"
+              }
+            ],
+            "type": "decision"
+          },
+          {
+            "content": [
+              {
+                "text": "The replacement adds this paragraph.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "type": "doc"
+      },
+      "named": true,
+      "number": 3,
+      "sha256": "0f500734e2619c004150bc6f2b1fe93ccd33c1cb8e4072ad30ac25650faa925c",
+      "size": 1545,
+      "summary": "Captured stored format"
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/3?blocks=true": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture@example.com",
+          "kind": "user",
+          "proven": true
+        }
+      ],
+      "blocks": [
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "kind",
+              "value": "note"
+            },
+            {
+              "kind": "string",
+              "name": "title",
+              "value": ""
+            }
+          ],
+          "from": 916,
+          "id": "tb-callout",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 998,
+          "token": "sha256:28b5929afbca8e9c8ade769c5042a8bc9ecb2d80cee7e00553bea2beb1875d3f",
+          "type": "callout"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "urgency",
+              "value": "med"
+            },
+            {
+              "kind": "bool",
+              "name": "multiple",
+              "value": "false"
+            }
+          ],
+          "from": 1000,
+          "id": "tb-ask",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1137,
+          "token": "sha256:4f325eda8c3aa9d31fd32e281e6c27a1808bc0a0011b7c9a9c1c4040c4c07d2a",
+          "type": "ask"
+        },
+        {
+          "from": 1139,
+          "id": "tb-requirement",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1212,
+          "token": "sha256:3b387d50eee8d27c828a03cbe4ff240c34f1faf290f8b2d4173f2ceaae51b6c3",
+          "type": "requirement"
+        },
+        {
+          "from": 1214,
+          "id": "tb-plan_task",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1281,
+          "token": "sha256:843278b838457f041f3071239350600278b88f35088f1a0bdf8a822efe04dcb8",
+          "type": "plan_task"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "enum",
+              "name": "when",
+              "value": "before_merge"
+            }
+          ],
+          "from": 1283,
+          "id": "tb-check",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1358,
+          "token": "sha256:63e224bd8e509d2455d2eae3b0ba52eb62b8955373dbd2cfaf53727a15423551",
+          "type": "check"
+        },
+        {
+          "attributes": [
+            {
+              "kind": "bool",
+              "name": "replaced",
+              "value": "false"
+            }
+          ],
+          "from": 1360,
+          "id": "tb-decision",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1506,
+          "token": "sha256:c991a22973876dfa1cff3a4c9ae3433693b874c359e3ffb80d7e953130da43c8",
+          "type": "decision"
+        },
+        {
+          "from": 1440,
+          "id": "tb-reading",
+          "references": {
+            "asks": 0,
+            "comments": 0
+          },
+          "to": 1501,
+          "token": "sha256:4c9361b0ae4a3dc49f42b01e3435a7d8c2aef7ad8ad91864c7ba07e506b641bf",
+          "type": "reading"
+        }
+      ],
+      "created_at": "<time 6>",
+      "markdown": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n",
+      "named": true,
+      "number": 3,
+      "sha256": "0f500734e2619c004150bc6f2b1fe93ccd33c1cb8e4072ad30ac25650faa925c",
+      "size": 1545,
+      "summary": "Captured stored format"
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/3?download=true": {
+    "header": {
+      "Cache-Control": [
+        "private, no-cache"
+      ],
+      "Content-Disposition": [
+        "attachment; filename=\"notes.md\"; filename*=UTF-8''notes.md"
+      ],
+      "Content-Length": [
+        "1545"
+      ],
+      "Content-Type": [
+        "text/markdown; charset=utf-8"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200,
+    "text": "---\ntitle: Stored formats\n---\n\n# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\n## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.\n\n# Every typed block\n\n:::callout{#tb-callout kind=\"note\" title=\"\"}\nThe callout block says one thing.\n:::\n\n:::ask{#tb-ask urgency=\"med\" multiple=\"false\"}\nThe ask block says one thing.\n\n- First: The first choice.\n- Second: The second choice.\n:::\n\n:::requirement{#tb-requirement}\nThe requirement block says one thing.\n:::\n\n:::plan_task{#tb-plan_task}\nThe plan_task block says one thing.\n:::\n\n:::check{#tb-check when=\"before_merge\"}\nThe check block says one thing.\n:::\n\n::::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n\n:::reading{#tb-reading}\nThe reading block says one thing.\n:::\n::::\n\nThe replacement adds this paragraph.\n"
+  },
+  "GET /api/v1/issues/{key}/decisions": {
+    "body": {
+      "decisions": [
+        {
+          "asks": [],
+          "block_id": "tb-decision",
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "heading": "The decision block says one thing.",
+          "kept": null,
+          "kind": "person",
+          "links": [],
+          "ref": "dispatch://FMT-1/artifact/notes-md#b-tb-decision",
+          "replaced": false,
+          "text": ":::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n:::\n",
+          "text_sha256": "279c03c8c964ac18e34c712fb0efec9fd96c94f1c1636b3a4675538151663bd4",
+          "unsure": false,
+          "waiting_review": false
+        }
+      ],
+      "document": null,
+      "entries": [
+        {
+          "answer": null,
+          "answer_state": "open",
+          "answered_at": null,
+          "answered_by": null,
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "decided_by": null,
+          "declined": false,
+          "declined_note": null,
+          "document": {
+            "artifact_id": "<id 1>",
+            "block": "FMT-1/notes-md#tb-ask",
+            "block_id": "tb-ask",
+            "ref": "dispatch://FMT-1/artifact/notes-md"
+          },
+          "from_ask": [],
+          "kept": null,
+          "kept_by": null,
+          "kept_text_sum": null,
+          "kind": "person",
+          "multiple": false,
+          "node": {
+            "id": "<id 4>",
+            "kind": "ask"
+          },
+          "options": [
+            {
+              "description": "The first choice.",
+              "label": "First"
+            },
+            {
+              "description": "The second choice.",
+              "label": "Second"
+            }
+          ],
+          "question": "The ask block says one thing.",
+          "readings": [],
+          "ref": "dispatch://FMT-1/ask/<id 4>",
+          "replaced": false,
+          "resolution": null,
+          "selected": null,
+          "shaped": [],
+          "state": "live",
+          "text": "The ask block says one thing.",
+          "text_sha256": "33efce235fcb437ad5598c9c72bc5741ee24b073a5e447c7517bc4d0ff357a47",
+          "uncertainty": null,
+          "uncertainty_reason": null,
+          "urgency": "med",
+          "waiting_review": false
+        },
+        {
+          "answer": null,
+          "answer_state": null,
+          "answered_at": null,
+          "answered_by": null,
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "decided_by": {
+            "id": "alice",
+            "kind": "person"
+          },
+          "declined": false,
+          "declined_note": null,
+          "document": {
+            "artifact_id": "<id 1>",
+            "block": "FMT-1/notes-md#tb-decision",
+            "block_id": "tb-decision",
+            "ref": "dispatch://FMT-1/artifact/notes-md"
+          },
+          "from_ask": [],
+          "kept": null,
+          "kept_by": null,
+          "kept_text_sum": null,
+          "kind": "agent",
+          "multiple": null,
+          "node": {
+            "id": "FMT-1/notes-md#tb-decision",
+            "kind": "block"
+          },
+          "options": null,
+          "question": null,
+          "readings": [
+            {
+              "artifact_id": "<id 1>",
+              "authored_by": {
+                "id": "alice",
+                "kind": "person"
+              },
+              "block_id": "tb-reading",
+              "node": {
+                "id": "FMT-1/notes-md#tb-reading",
+                "kind": "block"
+              },
+              "state": "live",
+              "text": ":::reading{#tb-reading}\nThe reading block says one thing.\n:::"
+            }
+          ],
+          "ref": "dispatch://FMT-1/artifact/notes-md#b-tb-decision",
+          "replaced": false,
+          "resolution": null,
+          "selected": null,
+          "shaped": [],
+          "state": "live",
+          "text": ":::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n:::\n",
+          "text_sha256": "279c03c8c964ac18e34c712fb0efec9fd96c94f1c1636b3a4675538151663bd4",
+          "uncertainty": null,
+          "uncertainty_reason": null,
+          "urgency": null,
+          "waiting_review": false
+        }
+      ],
+      "open_questions": []
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/issues/FMT-1/decisions>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "POST /api/v1/issues/{key}/artifacts with version 1's stored text": {
+    "body": {
+      "advice": {
+        "decision_blocks": 1,
+        "issue_status": "triage",
+        "legion_managed_status": false,
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      },
+      "artifact": {
+        "created_at": "<time 7>",
+        "created_by": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "id": "<id 1>",
+        "issue_key": "FMT-1",
+        "kind": "doc",
+        "name": "notes.md",
+        "primary": false,
+        "project": "FMT",
+        "ref_key": "FMT-1/notes-md",
+        "session_id": null,
+        "slug": "notes-md",
+        "versions": [
+          {
+            "authors": [
+              {
+                "id": "capture@example.com",
+                "kind": "user",
+                "proven": true
+              }
+            ],
+            "created_at": "<time 4>",
+            "named": false,
+            "number": 1,
+            "size": 1507,
+            "summary": null
+          },
+          {
+            "authors": [
+              {
+                "id": "capture@example.com",
+                "kind": "user",
+                "proven": true
+              }
+            ],
+            "created_at": "<time 5>",
+            "named": false,
+            "number": 2,
+            "size": 1545,
+            "summary": null
+          },
+          {
+            "authors": [
+              {
+                "id": "capture@example.com",
+                "kind": "user",
+                "proven": true
+              }
+            ],
+            "created_at": "<time 6>",
+            "named": true,
+            "number": 3,
+            "size": 1545,
+            "summary": "Captured stored format"
+          }
+        ]
+      },
+      "version": {
+        "authors": [
+          {
+            "id": "session-0123456789abcdef",
+            "kind": "session"
+          }
+        ],
+        "created_at": "<time 1>",
+        "named": false,
+        "number": 4,
+        "size": 1507,
+        "summary": null
+      }
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/issues/FMT-1/artifacts>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 201
+  }
+}
