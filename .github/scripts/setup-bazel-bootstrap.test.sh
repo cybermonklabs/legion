@@ -201,10 +201,17 @@ begin_case() {
   printf '%s %s\n' "${2:-ok}" "${3:-bazelisk}" > "$work/control"
 }
 
+# primary_rows: the rows whose release asset this case's requests asked for, sorted, on one line.
+primary_rows() {
+  sed -n 's|^/github/.*/||p' "$work/requests" | LC_ALL=C sort -u | paste -sd ' ' -
+}
+
 # Each invocation has no inherited CI variables, manifest, launcher environment or proxy.
 # Its cwd has the wrong pin, to prove the checkout argument decides both pin and rows.
+# run_install [machine] [with bazel-diff] [strict|plain] [reuse]: a local caller, which reuses a
+# verified cache unless reuse is false, the action's mode.
 run_install() {
-  local machine=${1:-x86_64} with_diff=${2:-true} mode=${3:-strict}
+  local machine=${1:-x86_64} with_diff=${2:-true} mode=${3:-strict} reuse=${4:-true}
   local expected=$bazel_digest
   local shell=(bash) manifest_env=()
   [ "$machine" = x86_64 ] || expected=$arm_digest
@@ -220,7 +227,7 @@ run_install() {
         METADATA_OBSERVATION="$dest/metadata-observation.json" \
         "${manifest_env[@]}" "${shell[@]}" -c '
           source "$1"
-          setup_bazel_install "$2" "$3" "$4" "$5"
+          setup_bazel_install "$2" "$3" "$4" "$5" "$7"
           status=$?
           [ "$status" -eq 0 ] || exit "$status"
           exec bash -euo pipefail -c '\''
@@ -230,7 +237,7 @@ run_install() {
             [ -z "${GITHUB_ENV+x}${GITHUB_PATH+x}${GITHUB_WORKSPACE+x}${GITHUB_ACTION_PATH+x}${RUNNER_TEMP+x}" ]
             echo "exported launcher environment checked without CI variables"
           '\'' _ "$3" "$4" "$6"
-        ' _ "$bootstrap" "$checkout" "$dest/private bin" "$dest/bazelisk" "$with_diff" "$expected" 2>&1
+        ' _ "$bootstrap" "$checkout" "$dest/private bin" "$dest/bazelisk" "$with_diff" "$expected" "$reuse" 2>&1
   ) || status=$?
 }
 
@@ -251,7 +258,8 @@ check_install() {
 
 echo 'case: sourcing alone changes no options, launcher environment or files'
 status=0
-out=$(env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" bash -c '
+out=$(env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
+  CI_TOOLS_GITHUB_BASE="$base/github" CI_TOOLS_GHCR_BASE="$base/ghcr" bash -c '
   options=$-
   path=$PATH
   source "$1"
@@ -317,6 +325,19 @@ PY
     )"
 done
 unset metadata_publication_mode
+
+# The action's mode on the same warm cache: every row is fetched again, as each call of
+# .github/actions/setup-bazel fetches it, over a cached executable that changed as well.
+echo 'case: reuse false fetches every row again over a warm cache'
+printf 'ok bazelisk\n' > "$work/control"
+: > "$work/requests"
+printf '#!/usr/bin/env bash\necho unverified >> "$BOOTSTRAP_EXECUTIONS"\n' > "$dest/private bin/bazel-diff"
+run_install x86_64 true strict false
+check_install
+check 'every row is fetched from its release asset although each is cached' \
+  "$(is "$(primary_rows)/$(grep -c 'github-release served the bytes' <<< "$out")" 'bazel bazel-diff bazelisk/3')"
+check 'a cached executable that changed is overwritten with the row bytes, not refused' \
+  "$(cmp -s "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
 
 begin_case without-diff
 run_install x86_64 false
@@ -414,7 +435,7 @@ check 'mirror digest mismatch fails without installing its bytes' \
 check 'mirror mismatch is a digest refusal' \
   "$(contains "$out" 'bazelisk: the bytes from ghcr-mirror are not the pinned ones')"
 
-# Execute the actual action body rather than match its old inline source text.
+# Execute the action's run body.
 python3 -B - "$repository/.github/actions/setup-bazel/action.yml" "$work/action-run.sh" <<'PY'
 import sys
 from pathlib import Path
@@ -449,6 +470,28 @@ check 'optional bazel-diff is installed on that bin path' \
   "$(cmp -s "$work/payloads/bazel-diff" "$dest/runner/bazel-bin/bazel-diff" && [ -x "$dest/runner/bazel-bin/bazel-diff" ] && echo true || echo false)"
 expected_rc=$'common --repository_cache=/tmp/legion-bazel/repository-cache\ncommon --disk_cache=/tmp/legion-bazel/disk-cache'
 check 'the action writes the same home bazelrc' "$(is "$(cat "$dest/home/.bazelrc")" "$expected_rc")"
+check 'the action says what it installed in one line' \
+  "$(is "$(grep '^setup-bazel:' <<< "$out")" 'setup-bazel: bazelisk 1.0.0 as bazel, Bazel 9.9.9 from its row, caches under /tmp/legion-bazel')"
+
+# A second call in the same job, over the first call's files and under a fault on one release
+# asset, as tool-fallback-arm-bazel makes it: every row is fetched again, so the fault is met.
+echo 'case: a second call of the action fetches every row again'
+: > "$work/requests"
+printf 'primary-fail bazel\n' > "$work/control"
+run_action true true fixture-job
+check 'the second call succeeds over the files the first left' "$(is "$status" 0)"
+check '  asking every row of its release asset again, cached or not' "$(is "$(primary_rows)" 'bazel bazel-diff bazelisk')"
+check '  so the faulted row comes from its mirror' "$(contains "$out" 'bazel: ghcr-mirror served the bytes')"
+
+# bazel-diff is fetched after the launcher's and Go's environment are written, so a failed fetch
+# leaves them written for later steps, with Bazel seeded, and no bin path or bazelrc.
+begin_case action-diff-fetch-fails both-fail bazel-diff
+run_action true true fixture-job
+check 'a failed bazel-diff fetch fails the step after the launcher and Go environment are written' \
+  "$(is "$status/$(cat "$dest/github-env" 2>/dev/null)" "1/$(printf 'BAZELISK_HOME=%s\nBAZELISK_VERIFY_SHA256=%s\nGOCACHE=/fixture/go-build\nGOMODCACHE=/fixture/go-mod\nGOROOT=/fixture/go-root' \
+    "$dest/runner/bazelisk" "$bazel_digest")")"
+check '  with Bazel seeded, and neither the bin path nor the bazelrc written' \
+  "$([ -s "$dest/runner/bazelisk/downloads/metadata/bazelbuild/bazel-9.9.9-linux-x86_64" ] && [ ! -e "$dest/github-path" ] && [ ! -e "$dest/home/.bazelrc" ] && echo true || echo false)"
 
 begin_case action-omits-options
 run_action false false '' false

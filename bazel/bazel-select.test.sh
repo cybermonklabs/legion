@@ -1031,7 +1031,7 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "dispatch_browser is answered for its own job, and preview, which selects no job, for its unit" \
   "$(is "$(value dispatch_browser)/$(value preview)" false/false)"
 
-echo "case: the leg verb: a whole file's share, and a reached file as it stands"
+echo "case: the leg verb: a whole file's share, and a reached file as it stands, a file of no label too"
 leg_dir="$work/leg"
 mkdir -p "$leg_dir"
 printf 'whole\n//tools/...\n-//tools/models/...\n' > "$leg_dir/whole.txt"
@@ -1048,6 +1048,10 @@ check "a build unit's whole file gives its patterns to leg 1" \
 printf '//a:b_test\n//a:c_test\n' > "$leg_dir/reached.txt"
 check "a reached file is the leg's targets as written" \
   "$(is "$("$select_script" leg "$leg_dir/reached.txt" 2 1 test | tr '\n' ' ')" "//a:b_test //a:c_test ")"
+: > "$leg_dir/empty.txt"
+printf ' \n\t\n' > "$leg_dir/blank.txt"
+check "an empty and a blank leg file each give one empty line, the pattern file Bazel is handed" \
+  "$(is "$("$select_script" leg "$leg_dir/empty.txt" 1 1 test | tr '\n' N)/$("$select_script" leg "$leg_dir/blank.txt" 2 1 test | tr '\n' N)" N/N)"
 
 echo "case: invocation gives the entire Bazel argv, without shell expansion or free-form additions"
 invocation_dir="$work/invocation"
@@ -1139,10 +1143,11 @@ echo "case: runtime-id is the test runtime identity a shell line writes, sha256s
 runtime_root=$(repo runtime-id)
 printf '# images\n' > "$runtime_root/.github/ci-images.yaml"
 printf '# tools\n' > "$runtime_root/.github/ci-tools.yaml"
-# inline_runtime_id <workflow file>: the identity as a shell line writes it, sha256sum over sha256sum.
+# inline_runtime_id <root> <workflow file>: the identity as a shell line writes it in that checkout,
+# sha256sum over sha256sum.
 inline_runtime_id() {
   local id
-  id=$(cd "$runtime_root" && sha256sum -- "$1" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+  id=$(cd "$1" && sha256sum -- "$2" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
   echo "${id%% *}"
 }
 # runtime_id <workflow file>: the verb in that repository; sets runtime_out, runtime_status and
@@ -1155,14 +1160,14 @@ runtime_id() {
 runtime_id .github/workflows/ci-job-daemon-go.yaml
 daemon_runtime=$runtime_out
 check "it prints the sha256 of sha256sum's lines for the workflow and the pin files, as the shell line writes it" \
-  "$(is "$runtime_status/$daemon_runtime" "0/$(inline_runtime_id .github/workflows/ci-job-daemon-go.yaml)")"
+  "$(is "$runtime_status/$daemon_runtime" "0/$(inline_runtime_id "$runtime_root" .github/workflows/ci-job-daemon-go.yaml)")"
 runtime_id .github/workflows/ci.yaml
 check "  another workflow gives its own, as the shell line's does" \
-  "$(is "$runtime_out/$([ "$runtime_out" != "$daemon_runtime" ] && echo differs)" "$(inline_runtime_id .github/workflows/ci.yaml)/differs")"
+  "$(is "$runtime_out/$([ "$runtime_out" != "$daemon_runtime" ] && echo differs)" "$(inline_runtime_id "$runtime_root" .github/workflows/ci.yaml)/differs")"
 printf '# tools moved\n' > "$runtime_root/.github/ci-tools.yaml"
 runtime_id .github/workflows/ci-job-daemon-go.yaml
 check "  a change to a pin file changes it, as it changes the shell line's" \
-  "$(is "$runtime_out/$([ "$runtime_out" != "$daemon_runtime" ] && echo differs)" "$(inline_runtime_id .github/workflows/ci-job-daemon-go.yaml)/differs")"
+  "$(is "$runtime_out/$([ "$runtime_out" != "$daemon_runtime" ] && echo differs)" "$(inline_runtime_id "$runtime_root" .github/workflows/ci-job-daemon-go.yaml)/differs")"
 : > "$runtime_root/.github/workflows/empty.yaml"
 runtime_id .github/workflows/empty.yaml
 check "an empty workflow file is refused, exit 1, naming it" \
@@ -1543,14 +1548,15 @@ run_effective() {
 }
 # pair <job>: that job's one pair in effective.json.
 pair() { jq -c --arg job "$1" '.pairs[] | select(.job == $job)' "$effective"; }
-# expected_labels <file content>: the targets the leg verb gives leg 1 of 1 of a whole file.
-expected_labels() {
-  printf '%s\n' "$1" > "$work/expected-whole.txt"
-  BAZEL="$work/bazel" STUB_LOG="$work/expected-queries.log" STUB_TESTS="$testdata/tests.txt" \
-    "$select_script" leg "$work/expected-whole.txt" 1 1 test
+# leg_share <file content> <legs> <leg>: the targets the leg verb gives that leg of a test unit's
+# leg file of that content.
+leg_share() {
+  printf '%s\n' "$1" > "$work/leg-share.txt"
+  BAZEL="$work/bazel" STUB_LOG="$work/leg-share-queries.log" STUB_TESTS="$testdata/tests.txt" \
+    "$select_script" leg "$work/leg-share.txt" "$2" "$3" test
 }
 
-echo "case: effective on an empty affected answer: the always-run job's unconditional unit is admitted and runs whole as no leg file lists it; a job its output leaves false is not admitted"
+echo "case: effective on an empty affected answer: the always-run job's unconditional unit is admitted, and its leg fails as in CI, where an answer that lists no unit uploads no bazel-reached; a job its output leaves false is not admitted"
 root=$(effective_repo effective-empty)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" local '{}' go-leaf
@@ -1561,23 +1567,20 @@ answer_again "$root"
 check "the answer lists no unit" "$(is "$(units)/$(value text_checks)" '{}/false')"
 run_effective "$root"
 check "effective exits 0, and writes schema 1" "$(is "$effective_status/$(jq .schema "$effective")" 0/1)"
-check "lint's one pair is admitted on leg 1, from no leg file: the unit whole, for the action's own reason" \
-  "$(is "$(pair lint | jq -c '[.admitted, .leg, .source, .why]')" '[true,1,"whole-unlisted","the artifact bazel-reached holds no lint/lint.1.txt"]')"
-check "  its labels are every test of the unit's patterns" \
-  "$(is "$(pair lint | jq -r '.labels[]')" "$(grep '^//tools[/:]' "$testdata/tests.txt" | LC_ALL=C sort)")"
-check "  which resolve-leg gives that leg" \
-  "$(is "$(pair lint | jq -c .labels)" "$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
-    "$select_script" resolve-leg "$root.run/reached" lint lint 1 test success success | jq -c .labels)")"
-check "  its patterns are the unit's BAZEL_TARGETS, and its legs the unit's one leg, as resolve-leg gives them" \
-  "$(is "$(pair lint | jq -c '[.patterns, .legs]')" '[["//tools/..."],1]')"
+check "lint's one pair is admitted on leg 1, and refused for the action's own reason: bazel-reached holds no file, so its download failed while changes succeeded" \
+  "$(is "$(pair lint | jq -c '[.admitted, .leg, .source, .why]')" "[true,1,null,\"the download of the artifact bazel-reached ended failure while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of lint/lint whole could leave out a target another leg does not run\"]")"
+check "  so its labels are none, and unresolved" \
+  "$(is "$(pair lint | jq -c '[.labels, (.unresolved | index("labels") != null)]')" '[[],true]')"
+check "  its patterns are the unit's BAZEL_TARGETS, and its legs unknown" \
+  "$(is "$(pair lint | jq -c '[.patterns, .legs]')" '[["//tools/..."],null]')"
 check "  its inputs are the invocation verb's, at the action's defaults" \
   "$(is "$(pair lint | jq -c .inputs)" '{"command":"test","flags":[],"go-cpu-exec":"","startup-flags":[]}')"
-check "  it reads no fact only CI holds, so it is complete" "$(is "$(pair lint | jq -c '[.unresolved, .complete]')" '[[],true]')"
+check "  it reads no fact only CI holds, but its labels are unresolved, so it is not complete" \
+  "$(is "$(pair lint | jq -c '[.unresolved, .complete]')" '[["labels"],false]')"
 check "  and its setup call exports the Go environment" "$(is "$(pair lint | jq -c '.setup_bazel_calls | map(.export_go_env)')" '[true]')"
-lint_runtime=$(cd "$root" && sha256sum -- .github/workflows/ci-job-lint.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
 lint_pair_runtime=$(pair lint | jq -r .runtime_id)
 check "  its runtime_id is the runtime-id verb's of the file that defines its sub-job, and the shell line's" \
-  "$(is "$lint_pair_runtime/$lint_pair_runtime" "$(cd "$root" && "$select_script" runtime-id .github/workflows/ci-job-lint.yaml)/${lint_runtime%% *}")"
+  "$(is "$lint_pair_runtime/$lint_pair_runtime" "$(cd "$root" && "$select_script" runtime-id .github/workflows/ci-job-lint.yaml)/$(inline_runtime_id "$root" .github/workflows/ci-job-lint.yaml)")"
 check "the job is always run in ci-ok's classes, and admitted" \
   "$(is "$(jq -c '.jobs.lint | [.class, .admitted]' "$effective")" '["always_run",true]')"
 check "text-checks, whose output the answer left false, is not admitted, and its pair requests nothing" \
@@ -1607,6 +1610,15 @@ check "  a step's run and env as CI gives them, an env value that reads the runn
 check "  and the inline job's one step" \
   "$(is "$(jq -c '[.always_run.conflicts | .admitted, (.runs[] | [.workflow, .job, (.steps | map([.run, .admitted]))])]' "$effective")" \
     '[true,[".github/workflows/ci.yaml","conflicts",[["echo no conflicts",true]]]]')"
+# A bazel-reached that holds a file, but none of lint's: CI uploads it, the download succeeds, and
+# lint's leg runs the unit whole.
+mkdir -p "$root.run/reached/text-checks"
+printf '//packages/daemon/internal/textcheck:textcheck_test\n' > "$root.run/reached/text-checks/text-checks.1.txt"
+run_effective "$root"
+check "with another unit's file in bazel-reached, lint's pair reads none of its own: the unit whole, for the action's own reason, complete" \
+  "$(is "$(pair lint | jq -c '[.source, .why, .legs, .unresolved, .complete]')" '["whole-unlisted","the artifact bazel-reached holds no lint/lint.1.txt",1,[],true]')"
+check "  its labels are every test of the unit's patterns" \
+  "$(is "$(pair lint | jq -r '.labels[]')" "$(grep '^//tools[/:]' "$testdata/tests.txt" | LC_ALL=C sort)")"
 
 echo "case: effective on a held-back lane: a pull request without its label does not admit it, one with the label does, and a local run, a pull request with no labels, does not"
 root=$(effective_repo effective-lane)
@@ -1630,7 +1642,7 @@ check "the pull request with the lane label admits it" "$(is "$(lane)/$(jq -c .d
 check "  on the answer's whole file, for the answer's reason, with the step's own flags" \
   "$(is "$(pair envoy-go-checks | jq -c '[.source, .why, .inputs.flags]')" '["whole","this change edits .github/workflows/ci.yaml",["--test_timeout=900"]]')"
 check "  its labels the leg split of that whole file" \
-  "$(is "$(pair envoy-go-checks | jq -r '.labels[]')" "$(expected_labels $'whole\n//.github/ci/jobs:envoy-go-checks_steps\n//packages/envoy/scripts/...')")"
+  "$(is "$(pair envoy-go-checks | jq -r '.labels[]')" "$(leg_share $'whole\n//.github/ci/jobs:envoy-go-checks_steps\n//packages/envoy/scripts/...' 1 1)")"
 run_select "$root" local '{}' go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
 run_effective "$root"
 check "a local run selects as a pull request with no labels: the label term holds the suite back, as on the pull request without its label" \
@@ -1642,17 +1654,11 @@ run_effective "$root" GITHUB_EVENT_NAME=pull_request GITHUB_ACTIONS=true CI=true
   GITHUB_REF=refs/pull/7/merge GITHUB_SHA=abc
 check "  and the local export is the same byte for byte under a pull request's GitHub and CI variables" \
   "$(cmp -s "$work/effective-local.json" "$effective" && echo true || echo false)"
-# daemon_share <leg>: the targets that leg of daemon-go/legs takes when the answer runs it whole.
-daemon_share() {
-  printf 'whole\n//packages/daemon/...\n' > "$work/daemon-whole.txt"
-  BAZEL="$work/bazel" STUB_LOG="$work/daemon-queries.log" STUB_TESTS="$testdata/tests.txt" \
-    "$select_script" leg "$work/daemon-whole.txt" 2 "$1" test
-}
 check "the local run's daemon-go, its legs matrix read from the answer: a pair on each of its two legs, admitted" \
   "$(is "$(jq -c '[.pairs[] | select(.job == "daemon-go") | [.leg, .admitted, .source, .matrix.leg]]' "$work/effective-local.json")" \
     '[[1,true,"whole",1],[2,true,"whole",2]]')"
 check "  each with its leg's share of the whole unit" \
-  "$(is "$(jq -r '.pairs[] | select(.job == "daemon-go" and .leg == 2) | .labels[]' "$work/effective-local.json")" "$(daemon_share 2)")"
+  "$(is "$(jq -r '.pairs[] | select(.job == "daemon-go" and .leg == 2) | .labels[]' "$work/effective-local.json")" "$(leg_share $'whole\n//packages/daemon/...' 2 2)")"
 
 echo "case: effective on a step whose flag and env read another step's outputs: they stay unresolved, and the pair is not claimed complete"
 memory=$(jq -c '.pairs[] | select(.job == "dispatch-memory")' "$work/effective-local.json")
@@ -1723,12 +1729,6 @@ run_action_step() {
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
 }
-# whole_share <leg>: the targets that leg of daemon-go/legs takes when the answer runs it whole.
-whole_share() {
-  printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$work/action-whole.txt"
-  BAZEL="$work/bazel" STUB_LOG="$work/action-queries.log" STUB_TESTS="$testdata/tests.txt" \
-    "$select_script" leg "$work/action-whole.txt" 3 "$1" test
-}
 SUCCEEDED='{"result": "success", "outputs": {}}'
 FAILED='{"result": "failure", "outputs": {}}'
 # changes failed before its upload step: no artifact, and every leg runs its share of the unit
@@ -1740,7 +1740,7 @@ for leg in 1 2 3; do
   run_action_step "$run" "$FAILED" "$leg" false failure
   check "changes failed and left no artifact, leg $leg of 3: exits 0" "$(is "$action_status" 0)"
   check "  runs bazel test once" "$(is "$(grep -c '^test --config=ci ' "$run/ran.log" || true)" 1)"
-  check "  on the leg's share of the unit whole, as a whole file of the answer gives it" "$(is "$ran" "$(whole_share "$leg")")"
+  check "  on the leg's share of the unit whole, as a whole file of the answer gives it" "$(is "$ran" "$(leg_share "$DAEMON_LEGS_WHOLE" 3 "$leg")")"
   [ "$leg" != 1 ] || no_artifact_out=$action_out
   every="$every$ran"$'\n'
 done
@@ -1759,7 +1759,7 @@ check "  naming the download" \
 # leg's share of the unit whole, which for one leg is the whole unit.
 run_action_step "$run" "" 1 false failure
 check "the download failed, no changes handed in: exits 0, on its share of the unit whole" \
-  "$(is "$action_status/$ran" "0/$(whole_share 1)")"
+  "$(is "$action_status/$ran" "0/$(leg_share "$DAEMON_LEGS_WHOLE" 3 1)")"
 check "  and says why" \
   "$(contains "$action_out" "::warning::bazel-test: no changes was handed in and the artifact bazel-reached did not download, so daemon-go/legs runs whole")"
 run_action_step "$run" "$SUCCEEDED" 1 true failure
@@ -1772,7 +1772,7 @@ mkdir -p "$run/bazel-reached/daemon-go"
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
 run_action_step "$run" "$SUCCEEDED" 2
 check "the download succeeded with no file for leg 2: exits 0, on its share of the unit whole" \
-  "$(is "$action_status/$ran" "0/$(whole_share 2)")"
+  "$(is "$action_status/$ran" "0/$(leg_share "$DAEMON_LEGS_WHOLE" 3 2)")"
 check "  and says why" \
   "$(contains "$action_out" "::warning::bazel-test: the artifact bazel-reached holds no daemon-go/legs.2.txt, so daemon-go/legs runs whole")"
 run="$work/action-failed"
@@ -1780,7 +1780,7 @@ mkdir -p "$run/bazel-reached/daemon-go"
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
 run_action_step "$run" "$FAILED" 1
 check "changes failed, and the artifact names one test for the leg: exits 0" "$(is "$action_status" 0)"
-check "  runs the leg's share of the unit whole, not the file's one test" "$(is "$ran" "$(whole_share 1)")"
+check "  runs the leg's share of the unit whole, not the file's one test" "$(is "$ran" "$(leg_share "$DAEMON_LEGS_WHOLE" 3 1)")"
 check "  and says why" \
   "$(contains "$action_out" "::warning::bazel-test: ci.yaml's first job (changes) ended failure, so daemon-go/legs runs whole")"
 run_action_step "$run" "$SUCCEEDED" 1
@@ -1805,53 +1805,40 @@ check "the run after a list-only step, its artifact gone, runs the targets that 
 check "  and says so" "$(contains "$action_out" "bazel-test: daemon-go/legs leg 1 runs the targets its list-only step read")"
 run_action_step "$run" "$FAILED" 2 true
 check "list-only, changes failed: its labels are the leg's share of the unit whole, as the run takes it" \
-  "$(is "$action_status/$labels" "0/$(whole_share 2 | jq -R . | jq -sc .)")"
+  "$(is "$action_status/$labels" "0/$(leg_share "$DAEMON_LEGS_WHOLE" 3 2 | jq -R . | jq -sc .)")"
 check "  and runs no bazel test" "$(is "$(cat "$run/ran.log")" "")"
 run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
 
-echo "case: resolve-leg is the action's rule: for a leg file, a whole file and no file, its labels and reason are what the action's step runs and says"
-run="$work/action-parity"
+echo "case: resolve-leg is the action's rule: for a leg file, a whole file and no file, the source, reason, legs and patterns it gives"
+run="$work/resolve-leg"
 mkdir -p "$run/bazel-reached/daemon-go"
 # resolved_leg <leg> [<changes result> <download outcome>]: the resolver's answer for that leg of
-# daemon-go/legs, over this run's bazel-reached, as the step above hands it the same inputs.
+# daemon-go/legs, over this run's bazel-reached, changes and the download succeeded unless given.
 resolved_leg() {
-  (cd "$action_root" && BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
-    "$select_script" resolve-leg "$run/bazel-reached" daemon-go legs "$1" test "${2:-success}" "${3:-success}")
+  (cd "$action_root" && "$select_script" resolve-leg "$run/bazel-reached" daemon-go legs "$1" "${2:-success}" "${3:-success}")
 }
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
-run_action_step "$run" "$SUCCEEDED" 1
-resolved=$(resolved_leg 1)
-check "a leg file: listed, no reason, and the labels the step ran" \
-  "$(is "$(jq -c '[.source, .why]' <<<"$resolved")/$(jq -r '.labels[]' <<<"$resolved")" "[\"listed\",null]/$ran")"
-check "  and the step runs the leg as listed, with no warning" "$(is "$action_status/$(contains "$action_out" '::warning::')" 0/false)"
+check "a leg file: listed, no reason, over the unit's one leg file, and no patterns" \
+  "$(is "$(resolved_leg 1)" '{"source":"listed","why":null,"legs":1,"patterns":null}')"
 for n in 1 2 3; do printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$run/bazel-reached/daemon-go/legs.$n.txt"; done
-run_action_step "$run" "$SUCCEEDED" 2
-resolved=$(resolved_leg 2)
-check "a whole file: whole, no reason, over the unit's 3 leg files, and the labels the step ran" \
-  "$(is "$(jq -c '[.source, .why, .legs]' <<<"$resolved")/$(jq -r '.labels[]' <<<"$resolved")" "[\"whole\",null,3]/$ran")"
-check "  which are leg 2's share as the leg verb splits the unit" "$(is "$ran" "$(whole_share 2)")"
+check "a whole file: whole, no reason, over the unit's 3 leg files, and no patterns" \
+  "$(is "$(resolved_leg 2)" '{"source":"whole","why":null,"legs":3,"patterns":null}')"
 rm "$run/bazel-reached/daemon-go/legs.3.txt"
-run_action_step "$run" "$SUCCEEDED" 3
-resolved=$(resolved_leg 3)
-check "no file for the leg: whole-unlisted, over the unit's 3 legs, and the labels the step ran" \
-  "$(is "$(jq -c '[.source, .legs]' <<<"$resolved")/$(jq -r '.labels[]' <<<"$resolved")" "[\"whole-unlisted\",3]/$ran")"
-check "  its reason the one the step's warning gives" \
-  "$(is "$(jq -r .why <<<"$resolved")/$(contains "$action_out" "::warning::bazel-test: $(jq -r .why <<<"$resolved"), so daemon-go/legs runs whole: leg 3 takes its share of the unit's 3 leg(s)")" \
-    "the artifact bazel-reached holds no daemon-go/legs.3.txt/true")"
-run_action_step "$run" "$SUCCEEDED" 1 false failure
+check "no file for the leg: whole-unlisted, with its reason, over the unit's 3 legs, with the unit's patterns" \
+  "$(is "$(resolved_leg 3)" '{"source":"whole-unlisted","why":"the artifact bazel-reached holds no daemon-go/legs.3.txt","legs":3,"patterns":["//packages/daemon/...","-//packages/daemon/internal/daemon:all","-//packages/daemon/cmd/legion:all"]}')"
 resolved_status=0
 resolved_err=$(resolved_leg 1 success failure 2>&1 >/dev/null) || resolved_status=$?
-check "a failed download while changes succeeded: the resolver refuses, exit 1, with the step's own error line" \
-  "$(is "$resolved_status/$action_status/$(grep -cxF -- "$resolved_err" <<<"$action_out")" 1/1/1)"
+check "a failed download while changes succeeded: the resolver refuses, exit 1, with the action's error line" \
+  "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the download of the artifact bazel-reached ended failure while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of daemon-go/legs whole could leave out a target another leg does not run")"
 
-echo "case: the step gives what the step with its rule written inline gives: the same targets, argv, runtime identity, outputs and annotations, on every way a leg is read"
-# inline_step: the action's step with the runtime identity, the leg's targets and Bazel's argv
+echo "case: the step gives what the step with its rule written inline gives: the same targets, argv, runtime identity, outputs, annotations and artifact, on every way a leg is read"
+# inline_step: the action's step with the runtime identity, the leg's file and Bazel's argv
 # computed in shell, not by the runtime-id, resolve-leg and invocation verbs. Each row below runs it
-# and the step on the same inputs, each in its own copy of one RUNNER_TEMP, and holds the two to
-# one record (step_record).
+# (with main's leg verb, main_select below) and the step on the same inputs, each in its own copy of
+# one RUNNER_TEMP, and holds the two to one record (step_record).
 inline_step="$work/inline-step.sh"
 cat > "$inline_step" <<'STEP'
 set -euo pipefail
@@ -1958,8 +1945,9 @@ STEP
 # step_record <step> <run dir> <changes JSON> <leg> <list-only> <download> [env...]: that step for
 # daemon-go/legs on that leg, with RUNNER_TEMP at <run dir>, as run_action_step runs it, and what it
 # did: its exit status and output, the targets and argv Bazel was handed, the
-# LEGION_TEST_RUNTIME_ID Bazel started with, its labels output and the go-test-events it left, with
-# <run dir> written as RUN.
+# LEGION_TEST_RUNTIME_ID Bazel started with, its labels output, the go-test-events it left, and each
+# file of each leg's directory the BEP artifact uploads, with its content, with <run dir> written as
+# RUN.
 step_record() {
   local step=$1 run=$2 changes=$3 leg=$4 list_only=$5 download=$6 status=0 out
   shift 6
@@ -1991,20 +1979,42 @@ step_record() {
       (cd "$run" && find go-test-events | LC_ALL=C sort)
       cat "$run/go-test-events/bazel/invocations.jsonl" 2>/dev/null || true
     fi
+    echo "artifact:"
+    if [ -d "$run/bazel-test" ]; then
+      (cd "$run/bazel-test" && find . -mindepth 2 -type f | LC_ALL=C sort | while IFS= read -r file; do
+        echo "$file:"
+        tr '\0' '\n' < "$file"
+      done)
+    fi
   } | sed "s|$run|RUN|g"
 }
-pair_root="$work/step-pair"
-# pair_fresh <template dir>: two copies of a RUNNER_TEMP, one for the step and one for inline_step.
-pair_fresh() {
-  rm -rf "$pair_root.now" "$pair_root.inline"
-  cp -R "$1" "$pair_root.now"
-  cp -R "$1" "$pair_root.inline"
+# main_select: the bazel-select.sh inline_step runs (GITHUB_ACTION_PATH under it), which is this
+# checkout's but for main's leg verb (592edeaf) on a leg file of no label: that verb printed the
+# file's labels joined by newlines and a newline, so one empty line, and the step ran Bazel on it.
+main_select="$work/main-select"
+mkdir -p "$main_select/.github/actions/bazel-test" "$main_select/bazel"
+cat > "$main_select/bazel/bazel-select.sh" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = leg ] && [ -f "\$2" ] && ! grep -q '[^[:space:]]' "\$2"; then
+  echo
+  exit 0
+fi
+exec "$select_script" "\$@"
+SH
+chmod +x "$main_select/bazel/bazel-select.sh"
+parity_root="$work/step-parity"
+# parity_fresh <template dir>: two copies of a RUNNER_TEMP, one for the step and one for inline_step.
+parity_fresh() {
+  rm -rf "$parity_root.now" "$parity_root.inline"
+  cp -R "$1" "$parity_root.now"
+  cp -R "$1" "$parity_root.inline"
 }
-# pair_run <changes JSON> <leg> <list-only> <download> [env...]: both steps on those inputs, each in
-# its own copy; sets now_record and inline_record.
-pair_run() {
-  now_record=$(step_record "$action_step" "$pair_root.now" "$@")
-  inline_record=$(step_record "$inline_step" "$pair_root.inline" "$@")
+# parity_run <changes JSON> <leg> <list-only> <download> [env...]: both steps on those inputs, each in
+# its own copy, inline_step with main_select; sets now_record and inline_record.
+parity_run() {
+  now_record=$(step_record "$action_step" "$parity_root.now" "$@")
+  inline_record=$(step_record "$inline_step" "$parity_root.inline" "$@" \
+    GITHUB_ACTION_PATH="$main_select/.github/actions/bazel-test")
 }
 # same_as_inline <description>: the check that the two records are one; their difference goes to
 # stderr where they are not.
@@ -2018,65 +2028,101 @@ same_as_inline() {
 }
 templates="$work/step-templates"
 mkdir -p "$templates/none" "$templates/no-job/bazel-reached" "$templates/listed/bazel-reached/daemon-go" \
-  "$templates/whole/bazel-reached/daemon-go"
+  "$templates/whole/bazel-reached/daemon-go" "$templates/empty/bazel-reached/daemon-go"
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$templates/listed/bazel-reached/daemon-go/legs.1.txt"
 for n in 1 2 3; do printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$templates/whole/bazel-reached/daemon-go/legs.$n.txt"; done
 # Files no leg of the unit counts: another unit named this one's name and more, and a non-number leg.
 printf '//a:b_test\n' > "$templates/whole/bazel-reached/daemon-go/legs.more.1.txt"
 printf '//a:b_test\n' > "$templates/whole/bazel-reached/daemon-go/legs.x.txt"
-pair_fresh "$templates/none"
+# Leg files of no label: an empty one and a blank one.
+: > "$templates/empty/bazel-reached/daemon-go/legs.1.txt"
+printf ' \n\t\n' > "$templates/empty/bazel-reached/daemon-go/legs.2.txt"
+parity_fresh "$templates/none"
 for leg in 1 2 3; do
-  pair_run "$FAILED" "$leg" false failure
+  parity_run "$FAILED" "$leg" false failure
   same_as_inline "changes failed and left no artifact, leg $leg of 3: its share of the unit whole, as inline"
 done
-pair_run "$SUCCEEDED" 1 false failure
+parity_run "$SUCCEEDED" 1 false failure
 same_as_inline "the download failed while changes succeeded: the same refusal, and no Bazel"
 check "  which ends the step, exit 1" "$(contains "$now_record" '^status 1$')"
-pair_run "" 1 false failure
+parity_run "" 1 false failure
 same_as_inline "no changes handed in and the download failed: the unit whole, as inline"
-pair_fresh "$templates/no-job"
-pair_run "$SUCCEEDED" 2 false success
+parity_fresh "$templates/no-job"
+parity_run "$SUCCEEDED" 2 false success
 same_as_inline "the artifact holds no file of the job: the unit whole, as inline"
-pair_fresh "$templates/listed"
-pair_run "$SUCCEEDED" 1 false success
+parity_fresh "$templates/listed"
+parity_run "$SUCCEEDED" 1 false success
 same_as_inline "a listed leg: its file's targets, Bazel's argv, the runtime identity and the test evidence, as inline"
 check "  Bazel ran the file's one test, under a runtime identity" \
   "$(is "$(contains "$now_record" '^//packages/daemon/internal/lookpath:lookpath_test$')/$(contains "$now_record" '^[0-9a-f]\{64\}$')" true/true)"
-pair_run "$SUCCEEDED" 2 false success
+parity_run "$SUCCEEDED" 2 false success
 same_as_inline "no file for the leg: its share of the unit whole, as inline"
-pair_run "$FAILED" 1 false success
+parity_run "$FAILED" 1 false success
 same_as_inline "changes failed, with the artifact: the unit whole, not the file, as inline"
-pair_run "" 1 false success
+parity_run "" 1 false success
 same_as_inline "no changes handed in: the artifact alone, as inline"
-pair_run "$SUCCEEDED" 1 false success WORKFLOW_FILE=.github/workflows/ci-job-daemon-go.yaml
+parity_run "$SUCCEEDED" 1 false success WORKFLOW_FILE=.github/workflows/ci-job-daemon-go.yaml
 same_as_inline "another calling workflow: its own runtime identity, as inline"
-pair_run "$SUCCEEDED" 1 false success COMMAND=build STARTUP_FLAGS=--host_jvm_args=-Xmx1g \
+parity_run "$SUCCEEDED" 1 false success COMMAND=build STARTUP_FLAGS=--host_jvm_args=-Xmx1g \
   FLAGS='--config=race  --test_timeout=60' GO_CPU_EXEC=.github/scripts/go-cpu-exec.py
 same_as_inline "build, with startup flags, flags and the CPU wrapper: the same argv and CPU directory, and no test evidence"
-pair_run "$SUCCEEDED" 1 false success STARTUP_FLAGS=$'--host_jvm_args=-Xmx1g\t--server_javabase=/jdk' \
+parity_run "$SUCCEEDED" 1 false success STARTUP_FLAGS=$'--host_jvm_args=-Xmx1g\t--server_javabase=/jdk' \
   FLAGS='--test_env=EXAMPLE=value --test_arg=* --test_arg=\literal' GO_CPU_EXEC=.github/scripts/go-cpu-exec.py
 same_as_inline "test, with the CPU wrapper and literal flag words: the same argv, CPU directory and test evidence"
 check "  whose argv holds the wrapper as one word" \
   "$(contains "$now_record" "^--run_under=$action_root/.github/scripts/go-cpu-exec.py --bazel\$")"
-pair_run "$SUCCEEDED" 1 false success COMMAND=run
+parity_run "$SUCCEEDED" 1 false success STARTUP_FLAGS=$'--host_jvm_args=-Xmx1g\r\n--batch' \
+  FLAGS=$' --config=race\f--test_timeout=60\r --test_env=EXAMPLE\t\n--second-line --test_timeout=1'
+same_as_inline "flags and startup flags of two lines, with a carriage return and a form feed: the first line's words, split on spaces and tabs alone, as inline"
+parity_run "$SUCCEEDED" 1 false success COMMAND=run
 same_as_inline "a command other than test or build: the same refusal"
-pair_run "failure" 1 false success
+parity_run "failure" 1 false success
 same_as_inline "changes that are no toJSON(needs.changes): the same refusal"
-pair_run "$FAILED" 1 false success UNIT=nosuch
+parity_run "$FAILED" 1 false success UNIT=nosuch
 same_as_inline "a unit run whole that no BAZEL_UNIT names: the same refusal"
-pair_run "$SUCCEEDED" 1 true success
+parity_run "$SUCCEEDED" 1 true success
 same_as_inline "list-only on a listed leg: the same labels output, and no Bazel"
-rm "$pair_root.now/bazel-reached/daemon-go/legs.1.txt" "$pair_root.inline/bazel-reached/daemon-go/legs.1.txt"
-pair_run "$SUCCEEDED" 1 false failure
+rm "$parity_root.now/bazel-reached/daemon-go/legs.1.txt" "$parity_root.inline/bazel-reached/daemon-go/legs.1.txt"
+parity_run "$SUCCEEDED" 1 false failure
 same_as_inline "  the run after it, its artifact gone and its download failed: the targets the list-only step read"
-pair_fresh "$templates/whole"
-pair_run "$SUCCEEDED" 2 false success
+parity_fresh "$templates/whole"
+parity_run "$SUCCEEDED" 2 false success
 same_as_inline "a whole file over the unit's three leg files, others beside them: leg 2's share, as inline"
-pair_run "$FAILED" 3 true success
+parity_run "$FAILED" 3 true success
 same_as_inline "list-only, changes failed: the share of the unit whole as labels, as inline"
-pair_run "$SUCCEEDED" 1 false success COMMAND=build
+parity_run "$SUCCEEDED" 1 false success COMMAND=build
 same_as_inline "a whole file built: its patterns on leg 1, as inline"
-pair_run "$SUCCEEDED" 2 false success COMMAND=build
+parity_run "$SUCCEEDED" 2 false success COMMAND=build
 same_as_inline "  and nothing on leg 2, as inline"
+parity_run "$SUCCEEDED" 2 false success STUB_FAIL=1
+same_as_inline "a whole file whose query fails: the leg verb's refusal, after the same empty targets file, as inline"
+check "  which names that verb" "$(contains "$now_record" '^::error::bazel-select leg: ')"
+parity_run "$FAILED" 1 false success STUB_FAIL=1
+same_as_inline "the unit run whole, its query failing: the warning, the whole file and the leg verb's refusal, as inline"
+parity_fresh "$templates/empty"
+parity_run "$SUCCEEDED" 1 false success
+same_as_inline "an empty leg file: Bazel handed one empty line as its pattern file, as inline"
+check "  so Bazel ran on it" "$(contains "$now_record" '^--target_pattern_file=RUN/bazel-test/daemon-go-legs-1/targets.txt$')"
+parity_run "$SUCCEEDED" 2 false success
+same_as_inline "  and a blank one, as inline"
+parity_run "$SUCCEEDED" 2 true success
+same_as_inline "  whose list-only labels are that one empty line, as inline"
+# Units that cannot be read, in the workflows of the step's checkout: a leg run whole reads them.
+daemon_go_workflow="$action_root/.github/workflows/ci-job-daemon-go.yaml"
+cp "$daemon_go_workflow" "$work/ci-job-daemon-go.yaml"
+cat >> "$daemon_go_workflow" <<'YAML'
+  daemon-go-unreadable:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/no unit
+      BAZEL_TARGETS: //packages/daemon/...
+    steps:
+      - run: "true"
+YAML
+parity_fresh "$templates/none"
+parity_run "$FAILED" 1 false failure
+same_as_inline "units that cannot be read, on a leg run whole: the units verb's refusal, as inline"
+check "  which names that verb" "$(contains "$now_record" '^::error::bazel-select units: the units cannot be read: ')"
+cp "$work/ci-job-daemon-go.yaml" "$daemon_go_workflow"
 
 summary "bazel/bazel-select.sh"

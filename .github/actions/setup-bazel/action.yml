@@ -72,7 +72,10 @@ runs:
         # shellcheck source=.github/actions/setup-bazel/bootstrap.sh
         . "$GITHUB_ACTION_PATH/bootstrap.sh"
         bin="$RUNNER_TEMP/bazel-bin"
-        setup_bazel_install "$GITHUB_WORKSPACE" "$bin" "$RUNNER_TEMP/bazelisk" "$WITH_BAZEL_DIFF"
+        # Reuse false: each call fetches every row again and overwrites what an earlier call of the
+        # job left, so a later call under a fault reads the fault. bazel-diff comes after the
+        # launcher's and Go's environment are written, as this step has always ordered them.
+        setup_bazel_install_bazel "$GITHUB_WORKSPACE" "$bin" "$RUNNER_TEMP/bazelisk" false
         {
           echo "BAZELISK_HOME=$BAZELISK_HOME"
           echo "BAZELISK_VERIFY_SHA256=$BAZELISK_VERIFY_SHA256"
@@ -83,6 +86,9 @@ runs:
             echo "GOMODCACHE=$(go env GOMODCACHE)"
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
+        fi
+        if [ "$WITH_BAZEL_DIFF" = true ]; then
+          setup_bazel_install_diff
         fi
         echo "$bin" >> "$GITHUB_PATH"
         # The caches every Bazel command of this job reads: `common` applies an option to each
@@ -95,7 +101,7 @@ runs:
           echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
           echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
         } > "$HOME/.bazelrc"
-        echo "setup-bazel: caches under /tmp/legion-bazel"
+        echo "setup-bazel: $setup_bazel_summary, caches under /tmp/legion-bazel"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the

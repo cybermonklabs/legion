@@ -120,19 +120,22 @@
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as the first job wrote
 #       them, or, for a `whole` file, the leg's share of `tests(<patterns>)` (command test) or the
-#       patterns themselves on leg 1 (command build).
+#       patterns themselves on leg 1 (command build). .github/actions/bazel-test runs it.
 #
-#   resolve-leg <reached dir> <job> <unit> <leg> <command> <changes result> <download outcome>
-#       What one leg runs, as .github/actions/bazel-test decides it, which runs this verb: the one
-#       place that rule is written. Its changes result is "" where no changes was handed in. The
-#       leg runs the unit whole, on the patterns and legs the units verb reads, where changes ended
-#       other than success, where none was handed in and the download of bazel-reached failed, or
-#       where bazel-reached holds no file for the leg; otherwise it runs its file, through the leg
-#       split. Prints one JSON object: source (listed, whole for a file that reads `whole`, or
-#       whole-unlisted for the unit whole), why (the reason it runs the unit whole, or null), legs
-#       (the count the leg's share is taken over) and labels. It refuses, as the action's own
-#       ::error::, a leg whose download failed while changes succeeded (its share of the unit
-#       whole could leave out a target its file named), and a unit no BAZEL_UNIT names.
+#   resolve-leg <reached dir> <job> <unit> <leg> <changes result> <download outcome>
+#       Which file one leg reads, as .github/actions/bazel-test decides it before it runs the leg
+#       verb on that file: the one place that rule is written. Its changes result is "" where no
+#       changes was handed in. The leg runs the unit whole, on the patterns and legs the units verb
+#       reads, where changes ended other than success, where none was handed in and the download
+#       of bazel-reached failed, or where bazel-reached holds no file for the leg; otherwise it
+#       reads its file. Prints one JSON object: source (listed, whole for a file that reads
+#       `whole`, or whole-unlisted for the unit whole), why (the reason it runs the unit whole, or
+#       null), legs (the count the leg's share is taken over) and patterns (for whole-unlisted the
+#       unit's patterns, which the action writes after the line `whole` into a whole file of its
+#       own; null otherwise). It refuses, as the action's own ::error::, a leg whose download
+#       failed while changes succeeded (its share of the unit whole could leave out a target its
+#       file named), and a unit no BAZEL_UNIT names; units it cannot read it refuses as the units
+#       verb, the verb that reads them.
 #
 #   units
 #       Prints, as one JSON object, the units as the answer reads them, each with where it runs:
@@ -166,8 +169,9 @@
 #       target-pattern files. Reads COMMAND, STARTUP_FLAGS, FLAGS and GO_CPU_EXEC from the
 #       environment, with the action's input defaults when absent. The action runs this argv
 #       without adding a word. Refuses a command other than test/build, an unresolved ${{
-#       expression in any input, or a go-cpu-exec without --go-cpu-dir. No shell quoting or
-#       expansion is applied to flags: whitespace alone splits them.
+#       expression in any input, or a go-cpu-exec without --go-cpu-dir. Startup flags and flags are
+#       split as the action's step split them with `read -r -a`: the first line alone, on spaces
+#       and tabs, with no shell quoting or expansion.
 #       Local callers may add only these host/evidence options: --output_base <dir> and
 #       --batch before the command; --keep_going, --execution_log_compact_file <file> and
 #       --profile <file> after it. No free-form extra Bazel arguments are accepted.
@@ -204,11 +208,13 @@
 #                   unit's BAZEL_TARGETS as the units verb reads them; admitted, true or false
 #                   where every gate on its path reads only the run's facts (the callers' if:,
 #                   the sub-job's, the step's: admission, each with its if: and reason) and null
-#                   otherwise; source, why, legs (the count its share is taken over) and labels,
-#                   from resolve-leg, for a pair not admitted false (source and legs null and why
-#                   the reason where they cannot be known); inputs, the invocation verb's (command,
-#                   startup-flags, flags, go-cpu-exec), which the consumer hands that verb;
-#                   runtime_id, the runtime-id
+#                   otherwise; source, why and legs (the count its share is taken over) from
+#                   resolve-leg, and labels, the leg verb's targets of the file it reads, for a
+#                   pair not admitted false (source and legs null and why the reason where they
+#                   cannot be known; a BAZEL_REACHED_DIR that holds no file is a failed download
+#                   of bazel-reached, since CI uploads no artifact of an empty directory); inputs,
+#                   the invocation verb's (command, startup-flags, flags, go-cpu-exec), which the
+#                   consumer hands that verb; runtime_id, the runtime-id
 #                   verb's of its workflow input; env, each env: of the workflow, sub-job and
 #                   step, a value null where it reads a fact the run does not give; forwarded,
 #                   for each bare --test_env=NAME of its flags, the value its env: gives,
@@ -232,8 +238,9 @@
 #       with no labels), GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT on any other event where they are
 #       set, ci.yaml's workflow_dispatch
 #       inputs, needs.changes, its result success and its outputs the changes job's (its run:
-#       steps run as ci_router_outputs runs them), and a sub-job's job.workflow_file_path, the file
-#       that defines it. No default stands in for a fact the run does not give: a read of
+#       steps run as ci_router_outputs runs them), and, in a bazel-test step's `workflow` input
+#       alone, job.workflow_file_path, the file that defines the step's sub-job. No default stands
+#       in for a fact the run does not give: a read of
 #       steps.<id>.outputs, any other job context, secrets, runner, env or a sibling job's needs
 #       leaves its expression unresolved. The status functions read as on a run where every job
 #       and step before succeeded. A pair that is not complete is not claimed to run as CI runs it.
@@ -315,7 +322,7 @@ case "$verb" in
     ;;
   plan | answer | leg | resolve-leg | units | effective | invocation | runtime-id) ;;
   *)
-    echo "usage: bazel/bazel-select.sh event-fields [--local] | plan | answer | leg <file> <legs> <leg> <command> | resolve-leg <reached dir> <job> <unit> <leg> <command> <changes result> <download outcome> | units | effective | invocation <path/options> | runtime-id <workflow file>" >&2
+    echo "usage: bazel/bazel-select.sh event-fields [--local] | plan | answer | leg <file> <legs> <leg> <command> | resolve-leg <reached dir> <job> <unit> <leg> <changes result> <download outcome> | units | effective | invocation <path/options> | runtime-id <workflow file>" >&2
     exit 2
     ;;
 esac
@@ -324,6 +331,7 @@ esac
 # of ci.yaml's jobs, which say the job each output selects, are .github/scripts/ci_ok_classes.py's.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir:$script_dir/../.github/scripts${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -332,10 +340,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
-import bazel_patterns
-from bazel_patterns import Graph, expression
+# yaml and bazel_patterns are imported where they are used, so the runtime-id and invocation verbs,
+# which parse no YAML and ask Bazel nothing, import neither.
 
 SELECT_DIR = Path(os.environ["BAZEL_SELECT_DIR"])
 REACHED_DIR = Path(os.environ["BAZEL_REACHED_DIR"])
@@ -374,14 +380,21 @@ def is_steps_target(label):
 class Failed(Exception):
     """The first job cannot answer, so the selector fails open."""
 
+    # The verb whose ::error:: names this refusal where it is not the verb that ran it: resolve-leg
+    # refuses units it cannot read as the units verb, the verb that reads them.
+    verb = None
+
 
 def flag_words(text):
-    """Whitespace words, with unresolved Actions expressions kept intact inside their word."""
-    if "${{" not in text:
-        return text.split()
+    """The words `read -r -a words <<<"$text"` makes of text, as .github/actions/bazel-test's step
+    split its flags: the first line alone, split on spaces and tabs, no word empty; an unresolved
+    Actions expression is kept intact inside its word."""
+    line = text.split("\n", 1)[0]
+    if "${{" not in line:
+        return [word for word in re.split(r"[ \t]+", line) if word]
     from ci_router_outputs import EMBEDDED
 
-    return [match.group(0) for match in re.finditer(r"(?:" + EMBEDDED.pattern + r"|\S)+", text, re.S)]
+    return [match.group(0) for match in re.finditer(r"(?:" + EMBEDDED.pattern + r"|[^ \t])+", line, re.S)]
 
 
 def output(pairs):
@@ -410,6 +423,14 @@ def pinned_bazel(commit):
 
 
 def load(path):
+    """A YAML file's document, parsed once a process: no caller changes what it reads."""
+    return parsed(str(path))
+
+
+@functools.cache
+def parsed(path):
+    import yaml
+
     try:
         return yaml.safe_load(Path(path).read_text()) or {}
     except (OSError, yaml.YAMLError) as error:
@@ -486,6 +507,16 @@ def env_values(block, context):
         except Refused:
             values[str(name)] = None
     return values
+
+
+def sub_job_admission(gates, sub_id, sub, path, context):
+    """The gates on a sub-job's call path, then its own if: as a gate."""
+    return [*gates, gate(sub, context, f"job {sub_id} of {path}")]
+
+
+def sub_job_env(path, sub, context):
+    """The env: of a sub-job's workflow and of the sub-job itself, each over the context."""
+    return {"workflow": env_values(load(path).get("env"), context), "job": env_values(sub.get("env"), context)}
 
 
 def caller_inputs(path, owner, decision=None):
@@ -724,9 +755,8 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved, gates=(), decisi
            "setup_bazel": bool(setup_steps), "restore_cache": any(call["restore_cache"] for call in setup_calls),
            "setup_bazel_calls": setup_calls, "steps": runs_unit}
     if decision is not None:
-        run["detail"] = {"gates": [*gates, gate(sub, context, f"job {sub_id} of {path}")],
-                         "env": {"workflow": env_values(load(path).get("env"), context),
-                                 "job": env_values(sub.get("env"), context)}}
+        run["detail"] = {"gates": sub_job_admission(gates, sub_id, sub, path, context),
+                         "env": sub_job_env(path, sub, context)}
     return run
 
 
@@ -748,8 +778,9 @@ def selections(answered):
     (`selected_by` of .github/scripts/ci-ok-classes.jq, through ci_ok_classes.py), so this answer
     and ci-ok's verdict never read a job's output two ways. An answered output that selects no job
     is a step gate."""
-    # Imported here and not above: the answer alone reads the classes, and the leg and units verbs,
-    # which .github/actions/bazel-test runs in every job, read no file of .github/scripts.
+    # Imported here and not above: the answer and the effective verb alone read the classes, and
+    # the verbs .github/actions/bazel-test runs in every job (runtime-id, resolve-leg, leg and
+    # invocation) do not import them.
     from ci_ok_classes import Unreadable, classes
 
     try:
@@ -766,6 +797,8 @@ def selections(answered):
 
 def query(text):
     """The labels bazel query prints for text, sorted and each once; Failed where it fails."""
+    import bazel_patterns
+
     try:
         return sorted(set(bazel_patterns.query(text)))
     except bazel_patterns.QueryFailed as error:
@@ -873,7 +906,15 @@ def outcomes():
     return found
 
 
+def machinery_outputs(listed, mode):
+    """The select step's bazel_units and selector_failed, from the units listed and the mode."""
+    return {"bazel_units": json.dumps(listed, separators=(",", ":"), sort_keys=True),
+            "selector_failed": "true" if mode == "failed" else "false"}
+
+
 def answer():
+    from bazel_patterns import Graph, expression
+
     answered = answered_outputs()
     failure = None
     try:
@@ -1014,8 +1055,7 @@ def answer():
             values.append((name, "true" if any(job in listed for job in jobs_by_output[name]) else "false"))
         else:
             values.append((name, "true" if name in listed_units else "false"))
-    values.append(("bazel_units", json.dumps(listed, separators=(",", ":"), sort_keys=True)))
-    values.append(("selector_failed", "true" if mode == "failed" else "false"))
+    values.extend(machinery_outputs(listed, mode).items())
     output(values)
 
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1040,14 +1080,18 @@ def leg_lines(path):
 
 
 def leg_labels(lines, legs, number, command, ask=query):
-    """The targets leg <number> of <legs> runs of a leg file's lines: the lines as they stand, or,
-    for a file that reads `whole` and then patterns, the leg's share of tests(<patterns>) (command
-    test) or the patterns themselves on leg 1 (command build). `ask` is the query it asks."""
+    """The targets leg <number> of <legs> runs of a leg file's lines, as the leg verb prints them:
+    the lines as they stand, or, for a file that reads `whole` and then patterns, the leg's share of
+    tests(<patterns>) (command test) or the patterns themselves on leg 1 (command build). A file of
+    no label, and leg 1 of a built whole file of no pattern, give one empty line, which the verb
+    prints and Bazel is handed as the leg's pattern file. `ask` is the query it asks."""
     if lines[:1] != ["whole"]:
-        return lines
+        return lines or [""]
     patterns = lines[1:]
     if command == "build":
-        return patterns if number == 1 else []
+        return (patterns or [""]) if number == 1 else []
+    from bazel_patterns import expression
+
     return share(ask(f"tests({expression(patterns)})"), legs, number)
 
 
@@ -1058,23 +1102,24 @@ def leg(path, legs, number, command):
 
 
 # ------------------------------------------------------------------ resolve-leg
-def resolve_leg(reached, job, unit, leg, command, result, download, units=None, ask=query):
-    """What leg <leg> of <job>/<unit> runs, as .github/actions/bazel-test decides it: the one place
-    that rule is written, which the action runs as the resolve-leg verb and the effective verb
-    calls. <result> is changes' result ("" where no changes was handed in) and <download> the
-    outcome of the leg's download of bazel-reached into <reached>.
+def resolve_leg(reached, job, unit, leg, result, download, units=None):
+    """Which file leg <leg> of <job>/<unit> reads, as .github/actions/bazel-test decides it before
+    it runs the leg verb on that file: the one place that rule is written, which the action runs as
+    the resolve-leg verb and the effective verb calls. <result> is changes' result ("" where no
+    changes was handed in) and <download> the outcome of the leg's download of bazel-reached into
+    <reached>.
 
     The leg runs its share of the unit whole, on the unit's patterns and legs as the workflows
-    write them (source whole-unlisted, why the reason) where changes ended other than success,
-    where no changes was handed in and the download failed, or where bazel-reached holds no file
-    for the leg; otherwise its file (source listed, or whole for a file that reads `whole`), whose
-    legs are the unit's files in bazel-reached. Failed where changes succeeded and the download
-    did not: the other legs run their own files, and this leg's share of the unit whole could
-    leave out a target its file named. Failed too where no BAZEL_UNIT names the unit."""
-    try:
-        number = int(leg)
-    except ValueError as error:
-        raise Failed(f"the leg {leg!r} is no number") from error
+    write them (source whole-unlisted, why the reason, patterns the unit's) where changes ended
+    other than success, where no changes was handed in and the download failed, or where
+    bazel-reached holds no file for the leg; otherwise its file (source listed, or whole for a file
+    that reads `whole`), whose legs are the unit's files in bazel-reached. Failed where changes
+    succeeded and the download did not: the other legs run their own files, and this leg's share of
+    the unit whole could leave out a target its file named. Failed too where no BAZEL_UNIT names
+    the unit, and, as the units verb, where the units cannot be read.
+
+    Returns the verb's record and the lines the leg verb reads: the leg's file, or the whole file
+    the action writes from the record's patterns."""
     folder = Path(reached) / job
     file = folder / f"{unit}.{leg}.txt"
     whole = None
@@ -1095,14 +1140,19 @@ def resolve_leg(reached, job, unit, leg, command, result, download, units=None, 
         own = re.compile(re.escape(unit) + r"\.[0-9]+\.txt")
         legs = sum(1 for name in os.listdir(folder) if own.fullmatch(name))
         lines = leg_lines(file)
-    else:
-        entry = (read_units({}) if units is None else units).get(job, {}).get(unit)
-        if entry is None:
-            raise Failed(f"{whole}, and no BAZEL_UNIT of the workflows names {job}/{unit}, so this leg has no "
-                         "patterns to run whole")
-        legs, lines = entry["legs"], ["whole", *entry["patterns"]]
-    source = "whole-unlisted" if whole else "whole" if lines[:1] == ["whole"] else "listed"
-    return {"source": source, "why": whole, "legs": legs, "labels": leg_labels(lines, legs, number, command, ask)}
+        source = "whole" if lines[:1] == ["whole"] else "listed"
+        return {"source": source, "why": None, "legs": legs, "patterns": None}, lines
+    try:
+        known = read_units({}) if units is None else units
+    except Failed as error:
+        error.verb = "units"
+        raise
+    entry = known.get(job, {}).get(unit)
+    if entry is None:
+        raise Failed(f"{whole}, and no BAZEL_UNIT of the workflows names {job}/{unit}, so this leg has no "
+                     "patterns to run whole")
+    record = {"source": "whole-unlisted", "why": whole, "legs": entry["legs"], "patterns": entry["patterns"]}
+    return record, ["whole", *entry["patterns"]]
 
 
 # ------------------------------------------------------------------ runtime-id
@@ -1131,15 +1181,20 @@ def runtime_id(workflow):
 TEST_ENV_FORWARD = re.compile(r"--test_env=([A-Za-z_][A-Za-z0-9_]*)")
 
 
+def selected_labels(fields):
+    """The labels a run selects with: the pull request's on a run that selects as one, else none."""
+    if not fields.get("selects_as_pull_request"):
+        return []
+    return (fields.get("pull_request") or {}).get("labels") or []
+
+
 def event_outputs(fields):
     """The outputs event-fields writes to $GITHUB_OUTPUT for these fields: pull_request (true, or
     empty) and labels (the labels as JSON, [] on a run that does not select as a pull request).
     The effective verb gives them as the event step's for the local event, whose fields
     event-fields --local prints and whose step output it writes nowhere."""
-    if not fields.get("selects_as_pull_request"):
-        return {"pull_request": "", "labels": "[]"}
-    labels = (fields.get("pull_request") or {}).get("labels") or []
-    return {"pull_request": "true", "labels": json.dumps(labels, separators=(",", ":"), ensure_ascii=False)}
+    return {"pull_request": "true" if fields.get("selects_as_pull_request") else "",
+            "labels": json.dumps(selected_labels(fields), separators=(",", ":"), ensure_ascii=False)}
 
 
 def decision_context(fields, answer_record, document):
@@ -1163,9 +1218,7 @@ def decision_context(fields, answer_record, document):
     given = ([f"{name}={text_of(value)}" for name, value in (fields.get("inputs") or {}).items()]
              if event == "workflow_dispatch" else [])
     # The select step's outputs as the answer wrote them.
-    select = {**answer_record["outputs"],
-              "bazel_units": json.dumps(answer_record["units"], separators=(",", ":"), sort_keys=True),
-              "selector_failed": "true" if answer_record["mode"] == "failed" else "false"}
+    select = {**answer_record["outputs"], **machinery_outputs(answer_record["units"], answer_record["mode"])}
     # The local event has no payload to run the event step over, so the step's outputs are the ones
     # event-fields writes for its fields; every other event runs the step as ci_router_outputs does.
     steps = {"event": event_outputs(fields)} if event == "local" else {}
@@ -1193,9 +1246,10 @@ def ci_ok_class(classified, job_id):
     return "unclassified" if job_id in classified["unclassified"] else "exempt"
 
 
-def pair_of(job, unit, run, step, units, answer_record, ask):
+def pair_of(job, unit, run, step, units, answer_record, download, ask):
     """One bazel-test step that runs a unit, on the leg its matrix gives it, as effective.json
-    writes it (the header says each field)."""
+    writes it (the header says each field). <download> is the outcome its download of bazel-reached
+    has on this run's answer."""
     detail = step["detail"]
     admission = [*run["detail"]["gates"], detail["gate"]]
     admitted = admitted_of(admission)
@@ -1233,12 +1287,11 @@ def pair_of(job, unit, run, step, units, answer_record, ask):
                 result = handed.get("result") if isinstance(handed, dict) else None
                 if not isinstance(result, str):
                     raise Failed("the input changes holds no toJSON(needs.changes) with a result")
-            resolved = resolve_leg(REACHED_DIR, job, unit, str(leg), step["command"], result,
-                                   "success" if REACHED_DIR.is_dir() else "failure", units, ask)
-            labels, source, legs = resolved["labels"], resolved["source"], resolved["legs"]
-            why = resolved["why"] or (answer_record["whole"].get(job)
-                                      or answer_record["whole_units"].get(job, {}).get(unit)
-                                      if source == "whole" else None)
+            resolved, lines = resolve_leg(REACHED_DIR, job, unit, str(leg), result, download, units)
+            labels = leg_labels(lines, resolved["legs"], leg, step["command"], ask)
+            source, why, legs = resolved["source"], resolved["why"], resolved["legs"]
+            if why is None and source == "whole":
+                why = answer_record["whole"].get(job) or answer_record["whole_units"].get(job, {}).get(unit)
         except (Failed, ValueError) as error:
             why = str(error)
             unresolved.append("labels")
@@ -1254,11 +1307,12 @@ def pair_of(job, unit, run, step, units, answer_record, ask):
             "setup_bazel_calls": run["setup_bazel_calls"]}
 
 
-def always_runs(decision, classified):
+def always_runs(decision, classified, jobs):
     """The always_run section of effective.json (the header says each field): each job ci-ok's
     classes put in always_run, which CI runs on every change whatever bazel-diff reaches, but the
-    changes job, whose answer this is, and each sub-job of the workflows it runs, with its steps,
-    read over the run's facts. None where the classes cannot be read."""
+    changes job, whose answer this is: its if: and admitted as <jobs>, the jobs section, read them,
+    and each sub-job of the workflows it runs, with its steps, read over the run's facts. None where
+    the classes cannot be read."""
     from ci_router_outputs import Evaluator, Refused, interpolate, text_of
 
     if classified is None:
@@ -1269,7 +1323,6 @@ def always_runs(decision, classified):
         if job_id == "changes":
             continue
         job = jobs_of_ci().get(job_id) or {}
-        record = gate(job, level_context(decision, decision["inputs"], True), f"job {job_id} of {CI}")
         runs = []
         for path in sorted(workflows[job_id]):
             subs = [(job_id, job)] if path == str(CI) else list((load(path).get("jobs") or {}).items())
@@ -1280,7 +1333,7 @@ def always_runs(decision, classified):
                     if "uses" in sub:
                         # A call of another workflow, whose sub-jobs that workflow's turn reads.
                         continue
-                    admission = [*gates, gate(sub, context, f"job {sub_id} of {path}")]
+                    admission = sub_job_admission(gates, sub_id, sub, path, context)
                     steps = []
                     for index, step in enumerate(sub.get("steps") or [], 1):
                         if not isinstance(step, dict):
@@ -1299,11 +1352,10 @@ def always_runs(decision, classified):
                                       "gate": step_gate, "admitted": admitted_of([*admission, step_gate]),
                                       "unresolved": unresolved})
                     runs.append({"workflow": path, "job": sub_id, "admission": admission,
-                                 "admitted": admitted_of(admission),
-                                 "env": {"workflow": env_values(load(path).get("env"), context),
-                                         "job": env_values(sub.get("env"), context)},
+                                 "admitted": admitted_of(admission), "env": sub_job_env(path, sub, context),
                                  "steps": steps})
-        found[job_id] = {"class": "always_run", "if": record["if"], "admitted": record["admitted"], "runs": runs}
+        found[job_id] = {"class": "always_run", "if": jobs[job_id]["if"], "admitted": jobs[job_id]["admitted"],
+                         "runs": runs}
     return found
 
 
@@ -1325,14 +1377,10 @@ def effective():
     decision, select, events, values, unread = decision_context(fields, answer_record, document)
     runs = {}
     units = read_units(runs, decision)
-    asked = {}
-
-    def ask(text):
-        if text not in asked:
-            asked[text] = query(text)
-        return asked[text]
-
-    pairs = [pair_of(job, unit, run, step, units, answer_record, ask)
+    ask = functools.cache(query)
+    # CI uploads no artifact of a directory that holds no file, so there a leg's download fails.
+    download = "success" if REACHED_DIR.is_dir() and any(path.is_file() for path in REACHED_DIR.rglob("*")) else "failure"
+    pairs = [pair_of(job, unit, run, step, units, answer_record, download, ask)
              for job, job_units in sorted(units.items()) for unit in sorted(job_units)
              for run in runs[job][unit] for step in run["steps"]]
     try:
@@ -1348,7 +1396,7 @@ def effective():
                         "merge_group_only": None if classified is None else job_id in classified["merge_group_only"],
                         "if": record["if"], "admitted": record["admitted"], "unresolved": record["unresolved"]}
     planned = plan_record or {}
-    labels = (fields.get("pull_request") or {}).get("labels") or [] if fields.get("selects_as_pull_request") else []
+    labels = selected_labels(fields)
     record = {
         "schema": EFFECTIVE_SCHEMA,
         "decision": {"event": fields.get("event_name"), "selects_as_pull_request": bool(fields.get("selects_as_pull_request")),
@@ -1361,7 +1409,7 @@ def effective():
                      "plan": plan_record, "answer": answer_record},
         "jobs": jobs,
         "pairs": pairs,
-        "always_run": always_runs(decision, classified),
+        "always_run": always_runs(decision, classified, jobs),
     }
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
     (SELECT_DIR / "effective.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
@@ -1440,10 +1488,10 @@ try:
     elif verb == "invocation":
         invocation(sys.argv[2:])
     elif verb == "resolve-leg":
-        if len(sys.argv) != 9:
-            raise SystemExit("usage: bazel/bazel-select.sh resolve-leg <reached dir> <job> <unit> <leg> <command> "
+        if len(sys.argv) != 8:
+            raise SystemExit("usage: bazel/bazel-select.sh resolve-leg <reached dir> <job> <unit> <leg> "
                              "<changes result> <download outcome>")
-        print(json.dumps(resolve_leg(*sys.argv[2:]), separators=(",", ":")))
+        print(json.dumps(resolve_leg(*sys.argv[2:])[0], separators=(",", ":")))
     elif verb == "runtime-id":
         if len(sys.argv) != 3:
             raise SystemExit("usage: bazel/bazel-select.sh runtime-id <workflow file>")
@@ -1454,9 +1502,14 @@ try:
         leg(*sys.argv[2:])
 except Failed as error:
     # resolve-leg speaks for .github/actions/bazel-test, whose step runs it, so its refusal is the
-    # action's own annotation; invocation's is one plain line its caller reads before Bazel runs.
-    prefix = {"invocation": "bazel-select invocation:",
-              "resolve-leg": "::error::bazel-test:"}.get(verb, f"::error::bazel-select {verb}:")
+    # action's own annotation, but for units it cannot read, which it refuses as the units verb;
+    # invocation's is one plain line its caller reads before Bazel runs.
+    if verb == "invocation":
+        prefix = "bazel-select invocation:"
+    elif verb == "resolve-leg" and error.verb is None:
+        prefix = "::error::bazel-test:"
+    else:
+        prefix = f"::error::bazel-select {error.verb or verb}:"
     message = str(error).replace("\n", " ") if verb == "invocation" else str(error)
     print(f"{prefix} {message}", file=sys.stderr)
     raise SystemExit(1)

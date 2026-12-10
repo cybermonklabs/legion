@@ -22,7 +22,8 @@ description: >-
   handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
   other legs run their files, and its share of the unit whole could leave out a target its own
   file named. The `resolve-leg` verb of bazel/bazel-select.sh is that whole rule, from these
-  reasons to the leg's targets, and its `effective` verb reads each leg's targets through it too.
+  reasons to the file the leg reads (the leg's own, or a `whole.txt` of the unit's patterns it
+  writes beside its targets), and its `effective` verb reads each leg's targets through it too.
   Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
@@ -164,17 +165,22 @@ runs:
           legs=$(cat "$out/listed-legs.txt")
           echo "bazel-test: $JOB/$UNIT leg $LEG runs the targets its list-only step read"
         else
-          # The leg's targets: its file in bazel-reached, or its share of the unit whole where
-          # changes did not succeed, where no changes was handed in and the download failed, or
-          # where the artifact holds no file for the leg. resolve-leg is that one rule, and it
-          # refuses a leg whose download failed while changes succeeded.
-          resolved=$("$select" resolve-leg "$RUNNER_TEMP/bazel-reached" "$JOB" "$UNIT" "$LEG" "$COMMAND" "$result" "$DOWNLOAD")
+          # The leg's file in bazel-reached, or its share of the unit whole where changes did not
+          # succeed, where no changes was handed in and the download failed, or where the artifact
+          # holds no file for the leg. resolve-leg is that one rule, and it refuses a leg whose
+          # download failed while changes succeeded.
+          resolved=$("$select" resolve-leg "$RUNNER_TEMP/bazel-reached" "$JOB" "$UNIT" "$LEG" "$result" "$DOWNLOAD")
           legs=$(jq -r .legs <<<"$resolved")
           whole=$(jq -r '.why // empty' <<<"$resolved")
+          file="$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.$LEG.txt"
           if [ -n "$whole" ]; then
+            # Fail-open: the unit whole, as the first job writes a whole unit's file (the line
+            # `whole` and the unit's patterns) over the unit's legs, both as the workflows write them.
+            file="$out/whole.txt"
+            jq -r '"whole", .patterns[]' <<<"$resolved" > "$file"
             echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
           fi
-          jq -r '.labels[]' <<<"$resolved" > "$out/targets.txt"
+          "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
           if [ "$LIST_ONLY" = true ]; then
             cp "$out/targets.txt" "$listed"
             echo "$legs" > "$out/listed-legs.txt"
@@ -194,11 +200,13 @@ runs:
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
         fi
-        # Every argument after `bazel`, NUL-delimited: a refused invocation stops the step here,
-        # before any evidence is written or Bazel runs.
+        # Every argument after `bazel`, NUL-delimited, kept beside the leg's directory and not in
+        # it, which the BEP artifact uploads: a refused invocation stops the step here, before any
+        # evidence is written or Bazel runs.
+        argv_file="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG.argv"
         "$select" invocation --workspace "$GITHUB_WORKSPACE" --go-cpu-dir "$cpu" \
-          --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" > "$out/argv"
-        mapfile -d '' -t argv < "$out/argv"
+          --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" > "$argv_file"
+        mapfile -d '' -t argv < "$argv_file"
         export LEGION_TEST_RUNTIME_ID
         if [ "$COMMAND" = test ]; then
           evidence="$RUNNER_TEMP/go-test-events/bazel/$JOB-$UNIT-$LEG"
@@ -316,8 +324,10 @@ runs:
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
-    # target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # BEP file (bep.json), test-results.jsonl, the leg's targets (targets.txt, and listed.txt and
+    # listed-legs.txt where a list-only step read them), whole.txt where the leg ran the unit whole,
+    # and the testlogs directories the step "Keep each target's test.xml, test.log and outputs
+    # beside the BEP file" copied there.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
