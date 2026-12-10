@@ -5,18 +5,18 @@ import {
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
   withoutOwnerRule,
-  zodSchemaApi,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
-import { z } from "zod";
+import type { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
+import { realZodSchemaApi } from "../zod-schema-api";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
 import {
   asObject,
@@ -471,7 +471,7 @@ function toolSchema(tool: string): z.ZodType {
   if (cached !== undefined) return cached;
   const spec = dispatchToolSpecs.find((candidate) => candidate.name === tool);
   if (!spec) throw new Error(`Unknown Dispatch tool: ${tool}`);
-  const schema = dispatchToolSchema(spec, zodSchemaApi(z), { strict: true });
+  const schema = dispatchToolSchema(spec, realZodSchemaApi, { strict: true });
   toolSchemas.set(tool, schema);
   return schema;
 }

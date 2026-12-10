@@ -7,7 +7,6 @@ import {
   type SchemaNode,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
-  zodSchemaApi,
 } from "@legion/contracts";
 import { z } from "zod";
 import { STORED_TOPIC_KINDS } from "./stream-topics";
@@ -21,6 +20,7 @@ import {
   type SessionState,
   UNRESPONSIVE_RULE,
 } from "./transport";
+import { realZodSchemaApi } from "./zod-schema-api";
 
 // The rule itself lives beside the states it is about (`transport.ts`), so the tool
 // descriptions, the send and publish confirmations and a refusal's message all say it in one
@@ -158,7 +158,7 @@ export function messageMetadataShape<Element extends SchemaNode<Element>>(
 }
 
 export const MessageMetadataSchema = z.object(
-  messageMetadataShape(zodSchemaApi(z)) as z.ZodRawShape
+  messageMetadataShape(realZodSchemaApi) as z.ZodRawShape
 );
 
 export type MessageMetadataArguments = {
@@ -611,7 +611,7 @@ export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   if (spec === undefined) throw new Error(`missing Envoy tool specification for ${operation}`);
   let schema = envoyToolSchemas.get(operation);
   if (schema === undefined) {
-    schema = z.object(spec.arguments(zodSchemaApi(z)) as z.ZodRawShape).strict();
+    schema = z.object(spec.arguments(realZodSchemaApi) as z.ZodRawShape).strict();
     envoyToolSchemas.set(operation, schema);
   }
   const parsed = schema.safeParse(parameters, { reportInput: true });

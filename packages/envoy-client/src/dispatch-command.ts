@@ -1,9 +1,4 @@
-import {
-  type DispatchToolSpec,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { NotUtf8Error } from "./dispatch-file-text";
@@ -11,6 +6,7 @@ import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-comma
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { realZodSchemaApi } from "./zod-schema-api";
 
 /**
  * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field, all
@@ -266,7 +262,7 @@ function surfaceFor(tool: string): CommandSurface {
 }
 
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
-  const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as JsonSchemaNode;
+  const schema = z.toJSONSchema(dispatchToolSchema(spec, realZodSchemaApi)) as JsonSchemaNode;
   const required = new Set(schema.required ?? []);
   const fields = new Map<string, FieldInfo>();
   for (const [field, node] of Object.entries(schema.properties ?? {})) {
