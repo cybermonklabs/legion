@@ -1,8 +1,8 @@
 name: CI job envoy-go-build
 
-# The steps of `.github/workflows/ci.yaml#envoy-go-build` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of `.github/workflows/ci.yaml#envoy-go-build` and its stable OpenAPI proof job.
+# ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:` that
+# decides whether it runs. The proof job's own `if:` permits evaluation after a producer failure.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -90,6 +90,11 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The four targets of the unit before its _steps target port four plain steps below: "Pack
+      # envoy binaries", "Check Go formatting" (its scope, packages/envoy, holds the scope of
+      # envoy-infra-build's format check), "Check the OpenAPI document is generated from the route
+      # table" and "Check that no CI file of this repository compares the spec files"
+      # (.github/ci-notes/ci-job-envoy-go-build.md#the-bazel-targets-of-four-plain-steps).
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
@@ -105,6 +110,10 @@ jobs:
         //packages/contracts:check_go
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
+        //packages/envoy:pack_envoy_binaries
+        //packages/envoy:gofmt
+        //packages/envoy/cmd/dispatch:openapi_check
+        //packages/envoy/cmd/spec-check:guard_repository
         //.github/ci/jobs:envoy-go-build_steps
       BAZEL_UNIT_2: envoy-go-build/vet-darwin
       BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
@@ -282,12 +291,24 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
           flags: --test_timeout=600
+      # ci_unit_results.py runs the command and writes its real exit status to a receipt, which
+      # the `unit envoy-go-build/openapi` job below reads. A step that did not run, or a command
+      # that did not finish, leaves no receipt that proves it.
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
       - name: Check the OpenAPI document is generated from the route table
         run: |
           . .github/scripts/ci-log-guard.sh
           ci_log_guard bazel build --config=ci //packages/envoy/cmd/dispatch:dispatch
           bin="$(bazel info execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //packages/envoy/cmd/dispatch:dispatch)"
-          ci_log_guard "$bin" openapi --check
+          ci_log_guard python3 .github/scripts/ci_unit_results.py record-openapi --receipt "$RUNNER_TEMP/ci-unit-openapi/openapi-check.json" -- "$bin" openapi --check
+      - name: Keep the OpenAPI command's receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-unit-openapi
+          path: ${{ runner.temp }}/ci-unit-openapi
+          if-no-files-found: ignore
+          overwrite: true
       - name: Check that no CI file of this repository compares the spec files
         run: |
           . .github/scripts/ci-log-guard.sh
@@ -374,3 +395,33 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the native OpenAPI comparison: one check, named for the unit, that passes
+  # only when `dispatch openapi --check` ran over both API versions in this attempt and
+  # exited 0. It reads the receipt above and no Bazel result, so a neighbouring unit's pass cannot
+  # stand for it. This job evaluates receipts even if an unrelated producer step failed.
+  # It posts no check, and its checkout and its download of this run's artifact need only the
+  # read of the repository.
+  unit-openapi:
+    name: unit envoy-go-build/openapi
+    needs: envoy-go-build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      # A failed download leaves no receipt, and the next step refuses that, saying so.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          name: ci-unit-openapi
+          path: ${{ runner.temp }}/ci-unit-openapi
+      - name: Judge the OpenAPI command's receipts
+        run: python3 .github/scripts/ci_unit_results.py openapi --receipts "$RUNNER_TEMP/ci-unit-openapi"
