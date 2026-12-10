@@ -685,6 +685,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			tuples = append(tuples, b.assertedLink(link, writer))
 		}
 	}
+	b.planned = links[len(kept):]
 	if !b.namesSurvivingRows {
 		return tuples, links, nil
 	}
@@ -790,7 +791,8 @@ func blockPublications(ctx context.Context, q store.Queryer, artifactID string) 
 }
 
 // citedRef is when the document's own refs row for a target was written and its publication
-// position, which a first index copies and a late index keeps for a document-to-block move.
+// position, which a first index copies and a late index keeps for a document-to-block move: a
+// late index copies neither for a target some block held before the pass (planBlockRefs).
 type citedRef struct {
 	createdAt time.Time
 	sourceSeq *int64
@@ -854,14 +856,15 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	// The node a pair names of its own, null for the block's.
 	nodeKinds := make([]*string, len(pairs))
 	nodeAddresses := make([]*string, len(pairs))
-	var sourceSeqs []*int64
-	if b.publicationSeq != nil {
-		sourceSeqs = make([]*int64, len(pairs))
-		for i, link := range b.held.links[len(b.held.links)-len(pairs):] {
-			// Leave LatestEvent rows null so the publication stamp fills their positions.
-			if link.sourceSeq != nil && *link.sourceSeq > 0 {
-				sourceSeqs[i] = link.sourceSeq
-			}
+	// Each row the insert writes takes the date and the position its pair's plan gives it
+	// (planBlockRefs). A position the plan leaves to the publication stamp (LatestEvent) is null,
+	// which the stamp fills.
+	createdAts := make([]time.Time, len(pairs))
+	sourceSeqs := make([]*int64, len(pairs))
+	for i, link := range b.planned {
+		createdAts[i] = link.createdAt
+		if link.sourceSeq != nil && *link.sourceSeq > 0 {
+			sourceSeqs[i] = link.sourceSeq
 		}
 	}
 	for i, pair := range pairs {
@@ -902,18 +905,14 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		       case when octet_length(p.to_id) > $11 then null
 		            when p.node_kind is not null then p.node_address
 		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
-		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6,
-		       coalesce(case when $8 then r.created_at end, $7),
-		       coalesce(p.source_seq, case when $8 then r.source_seq end)
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $14::bigint[])
-		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, source_seq)
+		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6, p.created_at, p.source_seq
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
+		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
-		left join refs r on r.from_kind = 'artifact' and r.from_id = $1::uuid::text
-		                and r.to_kind = p.to_kind and r.to_id = p.to_id
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes,
-		nodeKinds, nodeAddresses, sourceSeqs)
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
+		nodeKinds, nodeAddresses)
 	b.queueCopied(batch)
 	b.queueRehomed(batch)
 	if !b.namesSurvivingRows {

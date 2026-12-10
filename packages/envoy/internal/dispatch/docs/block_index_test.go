@@ -273,13 +273,13 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 }
 
 // A first index whose new link names a target another block of the document already holds takes
-// no position from the document's own reference in its plan: the tuple it states for the link
-// takes the pass's own publication event (graphstore.LatestEvent), while the row the insert writes
-// copies the position of the document's refs row. The pass leaves no row of the document without
-// a source_seq, so it appends its publication event for that tuple alone: one
-// references.published event for the document, whose id the tuple carries as its
-// legacy_source_seq, and the row of the block that held the target before the pass stands as it
-// was.
+// no date or position from the document's own reference: that is no move of the document's
+// mention onto a block. Its plan dates the link at the version and leaves its position to the
+// pass's own publication event (graphstore.LatestEvent), and the row the insert writes takes
+// exactly that, so the pass finds the row unstamped and appends its event: one
+// references.published event for the document, whose id the new row carries as its source_seq and
+// its tuple as its legacy_source_seq, the row dated at the version, and the row of the block that
+// held the target before the pass standing as it was.
 func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -314,6 +314,15 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	if version := blockIndexAt(t, database, spec); version != nil {
 		t.Fatalf("the document's blocks stand at %d before the pass, want it owed: this test proves nothing", *version)
 	}
+	var versionAt time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select created_at from artifact_versions where artifact_id = $1 and number = 1
+	`, spec).Scan(&versionAt); err != nil {
+		t.Fatalf("read version 1 of %s: %v", spec, err)
+	}
+	if versionAt.Equal(written) {
+		t.Fatalf("version 1 of %s is dated %s, as the document's reference is: this test proves nothing", spec, versionAt)
+	}
 	heldRow := func() string {
 		t.Helper()
 		var row string
@@ -338,29 +347,47 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	if err != nil {
 		t.Fatalf("scan the publications of %s: %v", spec, err)
 	}
-	if len(published) != 1 {
-		t.Fatalf("the late pass appended %d references.published event(s) %v for %s, want one, which the tuple of block %s's mention names (tick %#v)",
-			len(published), published, spec, linked, tick)
-	}
-	var legacy *int64
+	// The new row and its tuple, read with nulls where the pass wrote no row.
+	var created *time.Time
+	var seq, legacy *int64
 	if err := database.Pool.QueryRow(ctx, `
-		select newest.legacy_source_seq from block_refs b
-		cross join lateral (
+		select b.created_at, b.source_seq, newest.legacy_source_seq
+		from (select $1::uuid as artifact_id, $2::text as block_id) wanted
+		left join block_refs b on b.artifact_id = wanted.artifact_id and b.block_id = wanted.block_id
+		                      and b.kind = 'mentions' and b.to_kind = 'issue' and b.to_id = 'CORE-2'
+		left join lateral (
 			select t.legacy_source_seq from graph_tuples t
 			where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind and t.to_kind = b.to_kind and t.to_id = b.to_id
 			order by t.seq desc limit 1
-		) newest
-		where b.artifact_id = $1 and b.block_id = $2 and b.kind = 'mentions' and b.to_kind = 'issue' and b.to_id = 'CORE-2'
-	`, spec, linked).Scan(&legacy); err != nil {
-		t.Fatalf("read the tuple of block %s's mention: %v", linked, err)
+		) newest on true
+	`, spec, linked).Scan(&created, &seq, &legacy); err != nil {
+		t.Fatalf("read block %s's mention and its tuple: %v", linked, err)
+	}
+	positionText := func(position *int64) string {
+		if position == nil {
+			return "null"
+		}
+		return fmt.Sprint(*position)
+	}
+	if created == nil || !created.Equal(versionAt) {
+		got := "null"
+		if created != nil {
+			got = created.String()
+		}
+		t.Fatalf("the late pass wrote block %s's mention with created_at %s, want version 1's %s, the date its plan gives a link whose target another block held (tick %#v)",
+			linked, got, versionAt, tick)
+	}
+	if len(published) != 1 {
+		t.Fatalf("the late pass appended %d references.published event(s) %v for %s, want one, which block %s's mention names (tick %#v)",
+			len(published), published, spec, linked, tick)
+	}
+	if seq == nil || *seq != published[0] {
+		t.Fatalf("the late pass wrote block %s's mention with source_seq %s, want the pass's references.published %d",
+			linked, positionText(seq), published[0])
 	}
 	if legacy == nil || *legacy != published[0] {
-		got := "null"
-		if legacy != nil {
-			got = fmt.Sprint(*legacy)
-		}
 		t.Fatalf("the tuple of block %s's mention has legacy_source_seq %s, want the pass's references.published %d",
-			linked, got, published[0])
+			linked, positionText(legacy), published[0])
 	}
 	if after := heldRow(); after != before {
 		t.Fatalf("the late pass changed the first paragraph's mention from %s to %s, want it unchanged", before, after)

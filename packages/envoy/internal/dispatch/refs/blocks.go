@@ -367,7 +367,10 @@ type BlockIndexing struct {
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
 	copied []indexedLink
-	held   BlockIndex
+	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
+	// created_at and source_seq queueBlockRefs writes for each row it inserts.
+	planned []indexedLink
+	held    BlockIndex
 	// stated is what the pass states in the node and tuple store, held for the event that causes
 	// the write (graphstore.Uncaused).
 	stated graphstore.Uncaused
@@ -879,9 +882,10 @@ func (b BlockIndexing) Held() BlockIndex {
 // writes otherwise and no statement of it assumes the mark gone.
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
-// pair takes this version and versionAt, and the source event QueueStamp gives it. On the
-// document's first indexing (no block rows yet), a new pair dates instead from the document's own
-// refs row for that target, when one exists.
+// pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
+// and the source event QueueStamp gives it, or, on the document's first indexing (no block rows
+// yet), the created_at and source_seq of the document's own refs row for that target, where one
+// exists and, on a late pass, no block of the document held that target before it.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
