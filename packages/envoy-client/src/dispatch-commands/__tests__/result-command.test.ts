@@ -8,7 +8,7 @@ import { routeAnswer } from "../../../test/route-answers";
 import { bearerCredential } from "../../bearer";
 import { DispatchClient } from "../../dispatch-http";
 import type { CommandContext } from "../context";
-import { resultCommand } from "../issues";
+import { resultCommand } from "../result-commands";
 
 const actor = { kind: "session", id: "session-result" } as Actor;
 const commit = "1".repeat(40);
