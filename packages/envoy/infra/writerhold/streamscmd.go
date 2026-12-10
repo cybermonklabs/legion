@@ -2,6 +2,9 @@ package writerhold
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,11 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// The writer hold's two stream commands, by their names in the hold's table.
+// The writer hold's three stream commands, by their names in the hold's table.
 const (
 	CommandStreamsUpdate = "streams update"
+	CommandStreamsLower  = "streams lower"
 	CommandStreamsCensus = "streams census"
 )
 
@@ -42,18 +47,25 @@ type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]stream
 var ErrNoRecordReader = errors.New("this build passes the census no reader of the recorded session consumers")
 
 const streamsUsage = `usage: envoy-infra streams update [--hold ID] --reason R [settings] <the hold's flags>
+       envoy-infra streams lower [--hold ID] --reason R [settings] <the hold's flags>
        envoy-infra streams census [--hold ID] --reason R [--family F]... [--listener-machine-id M]...
                                   [--daemon-consumer <name>=<filter>[,<filter>...]]...
                                   [--daemon-database <project>=<file>]... [--dispatch-database-file F]
                                   [settings] <the hold's flags>
 
-The writer hold's two stream commands. update makes each missing protected stream with the build's
-configuration and raises each by a start's own rules, inside a streams-update hold; census, once
-every cutover row's family is done, removes each stream and consumer the declared set does not
-name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
-hold of its own workflow (streams-update, streams-census), as hold set does; with --hold it runs in
-that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra hold
-release --hold ID ends it.
+The writer hold's three stream commands. update makes each missing protected stream with the build's
+configuration and raises each by a start's own rules, inside a streams-update hold; lower, before
+update in the same streams-update hold, lowers each existing store's byte and message limits to its
+row's where its stored bytes and messages plus the room the next holds' barrier puts need fit (three
+barrier records on a bucket of more than one copy, two on a bucket of one copy), refuses every
+lowering when one store does not fit and every age decrease, and records each store's reading in
+its done entry; census, once every cutover row's family is done, removes each stream and consumer
+the declared set does not name, inside a streams-census, cutover or hub-restore hold. With no --hold
+each prepares and sets a hold of its own workflow (streams-update for update and lower,
+streams-census), as hold set does; with --hold it runs in that hold, setting it first when its hold
+set is not done. The hold stays set: envoy-infra hold release --hold ID ends it. lower does not
+complete the hold: run update --hold ID next with the same settings, then hold release; update
+refuses a topology version or inputs digest other than lower's before it writes any store.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
 daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
@@ -331,10 +343,10 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if len(args) > 0 && args[0] == "check" {
 		return streams.Command(ctx, args[1:], stdout, stderr)
 	}
-	if len(args) == 0 || (args[0] != "update" && args[0] != "census") {
+	if len(args) == 0 || (args[0] != "update" && args[0] != "lower" && args[0] != "census") {
 		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 		if len(args) > 0 && !help {
-			fmt.Fprintln(stderr, "envoy-infra streams: the word is check, update or census (not echoed: a seed may have been pasted there)")
+			fmt.Fprintln(stderr, "envoy-infra streams: the word is check, update, lower or census (not echoed: a seed may have been pasted there)")
 		}
 		fmt.Fprintln(stderr, streams.CheckUsage)
 		fmt.Fprint(stderr, streamsUsage)
@@ -397,11 +409,13 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	if err != nil {
 		return 0, err
 	}
-	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
+	w := &heldWord{o: o, settings: settings, binding: streamsBinding(settings), shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
 	var c HeldCommand
 	switch o.word {
 	case "update":
 		c = w.update()
+	case "lower":
+		c = w.lower()
 	case "census":
 		// What needs no write is checked before the census sets or takes any hold: a census that
 		// fails it leaves no intent, barrier key or stop behind.
@@ -410,7 +424,7 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 		}
 		c = w.census()
 	}
-	_, err = RunHeld(ctx, records, op, c, stdout)
+	id, err := RunHeld(ctx, records, op, c, stdout)
 	if w.reported {
 		for _, line := range w.result.Lines() {
 			fmt.Fprintln(stdout, line)
@@ -418,6 +432,10 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	}
 	if err != nil {
 		return 0, err
+	}
+	if o.word == "lower" {
+		fmt.Fprintf(stdout, "streams lower does not complete hold %s: run envoy-infra streams update --hold %s with the same settings next, then envoy-infra hold release --hold %s\n", id, id, id)
+		return 0, nil
 	}
 	return w.result.ExitCode(), nil
 }
@@ -432,6 +450,10 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 type heldWord struct {
 	o        streamsOptions
 	settings streamset.Settings
+	// binding is the topology the run applies under settings (streamsBinding), which `streams
+	// lower` and `streams update` record in their intents and the update checks against the
+	// hold's done lower (boundToLower).
+	binding  map[string]string
 	shapes   []streams.ConsumerShape
 	records  *holdrecord.Client
 	op       *Operator
@@ -458,13 +480,19 @@ func (w *heldWord) take(r streams.Report, err error) {
 }
 
 // update is `streams update`'s held command, in a streams-update hold, with every protected stream
-// possibly absent.
+// possibly absent. Its intent records the topology it applies (streamsBinding), and before it
+// sends any store write it refuses one that is not the hold's done `streams lower`'s
+// (boundToLower).
 func (w *heldWord) update() HeldCommand {
 	return HeldCommand{
 		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate,
 		HoldID: w.o.holdID, Reason: w.o.reason,
 		Absent: streamset.HoldStreams(),
-		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
+		Inputs: w.binding,
+		Change: func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]Change, map[string]string, error) {
+			if err := w.boundToLower(ctx, holdID); err != nil {
+				return nil, nil, err
+			}
 			// A create or raise JetStream cannot place yet, as for a while after the hold's restart
 			// (code 10005), is sent again (RetryPlacement): each attempt is a whole streams.Update,
 			// which finds in place what an earlier one made, so the run's changes are every attempt's.
@@ -489,6 +517,183 @@ func (w *heldWord) update() HeldCommand {
 			return streamChanges(r), nil, leftBy(r, "", nil, streamsRefusal(r, err))
 		},
 	}
+}
+
+// lower is `streams lower`'s held command, in a streams-update hold before its final `streams
+// update`: streams.Lower of the declared set under the word's settings, with every protected
+// stream possibly absent, since a missing store is left to the update. It prints each existing
+// store's reading; its intent records the topology it applies (streamsBinding), and its done entry
+// that topology and each reading (lowerOutputs). A lowering is a configuration update, which keeps
+// each stream's created and last_seq, so it states no change to the postcheck. A refusal
+// (streams.ErrLowerRefused) changed no store, and its stop records LeftUnchanged; any other failure
+// names each store it lowered, or whose lowering it did not see answered (lowerLeft).
+func (w *heldWord) lower() HeldCommand {
+	return HeldCommand{
+		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsLower,
+		HoldID: w.o.holdID, Reason: w.o.reason,
+		Absent: streamset.HoldStreams(),
+		Inputs: w.binding,
+		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
+			result, err := streams.Lower(ctx, nc, w.settings, w.phase)
+			for _, reading := range result.Readings {
+				fmt.Fprintln(w.stdout, lowerLine(reading))
+			}
+			if err != nil {
+				return nil, nil, lowerLeft(result, err)
+			}
+			return nil, lowerOutputs(w.binding, result), nil
+		},
+	}
+}
+
+// The keys under which a streams-update hold's `streams lower` and `streams update` record the
+// topology they apply (streamsBinding): each in its intent's inputs, and lower in its done entry's
+// outputs too, which the update's binding check reads (boundToLower).
+const (
+	topologyVersionKey = "topology_version"
+	topologyInputsKey  = "topology_inputs"
+)
+
+// lowerReadingPrefix begins the key of each store's reading in `streams lower`'s done entry:
+// reading.<store>, its value the store's lowerRecord as JSON.
+const lowerReadingPrefix = "reading."
+
+// streamsBinding is the topology a streams run applies under settings, as its journal entries
+// record it: topology.Version under topologyVersionKey, and under topologyInputsKey the digest of
+// the inputs it applies, "sha256:" and the lowercase hex SHA-256 of their canonical JSON (sorted
+// keys): the deployment's settings as read (--replicas, --session-max-age, --stream-max-bytes) and
+// the inputs stamp of each row of topology.Declared that carries one (topology.InputsMetadataKey),
+// by its store. Two runs apply the same declared set only when both values are equal.
+func streamsBinding(settings streamset.Settings) map[string]string {
+	stamps := map[string]string{}
+	for _, store := range topology.Declared() {
+		if stamp := store.Config().Metadata[topology.InputsMetadataKey]; stamp != "" {
+			stamps[store.Name()] = stamp
+		}
+	}
+	canonical, err := json.Marshal(struct {
+		Replicas       int               `json:"replicas"`
+		SessionMaxAge  string            `json:"session_max_age"`
+		StreamMaxBytes int64             `json:"stream_max_bytes"`
+		Topology       map[string]string `json:"topology_inputs"`
+	}{settings.Replicas, settings.SessionMaxAge.String(), settings.StreamMaxBytes, stamps})
+	if err != nil {
+		panic(err) // numbers, strings and a map of strings always encode
+	}
+	sum := sha256.Sum256(canonical)
+	return map[string]string{topologyVersionKey: topology.Version, topologyInputsKey: "sha256:" + hex.EncodeToString(sum[:])}
+}
+
+// boundToLower refuses a `streams update` in hold holdID whose topology version or inputs digest
+// (w.binding) is not the one the hold's latest done `streams lower` entry records, before the update
+// sends any store write: both commands of the post-cut route apply one declared set. A done lower
+// that records neither is refused too, since its inputs cannot be compared. A hold with no done
+// lower, the update-only route, binds nothing. It reads the journal after the update's admission,
+// so no lower can be done between the read and the update.
+func (w *heldWord) boundToLower(ctx context.Context, holdID string) error {
+	d, _, err := w.records.Journal(ctx, holdID)
+	if err != nil {
+		return err
+	}
+	lowered, ok := d.Latest(CommandStreamsLower, holdrecord.StateDone)
+	if !ok {
+		return nil
+	}
+	var differ []string
+	for _, key := range []string{topologyVersionKey, topologyInputsKey} {
+		if got, want := w.binding[key], lowered.Outputs[key]; got != want {
+			differ = append(differ, fmt.Sprintf("%s %q, and the done %s records %q", key, got, CommandStreamsLower, want))
+		}
+	}
+	if len(differ) > 0 {
+		return refusef(StepPreflight, "hold %s's %s applies %s: run it with the settings %s ran with, before it writes any store",
+			holdID, CommandStreamsUpdate, strings.Join(differ, "; "), CommandStreamsLower)
+	}
+	return nil
+}
+
+// lowerRecord is one store's reading as `streams lower` records it in its done entry, under
+// reading.<store>: what the store held as read (bytes, messages, last sequence), its limits as
+// read and its row's (a limit of 0 or less is no limit), the reserve kept for the next holds'
+// barrier puts, whether its barrier key was stored at the read, and whether lower changed it.
+type lowerRecord struct {
+	Bytes           uint64 `json:"bytes"`
+	Msgs            uint64 `json:"msgs"`
+	LastSeq         uint64 `json:"last_seq"`
+	CurrentMaxBytes int64  `json:"current_max_bytes"`
+	TargetMaxBytes  int64  `json:"target_max_bytes"`
+	CurrentMaxMsgs  int64  `json:"current_max_msgs"`
+	TargetMaxMsgs   int64  `json:"target_max_msgs"`
+	CurrentMaxAge   string `json:"current_max_age"`
+	TargetMaxAge    string `json:"target_max_age"`
+	ReserveBytes    uint64 `json:"reserve_bytes"`
+	ReserveMsgs     uint64 `json:"reserve_msgs"`
+	BarrierPresent  bool   `json:"barrier_present"`
+	Changed         bool   `json:"changed"`
+}
+
+// lowerOutputs are `streams lower`'s done entry's outputs: binding, the topology it applied, and
+// each existing store's reading under reading.<store> (lowerRecord).
+func lowerOutputs(binding map[string]string, result streams.LowerResult) map[string]string {
+	outputs := maps.Clone(binding)
+	for _, r := range result.Readings {
+		record, err := json.Marshal(lowerRecord{
+			Bytes: r.Bytes, Msgs: r.Msgs, LastSeq: r.LastSeq,
+			CurrentMaxBytes: r.CurrentMaxBytes, TargetMaxBytes: r.TargetMaxBytes,
+			CurrentMaxMsgs: r.CurrentMaxMsgs, TargetMaxMsgs: r.TargetMaxMsgs,
+			CurrentMaxAge: r.CurrentMaxAge.String(), TargetMaxAge: r.TargetMaxAge.String(),
+			ReserveBytes: r.ReserveBytes, ReserveMsgs: r.ReserveMsgs,
+			BarrierPresent: r.BarrierPresent, Changed: r.Changed,
+		})
+		if err != nil {
+			panic(err) // numbers, strings and bools always encode
+		}
+		outputs[lowerReadingPrefix+r.Store] = string(record)
+	}
+	return outputs
+}
+
+// lowerLine is one store's reading as `streams lower` prints it: LOWERED for a store it changed,
+// KEPT for one it did not.
+func lowerLine(r streams.LowerReading) string {
+	verdict := "KEPT"
+	if r.Changed {
+		verdict = "LOWERED"
+	}
+	return fmt.Sprintf("%s %s: max_bytes %d (row %d), max_msgs %d (row %d); stored %d bytes, %d messages, last_seq %d; reserve %d bytes, %d messages; barrier key present %t",
+		verdict, r.Store, r.CurrentMaxBytes, r.TargetMaxBytes, r.CurrentMaxMsgs, r.TargetMaxMsgs, r.Bytes, r.Msgs, r.LastSeq, r.ReserveBytes, r.ReserveMsgs, r.BarrierPresent)
+}
+
+// lowerLeft is err, a failure of streams.Lower after its intent, as the stop's record of what the
+// run left. A refusal (streams.ErrLowerRefused) sent no store update, so it is err itself, which
+// RunHeld records as holdrecord.LeftUnchanged. Any other failure is a *Left naming each store the
+// run lowered and each whose lowering it did not see answered, an update whose answer was lost
+// may have landed, or err itself when it names none.
+func lowerLeft(result streams.LowerResult, err error) error {
+	if errors.Is(err, streams.ErrLowerRefused) {
+		return err
+	}
+	var left []string
+	for _, r := range result.Readings {
+		switch {
+		case r.Changed:
+			left = append(left, fmt.Sprintf("%s lowered to max_bytes %d, max_msgs %d", r.Store, loweredLimit(r.TargetMaxBytes, r.CurrentMaxBytes), loweredLimit(r.TargetMaxMsgs, r.CurrentMaxMsgs)))
+		case streamset.IsLowering(r.TargetMaxBytes, r.CurrentMaxBytes) || streamset.IsLowering(r.TargetMaxMsgs, r.CurrentMaxMsgs):
+			left = append(left, r.Store+"'s lowering was not answered, and may have landed")
+		}
+	}
+	if len(left) == 0 {
+		return err
+	}
+	return &Left{What: strings.Join(left, "; "), Err: err}
+}
+
+// loweredLimit is a limit after lower's update: target where it lowers current, else current.
+func loweredLimit(target, current int64) int64 {
+	if streamset.IsLowering(target, current) {
+		return target
+	}
+	return current
 }
 
 // census is `streams census`' held command: in the hold --hold names, or with none in a
