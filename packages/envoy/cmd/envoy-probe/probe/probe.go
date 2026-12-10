@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strings"
@@ -64,6 +65,22 @@ const tradeTimeout = 30 * time.Second
 // clock in every build.
 var heartbeatBuild = ""
 
+// retryMin and retryMax bound the delay after which a session whose registration did not land
+// registers again, on top of the heartbeat: a session plugin's own window
+// (HEARTBEAT_RETRY_MIN_MS and HEARTBEAT_RETRY_MAX_MS in packages/envoy-client/src/envoy-settings.ts),
+// so a probe whose first registrations a starting listener refuses holds its role as soon as a
+// session would, not a whole heartbeat later.
+const (
+	retryMin = 20 * time.Second
+	retryMax = 40 * time.Second
+)
+
+// retryDelay is one retry's delay, drawn fresh for each: uniform, to the millisecond, between
+// retryMin and retryMax inclusive, as envoy-client's heartbeatRetryDelayMs draws it.
+func retryDelay() time.Duration {
+	return retryMin + time.Duration(rand.Int64N(int64((retryMax-retryMin)/time.Millisecond)+1))*time.Millisecond
+}
+
 // Deps is what the probe takes from the program that runs it.
 type Deps struct {
 	// Clock is the probe's clock: its sends, its overdue scans, its receipts' ages and the window
@@ -104,6 +121,15 @@ type Probe struct {
 	// ctx is what the sends and the control's calls run under: Run's context once it runs.
 	ctx context.Context
 
+	// passes serializes the registration passes, the start's, each heartbeat's and each retry's,
+	// so the role is never claimed twice and each session's registration is kept in the order the
+	// passes ran. A pass holds it across its calls to the listener, which mu it never holds across.
+	passes sync.Mutex
+	// afterRetry arms a session's retry: it calls fire once delay has passed on the real clock,
+	// which the probe's clock never drives. It is time.AfterFunc's, unless a test captures each
+	// retry to fire it itself.
+	afterRetry func(delay time.Duration, fire func())
+
 	mu sync.Mutex
 	// paths is each path's messages, by index of paths.
 	paths [len(paths)]pathState
@@ -115,9 +141,12 @@ type Probe struct {
 	// wantRole is whether the session is to hold its role, which ReleaseRole clears and ClaimRole
 	// sets; claimed whether its claim landed since.
 	wantRole, claimed bool
-	// holderRegistered, senderRegistered and ready say what the registrations have reached;
-	// ready is written once, with the line that says so.
-	holderRegistered, senderRegistered, ready bool
+	// holderRegistration and senderRegistration are what each session's registrations have
+	// reached; retries counts the retries armed, which names each; ready is written once, with the
+	// line that says so.
+	holderRegistration, senderRegistration registration
+	retries                                uint64
+	ready                                  bool
 	// resume is the session's resume point, which its registration carries.
 	resume resumePoint
 	// nextSend is the probe-clock moment of the next send, which sendTimer is armed for, and
@@ -128,6 +157,15 @@ type Probe struct {
 	nextScan  time.Time
 	scanTimer clock.Timer
 	stopped   bool
+}
+
+// registration is what a session's registrations have reached, which the probe's mu guards.
+type registration struct {
+	// landed says whether the session's last registration landed.
+	landed bool
+	// retry names the session's pending retry, 0 when none is pending: a retry registers the
+	// session only while it is still the pending one, so a registration that lands first drops it.
+	retry uint64
 }
 
 // New is a probe of settings: it registers its series and readies each session's credential, the
@@ -151,6 +189,7 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		settings: settings, clock: deps.Clock, lookup: deps.Lookup, log: log,
 		out: &output{w: deps.Stdout}, registry: registry, series: newSeries(registry, deps.Clock), heartbeat: heartbeat,
 		instance: id.New(), epoch: id.New(), run: id.New(), wantRole: true, ctx: context.Background(),
+		afterRetry: func(delay time.Duration, fire func()) { time.AfterFunc(delay, fire) },
 	}
 	for i := range p.paths {
 		p.paths[i].pending = map[uint64]*message{}
@@ -245,8 +284,11 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Run serves /metrics, dials the hub and subscribes the session's relay subject, registers both
 // sessions and claims the role, then sends each path every interval until ctx ends. The
-// registrations go on every heartbeat on the real clock. A registration or a claim the listener
-// refuses is logged and made again at the next heartbeat; a hub it cannot dial or an address it
+// registrations go on every heartbeat on the real clock. A session whose registration the
+// listener refuses or does not answer registers again 20 to 40 s later, on the real clock and on
+// top of the heartbeat, and again after each retry that does not land, until one lands; a claim
+// the listener refuses is logged and made again at the next pass in which the session's
+// registration lands. Once ctx ends no retry registers. A hub it cannot dial or an address it
 // cannot serve on ends it with the error.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
@@ -293,7 +335,8 @@ func (p *Probe) Run(ctx context.Context) error {
 }
 
 // keepRegistered registers both sessions again every heartbeat, on the real clock, so a probe
-// clock a test holds still never lets them lapse, until ctx ends.
+// clock a test holds still never lets them lapse, until ctx ends. The heartbeat keeps its plain
+// interval throughout: a session's retries (registerSession) come on top of it.
 func (p *Probe) keepRegistered(ctx context.Context) {
 	ticker := time.NewTicker(p.heartbeat)
 	defer ticker.Stop()
@@ -307,65 +350,147 @@ func (p *Probe) keepRegistered(ctx context.Context) {
 	}
 }
 
-// registerAll registers both sessions, claims the role where the session is to hold it and holds
-// no claim yet, and says the probe is ready the first time all three have landed.
+// registerAll is the start's pass and each heartbeat's: once no other pass runs, it registers both
+// sessions, claims the role where the session's registration landed and the session is to hold
+// the role and holds no claim yet, and says the probe is ready the first time all three have
+// landed. A session whose registration does not land registers again at its retry
+// (registerSession).
 func (p *Probe) registerAll(ctx context.Context) {
-	holder := p.registerSession(ctx, p.holderHTTP, p.settings.SessionID, true)
-	sender := p.registerSession(ctx, p.senderHTTP, p.settings.SenderID, false)
-	p.mu.Lock()
-	p.holderRegistered, p.senderRegistered = holder, sender
-	claim := holder && p.wantRole && !p.claimed
-	p.mu.Unlock()
-	if claim {
-		if err := p.claimRole(ctx); err != nil {
-			p.log.Warn("envoy-probe: the role claim was refused; claiming again at the next heartbeat", "role", p.settings.Role, "error", err)
-		}
+	p.passes.Lock()
+	defer p.passes.Unlock()
+	holder := p.registerSession(ctx, true)
+	p.registerSession(ctx, false)
+	if holder {
+		p.claimOwed(ctx)
 	}
+	p.sayReady()
+}
+
+// retryPass is the pass of the retry armed as n for the holder, or for the sender: once no other
+// pass runs, while n is still the session's pending retry and ctx has not ended, it registers that
+// session alone, claims the role, for the holder, as registerAll does, and says the probe is ready
+// the first time both sessions and the claim have landed.
+func (p *Probe) retryPass(ctx context.Context, holder bool, n uint64) {
+	p.passes.Lock()
+	defer p.passes.Unlock()
+	p.mu.Lock()
+	session := p.registrationOf(holder)
+	pending := session.retry == n && ctx.Err() == nil
+	if pending {
+		session.retry = 0
+	}
+	p.mu.Unlock()
+	if !pending {
+		return
+	}
+	if p.registerSession(ctx, holder) && holder {
+		p.claimOwed(ctx)
+	}
+	p.sayReady()
+}
+
+// claimOwed claims the role where the session is to hold it and holds no claim yet; a pass calls
+// it once the session's registration landed.
+func (p *Probe) claimOwed(ctx context.Context) {
+	p.mu.Lock()
+	owed := p.wantRole && !p.claimed
+	p.mu.Unlock()
+	if !owed {
+		return
+	}
+	if err := p.claimRole(ctx); err != nil {
+		p.log.Warn("envoy-probe: the role claim was refused; claiming again at the next heartbeat", "role", p.settings.Role, "error", err)
+	}
+}
+
+// sayReady writes the ready line the first time both sessions' registrations and the role claim
+// have landed.
+func (p *Probe) sayReady() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.ready && p.holderRegistered && p.senderRegistered && p.claimed {
+	if !p.ready && p.holderRegistration.landed && p.senderRegistration.landed && p.claimed {
 		p.ready = true
 		p.out.write(line{Event: "ready", Session: p.settings.SessionID, Sender: p.settings.SenderID, Role: p.settings.Role})
 	}
 }
 
-// registerSession registers sessionID through client in consumer delivery, carrying the session's
-// resume point when holder is set, and keeps what the answer says of the session's consumer. It
-// reports whether the listener stored the registration.
-func (p *Probe) registerSession(ctx context.Context, client *http.Client, sessionID string, holder bool) bool {
+// registerSession registers the holder, when holder is set, or the sender, in consumer delivery,
+// carrying the holder's resume point, and keeps what the answer says of the holder's consumer. A
+// registration that lands drops the session's pending retry. One the listener refuses or does not
+// answer, or whose answer cannot be read, arms the session's retry unless one is pending
+// (notLanded), from whichever pass made it, so the session registers again until a registration
+// of it lands; its warning says when. It reports whether the registration landed.
+func (p *Probe) registerSession(ctx context.Context, holder bool) bool {
+	sessionID, client := p.settings.SenderID, p.senderHTTP
 	delivery := &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch}
 	if holder {
+		sessionID, client = p.settings.SessionID, p.holderHTTP
 		p.mu.Lock()
 		delivery.Resume = p.resume.point()
 		p.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	response, err := p.post(ctx, client, subscribeRoute, listenerwire.SubscribeRequest{
+	response, err := p.post(callCtx, client, subscribeRoute, listenerwire.SubscribeRequest{
 		SessionID: sessionID, Topics: []string{}, Capabilities: []string{}, Title: "envoy probe",
 		Plugin: "envoy-probe", PluginVersion: buildversion.String(), ClientInstanceID: p.instance, Delivery: delivery,
 	})
 	if err != nil {
-		p.log.Warn("envoy-probe: the registration was not answered; registering again at the next heartbeat", "session", sessionID, "error", err)
+		p.log.Warn("envoy-probe: the registration was not answered; "+p.notLanded(ctx, holder), "session", sessionID, "error", err)
 		return false
 	}
 	defer drain(response)
 	if response.StatusCode != http.StatusOK {
-		p.log.Warn("envoy-probe: the registration was refused; registering again at the next heartbeat", "session", sessionID,
+		p.log.Warn("envoy-probe: the registration was refused; "+p.notLanded(ctx, holder), "session", sessionID,
 			"status", response.StatusCode, "answer", answerText(response))
 		return false
 	}
 	var answer listenerwire.SubscribeResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		p.log.Warn("envoy-probe: the registration's answer could not be read", "session", sessionID, "error", err)
+		p.log.Warn("envoy-probe: the registration's answer could not be read; "+p.notLanded(ctx, holder), "session", sessionID, "error", err)
 		return false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if holder && answer.Delivery != nil {
-		p.mu.Lock()
 		p.resume.answered(answer.Delivery.StreamID, answer.Delivery.ConsumerStart)
-		p.mu.Unlock()
 	}
+	*p.registrationOf(holder) = registration{landed: true}
 	return true
+}
+
+// notLanded keeps that the registration of the holder, when holder is set, or of the sender did
+// not land, and arms the session's retry, a fresh retryDelay on the real clock (afterRetry),
+// unless one is pending or ctx has ended. It answers what follows, for the failure's warning.
+func (p *Probe) notLanded(ctx context.Context, holder bool) string {
+	p.mu.Lock()
+	session := p.registrationOf(holder)
+	session.landed = false
+	stopping, pending := ctx.Err() != nil, session.retry != 0
+	var n uint64
+	if !stopping && !pending {
+		p.retries++
+		n, session.retry = p.retries, p.retries
+	}
+	p.mu.Unlock()
+	switch {
+	case stopping:
+		return "registering it no more, as the probe stops"
+	case pending:
+		return "registering again at its pending retry"
+	}
+	delay := retryDelay()
+	p.afterRetry(delay, func() { p.retryPass(ctx, holder, n) })
+	return "registering again in " + delay.String()
+}
+
+// registrationOf is the registration state of the holder, when holder is set, or of the sender;
+// the caller holds mu.
+func (p *Probe) registrationOf(holder bool) *registration {
+	if holder {
+		return &p.holderRegistration
+	}
+	return &p.senderRegistration
 }
 
 // claimRole claims the role for the session, as its client instance.

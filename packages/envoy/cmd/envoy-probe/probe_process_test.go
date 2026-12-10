@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"flag"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -101,6 +103,76 @@ func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
 	p.controlDo(t, "/test/role", map[string]bool{"claim": true})
 	if status := s.call(t, http.MethodGet, "/v1/roles/"+options.role, nil, &holder); status != http.StatusOK || holder.Holder != options.session {
 		t.Fatalf("GET /v1/roles/%s after the claim answered %d %+v, want its holder %s", options.role, status, holder, options.session)
+	}
+}
+
+// A probe whose first registrations the listener refuses, as a listener whose /v1 gate is still
+// closed answers 503 service starting while its pod starts beside the probe's, registers again
+// soon enough that its first messages are received before the receipt bound. A session plugin
+// makes one more registration 20 to 40 s after a failed one (envoy-client's
+// heartbeatRetryDelayMs), not a whole heartbeat later. A probe that waits for its next 90-second
+// heartbeat holds no role claim until then, so the listener keeps its first role messages and
+// delivers them only at that claim, more than 60 s after their sends: the probe counts them
+// overdue, and envoy_probe_delivery_overdue fires though the listener delivered at once. The probe
+// runs with its production interval (15 s) and receipt bound (60 s) on the real clock; a gate in
+// front of the listener refuses the first registration of each session and forwards everything
+// else.
+func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.T) {
+	t.Parallel()
+	s := startStack(t, "probe-refused-first")
+	target, err := url.Parse(s.listener.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	refused := 0
+	gate := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/interests/subscribe" {
+			mu.Lock()
+			refuse := refused < 2
+			if refuse {
+				refused++
+			}
+			mu.Unlock()
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":"service starting"}`)
+				return
+			}
+		}
+		forward.ServeHTTP(w, r)
+	})
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	options := s.probeOn(t, probeBinary(t, false), "ses_probe_refused_first", false)
+	options.listenerURL = "http://" + listener.Addr().String()
+	p := startProbe(t, options)
+	line := p.await(t, "the receipt of role 1", received(probe.PathRole, 1))
+	mu.Lock()
+	refusals := refused
+	mu.Unlock()
+	if refusals != 2 {
+		t.Fatalf("the gate refused %d registrations, want the first of each of the probe's two sessions", refusals)
+	}
+	var after time.Duration
+	if line.Seconds != nil {
+		after = time.Duration(*line.Seconds * float64(time.Second))
+	}
+	if line.Overdue || line.Seconds == nil || after >= probe.DefaultReceiptBound {
+		t.Fatalf("the probe received its first role message %s after its send, overdue %t, want it before the %s receipt bound: it registered again only at its next heartbeat after its first registrations were refused, where a session plugin registers again 20 to 40 s after a failed registration",
+			after, line.Overdue, probe.DefaultReceiptBound)
+	}
+	body := p.scrape(t)
+	for _, path := range []string{probe.PathDirect, probe.PathRole} {
+		require(t, body, series(probe.OverdueTotalMetric, path), 0)
 	}
 }
 
