@@ -314,8 +314,8 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Intro.\n\n"+large+"\n")
 			settleCurrentGeneration(t, service, artifactID)
-			// The edit before the measured one leaves the room's replica holding the state it
-			// wrote, so the measured edit meets a warm room, as an edit of a document someone
+			// The edit before the measured one leaves the room's rendering state holding the state
+			// it wrote, so the measured edit meets a warm room, as an edit of a document someone
 			// reads does.
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro.", With: "Intro, warmed."}}, editingSession, nil); err != nil {
 				t.Fatal(err)

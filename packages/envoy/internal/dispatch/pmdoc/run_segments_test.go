@@ -66,7 +66,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, _, layout, err := RenderWithLayout(doc)
+	markdown, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,16 +83,19 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 		{"beside the run", "Words before it, edited.\n\n" + noOneSpelling + after, 0},
 		{"inside the run", before + "p &#126;\\\\&#97;*&#126;* and a*a*~*~*~\n" + after, 1},
 	} {
-		next, err := Parse(edit.markdown)
+		parsed, err := Parse(edit.markdown)
 		if err != nil {
 			t.Fatal(err)
 		}
-		spliced, _, ok := layout.Splice(markdown, []int{edit.block}, func(index int) (*Node, error) { return next.Children[index], nil })
+		// The blocks the edit keeps are doc's own, as Splice's caller guarantees: a fresh parse
+		// would give them other block ids, which the block offsets Splice answers carry.
+		next := replaceBlocks(doc, map[int]*Node{edit.block: parsed.Children[edit.block]})
+		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), func(index int) (*Node, error) { return next.Children[index], nil })
 		if !ok {
 			t.Fatalf("%s: Splice did not answer", edit.name)
 		}
-		assertSpliceIsWhole(t, edit.name, markdown, layout, next, []int{edit.block})
-		for index := range layout.Blocks() {
+		assertSpliceIsWhole(t, edit.name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{edit.block}))
+		for index := range len(layout.ends) {
 			if index == edit.block {
 				continue
 			}
