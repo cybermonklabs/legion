@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -733,12 +734,14 @@ func nonEmpty(s string) []string {
 const judgeUsage = `usage: loadgen envoy-judge -check <check id>
   (-record <results.json> [-job-record <job.json>] |
    -bucket <bucket> -results-folder <folder> -run <run id> -job-record <job.json>)
-  [-copy <kind>] [-json]`
+  [-copy <kind>] [-json]
+  or: loadgen envoy-judge -make-control-record [-out-dir <dir>]`
 
 // RunJudgeCommand is `loadgen envoy-judge`: it judges one check from a committed record (-record)
 // or from the newest attempt of a run in storage, read with the metadata credential once the saved
 // manager Job record (-job-record) shows the Job ended. It prints a verdict for every required
-// clause and fails unless the check passed.
+// clause and fails unless the check passed. -make-control-record judges nothing: it writes the
+// record made for h-v-api-audit's control and its two copies (MakeAPIAuditControlRecords).
 func RunJudgeCommand(args []string) error {
 	return runJudgeCommand(context.Background(), args, os.Stdout)
 }
@@ -753,8 +756,24 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 	jobRecord := fs.String("job-record", "", "the saved final manager Job record (kubectl get job -o json)")
 	copyKind := fs.String("copy", "", "judge this registered copy kind of the record")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
+	makeControl := fs.Bool("make-control-record", false, "write the record made for h-v-api-audit's control and its two copies into -out-dir, and judge nothing")
+	outDir := fs.String("out-dir", APIAuditControlRecordDir, "the directory -make-control-record writes into")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *makeControl {
+		if *check != "" || *record != "" || *bucket != "" || *folder != "" || *run != "" || *jobRecord != "" || *copyKind != "" || fs.NArg() > 0 {
+			return fmt.Errorf("-make-control-record judges nothing: it is refused beside -check, -record, a run's flags and arguments\n%s", judgeUsage)
+		}
+		if err := MakeAPIAuditControlRecords(*outDir); err != nil {
+			return err
+		}
+		for _, f := range apiAuditControlFiles {
+			if _, err := fmt.Fprintln(out, filepath.Join(*outDir, f.file)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	var errs []error
 	if fs.NArg() > 0 {
@@ -2364,6 +2383,331 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		return issues, fmt.Sprintf("the run's %d R4 steps are marked including_audit_advisories, apart from h-v-memory's", len(v.steps))
 	})
 	return out, nil
+}
+
+// The record made for h-v-api-audit's control (H17): a passing record of the stepped schedule,
+// made from the advisories it states, and two copies that must pass as well. In each copy the
+// tally takes changed advisories; the servers' reads of api.total stay the record's.
+
+// APIAuditControlRecordDir is where `loadgen envoy-judge -make-control-record` writes the record
+// and its copies, relative to packages/envoy.
+const APIAuditControlRecordDir = "loadtest/envoyload/testdata"
+
+// auditControlChange is a copy's change of the advisories the tally takes.
+type auditControlChange func([]auditControlAdvisory) []auditControlAdvisory
+
+// apiAuditControlFiles are the record and its two copies, each with its run id and its change.
+var apiAuditControlFiles = []struct {
+	file, runID string
+	change      auditControlChange
+}{
+	{"api-audit-control-record.json", "api-audit-control", nil},
+	{"api-audit-control-record-last-20-out.json", "api-audit-control-last-20-out", auditControlLeaveOutLast(20)},
+	{"api-audit-control-record-timestamps-moved.json", "api-audit-control-timestamps-moved", auditControlMovePastStepEnd(1, 50)},
+}
+
+const (
+	// auditControlPerFactor is a step's advisories for each times of its load factor.
+	auditControlPerFactor = 2500
+	// auditControlShutdown is the advisories of the common shutdown, after the last step.
+	auditControlShutdown = 30
+	auditControlListener = "envoy-listener machine-0-a"
+	auditControlHarness  = "harness-admin"
+	auditControlInfo     = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.load-session-00000001"
+	auditControlDelete   = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.load-session-00000001"
+)
+
+var (
+	auditControlT0       = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	auditControlServers  = []string{"nats-0", "nats-1", "nats-2"}
+	auditControlAccounts = []string{AccountAUDIT, AccountENVOY, AccountSYS}
+	// auditControlQuiet is each server's api.total at its quiet-point read.
+	auditControlQuiet = []int64{1500, 1300, 1200}
+	// auditControlCycle is the order of a step's advisories, ten at a time: the server that answers
+	// each, its subject and its client. nats-0 answers four of ten, and so is the busiest server.
+	auditControlCycle = []struct {
+		server          int
+		subject, client string
+	}{
+		{0, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListener},
+		{0, auditControlInfo, auditControlListener},
+		{0, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlHarness},
+		{0, auditControlDelete, auditControlListener},
+		{1, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListener},
+		{1, auditControlInfo, auditControlListener},
+		{1, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlHarness},
+		{2, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListener},
+		{2, auditControlInfo, auditControlListener},
+		{2, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlHarness},
+	}
+)
+
+// auditControlAdvisory is one advisory the record states: the server that answered it, the step it
+// was sent in (len(SteppedSchedulePoints) for the shutdown), and the tally's entry of it.
+type auditControlAdvisory struct {
+	server string
+	step   int
+	entry  auditEntry
+}
+
+// auditControlAt is the record's time d after its start.
+func auditControlAt(d time.Duration) time.Time { return auditControlT0.Add(d) }
+
+// auditControlBounds are each server's reads by now: the quiet point, the end of each step and
+// the system account's answer.
+func auditControlBounds() []time.Time {
+	bounds := []time.Time{auditControlAt(2 * time.Minute)}
+	for i := range SteppedSchedulePoints {
+		bounds = append(bounds, auditControlAt(3*time.Minute+time.Duration(i+1)*10*time.Minute))
+	}
+	return append(bounds, auditControlAt(64*time.Minute+11*time.Second))
+}
+
+// auditControlAdvisories are the advisories the record states, in the order they were sent: each
+// step's, evenly over its ten minutes, auditControlPerFactor for each times of its load factor in
+// the order of auditControlCycle, then the shutdown's consumer deletes.
+func auditControlAdvisories() ([]auditControlAdvisory, error) {
+	var out []auditControlAdvisory
+	add := func(step, n int, from, to time.Duration, row func(int) (int, string, string)) error {
+		spacing := (to - from) / time.Duration(n+1)
+		for j := range n {
+			server, subject, client := row(j)
+			op, excluded, err := ClassifyAPISubject(subject)
+			if err != nil {
+				return err
+			}
+			out = append(out, auditControlAdvisory{server: auditControlServers[server], step: step, entry: auditEntry{
+				at: auditControlAt(from + spacing*time.Duration(j+1)), subject: subject, op: op, client: client,
+				kind: "Client", account: AccountENVOY, next: excluded,
+			}})
+		}
+		return nil
+	}
+	cycle := func(j int) (int, string, string) {
+		c := auditControlCycle[j%len(auditControlCycle)]
+		return c.server, c.subject, c.client
+	}
+	for i, factor := range SteppedSchedulePoints {
+		from := 3*time.Minute + time.Duration(i)*10*time.Minute
+		if err := add(i, auditControlPerFactor*factor, from, from+10*time.Minute, cycle); err != nil {
+			return nil, err
+		}
+	}
+	shutdown := func(j int) (int, string, string) {
+		return j % len(auditControlServers), auditControlDelete, auditControlListener
+	}
+	from := 3*time.Minute + time.Duration(len(SteppedSchedulePoints))*10*time.Minute
+	if err := add(len(SteppedSchedulePoints), auditControlShutdown, from, from+30*time.Second, shutdown); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// auditControlLeaveOutLast leaves the last n advisories of the last step out of the tally.
+func auditControlLeaveOutLast(n int) auditControlChange {
+	return func(advs []auditControlAdvisory) []auditControlAdvisory {
+		last := len(SteppedSchedulePoints) - 1
+		end := slices.IndexFunc(advs, func(a auditControlAdvisory) bool { return a.step > last })
+		if end < 0 {
+			end = len(advs)
+		}
+		return slices.Delete(slices.Clone(advs), end-n, end)
+	}
+}
+
+// auditControlMovePastStepEnd moves the timestamps of the n advisories of step nearest its end ten
+// seconds on, past the read that ends the step.
+func auditControlMovePastStepEnd(step, n int) auditControlChange {
+	return func(advs []auditControlAdvisory) []auditControlAdvisory {
+		out := slices.Clone(advs)
+		end := slices.IndexFunc(out, func(a auditControlAdvisory) bool { return a.step > step })
+		for i := end - n; i < end; i++ {
+			out[i].entry.at = out[i].entry.at.Add(10 * time.Second)
+		}
+		return out
+	}
+}
+
+// apiAuditControlRecord is the record made for h-v-api-audit's control as run runID, its tally
+// taking the stated advisories after change (nil: as stated). Each server's reads of api.total
+// count the stated advisories, so that each step of the record as stated equals its change of
+// api.total. The tally files each advisory as the audit run does (auditServerState).
+func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord, error) {
+	stated, err := auditControlAdvisories()
+	if err != nil {
+		return nil, err
+	}
+	taken := stated
+	if change != nil {
+		taken = change(stated)
+	}
+	at, ptr := auditControlAt, func(t time.Time) *time.Time { return &t }
+	bounds := auditControlBounds()
+	known := map[string]string{auditControlListener: ProgramListener, auditControlHarness: ProgramHarness}
+	audit := AuditRecord{
+		Connections: []AuditConnectionRecord{}, Readiness: []AuditReadinessRecord{}, QuietPoint: []AuditQuietRecord{},
+		Steps: []AuditStepRecord{}, Drain: []AuditDrainRecord{},
+	}
+	var clusterServers []any
+	servers := map[string]*auditServerState{}
+	for i, name := range auditControlServers {
+		id := fmt.Sprintf("NAUDITCONTROLSERVER%d", i)
+		clusterServers = append(clusterServers, map[string]any{"name": name, "server_id": id})
+		audit.Connections = append(audit.Connections, AuditConnectionRecord{
+			Server: name, ServerID: id, ConnectedAt: at(time.Minute), Subscriptions: []string{">"},
+			PendingLimits: AuditPendingLimitsRecord{Msgs: 1000000, Bytes: 1 << 30},
+		})
+		for _, account := range auditControlAccounts {
+			answer, err := json.Marshal(map[string]any{"now": at(70 * time.Second), "server_id": id,
+				"subscriptions_list": []any{map[string]any{"account": AccountAUDIT, "cid": 11 + i, "subject": ">"}}})
+			if err != nil {
+				return nil, err
+			}
+			object := ObjectRef{Object: "audit/" + name + "/subsz-" + account + "-1.json", Bytes: uint64(len(answer)), SHA256: sha256Hex(answer), ObjectGeneration: "1"}
+			audit.Readiness = append(audit.Readiness, AuditReadinessRecord{Server: name, Account: account, Listed: true,
+				Read: TimedRead{StartedAt: at(70 * time.Second), CompletedAt: ptr(at(71 * time.Second)), Object: &object}})
+		}
+		s := &auditServerState{name: name}
+		total := auditControlQuiet[i]
+		for k, bound := range bounds {
+			for _, a := range stated {
+				if k > 0 && a.server == name && a.entry.at.After(bounds[k-1]) && !a.entry.at.After(bound) {
+					total++
+				}
+			}
+			if _, err := s.addBound(AuditVarzPoint{Now: bound, APITotal: total}, k == len(bounds)-1); err != nil {
+				return nil, err
+			}
+		}
+		for _, a := range taken {
+			if a.server == name {
+				s.place(a.entry)
+			}
+		}
+		servers[name] = s
+		final := s.points[len(s.points)-1].APITotal
+		audit.QuietPoint = append(audit.QuietPoint, AuditQuietRecord{Server: name, AuditVarzPoint: s.points[0]})
+		audit.Drain = append(audit.Drain, AuditDrainRecord{
+			Server:     name,
+			EqualReads: []AuditVarzPoint{{Now: at(64 * time.Minute), APITotal: final}, {Now: at(64*time.Minute + 10*time.Second), APITotal: final}},
+			SystemVarz: AuditSystemVarz{RequestedAt: at(64*time.Minute + 11*time.Second), AnsweredAt: ptr(at(64*time.Minute + 12*time.Second)),
+				Now: ptr(bounds[len(bounds)-1]), APITotal: &final},
+			Marker: AuditMarkerRecord{PublishedAt: ptr(at(64*time.Minute + 13*time.Second)), ReceivedAt: ptr(at(64*time.Minute + 14*time.Second))},
+		})
+	}
+	var steps []any
+	for i, factor := range SteppedSchedulePoints {
+		step := AuditStepRecord{Phase: "stepped", Index: i, Servers: []AuditStepServer{}, Failures: []FailureRecord{}}
+		merged, byServer := newAuditCounts(), map[string]int64{}
+		var reads []any
+		for _, name := range auditControlServers {
+			s := servers[name]
+			first, second, counts := s.points[i], s.points[i+1], s.tallies[i]
+			delta := second.APITotal - first.APITotal
+			step.Servers = append(step.Servers, AuditStepServer{Server: name, First: first, Second: second, APITotalDelta: delta, Advisories: counts.advisories})
+			step.Advisories += counts.advisories
+			step.APITotalDelta += delta
+			merged.merge(counts)
+			byServer[name] = counts.advisories
+			reads = append(reads, map[string]any{"server": name})
+		}
+		step.Tally = merged.tally(byServer, known)
+		step.DifferenceRatio = auditRatio(step.Advisories, step.APITotalDelta)
+		step.MinimumMet = step.Advisories >= auditMinimumAdvisories
+		step.WithinTolerance = step.DifferenceRatio != nil && *step.DifferenceRatio <= auditStepTolerance
+		if !step.MinimumMet {
+			step.Failures = append(step.Failures, FailureRecord{Kind: auditFailVolume, Detail: fmt.Sprintf("%d advisories, fewer than %d", step.Advisories, auditMinimumAdvisories)})
+		}
+		if !step.WithinTolerance {
+			step.Failures = append(step.Failures, FailureRecord{Kind: auditFailTotal, Detail: fmt.Sprintf("%d advisories against %d calls of api.total, beyond 5%%", step.Advisories, step.APITotalDelta)})
+		}
+		audit.Steps = append(audit.Steps, step)
+		from := 3*time.Minute + time.Duration(i)*10*time.Minute
+		steps = append(steps, map[string]any{"phase": "stepped", "index": i, "load_factor": float64(factor), "started_at": at(from),
+			"ended_at": at(from + 10*time.Minute), "servers": reads, "including_audit_advisories": true, "failures": []any{}})
+	}
+	whole := newAuditCounts()
+	var delta int64
+	for _, name := range auditControlServers {
+		s := servers[name]
+		for _, t := range s.tallies {
+			whole.merge(t)
+		}
+		delta += s.points[len(s.points)-1].APITotal - s.points[0].APITotal
+	}
+	ratio := auditRatio(whole.advisories, delta)
+	audit.WholeRun = AuditWholeRun{Advisories: whole.advisories, APITotalDelta: delta, DifferenceRatio: ratio,
+		WithinTolerance: ratio != nil && *ratio <= auditWholeRunTolerance}
+	subjects, err := json.Marshal(whole.subjects)
+	if err != nil {
+		return nil, err
+	}
+	audit.Subjects = ObjectRef{Object: auditSubjectsObject, Bytes: uint64(len(subjects)), SHA256: sha256Hex(subjects), ObjectGeneration: "1"}
+
+	var accounts []any
+	for _, name := range auditControlAccounts {
+		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
+	}
+	factors := make([]float64, 0, len(SteppedSchedulePoints))
+	for _, factor := range SteppedSchedulePoints {
+		factors = append(factors, float64(factor))
+	}
+	sections := &LoadSections{}
+	for _, s := range []struct {
+		to *json.RawMessage
+		v  any
+	}{
+		{&sections.Cluster, map[string]any{"nats_server_version": "v2.15.3", "servers": clusterServers, "accounts": accounts}},
+		{&sections.Programs, []any{map[string]any{"program": programListener, "instance_id": "machine-0-a",
+			"connection_names": []string{auditControlListener}, "started_at": at(3 * time.Minute)}}},
+		{&sections.Phases, []any{map[string]any{"name": "stepped", "profile": map[string]any{"steps": factors}}}},
+		{&sections.Steps, steps},
+		{&sections.Audit, audit},
+	} {
+		if *s.to, err = json.Marshal(s.v); err != nil {
+			return nil, err
+		}
+	}
+	return &EndRecord{
+		Schema: ResultsSchema, RunID: runID, Status: StatusComplete, Failures: []FailureRecord{},
+		Attempt: AttemptRecord{PodUID: runID, StartedAt: at(0), EndedAt: at(70 * time.Minute), DeadlineAt: at(4 * time.Hour)},
+		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + runID, UID: runID, PodName: "envoy-harness-" + runID + "-0"},
+		Run: RunMeta{File: "runs/h-v-api-audit.yaml", FileSHA256: strings.Repeat("0", 64), Checks: []string{"h-v-api-audit"},
+			Variant: VariantNormal, Effective: map[string]any{}, Observers: []string{"core"}, ExpectFail: []string{}, MustPass: true, Knobs: map[string]any{}},
+		Harness:     HarnessMeta{Commit: strings.Repeat("0", 40), Controls: []PatchRef{}, LoadgenSHA256: strings.Repeat("0", 64)},
+		Builds:      []BuildResult{},
+		Execution:   ExecutionRecord{Executor: ExecutorLoad},
+		LoadOffered: true, LoadSections: sections,
+		EventParts: []ObjectRef{}, ProcessOutput: []ProcessOutput{}, Finalizers: []FinalizerResult{},
+	}, nil
+}
+
+// apiAuditControlJSON is apiAuditControlRecord's record as its committed file holds it.
+func apiAuditControlJSON(runID string, change auditControlChange) ([]byte, error) {
+	rec, err := apiAuditControlRecord(runID, change)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// MakeAPIAuditControlRecords writes the record made for h-v-api-audit's control and its two
+// copies into dir (`loadgen envoy-judge -make-control-record`).
+func MakeAPIAuditControlRecords(dir string) error {
+	for _, f := range apiAuditControlFiles {
+		data, err := apiAuditControlJSON(f.runID, f.change)
+		if err != nil {
+			return fmt.Errorf("%s: %w", f.file, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f.file), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // h-v-replay

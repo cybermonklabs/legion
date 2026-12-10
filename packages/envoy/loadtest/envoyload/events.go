@@ -180,6 +180,7 @@ type EventContext struct {
 	PreSIGTERMHooks   []PreSIGTERMHook
 	StoreMessages     func(context.Context, []string, int) ([]MovedMessage, error)
 	RevokeCredential  func(context.Context, string) ([]EventEvidence, error)
+	SendNoJSRequests  func(context.Context, float64) (NoJSRequests, error)
 	Faults            *FaultContext
 	retired           map[string]bool
 	nextSession       int
@@ -302,10 +303,48 @@ func (e *EventContext) specIndex(id string) int {
 	return slices.IndexFunc(e.SessionSpecs, func(s SessionSpec) bool { return s.ID == id })
 }
 
+// NoJSRequests is what a nojs_requests event sent: its requests from NOJS as harness-nojs, their
+// rate, and the evidence of their NOJS advisories on the audit connections. EventContext's
+// SendNoJSRequests sends JetStream API requests ($JS.API.INFO) from the account NOJS as
+// harness-nojs, at the share it is given of the current step's calls.
+type NoJSRequests struct {
+	Requests int
+	RatePerS float64
+	Evidence []EventEvidence
+}
+
 func init() {
 	for _, name := range []string{"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients", "kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "run_end_stop"} {
 		RegisterEventMaker(name, "event", makeSideAEvent)
 	}
+	RegisterEventMaker("nojs_requests", "event", makeNoJSRequests)
+}
+
+// makeNoJSRequests is the maker of nojs_requests (H17): JetStream API requests from NOJS, an
+// account without JetStream, at share of the step's calls. The audit tallies their advisories
+// apart from the comparison with api.total. The run needs audit.nojs: true for the user.
+func makeNoJSRequests(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
+	record = beginEvent(e, event)
+	defer func() { record, err = finishEvent(e, record, err) }()
+	record.Fields["requests"], record.Fields["rate_per_s"] = 0, 0.0
+	if _, ok := event.Params["share"]; !ok {
+		return record, errors.New("nojs_requests names no share")
+	}
+	share, err := eventNumber(event.Params, "share", 0)
+	if err != nil {
+		return record, err
+	}
+	if share <= 0 || share > 1 {
+		return record, errors.New("nojs_requests share is outside (0,1]")
+	}
+	record.Fields["share"] = share
+	if e.SendNoJSRequests == nil {
+		return record, errors.New("no NOJS requester: nojs_requests needs audit.nojs: true")
+	}
+	sent, err := e.SendNoJSRequests(ctx, share)
+	record.Evidence = append(record.Evidence, sent.Evidence...)
+	record.Fields["requests"], record.Fields["rate_per_s"] = sent.Requests, sent.RatePerS
+	return record, err
 }
 
 func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {

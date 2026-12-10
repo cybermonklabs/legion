@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -110,7 +110,7 @@
+ // auditCloseOnSilenceTimeout, above 0, closes a server's tally after that long with no advisory
+ // instead of at its marker. 0 waits for the marker alone. h-v-api-audit-close-after-10s.patch
+ // sets 10 seconds.
+-func auditCloseOnSilenceTimeout() time.Duration { return 0 }
++func auditCloseOnSilenceTimeout() time.Duration { return 10 * time.Second }
+ 
+ // AuditAdvisory is one message of an audit connection: an API audit advisory, or a marker.
+ // ClientBucket is the client the tally files it under: the client's name, auditNoClient for an

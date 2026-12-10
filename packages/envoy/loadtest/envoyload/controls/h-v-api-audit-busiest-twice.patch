@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -96,7 +96,7 @@
+ // auditServerStepMultiplier multiplies a server's change of api.total in a step. isBusiest is
+ // whether the server answered the most calls of the step and at least a third of them.
+ // h-v-api-audit-busiest-twice.patch adds twice the busiest server's change.
+-func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 { return 1 }
++func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 { return map[bool]uint64{false: 1, true: 2}[isBusiest] }
+ 
+ // auditCountNoJSInTotal is whether the advisories of accounts without JetStream count in the
+ // comparison with api.total. h-v-api-audit-nojs-counted.patch counts them.

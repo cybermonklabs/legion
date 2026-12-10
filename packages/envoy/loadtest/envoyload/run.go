@@ -1077,6 +1077,9 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		if rf.Audit == nil || !rf.Audit.NoJS {
 			c.add("%s: nojs_requests needs audit.nojs: true", where)
 		}
+		if share, err := eventNumber(params, "share", 0); err == nil && share <= 0 {
+			c.add("%s: nojs_requests needs a share above 0 of the step's calls", where)
+		}
 	}
 	c.counts(where, params, "sessions", "messages_after_move")
 	c.share(where, params, "share")

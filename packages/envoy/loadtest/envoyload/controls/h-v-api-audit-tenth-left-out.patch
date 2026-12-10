@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -91,7 +91,7 @@
+ 
+ // auditIncludeAdvisory is whether the tally takes a server's seq-th advisory (1-based, in the
+ // order its connection received them). h-v-api-audit-tenth-left-out.patch leaves every tenth out.
+-func auditIncludeAdvisory(seq uint64, adv AuditAdvisory) bool { return true }
++func auditIncludeAdvisory(seq uint64, adv AuditAdvisory) bool { return seq%10 != 0 }
+ 
+ // auditServerStepMultiplier multiplies a server's change of api.total in a step. isBusiest is
+ // whether the server answered the most calls of the step and at least a third of them.

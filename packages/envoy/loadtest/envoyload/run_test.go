@@ -923,8 +923,6 @@ func TestEveryEventOfTheCatalogueHasAMakerAndARecord(t *testing.T) {
 			t.Errorf("%s: %s has no record field %s in results-v1.schema.json", row.file, row.name, row.record)
 		}
 		switch kind, ok := makers[row.name]; {
-		case !ok && row.name == "nojs_requests":
-			t.Logf("nojs_requests: its maker is the API audit's (t-api-audit), registered with api_audit.go")
 		case !ok:
 			t.Errorf("%s: %s %s has no maker", row.file, row.kind, row.name)
 		case kind != row.kind:
@@ -965,7 +963,11 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"controls/h-v-memory-cut-memstats.patch", "controls/h-v-memory-gcsys.patch", "controls/h-v-profiles-coupled-axes.patch"} {
+	for _, want := range []string{
+		"controls/h-v-api-audit-busiest-twice.patch", "controls/h-v-api-audit-close-after-10s.patch", "controls/h-v-api-audit-hold-30s.patch",
+		"controls/h-v-api-audit-hold-3s.patch", "controls/h-v-api-audit-nojs-counted.patch", "controls/h-v-api-audit-tenth-left-out.patch",
+		"controls/h-v-memory-cut-memstats.patch", "controls/h-v-memory-gcsys.patch", "controls/h-v-profiles-coupled-axes.patch",
+	} {
 		if !slices.Contains(patches, want) {
 			t.Errorf("%s is not committed", want)
 		}

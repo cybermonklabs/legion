@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1313,5 +1314,192 @@ func (r *auditRig) closeStep(t *testing.T, phase string, index int, at time.Time
 	r.clock.Set(at)
 	if err := r.engine.CloseStep(testwait.Context(t), phase, index); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// auditControlLeaveOutEveryTenth leaves out each server's every tenth advisory, in the order its
+// connection received them, as controls/h-v-api-audit-tenth-left-out.patch does.
+func auditControlLeaveOutEveryTenth(advs []auditControlAdvisory) []auditControlAdvisory {
+	seq := map[string]int{}
+	return slices.DeleteFunc(slices.Clone(advs), func(a auditControlAdvisory) bool {
+		seq[a.server]++
+		return seq[a.server]%10 == 0
+	})
+}
+
+func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	auditOf := func(t *testing.T, rec *EndRecord) AuditRecord {
+		t.Helper()
+		if rec.LoadSections == nil {
+			t.Fatalf("run %s's record holds no load sections", rec.RunID)
+		}
+		var audit AuditRecord
+		if err := json.Unmarshal(rec.Audit, &audit); err != nil {
+			t.Fatalf("run %s's audit: %v", rec.RunID, err)
+		}
+		return audit
+	}
+	read := func(t *testing.T, file string) ([]byte, *EndRecord) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec EndRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		return data, &rec
+	}
+
+	// The minimum of 2,000 advisories a step is read from the record, before any copy's change.
+	_, original := read(t, apiAuditControlFiles[0].file)
+	stated := auditOf(t, original)
+	if len(stated.Steps) != len(SteppedSchedulePoints) {
+		t.Fatalf("the record holds %d steps, not the stepped schedule's %d", len(stated.Steps), len(SteppedSchedulePoints))
+	}
+	for _, s := range stated.Steps {
+		if s.Advisories < auditMinimumAdvisories || !s.MinimumMet || s.Advisories != s.APITotalDelta {
+			t.Errorf("the record's step %s/%d holds %d advisories against %d calls, want at least %d and equal", s.Phase, s.Index, s.Advisories, s.APITotalDelta, auditMinimumAdvisories)
+		}
+	}
+	if w := stated.WholeRun; w.Advisories != w.APITotalDelta {
+		t.Errorf("the record's whole run holds %d advisories against %d calls, want them equal", w.Advisories, w.APITotalDelta)
+	}
+
+	// -make-control-record makes each committed file, and each passes h-v-api-audit.
+	dir := t.TempDir()
+	if err := MakeAPIAuditControlRecords(dir); err != nil {
+		t.Fatal(err)
+	}
+	last := len(stated.Steps) - 1
+	for _, f := range apiAuditControlFiles {
+		committed, rec := read(t, f.file)
+		made, err := os.ReadFile(filepath.Join(dir, f.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(committed, made) {
+			t.Errorf("testdata/%s is not what -make-control-record makes: run `go run ./loadtest envoy-judge -make-control-record` in packages/envoy", f.file)
+		}
+		report, err := JudgeRecord(ctx, "h-v-api-audit", rec, JudgeOptions{})
+		if err != nil || !report.Passed || !report.MustPass {
+			t.Errorf("%s reads %s (%s, %v)\n%s", f.file, report.Status, report.Error, err, verdictText(report))
+		}
+		want, wantWhole := make([]int64, len(stated.Steps)), int64(0)
+		switch f.file {
+		case "api-audit-control-record-last-20-out.json":
+			want[last], wantWhole = -20, -20
+		case "api-audit-control-record-timestamps-moved.json":
+			want[1], want[2] = -50, 50
+		}
+		audit := auditOf(t, rec)
+		for i, s := range audit.Steps {
+			if s.Advisories < auditMinimumAdvisories || s.APITotalDelta != stated.Steps[i].APITotalDelta {
+				t.Errorf("%s: step %s/%d holds %d advisories against %d calls, want at least %d against the record's %d", f.file, s.Phase, s.Index, s.Advisories, s.APITotalDelta, auditMinimumAdvisories, stated.Steps[i].APITotalDelta)
+			}
+			if got := s.Advisories - stated.Steps[i].Advisories; got != want[i] {
+				t.Errorf("%s: step %s/%d holds %+d advisories against the record, want %+d", f.file, s.Phase, s.Index, got, want[i])
+			}
+		}
+		if got := audit.WholeRun.Advisories - stated.WholeRun.Advisories; got != wantWhole || audit.WholeRun.APITotalDelta != stated.WholeRun.APITotalDelta {
+			t.Errorf("%s: the whole run holds %+d advisories against the record, want %+d", f.file, got, wantWhole)
+		}
+	}
+
+	// A copy that also leaves out a tenth fails each step's total and the whole run's, and only
+	// those: its steps still hold the minimum.
+	tenth, err := apiAuditControlRecord("api-audit-control-tenth-out", func(advs []auditControlAdvisory) []auditControlAdvisory {
+		return auditControlLeaveOutEveryTenth(auditControlLeaveOutLast(20)(advs))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range auditOf(t, tenth).Steps {
+		if s.Advisories < auditMinimumAdvisories {
+			t.Errorf("the tenth-out copy's step %s/%d holds %d advisories, under the minimum", s.Phase, s.Index, s.Advisories)
+		}
+	}
+	report, err := JudgeRecord(ctx, "h-v-api-audit", tenth, JudgeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Passed {
+		t.Errorf("a copy that also leaves out a tenth passes\n%s", verdictText(report))
+	}
+	for _, v := range report.Clauses {
+		want := ClausePass
+		if v.ID == "audit.step-total" || v.ID == "audit.whole-total" {
+			want = ClauseFail
+		}
+		if v.Status != want {
+			t.Errorf("the tenth-out copy's %s reads %s (%s), want %s", v.ID, v.Status, v.Detail, want)
+		}
+	}
+	// As the tenth-left-out control, which expects those two clauses to fail, it passes.
+	tenth.Run.MustPass, tenth.Run.ExpectFail = false, []string{"audit.step-total", "audit.whole-total"}
+	if report, err := JudgeRecord(ctx, "h-v-api-audit", tenth, JudgeOptions{}); err != nil || !report.Passed {
+		t.Errorf("the tenth-out copy as its control reads %s (%s, %v)\n%s", report.Status, report.Error, err, verdictText(report))
+	}
+}
+
+func TestTheNoJSRequestsMakerSendsFromNOJS(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	if kind := RegisteredEventMakers()["nojs_requests"]; kind != "event" {
+		t.Fatalf("nojs_requests is registered as %q, not as an event", kind)
+	}
+	at := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	now := func() time.Time { return at }
+	var shares []float64
+	send := func(_ context.Context, share float64) (NoJSRequests, error) {
+		shares = append(shares, share)
+		return NoJSRequests{Requests: 300, RatePerS: 0.5, Evidence: []EventEvidence{{Kind: "nojs_advisories", At: at, Detail: "300 NOJS advisories on the audit connections"}}}, nil
+	}
+	record, err := RunEvent(ctx, &EventContext{Now: now, SendNoJSRequests: send}, ScheduledEvent{Name: "nojs_requests", Phase: "stepped", At: time.Minute, Params: map[string]any{"share": 0.1}})
+	if err != nil || record.Outcome != "made" {
+		t.Fatalf("nojs_requests was %s (%v)", record.Outcome, err)
+	}
+	if !slices.Equal(shares, []float64{0.1}) {
+		t.Errorf("the requester was asked for the shares %v, want [0.1]", shares)
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["requests"] != 300.0 || fields["rate_per_s"] != 0.5 || fields["share"] != 0.1 || len(record.Evidence) != 1 {
+		t.Errorf("the record reads %s", data)
+	}
+
+	failing := func(_ context.Context, _ float64) (NoJSRequests, error) {
+		return NoJSRequests{Requests: 7, Evidence: []EventEvidence{{Kind: "nojs_advisories", At: at, Detail: "7 NOJS advisories"}}}, errors.New("nats: permissions violation")
+	}
+	for _, row := range []struct {
+		name   string
+		params map[string]any
+		send   func(context.Context, float64) (NoJSRequests, error)
+	}{
+		{"no share", map[string]any{}, send},
+		{"a share of 0", map[string]any{"share": 0}, send},
+		{"a share above 1", map[string]any{"share": 1.5}, send},
+		{"no NOJS requester", map[string]any{"share": 0.1}, nil},
+		{"a failed requester", map[string]any{"share": 0.1}, failing},
+	} {
+		record, err := RunEvent(ctx, &EventContext{Now: now, SendNoJSRequests: row.send}, ScheduledEvent{Name: "nojs_requests", Params: row.params})
+		if err == nil || record.Outcome != "failed" || record.Error == nil {
+			t.Errorf("%s: nojs_requests was %s (%v)", row.name, record.Outcome, err)
+		}
+		if row.name == "a failed requester" && (record.Fields["requests"] != 7 || len(record.Evidence) != 1) {
+			t.Errorf("a failed requester's partial requests and evidence are lost: %v, %v", record.Fields, record.Evidence)
+		}
+	}
+	if len(shares) != 1 {
+		t.Errorf("a refused nojs_requests asked the requester: %v", shares)
 	}
 }
