@@ -262,8 +262,11 @@ changes nothing. These reads share the implement App's hourly limit with the `gh
 implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
 next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
-App too, and is refused `HANDOFF_NO_PULL_REQUEST` when there is none and the record holds none
+App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
 merged, or when the open pull request's head is not the completion's commit.
+For a next change after a retained merge, with no own pull request and only an external record corrected,
+the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the

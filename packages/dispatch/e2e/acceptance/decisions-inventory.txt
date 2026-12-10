@@ -2169,6 +2169,7 @@ skills/legion-worker/references/findings-steps.md	no
 skills/legion-worker/references/findings.md	no
 skills/legion-worker/references/gvisor.md	no
 skills/legion-worker/references/merge-gate.md	no
+skills/legion-worker/references/next-change-with-no-pull-request.md	no
 skills/legion-worker/references/plan-tests.md	no
 skills/legion-worker/references/pr-body.md	no
 skills/legion-worker/references/results.md	no
