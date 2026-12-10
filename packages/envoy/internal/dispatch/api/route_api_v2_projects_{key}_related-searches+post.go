@@ -21,9 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"%d issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not "+
 			"hold, or a longer list); keywords_only true skips meaning search. Until comments and documents have "+
 			"vector indexes of their own, the check finds them by their words only: it takes the comments and "+
-			"documents its keyword arms keep in keyword order, and ranks each whose windows, with every earlier one's, "+
-			"fit within %d document and %d comment windows with the meaning of its own windows; the first that does "+
-			"not fit, and every one after it, ranks on its words alone. "+
+			"documents its keyword arms keep in keyword order, each kind apart, and ranks each whose windows, with "+
+			"every earlier one's of its kind, fit within its kind's budget - %d document windows, %d comment windows "+
+			"- with the meaning of its own windows; the first of a kind that does not fit, and every later one of the "+
+			"same kind, ranks on its words alone, so a document that does not fit stops no comment's term. "+
 			"Answers the create's advice.suggestions "+
 			"shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, "+
 			"search_note, search_query and related, with up to 3 open issues before any item of another kind and "+
