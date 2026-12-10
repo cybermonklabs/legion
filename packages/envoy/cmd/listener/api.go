@@ -1059,6 +1059,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
+		_, _, sizeExpectsReply := validateMessageBody(body)
+		sizeProbe := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, sizeExpectsReply))
+		sizeProbe.Role = request.Role
+		if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+			return
+		}
 		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
 		if refused {
 			return
@@ -1694,6 +1700,21 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
+		_, _, sizeExpectsReply := validateMessageBody(request.MessageBody)
+		sizeKey := bus.PublishDedupePrefix + id.New()
+		switch {
+		case request.DedupeKey != "":
+			sizeKey = request.DedupeKey
+		case request.IdempotencyKey != "":
+			sizeKey = bus.PublishDedupePrefix + request.IdempotencyKey
+		}
+		sizeProbe := contracts.MessageEnvelope(listenerMessage(request.MessageBody, sizeExpectsReply), request.Topic, sizeKey)
+		if request.DispatchPost != nil {
+			sizeProbe.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
+		}
+		if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+			return
+		}
 		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
 		if refused {
 			return
