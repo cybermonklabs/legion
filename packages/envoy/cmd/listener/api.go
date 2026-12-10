@@ -1062,6 +1062,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if refused {
 			return
 		}
+		if request.Role != "" {
+			_, _, sizeExpectsReply := validateMessageBody(body)
+			sizeProbe := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, sizeExpectsReply))
+			sizeProbe.Role = request.Role
+			if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+				return
+			}
+		}
 		if refuseRoleMark(w, r, d, record, request.Role) {
 			return
 		}
@@ -1098,6 +1106,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// source is read here as it stands.
 		switch item.Source {
 		case "dispatch":
+			if refuseTooLargeToPublish(w, d, record, item) {
+				return
+			}
 			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
 				return
@@ -1550,6 +1561,19 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	post := request.DispatchPost
 	if post == nil {
 		return false
+	}
+	_, _, sizeExpectsReply := validateMessageBody(request.MessageBody)
+	sizeKey := bus.PublishDedupePrefix + id.New()
+	switch {
+	case request.DedupeKey != "":
+		sizeKey = request.DedupeKey
+	case request.IdempotencyKey != "":
+		sizeKey = bus.PublishDedupePrefix + request.IdempotencyKey
+	}
+	sizeProbe := contracts.MessageEnvelope(listenerMessage(request.MessageBody, sizeExpectsReply), request.Topic, sizeKey)
+	sizeProbe.SourceEventID = bus.DispatchPostEventID(*post)
+	if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+		return true
 	}
 	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, dispatchPostField); refusal != "" {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, dispatchPostField)
