@@ -221,8 +221,19 @@ git_fixture -C "$fixture" push -q "$origin" "$main:refs/heads/main"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "\${1:-} \${2:-}" = "api rate_limit" ]; then
+  echo probe >> "$work/probes"
+  echo 0
+  exit 0
+fi
 [ "\$1 \$2 \$3" = "api graphql --input" ] && [ \$# -eq 4 ] || { echo "unexpected gh \$*" >&2; exit 2; }
 echo "graphql \$(jq -r '.operationName' "\$4") \$(jq -c '.variables' "\$4")" >> "$work/gh-calls"
+if [ -e "$work/gh-permanent" ] && [ "\$(wc -l < "$work/gh-calls")" -eq 1 ]; then
+  capture=\$(cat "$work/gh-permanent")
+  if [ "\${GH_DEBUG:-}" = api ]; then cat "\$capture" >&2
+  else tail -n 1 "\$capture" >&2; fi
+  exit 1
+fi
 if [ -e "$work/gh-refuses" ]; then
   echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' >&2
   exit 1
@@ -263,7 +274,8 @@ answer "${standard[@]}"
 # its case instead of hanging the job. Git runs on its defaults here too, with the file protocol
 # allowed to the fetches git merge-tree makes.
 run_check() {
-  rm -rf "$work/gh-calls" "$work/temp"/*
+  rm -rf "$work/gh-calls" "$work/probes" "$work/temp"/*
+  : > "$work/probes"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
     GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME="$1" \
@@ -274,7 +286,7 @@ run_check() {
   set -e
   err=$(cat "$work/err")
   answer "${standard[@]}"
-  rm -f "$work"/answer-c*.json "$work/gh-refuses"
+  rm -f "$work"/answer-c*.json "$work/gh-refuses" "$work/gh-permanent"
 }
 
 run_pr() {
@@ -462,6 +474,24 @@ check "it says it could not read" \
   "$(has_line "$err" "::error::GitHub's GraphQL API refused the read of the open pull requests labelled priority at every attempt, so this check cannot tell whether pull request #20 conflicts with a priority pull request, and fails rather than pass unread")"
 check "it tried three times" "$(is "$(gh_calls | wc -l)" 3)"
 check "it fetches nothing" "$(is "$(fetched)" no)"
+
+# Query-pairing variant: the NOT_FOUND capture answers this harness's PriorityPulls query.
+for budget in remaining-zero whole; do
+  echo "case: permanent priority page ends before fetch ($budget)"
+  capture="$script_dir/testdata/gh-read/graphql-not-found-remaining-zero.stderr"
+  if [ "$budget" = whole ]; then
+    # Header variant, not a verbatim capture: remove only the remaining-budget header group.
+    grep -vi '^< X-Ratelimit-' "$capture" > "$work/not-found-whole.variant.stderr"
+    capture="$work/not-found-whole.variant.stderr"
+  fi
+  printf '%s\n' "$capture" > "$work/gh-permanent"
+  run_pr "$m_new"
+  check "caller final status 1, one query and no probe" \
+    "$(is "$status|$(gh_calls | wc -l)|$(cat "$work/probes" 2>/dev/null | wc -l)" '1|1|0')"
+  check "never fetches the priority success answer queued after the refusal" "$(is "$(fetched)" no)"
+  check "retains gh's own NOT_FOUND diagnostic" \
+    "$(contains "$err" '^gh: Could not resolve to a PullRequest with the number of 999999999\.$')"
+done
 
 echo "case: a priority pull request on the label read's second page is checked against"
 page answer-first.json true '"c1"' "$(pull 11 "$p11" '"APPROVED"' false)"
