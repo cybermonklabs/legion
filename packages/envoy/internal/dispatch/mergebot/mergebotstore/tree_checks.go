@@ -103,9 +103,23 @@ func scanTreeCheck(row pgx.Row, now *time.Time) (mergebot.TreeCheck, error) {
 	return c, err
 }
 
+// Both work queues use the same database-time subject lifetime.
+// received_at uses the merge-group row's now() default.
+const treeCheckSubjectActiveSQL = `case when c.kind='head' then true else exists(
+ select 1 from merge_window_merge_groups g where g.repo=c.repo and g.head_sha=c.head_sha and g.destroyed_at is null
+ and coalesce(g.received_at,(select min(q.read_at) from merge_bot_queue_reads q where q.repo=c.repo
+ and q.groups @> jsonb_build_array(jsonb_build_object('group_sha',c.head_sha))))>clock_timestamp()-$3::bigint*interval '1 microsecond'
+ ) end`
+
+// UnfinishedTreeChecks rotates a bounded batch and omits subjects already retired.
 func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
-	rows, err := s.pool.Query(ctx, `select clock_timestamp(),true,`+treeCheckColumns+`
- from merge_bot_tree_checks c where c.repo=$1 and c.state<>'done' order by c.intended_at,c.id limit $2`, repo, limit)
+	rows, err := s.pool.Query(ctx, `with picked as (
+ select repo,id from merge_bot_tree_checks where repo=$1 and reconcile_active and state<>'done'
+ order by reconciled_at nulls first,id limit $2 for update skip locked
+ ), touched as (
+ update merge_bot_tree_checks c set reconciled_at=clock_timestamp() from picked p where c.repo=p.repo and c.id=p.id returning c.*
+ )
+ select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from touched c`, repo, limit, mergebot.OutcomeReach.Microseconds())
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -183,7 +197,6 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 }
 
 // TreeChecksToReconcile rotates an indexed batch, including done checks that can still matter.
-// received_at is database time: the merge-group insert uses the column's now() default.
 func (s *Store) TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
 	rows, err := s.pool.Query(ctx, `with picked as (
  select repo,id from merge_bot_tree_checks where repo=$1 and reconcile_active
@@ -191,11 +204,7 @@ func (s *Store) TreeChecksToReconcile(ctx context.Context, repo string, limit in
  ), touched as (
  update merge_bot_tree_checks c set reconciled_at=clock_timestamp() from picked p where c.repo=p.repo and c.id=p.id returning c.*
  )
- select clock_timestamp(),case when c.kind='head' then true else exists(
- select 1 from merge_window_merge_groups g where g.repo=c.repo and g.head_sha=c.head_sha and g.destroyed_at is null
- and coalesce(g.received_at,(select min(q.read_at) from merge_bot_queue_reads q where q.repo=c.repo
- and q.groups @> jsonb_build_array(jsonb_build_object('group_sha',c.head_sha))))>clock_timestamp()-$3::bigint*interval '1 microsecond'
- ) end,`+treeCheckColumns+` from touched c`, repo, limit, mergebot.OutcomeReach.Microseconds())
+ select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from touched c`, repo, limit, mergebot.OutcomeReach.Microseconds())
 	if err != nil {
 		return nil, time.Time{}, err
 	}

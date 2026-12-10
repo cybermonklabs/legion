@@ -47,7 +47,7 @@ type TreeCheck struct {
 	CheckRun                  int64
 	CheckRuns                 []int64 // every known run of this intent, earliest first
 	Claimant                  uuid.UUID
-	SubjectActive             bool // derived by the reconciliation reader
+	SubjectActive             bool // derived by the pending or reconciliation reader
 	CIRun                     int64
 	CISends                   int
 	Conclusion                string
@@ -86,6 +86,17 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 			return false
 		}
 		for _, c := range checks {
+			active, err := b.treeSubjectActive(ctx, c)
+			if err == nil && !active {
+				err = b.retireTreeCheck(ctx, c)
+			}
+			if err != nil {
+				b.log().Warn("dispatch: merge bot: read unfinished check subject", "repo", repo, "id", c.ID, "error", err)
+				continue
+			}
+			if !active {
+				continue
+			}
 			if err := b.resumeTreeCheck(ctx, c, now); err != nil {
 				b.log().Warn("dispatch: merge bot: advance tree check", "repo", repo, "id", c.ID, "error", err)
 			}
@@ -358,18 +369,29 @@ func (b *Bot) reconcileTreeChecks(ctx context.Context, repo string) {
 	}
 }
 
+func (b *Bot) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) {
+	if c.Kind != "head" {
+		return c.SubjectActive, nil
+	}
+	pr, err := b.GitHub.PullRequest(ctx, c.Repo, c.Number)
+	if err != nil {
+		return false, err
+	}
+	return !pr.Closed && !pr.Merged && pr.Head == c.HeadSHA, nil
+}
+
+func (b *Bot) retireTreeCheck(ctx context.Context, c TreeCheck) error {
+	b.log().Info("dispatch: merge bot: stop reconciling an inactive check head", "head", c.HeadSHA)
+	return b.Store.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
+}
+
 func (b *Bot) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
-	active := c.SubjectActive
-	if c.Kind == "head" {
-		pr, err := b.GitHub.PullRequest(ctx, c.Repo, c.Number)
-		if err != nil {
-			return err
-		}
-		active = !pr.Closed && !pr.Merged && pr.Head == c.HeadSHA
+	active, err := b.treeSubjectActive(ctx, c)
+	if err != nil {
+		return err
 	}
 	if !active {
-		b.log().Info("dispatch: merge bot: stop reconciling an inactive check head", "head", c.HeadSHA)
-		return b.Store.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
+		return b.retireTreeCheck(ctx, c)
 	}
 	runs, err := b.GitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
 	if err != nil {

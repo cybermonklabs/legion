@@ -602,7 +602,8 @@ func (w *serialCheckWrites) PostCheck(ctx context.Context, repo string, post git
 func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	h := newTreeHarness(t)
 	id := uuid.Must(uuid.NewV7())
-	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", HeadSHA: memberHead, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
+	h.gh.heads[8338] = memberHead
+	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
 		t.Fatal(err)
 	}
 	barrier := &checkLookupBarrier{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}

@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -387,4 +388,71 @@ func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) 
 			t.Fatalf("stale pod changed the canonical result: %+v", after)
 		}
 	})
+}
+
+func TestMergeBotGroupCheckUnfinishedRowsCannotStarveCurrentGroups(t *testing.T) {
+	t.Run("control_current_group_passes", TestMergeBotGroupCheckPassesTheLastGroupAtTheTestedTree)
+	for _, subject := range []string{"gone_group", "live_group_missing_run", "moved_head"} {
+		t.Run(subject, func(t *testing.T) {
+			h := newTreeHarness(t)
+			for i := range 64 {
+				sha := fmt.Sprintf("old-%d", i)
+				kind, number := "merge_group", 0
+				if subject == "live_group_missing_run" {
+					h.exec(`insert into merge_window_merge_groups(repo,head_sha,head_ref,base_sha) values($1,$2,$3,'base')`, treeRepo, sha, groupRef)
+				}
+				if subject == "moved_head" {
+					kind, number = "head", i+1
+					h.gh.heads[number] = "new-head"
+				}
+				h.exec(`insert into merge_bot_tree_checks(repo,id,kind,number,head_sha,head_ref,base_sha,state,verdict,ci_run,check_run,intended_at)
+				 values($1,$2,$3,$4,$5,$6,'base','ci_running','runs_ci',$7,$8,now()-interval '2 days')`,
+					treeRepo, uuid.Must(uuid.NewV7()), kind, number, sha, groupRef, 7000+i, 9000+i)
+			}
+			h.staging(treeMembers(), "tree", "passed")
+			h.group(treeQueue())
+			for range 4 {
+				h.step()
+			}
+			var state mergebot.TreeCheckState
+			var verdict string
+			if err := h.pool.QueryRow(t.Context(), `select state,coalesce(verdict,'') from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, treeRepo, groupCommit).Scan(&state, &verdict); err != nil {
+				t.Fatal(err)
+			}
+			if state != mergebot.TreeDone || verdict != "tested_tree" {
+				t.Fatalf("old unfinished subjects starved current group: state=%s verdict=%s posts=%d", state, verdict, len(h.w.posts))
+			}
+			var active int
+			if err := h.pool.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where repo=$1 and head_sha like 'old-%' and reconcile_active`, treeRepo).Scan(&active); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if subject == "live_group_missing_run" {
+				want = 64
+			}
+			if active != want {
+				t.Fatalf("old active subjects=%d want=%d", active, want)
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckUnfinishedBatchRotates(t *testing.T) {
+	h := newTreeHarness(t)
+	for number := range 3 {
+		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", Number: number + 1, HeadSHA: fmt.Sprint(number), State: mergebot.TreeCIRunning}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uuid.UUID]bool{}
+	for range 3 {
+		rows, _, err := h.st.UnfinishedTreeChecks(t.Context(), treeRepo, 1)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("unfinished batch=%v error=%v", rows, err)
+		}
+		if seen[rows[0].ID] {
+			t.Fatalf("unfinished reader repeated %s before all rows were read", rows[0].ID)
+		}
+		seen[rows[0].ID] = true
+	}
 }
