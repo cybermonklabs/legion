@@ -53,7 +53,7 @@ import {
 import { isViewer } from "../refs/actor";
 import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
-import { answerAskInput } from "./answer-ask";
+import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import {
   type AnswerPick,
   clearAnswerDraft,
@@ -320,29 +320,6 @@ function answerSubject(askId: string): string {
  *  drawn for that ask takes a kept one up by. */
 function clarificationSubject(askId: string): string {
   return `clarification:${askId}`;
-}
-
-/** The words of a kept answer, read back from the body of the request it was kept as
- *  (`AnswerAskInput`): `""` for an answer of options alone, `undefined` where the body is none. */
-function keptAnswerText(body: unknown): string | undefined {
-  if (typeof body !== "object" || body === null) return undefined;
-  const { text } = body as { readonly text?: unknown };
-  return typeof text === "string" ? text : "";
-}
-
-/** The pick of a kept answer, read back from the body of the request it was kept as
- *  (`AnswerAskInput`): its options, and Other where it picked none and carries words, as a
- *  recorded answer's change reads its own (`startChanging`); `undefined` where the body is none. */
-function keptAnswerPick(
-  body: unknown
-): { readonly other: boolean; readonly selected: string[] } | undefined {
-  if (typeof body !== "object" || body === null) return undefined;
-  const { selected } = body as { readonly selected?: unknown };
-  const picked = Array.isArray(selected)
-    ? selected.filter((label): label is string => typeof label === "string")
-    : [];
-  const text = keptAnswerText(body);
-  return { other: picked.length === 0 && text !== undefined && text !== "", selected: picked };
 }
 
 /** The words of a kept question back, read back from the body of the request it was kept as
