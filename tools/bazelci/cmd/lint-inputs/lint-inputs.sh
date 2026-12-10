@@ -1108,7 +1108,7 @@ cmd_check() {
       inputs_dir=$(dirname "$proj_src")
       ( run_shellcheck_launcher "$proj_src" "$inputs_dir" "$tool" ) || status=$?
       ;;
-    census_policy|census)
+    census)
       [ -n "$fixtures" ] || die "missing census fixtures"
       fixtures=$(abs_existing "$(runfile "$fixtures")")
       local policy_dir="$scratch/policy"
@@ -1124,49 +1124,47 @@ cmd_check() {
         "$tool" verify --policy "$policy_dir" --data "$fixtures" || verify_rc=$?
       status=$verify_rc
 
-      if [ "$check_kind" = census ]; then
-        local proj_src
-        proj_src=$("$jq_bin" -r --arg p "$projection" '.files[$p] // ""' "$spec_path")
-        [ -n "$proj_src" ] || die "missing declared projection $projection"
-        proj_src=$(abs_existing "$(runfile "$proj_src")")
+      local proj_src
+      proj_src=$("$jq_bin" -r --arg p "$projection" '.files[$p] // ""' "$spec_path")
+      [ -n "$proj_src" ] || die "missing declared projection $projection"
+      proj_src=$(abs_existing "$(runfile "$proj_src")")
 
-        local md_json="$scratch/census-markdown.json"
-        if [ -z "$md_reader" ]; then
-          md_reader="$SCRIPT_DIR/census-markdown.ts"
-        else
-          md_reader=$(runfile "$md_reader")
-        fi
-        md_reader=$(abs_existing "$md_reader")
+      local md_json="$scratch/census-markdown.json"
+      if [ -z "$md_reader" ]; then
+        md_reader="$SCRIPT_DIR/census-markdown.ts"
+      else
+        md_reader=$(runfile "$md_reader")
+      fi
+      md_reader=$(abs_existing "$md_reader")
 
-        if [ -n "$bun_bin" ]; then
-          bun_bin=$(abs_existing "$(runfile "$bun_bin")")
-        else
-          bun_bin=$(command -v bun 2>/dev/null || true)
-          [ -n "$bun_bin" ] || die "bun is required to run census-markdown.ts"
-        fi
+      if [ -n "$bun_bin" ]; then
+        bun_bin=$(abs_existing "$(runfile "$bun_bin")")
+      else
+        bun_bin=$(command -v bun 2>/dev/null || true)
+        [ -n "$bun_bin" ] || die "bun is required to run census-markdown.ts"
+      fi
 
-        local md_run_dir="$scratch/md"
-        mkdir -p "$md_run_dir"
-        if [ -n "$bun_install" ]; then
-          tar -xf "$(abs_existing "$(runfile "$bun_install")")" -C "$md_run_dir"
-        elif [ -n "${MDAST_NODE_MODULES:-}" ]; then
-          ln -s "$MDAST_NODE_MODULES" "$md_run_dir/node_modules"
-        fi
-        cp "$md_reader" "$md_run_dir/census-markdown.ts"
+      local md_run_dir="$scratch/md"
+      mkdir -p "$md_run_dir"
+      if [ -n "$bun_install" ]; then
+        tar -xf "$(abs_existing "$(runfile "$bun_install")")" -C "$md_run_dir"
+      elif [ -n "${MDAST_NODE_MODULES:-}" ]; then
+        ln -s "$MDAST_NODE_MODULES" "$md_run_dir/node_modules"
+      fi
+      cp "$md_reader" "$md_run_dir/census-markdown.ts"
 
-        local md_rc=0
-        (
-          cd "$md_run_dir"
-          "$bun_bin" "$md_run_dir/census-markdown.ts" "$proj_src" "$md_json"
-        ) || md_rc=$?
-        [ "$md_rc" -eq 0 ] || die "standard mdast class-table reader failed (exit $md_rc)"
+      local md_rc=0
+      (
+        cd "$md_run_dir"
+        "$bun_bin" "$md_run_dir/census-markdown.ts" "$proj_src" "$md_json"
+      ) || md_rc=$?
+      [ "$md_rc" -eq 0 ] || die "standard mdast class-table reader failed (exit $md_rc)"
 
-        local test_rc=0
-        env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" HOME="$scratch/home" TMPDIR="$scratch" LANG=C LC_ALL=C NO_COLOR=1 \
-          "$tool" test --parser json --policy "$policy_dir" --data "$md_json" "$proj_src" || test_rc=$?
-        if [ "$test_rc" -gt "$status" ]; then
-          status=$test_rc
-        fi
+      local test_rc=0
+      env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" HOME="$scratch/home" TMPDIR="$scratch" LANG=C LC_ALL=C NO_COLOR=1 \
+        "$tool" test --parser json --policy "$policy_dir" --data "$md_json" "$proj_src" || test_rc=$?
+      if [ "$test_rc" -gt "$status" ]; then
+        status=$test_rc
       fi
       ;;
     *)

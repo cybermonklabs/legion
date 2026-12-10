@@ -1,5 +1,3 @@
-load("//bazel/quality:defs.bzl", "quality_check")
-
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
@@ -14,13 +12,6 @@ filegroup(
         "census.rego",
         "census_test.rego",
     ],
-)
-
-quality_check(
-    name = "policy_test",
-    check = "census_policy",
-    fixtures = "fixtures.json",
-    policy = [":policy"],
 )
 
 filegroup(

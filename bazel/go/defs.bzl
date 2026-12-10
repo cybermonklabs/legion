@@ -422,7 +422,7 @@ exit "$status"
         DefaultInfo(
             executable = executable,
             files = depset([executable, log] + ([cache] if cache else [])),
-            runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files),
+            runfiles = ctx.runfiles(files = [log] + ctx.files._pins, transitive_files = runtime.files),
         ),
         # The receipt only prints the successful native action's log. Fixed Go
         # variables avoid host-cache keys; Bazel test setup keeps its platform PATH.
@@ -448,6 +448,7 @@ go_module_check_test = rule(
         "modules": attr.label(default = "@go_modules//:gomodcache.tar.gz", allow_single_file = True),
         "sdk_identity": attr.label(default = "@go_modules//:sdk.json", allow_single_file = True),
         "build_cache": attr.label(providers = [_GoModuleBuildCache]),
+        "_pins": attr.label(default = "//:bazel_pins"),
         "_go": attr.label(default = "//bazel/tools:go", allow_single_file = True, cfg = "exec"),
     },
     toolchains = ["//bazel/tools:posix_runtime_type"],

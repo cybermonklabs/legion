@@ -147,7 +147,7 @@ def _quality_check_impl(ctx):
         fail("lint action's runtime files differ from its resolved execution toolchain")
     spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
     inputs = {_input_path(file): file.path for file in ctx.files.inputs}
-    projection = {"census": "census.json", "shellcheck": "shellcheck.json", "census_policy": ""}[ctx.attr.check]
+    projection = {"census": "census.json", "shellcheck": "shellcheck.json"}[ctx.attr.check]
     commands = [[ctx.file.tool.path, "verify", "--policy", "policy", "--data", ctx.file.fixtures.path]] if ctx.file.fixtures else []
     if ctx.attr.check == "census":
         commands.append([ctx.file.tool.path, "test", "--parser", "json", "--policy", "policy", "--data", "census-markdown.json", projection])
@@ -245,13 +245,13 @@ export HOME="$scratch/home" TMPDIR="$scratch/tmp"
     if ctx.attr.check == "census":
         tools["bun"] = quality_tool(ctx.attr.bun, ctx.file.bun, "bun", runtime = [ctx.attr.bun_install, ctx.attr.js_runtime_files])
     return [
-        DefaultInfo(executable = executable, runfiles = ctx.runfiles(files = [result], transitive_files = runtime.files)),
+        DefaultInfo(executable = executable, runfiles = ctx.runfiles(files = [result] + ctx.files._pins, transitive_files = runtime.files)),
         QualityCheckInfo(
             schema = 1,
             check = ctx.attr.check,
-            projection = str(ctx.attr.inputs.label) if ctx.attr.inputs else "",
-            comparison = {"census": "B", "shellcheck": "S", "census_policy": "none"}[ctx.attr.check],
-            missing_comparison = "incomplete" if ctx.attr.check == "shellcheck" else "fallback_class_set" if ctx.attr.check == "census" else "not_applicable",
+            projection = str(ctx.attr.inputs.label),
+            comparison = {"census": "B", "shellcheck": "S"}[ctx.attr.check],
+            missing_comparison = "incomplete" if ctx.attr.check == "shellcheck" else "fallback_class_set",
             tools = tools,
             command = command,
             tool_commands = struct(argv = [launcher_command] + commands, append_each = "selected[].path" if ctx.attr.check == "shellcheck" else "", projection = projection),
@@ -266,8 +266,8 @@ _quality_check_test = rule(
     implementation = _quality_check_impl,
     test = True,
     attrs = {
-        "check": attr.string(mandatory = True, values = ["census", "shellcheck", "census_policy"]),
-        "inputs": attr.label(allow_files = True),
+        "check": attr.string(mandatory = True, values = ["census", "shellcheck"]),
+        "inputs": attr.label(mandatory = True, allow_files = True),
         "tool": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),
         "resolution": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),
         "runtime": attr.label_list(allow_files = True, cfg = "exec"),
@@ -283,13 +283,14 @@ _quality_check_test = rule(
         "role": attr.string(mandatory = True),
         "platform": attr.string(mandatory = True),
         "runner": attr.label(default = "//tools/bazelci/cmd/lint-inputs", executable = True, cfg = "exec"),
+        "_pins": attr.label(default = "//:bazel_pins"),
         "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
         "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
     },
     toolchains = ["//bazel/tools:posix_runtime_type"],
 )
 
-def quality_check(name, check, inputs = None, policy = [], fixtures = None, **kwargs):
+def quality_check(name, check, inputs, policy = [], fixtures = None, **kwargs):
     """Execute Conftest or ShellCheck with the shared tool_attributes binding."""
     role = "shellcheck" if check == "shellcheck" else "conftest"
     held = tool_attributes([role] + (["bun"] if check == "census" else []))
@@ -507,7 +508,7 @@ exit "$status"
         DefaultInfo(
             executable = executable,
             files = depset([executable, log]),
-            runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files),
+            runfiles = ctx.runfiles(files = [log] + ctx.files._pins, transitive_files = runtime.files),
         ),
         OutputGroupInfo(pin_inputs = depset(
             [contract, self_binding, bun_lock, go_work, sdk, module_lock, bun_version, ctx.file.bindings] +
@@ -533,6 +534,7 @@ _tool_pins_test = rule(
         "patches": attr.label_list(default = ["//patches:tree"], allow_files = True),
         "policy": attr.label(default = "//rules/conftest/tool-pins:native_tool_pins.rego", allow_single_file = True),
         "platform": attr.string(mandatory = True),
+        "_pins": attr.label(default = "//:bazel_pins"),
         "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
         "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
     },
@@ -674,7 +676,7 @@ exit "$status"
     bindings["adapter"] = quality_tool(ctx.attr.runner, ctx.executable.runner, "first_party", runtime = [ctx.attr._posix_files])
     bindings["shell"] = quality_tool(ctx.attr._shell, runtime.programs["bash"], "runtime", runtime = [ctx.attr._posix_files])
     return [
-        DefaultInfo(executable = executable, files = depset([executable, log] + ([report] if report else [])), runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files)),
+        DefaultInfo(executable = executable, files = depset([executable, log] + ([report] if report else [])), runfiles = ctx.runfiles(files = [log] + ctx.files._pins, transitive_files = runtime.files)),
         QualityCheckInfo(
             schema = 1,
             check = ctx.attr.check,
@@ -711,6 +713,7 @@ _native_payload_test = rule(
         "sdk_identity": attr.label(allow_single_file = True),
         "platform": attr.string(mandatory = True),
         "runner": attr.label(default = "//tools/bazelci/cmd/lint-inputs", executable = True, cfg = "exec"),
+        "_pins": attr.label(default = "//:bazel_pins"),
         "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
         "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
     },
