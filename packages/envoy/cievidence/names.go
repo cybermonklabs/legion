@@ -10,11 +10,17 @@ package cievidence
 
 import "strings"
 
-// The names the contract gives the CI store, the revisions stream and its reader.
+// The names the contract gives the CI store, the evidence store, the revisions stream and its
+// reader.
 const (
 	// BucketName is the JetStream KV bucket of the CI store, which holds each pull request's CI
 	// record and each read request (AskKey).
 	BucketName = "envoy_ci_state"
+	// EvidenceBucketName is the JetStream KV bucket of the CI evidence store, apart from
+	// BucketName: it holds each head's evidence record, keyed by repository and head SHA, and the
+	// revisions that head owes. Only Envoy's listener and Dispatch's CI writer write it, and the
+	// build before this contract never opens it.
+	EvidenceBucketName = "envoy_ci_evidence"
 	// RevisionsStream is the stream that holds the revisions of each head's record.
 	RevisionsStream = "ENVOY_CI_REVISIONS"
 	// RevisionsSubjectPrefix begins each head's subject (HeadSubject). It lies outside
