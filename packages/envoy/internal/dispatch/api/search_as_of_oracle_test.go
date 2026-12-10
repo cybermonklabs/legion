@@ -13,6 +13,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // cutMainMeaningQuery is the oracle that the rules of the walk's acceptance hold the head's
@@ -385,7 +387,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
-// lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
+// lock, ends it itself once it waits there, and requires cutRoutedPageCheck to report
+// meaning_timeout.
 func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"original", "one_message_crosses_cap"} {
@@ -1017,25 +1020,49 @@ func cutRoutedPageCheck(offset int) func(model.SearchResponse) string {
 	}
 }
 
-// cutControlDegradedPage routes the first page of search through a server on the same corpus
-// whose meaning statement has 100 ms. holdMeaningStatements prevents it from answering before
-// that bound, however fast the machine is. The keyword fallback keeps its usual 6 s and finds the
-// keyword hit that the unchanged one_message_crosses_cap corpus supplies, the message whose text
-// holds the query's word (cutReadsCrossingFixture), so the route answers a real meaning_timeout
-// page rather than a stand-in response. The control fails unless that response is degraded
-// meaning_timeout and the routed sites' undegraded-page check (cutRoutedPageCheck) reports
-// meaning_timeout for it, and logs what that check found.
+// cutControlDegradedPage routes the first page of search through a server on the same corpus,
+// with the meaning share the other routed pages have (cutRoutedStatementBound).
+// holdMeaningStatements keeps the meaning statement from answering. The control waits until that
+// statement waits for the lock, and ends it with pg_cancel_backend, which the route reads as it
+// reads the end of its bound: SQLSTATE 57014 (searchStatementEnded). The meaning share is not what
+// ends the statement because the route reads the embeddings project_key fill's progress in the
+// same transaction (embeddingProjectKeysFilled), under the same statement_timeout. A share short
+// enough to be the control's timer ends that read as well on a machine that is slow enough, and
+// the route then sends the joined statement in place of the scoped one this control holds it to.
+// The keyword fallback keeps its usual 6 s and finds the keyword hit that the unchanged
+// one_message_crosses_cap corpus supplies, the message whose text holds the query's word
+// (cutReadsCrossingFixture), so the route answers a real meaning_timeout page rather than a
+// stand-in response. The control fails unless that response is degraded meaning_timeout and the
+// routed sites' undegraded-page check (cutRoutedPageCheck) reports meaning_timeout for it, and
+// logs what that check found.
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
-		store: database, tracer: statements, embedder: embedder, cutStatementBound: searchKeywordBudgetAtACut + 100*time.Millisecond,
+		store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound,
 	})
 	release := holdMeaningStatements(t, database)
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
+	mark := statements.mark()
+	answered := startJSONRequest(t, t.Context(), handler, http.MethodGet, target, nil)
+	meaning := testwait.Until(t, "the routed meaning statement to wait for a lock on embeddings", func() (int, bool) {
+		// Report an early answer instead of waiting for a query that the route never queued.
+		select {
+		case early := <-answered:
+			t.Fatalf("%s control: GET %s answered before its meaning statement waited for the lock on embeddings: status=%d body=%.600s",
+				label, target, early.Code, early.Body.String())
+		default:
+		}
+		pid := embeddingsWaiter(t, database)
+		return pid, pid != 0
+	})
+	var cancelled bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `select pg_cancel_backend($1)`, meaning).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("%s control: cancel the meaning statement on backend %d: cancelled %t, %v", label, meaning, cancelled, err)
+	}
 	var answer model.SearchResponse
-	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
+	routed := searchStatementAnswered(t, statements, mark, awaitResponse(t, answered), target, cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
 		func(answered model.SearchResponse) string {
 			answer = answered
@@ -1050,6 +1077,26 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	}
 	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
 	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
+}
+
+// embeddingsWaiter is the backend of this test's database that waits for a lock on embeddings, or
+// 0 when none does. On these tests' paths only a meaning statement reads embeddings, and its text
+// is longer than pg_stat_activity keeps, so the lock it waits for is what names it.
+func embeddingsWaiter(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var pid int
+	err := database.Pool.QueryRow(t.Context(), `
+		select l.pid from pg_locks l
+		 where not l.granted and l.relation = 'embeddings'::regclass
+		   and l.database = (select oid from pg_database where datname = current_database())
+		 limit 1`).Scan(&pid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read the waiters on embeddings: %v", err)
+	}
+	return pid
 }
 
 // cutRoutedPages reads every page of the routed search of query at cut, at the default page size,

@@ -259,8 +259,9 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	}
 }
 
-// startJSONRequest builds an authenticated request as alice before serving it on another goroutine.
-func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body map[string]any) <-chan *httptest.ResponseRecorder {
+// startJSONRequest builds an authenticated request as alice on the test's goroutine, with ctx as
+// its context, and serves it on another goroutine.
+func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
 	response := httptest.NewRecorder()

@@ -16,6 +16,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -860,6 +861,15 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	t.Helper()
 	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	return searchStatementAnswered(t, statements, mark, response, target, cut, what, match, check)
+}
+
+// searchStatementAnswered is what searchStatementSent makes of response, the answer to GET target
+// that a request sent after the statement counter's mark (statementCounter.mark) got: a test that
+// serves the request on a goroutine of its own, to act while it runs, reads its answer here.
+func searchStatementAnswered(t *testing.T, statements *statementCounter, mark int, response *httptest.ResponseRecorder, target, cut, what string,
+	match func(sql string) bool, check func(answer model.SearchResponse) string) explaintest.Statement {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
 	}
