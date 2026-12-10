@@ -500,8 +500,12 @@ func TestAHistoryCarryResumeOfAFinishedCollectionKeepsEverySavedAnswer(t *testin
 // grow by a quarter of the file at most, and the file stays byte for byte with its sha256 in
 // raw.json.
 //
-// The test reads the process's heap, so it runs on its own: it is not parallel, and the runner
-// holds every parallel test of the package until the tests that are not parallel have run.
+// The heap is read while the resume runs, and each reading counts what the resume held when the
+// reading began (liveHeap): a block it holds is counted in full by every reading after it read
+// the block, and a buffer it makes and drops while a reading runs, as it does of each gathered log
+// file, is not. The test reads the process's heap, so it runs on its own: it is not parallel, and
+// the runner holds every parallel test of the package until the tests that are not parallel have
+// run.
 func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	fixture, _, _ := historyFixture(t)
 	unscoped := fixture.cfg
@@ -515,10 +519,10 @@ func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	cfg := fixture.cfg
 	cfg.Resume = true
 	before := liveHeap()
-	peak := make(chan uint64)
+	peak := make(chan int64)
 	done := make(chan struct{})
 	go func() {
-		var most uint64
+		var most int64
 		for {
 			select {
 			case <-done:
@@ -536,7 +540,7 @@ func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the resume given the scope: %v", err)
 	}
-	grew := int64(most) - int64(before)
+	grew := most - before
 	t.Logf("the resume held %d bytes more of live heap at its most than before it, of a git file of %d bytes", grew, size)
 	if grew > size/4 {
 		t.Errorf("the resume held %d bytes more of live heap at its most than before it, of a git file of %d bytes: "+
@@ -551,13 +555,19 @@ func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	}
 }
 
-// liveHeap is the bytes the process's heap holds once a collection has run: what its objects
-// that are still reachable take.
-func liveHeap() uint64 {
-	runtime.GC()
+// liveHeap is the bytes of the heap's objects that are still reachable once a collection has run,
+// of those the process had allocated when liveHeap was called. The collection keeps every object
+// allocated while it marks, whether anything reaches it or not, and the heap counts each object
+// allocated after it until the heap is read, so the bytes allocated meanwhile are taken off: what
+// is left is what the process held at the call and still reaches, less any bytes it allocated and
+// freed meanwhile.
+func liveHeap() int64 {
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
-	return stats.HeapAlloc
+	allocated := stats.TotalAlloc
+	runtime.GC()
+	runtime.ReadMemStats(&stats)
+	return int64(stats.HeapAlloc) - int64(stats.TotalAlloc-allocated)
 }
 
 // writeManyPaths writes the git file name of the raw directory dir as commits' blocks whose every
