@@ -35,6 +35,11 @@ type evidenceValue struct {
 	EqualReads       map[int64]cievidence.ReadPoint `json:"equal_reads,omitempty"`
 	Suites           map[string]evidenceSuite       `json:"suites,omitempty"`
 	TerminalStatuses []cievidence.Status            `json:"terminal_statuses,omitempty"`
+	// HeldStatuses names each context whose newest status the bridge took from a pull request's
+	// record the build before wrote, which keeps no GitHub id or creator of it (bridgeStatus): a
+	// read answer's status of the context, or an observation's, ends the hold. Until then no
+	// revision carries it and the record is not complete, as for a held run.
+	HeldStatuses []string `json:"held_statuses,omitempty"`
 	// A failed Ask is retried even when the redelivered observation is Equal.
 	AskReason string `json:"ask_reason,omitempty"`
 }
@@ -44,8 +49,10 @@ type evidenceSuite struct {
 	WorkflowEvent string `json:"workflow_event,omitempty"`
 }
 
-// WithEvidenceBucket supplies an already-open evidence bucket. With none, the
-// store writes only the existing per-pull-request records. Open never provisions
+// WithEvidenceBucket supplies an already-open evidence bucket. With it, every
+// write goes into the head's evidence record and the record of the pull request
+// it names is derived from that (writeHead). With none, the store folds each
+// pull request's record by the build before's rules alone. Open never provisions
 // evidence storage; the caller owns its readiness and lifetime.
 func WithEvidenceBucket(kv bus.KeyValue) Option {
 	return func(o *openOpts) { o.evidence = kv }
@@ -154,7 +161,7 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 			if value.LowestSeq == 0 {
 				value.LowestSeq = next
 			}
-			value.Complete = value.Read != nil && !value.hasHeldRun()
+			value.Complete = value.Read != nil && !value.holdsForRead()
 			buf, err := s.encodeEvidence(&value)
 			if err != nil {
 				return evidenceValue{}, false, err
@@ -206,7 +213,8 @@ func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 
 // RecordAnswer folds a whole GitHub read, including its source boundary and read
 // time. It commits even if every run is Equal: the version answers that read.
-// The existing per-PR writer methods still answer the legacy settlement path.
+// It names no pull request, so it writes no pull request's record (writeHead):
+// the next write that names one derives that record from the evidence record.
 func (w *Writer) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) (uint64, error) {
 	return w.store.RecordAnswer(ctx, answer)
 }
@@ -215,7 +223,7 @@ func (s *Store) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) 
 	if answer.Read.ReadAt.IsZero() {
 		return 0, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
 	}
-	value, _, err := s.changeEvidence(ctx, answer.Head, func(value *evidenceValue, seq uint64) bool {
+	value, _, err := s.writeHead(ctx, answer.Head, nil, func(value *evidenceValue, seq uint64) bool {
 		point := answer.Read
 		for _, run := range answer.CheckRuns {
 			run.Read = &point

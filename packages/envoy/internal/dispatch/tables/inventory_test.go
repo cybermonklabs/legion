@@ -49,6 +49,7 @@ var outsidePaths = []string{
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
 	"internal/cistore/evidence.go", "internal/cistore/evidence_fold.go", "internal/cistore/evidence_test.go",
+	"internal/cistore/evidence_bridge.go", "internal/cistore/evidence_bridge_test.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/cistore_test.go", "internal/cistore/e2e_test.go",

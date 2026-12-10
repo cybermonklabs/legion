@@ -89,9 +89,9 @@ func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 }
 
 // waitsOnAnEnd reports whether st holds its head on something GitHub ends: a check run that has
-// not finished (terminal), or a suite that holds it (suiteHolds). An overflowed record waits on
-// nothing a read could bring, since it never settles; neither does a record whose checks have all
-// finished but carry no run id, nor one that holds no check at all.
+// not finished (terminal), its Ext's OtherRuns included, or a suite that holds it (suiteHolds). An
+// overflowed record waits on nothing a read could bring, since it never settles; neither does a
+// record whose checks have all finished but carry no run id, nor one that holds no check at all.
 func waitsOnAnEnd(st State) bool {
 	if st.Overflowed {
 		return false
@@ -101,6 +101,9 @@ func waitsOnAnEnd(st State) bool {
 		case catRunning, catQueued:
 			return true
 		}
+	}
+	if holdsOtherRun(st) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

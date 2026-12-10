@@ -143,7 +143,8 @@ func TestTheCheckStateTable(t *testing.T) {
 	t.Run("read_answer_before_observation", TestAReadAnswerOfAQueuedRunIsMovedOnByItsProgress)
 	t.Run("read_answer_after_observation", TestAReadAnswerSettlesWhatTheRecordHeldAtItsBoundary)
 	t.Run("older_read_answer_arriving_last", TestAnOlderReadAnswerArrivingLastChangesNothing)
-	// A run main's write brought, and record expiry, belong to the bridge's table rows.
+	t.Run("held/a_run_the_build_before_wrote", TestARunTheBuildBeforeWroteIsFoldedIntoTheHeadRecord)
+	t.Run("expired/late_old_observation", TestAnExpiredRecordTakesNoLateOldPass)
 }
 
 func TestTwoAppsChecksOfOneNameAreTwoChecks(t *testing.T) {

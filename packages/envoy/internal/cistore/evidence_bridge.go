@@ -1,0 +1,693 @@
+package cistore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+)
+
+// listedPull is the one pull request whose record a write of its head writes (writeHead): its
+// number, the source its record is marked as written by (marked), and the listing the write names
+// it by, nil where the record keeps its own (a claim's bridge, bridgeBeforeClaim).
+type listedPull struct {
+	number  string
+	source  writeSource
+	listing *Listing
+}
+
+// naming is the pull request number a write's observation names, by a listing of now from
+// source: a webhook's pull_requests (byWebhook) or Dispatch's read of the open pull request
+// (byRead). An observation that names none (a workflow run's event) names nil.
+func (s *Store) naming(number string, source writeSource) *listedPull {
+	if number == "" {
+		return nil
+	}
+	by := listedByRead
+	if source == byWebhook {
+		by = listedByWebhook
+	}
+	return &listedPull{number: number, source: source, listing: &Listing{By: by, At: s.clock.Now().UnixMilli()}}
+}
+
+// evidenceHeadOf is the head an observation is of, as the evidence record keys it.
+func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
+	return cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}
+}
+
+// writeHead is each write of a head with an evidence bucket (Store.Record, recordRuns, recordSuite,
+// recordStatus, RecordAnswer, bridgeBeforeClaim), all of it within ctx and RecordWait:
+//
+//  1. It reads each pull request's record of the head the bucket holds (headRecords).
+//  2. In one change of the head's evidence record (changeEvidence) it folds those records' checks,
+//     suites and statuses into it by check-run id first (the bridge, bridge), which seeds the
+//     evidence record where the store holds none, never made or gone, and then fold's observation
+//     or read answer.
+//  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
+//     request the newest listing names, and makes it where there is none. Every other record of
+//     the head is read and bridged, never written: GitHub's pull_requests names each pull request
+//     that carries the head and the webhook makes one observation of each, so a pull request no
+//     observation names (closed, or moved on to another head) gets no new settlement, as the
+//     build before never writes a record its observation does not name. A write that names none
+//     (a read answer, a workflow run's event: pull nil) writes no record.
+//
+// A pull request's record that another writer wrote between the first step and the last with what
+// the evidence record lacks is not written over (settlementFrom): the steps run again, with no fold
+// since the evidence record has taken it, so its runs reach the evidence record before this build
+// writes the record. It answers the evidence record as it stands and whether the write changed it
+// or the pull request's record. With no evidence bucket it writes nothing.
+func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
+	if !s.evidence.Opened() {
+		return evidenceValue{}, false, nil
+	}
+	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	changed := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return evidenceValue{}, changed, err
+		}
+		records, err := s.headRecords(ctx, head)
+		if err != nil {
+			return evidenceValue{}, changed, err
+		}
+		take := fold
+		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
+			bridged := value.bridge(records, seq)
+			folded := take != nil && take(value, seq)
+			return bridged || folded
+		})
+		if err != nil {
+			return evidenceValue{}, changed, err
+		}
+		changed = changed || took
+		fold = nil
+		stale := false
+		if pull != nil {
+			wrote, err := s.update(ctx, head.Owner, head.Repo, pull.number, head.SHA, "", s.marked(pull.source, s.settlementFrom(value, pull.listing, &stale)))
+			if err != nil {
+				return value, changed, err
+			}
+			changed = changed || wrote
+		}
+		if !stale {
+			return value, changed, nil
+		}
+	}
+}
+
+// headRecords reads each pull request's record of head the bucket holds, in pull request order: one
+// scan of the bucket's keys of the head (Key's owner, repository and SHA, with any pull request),
+// within ctx, each value decoded as the copy decodes a record (decodeState), so a retired head
+// record, a value stored under a key its identity does not build and one that does not decode are
+// passed over. No request key (five tokens) and no read request of the contract (cievidence.AskKey,
+// five tokens) matches the four-token pattern.
+func (s *Store) headRecords(ctx context.Context, head cievidence.Head) ([]State, error) {
+	keys := cievidence.Segment(head.Owner) + "." + cievidence.Segment(head.Repo) + ".*." + cievidence.Segment(head.SHA)
+	var records []State
+	_, err := kvwatch.ScanExistingKeys(ctx, s.kv(), keys, "head records", RecordWait, s.logger.Slog(), func(entry kvwatch.Entry) error {
+		st, keep, err := decodeState(entry)
+		if err == nil && keep && st.Owner == head.Owner && st.Repo == head.Repo && st.SHA == head.SHA {
+			records = append(records, st)
+		}
+		return nil
+	}, jetstream.IgnoreDeletes())
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(records, func(a, b State) int { return comparePullNumbers(a.Number, b.Number) })
+	return records, nil
+}
+
+// comparePullNumbers orders two pull request numbers as numbers, and as text where either is not
+// one.
+func comparePullNumbers(a, b string) int {
+	x, errA := strconv.ParseUint(a, 10, 64)
+	y, errB := strconv.ParseUint(b, 10, 64)
+	if errA != nil || errB != nil || x == y {
+		return strings.Compare(a, b)
+	}
+	if x < y {
+		return -1
+	}
+	return 1
+}
+
+// bridgeBeforeClaim folds key's record into its head's evidence record before this build claims it
+// (ClaimSettlement), as before each write: a record the build before wrote may hold a run, a suite
+// or a status the evidence record lacks or holds at an earlier state. Where it does, it writes
+// exactly that record again from the evidence record (writeHead), by the listing the record keeps
+// rather than one of now, and answers true, since the snapshot the claim expected has moved. A
+// record the evidence record accounts for whole, and a key the bucket holds no record at, answer
+// false. The reads are the stream leaders', within RecordWait.
+func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	entry, err := s.kv().GetFromLeader(ctx, key)
+	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return false, err
+	}
+	head := cievidence.Head{Owner: st.Owner, Repo: st.Repo, SHA: st.SHA}
+	value, _, err := s.readEvidence(ctx, head)
+	if err != nil {
+		return false, err
+	}
+	if value.accountsFor(st) {
+		return false, nil
+	}
+	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil)
+	return true, err
+}
+
+// bridge folds each pull request's record of records into value, by check-run id and in R3's order
+// (CompareRun, CompareStatus), in pull request order, at the version seq, as the model's
+// bridgedRecord seeds a new series and bridgeEntry takes each settlement entry. A run, a status or a
+// suite value already holds at that state changes nothing, so a record derived from value folds to
+// no change. A run or a status value takes only from such a record is held for a read
+// (askForHeldRuns): the record the build before wrote keeps none of its other fields.
+func (value *evidenceValue) bridge(records []State, seq uint64) bool {
+	changed := false
+	for _, st := range records {
+		if value.bridgeRecord(st, seq) {
+			changed = true
+		}
+	}
+	if changed {
+		value.askForHeldRuns()
+	}
+	return changed
+}
+
+// bridgeRecord folds one pull request's record st into value (bridge): each check entry of its
+// checks and of its Ext's OtherRuns with a check-run id, each suite, and each status of its
+// statuses and of its Ext's AllStatuses, each in the order of its key.
+func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
+	changed := false
+	takeCheck := func(name string, check Check) {
+		if check.CheckRunID > 0 && value.bridgeRun(bridgedRun(name, check), seq) {
+			changed = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.Checks)) {
+		takeCheck(name, st.Checks[name])
+	}
+	for _, id := range slices.Sorted(maps.Keys(st.Suites)) {
+		if value.bridgeSuite(st.Suites[id]) {
+			changed = true
+		}
+	}
+	for _, name := range statusContexts(st.Statuses) {
+		if value.bridgeStatus(st.Statuses[name]) {
+			changed = true
+		}
+	}
+	if st.Ext != nil {
+		for _, run := range st.Ext.OtherRuns {
+			takeCheck(run.Name, run)
+		}
+		for _, name := range statusContexts(st.Ext.AllStatuses) {
+			if value.bridgeStatus(st.Ext.AllStatuses[name]) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// accountsFor reports whether value holds every run, suite and status st holds at its state, so
+// the bridge would fold st to no change. It changes nothing of value.
+func (value evidenceValue) accountsFor(st State) bool {
+	trial := value.clone()
+	return !trial.bridgeRecord(st, value.Seq+1)
+}
+
+// clone is value with its own copy of each slice and map the bridge changes, so a trial fold
+// (accountsFor) leaves value as it is.
+func (value evidenceValue) clone() evidenceValue {
+	value.Record.CheckRuns = slices.Clone(value.Record.CheckRuns)
+	value.Record.Statuses = slices.Clone(value.Record.Statuses)
+	value.TerminalStatuses = slices.Clone(value.TerminalStatuses)
+	value.HeldStatuses = slices.Clone(value.HeldStatuses)
+	value.Suites = maps.Clone(value.Suites)
+	value.EqualReads = maps.Clone(value.EqualReads)
+	return value
+}
+
+// bridgedRun is the run a pull request's check entry, keyed name, stands for: its check-run id, App
+// id where the entry has one, name, URL, status and conclusion, and the one time the entry keeps
+// (ObservedAt: the completion of a completed run, else its start), held, since the build before's
+// entry keeps no App slug, output, suite or workflow event and a held time it lacks matches any.
+func bridgedRun(name string, check Check) cievidence.CheckRun {
+	if check.Name != "" {
+		name = check.Name
+	}
+	run := cievidence.CheckRun{
+		ID: int64(check.CheckRunID), AppID: evidenceNumber(check.AppID), Name: name, URL: check.URL,
+		Status: cievidence.RunStatus(check.Status), Conclusion: cievidence.Conclusion(check.Conclusion), Held: true,
+	}
+	at := parseEvidenceTime(check.ObservedAt)
+	if run.Status == cievidence.RunCompleted {
+		run.CompletedAt = at
+	} else {
+		run.StartedAt = at
+	}
+	return run
+}
+
+// bridgeRun folds incoming, a run a pull request's record holds (bridgedRun), into value by its
+// check-run id: a run value lacks is taken, held; one value holds at the same status and conclusion
+// is no change, since the entry keeps one of the run's times, but for the App id of a run held with
+// none; otherwise CompareRun orders it, as takeRun orders an observation. A newer state is taken
+// held, with what value knew of the run that a state does not change (its App, URL, slug, suite,
+// workflow event and start); a differing completion leaves the run unresolved.
+func (value *evidenceValue) bridgeRun(incoming cievidence.CheckRun, seq uint64) bool {
+	i := sort.Search(len(value.Record.CheckRuns), func(i int) bool { return value.Record.CheckRuns[i].ID >= incoming.ID })
+	if i == len(value.Record.CheckRuns) || value.Record.CheckRuns[i].ID != incoming.ID {
+		stampEvidenceRun(&incoming, seq)
+		value.Record.CheckRuns = slices.Insert(value.Record.CheckRuns, i, incoming)
+		return true
+	}
+	current := value.Record.CheckRuns[i]
+	if current.Status == incoming.Status && current.Conclusion == incoming.Conclusion {
+		if current.Held && current.AppID <= 0 && incoming.AppID > 0 {
+			// The build before's record learned the App of a run held without one.
+			value.Record.CheckRuns[i].AppID = incoming.AppID
+			return true
+		}
+		return false
+	}
+	comparison := current
+	if read, ok := value.EqualReads[current.ID]; ok {
+		comparison.Read = &read
+	}
+	switch cievidence.CompareRun(comparison, incoming) {
+	case cievidence.Newer:
+		if incoming.AppID <= 0 {
+			incoming.AppID = current.AppID
+		}
+		if incoming.URL == "" {
+			incoming.URL = current.URL
+		}
+		if incoming.StartedAt.IsZero() {
+			incoming.StartedAt = current.StartedAt
+		}
+		incoming.AppSlug, incoming.CheckSuiteID, incoming.WorkflowEvent = current.AppSlug, current.CheckSuiteID, current.WorkflowEvent
+		delete(value.EqualReads, incoming.ID)
+		stampEvidenceRun(&incoming, seq)
+		value.Record.CheckRuns[i] = incoming
+		return true
+	case cievidence.Unresolved:
+		if current.Unresolved {
+			return false
+		}
+		current.Unresolved, current.Seq = true, seq
+		value.Record.CheckRuns[i] = current
+		return true
+	default:
+		return false
+	}
+}
+
+// bridgeSuite folds a suite a pull request's record holds into value by its id: one value lacks, or
+// holds only a workflow event of, is taken; one value holds is replaced only by a newer state, as
+// foldSuite orders an observation (CompareRun, by the status GitHub reported: reportedStatus).
+func (value *evidenceValue) bridgeSuite(suite Suite) bool {
+	if suite.ID == "" {
+		return false
+	}
+	current, exists := value.Suites[suite.ID]
+	if exists && current.Status != "" {
+		if current.Suite == suite {
+			return false
+		}
+		incoming := cievidence.CheckRun{ID: evidenceNumber(suite.ID), Status: cievidence.RunStatus(reportedStatus(suite)), Conclusion: cievidence.Conclusion(suite.Conclusion), CompletedAt: parseEvidenceTime(suite.ObservedAt)}
+		held := cievidence.CheckRun{ID: incoming.ID, Status: cievidence.RunStatus(reportedStatus(current.Suite)), Conclusion: cievidence.Conclusion(current.Conclusion), CompletedAt: parseEvidenceTime(current.ObservedAt)}
+		if cievidence.CompareRun(held, incoming) != cievidence.Newer {
+			return false
+		}
+	}
+	if value.Suites == nil {
+		value.Suites = map[string]evidenceSuite{}
+	}
+	current.Suite = suite
+	value.Suites[suite.ID] = current
+	return true
+}
+
+// bridgeStatus folds a status a pull request's record holds into value by its context, ordered by
+// CompareStatus. The record keeps no GitHub id or creator of it, so where it becomes the context's
+// newest status the context is held for a read (HeldStatuses), as a held run is; the same status
+// value holds with its id is the older, and changes nothing.
+func (value *evidenceValue) bridgeStatus(status Status) bool {
+	incoming := cievidence.Status{Context: status.Context, State: cievidence.StatusState(status.State), CreatedAt: parseEvidenceTime(status.CreatedAt), TargetURL: status.URL, Description: status.Description}
+	if incoming.Context == "" {
+		return false
+	}
+	changed := false
+	if takeEvidenceStatus(&value.Record.Statuses, incoming) {
+		changed = true
+		if !slices.Contains(value.HeldStatuses, incoming.Context) {
+			value.HeldStatuses = append(value.HeldStatuses, incoming.Context)
+			slices.Sort(value.HeldStatuses)
+		}
+	}
+	if contracts.TerminalStatusState(status.State) && takeEvidenceStatus(&value.TerminalStatuses, incoming) {
+		changed = true
+	}
+	return changed
+}
+
+// pullFields is what a pull request's record takes from the head's evidence record
+// (evidenceValue.pullFields): its checks, suites and statuses, each entry as the build before's fold
+// of the same runs writes it, and its Ext.
+type pullFields struct {
+	checks   map[string]Check
+	suites   map[string]Suite
+	statuses map[string]Status
+	ext      RecordExt
+}
+
+// pullFields is the evidence fields of a pull request's record, current, from value:
+//
+//   - checks: for each name, the whole run of highest check-run id (cievidence.NewestRunOfName) as
+//     the build before's entry (evidenceCheck), its App id included, and current's MergeWindow mark
+//     while the run's id is current's; and current's entry of a name no run holds that has no
+//     check-run id, which the evidence record cannot key and the build before keeps as it is;
+//   - Ext's OtherRuns: for a name two or more Apps' runs share, each App's newest run of it other
+//     than that one;
+//   - suites: each suite value holds a state of, as recordSuite writes it;
+//   - statuses: each context's newest terminal status, and Ext's AllStatuses each context's newest
+//     status in any state, each keeping current's ObservedAt while it is current's status, else
+//     taking now;
+//   - Ext's EvidenceSeq: value's sequence.
+//
+// A map with no entry is nil, as the build before writes a record with none.
+func (value evidenceValue) pullFields(current State, now int64) pullFields {
+	var fields pullFields
+	byName := map[string][]cievidence.CheckRun{}
+	for _, run := range value.Record.CheckRuns {
+		byName[run.Name] = append(byName[run.Name], run)
+	}
+	for name, runs := range byName {
+		newest, _ := cievidence.NewestRunOfName(runs, name)
+		check := evidenceCheck(newest)
+		if held, ok := current.Checks[name]; ok && held.CheckRunID == check.CheckRunID {
+			check.MergeWindow = held.MergeWindow
+		}
+		if fields.checks == nil {
+			fields.checks = map[string]Check{}
+		}
+		fields.checks[name] = check
+		byApp := map[int64]cievidence.CheckRun{}
+		for _, run := range runs {
+			if held, ok := byApp[run.AppID]; !ok || run.ID > held.ID {
+				byApp[run.AppID] = run
+			}
+		}
+		for _, run := range byApp {
+			if run.ID != newest.ID {
+				fields.ext.OtherRuns = append(fields.ext.OtherRuns, evidenceCheck(run))
+			}
+		}
+	}
+	for name, check := range current.Checks {
+		if _, ok := fields.checks[name]; !ok && check.CheckRunID == 0 {
+			if fields.checks == nil {
+				fields.checks = map[string]Check{}
+			}
+			fields.checks[name] = check
+		}
+	}
+	slices.SortFunc(fields.ext.OtherRuns, compareChecks)
+	for id, suite := range value.Suites {
+		if suite.Status == "" {
+			continue
+		}
+		if fields.suites == nil {
+			fields.suites = map[string]Suite{}
+		}
+		fields.suites[id] = suite.Suite
+	}
+	fields.statuses = statusEntries(value.TerminalStatuses, current.Statuses, now)
+	heldAll := current.Statuses
+	if current.Ext != nil {
+		heldAll = current.Ext.AllStatuses
+	}
+	fields.ext.AllStatuses = statusEntries(value.Record.Statuses, heldAll, now)
+	fields.ext.EvidenceSeq = value.Seq
+	return fields
+}
+
+// statusEntries is each status of statuses as a record's entry, keyed by context: the record's
+// entry where held holds the same status, its ObservedAt kept, and one observed at now otherwise.
+func statusEntries(statuses []cievidence.Status, held map[string]Status, now int64) map[string]Status {
+	if len(statuses) == 0 {
+		return nil
+	}
+	entries := make(map[string]Status, len(statuses))
+	for _, status := range statuses {
+		entry := Status{Context: status.Context, State: string(status.State), CreatedAt: formatEvidenceTime(status.CreatedAt), URL: status.TargetURL, Description: status.Description}
+		if kept, ok := held[status.Context]; ok {
+			observed := kept.ObservedAt
+			kept.ObservedAt = 0
+			if kept == entry {
+				entry.ObservedAt = observed
+				entries[status.Context] = entry
+				continue
+			}
+		}
+		entry.ObservedAt = now
+		entries[status.Context] = entry
+	}
+	return entries
+}
+
+// formatEvidenceTime is t as GitHub writes a time, "" for none.
+func formatEvidenceTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339Nano)
+}
+
+// heldListing is the listing st keeps (State.Ext's Listing): for a record the build before wrote,
+// which keeps none, the record itself, named by its mark's time, else its last event.
+func heldListing(st State) *Listing {
+	if st.Ext != nil {
+		if st.Ext.Listing == nil {
+			return nil
+		}
+		listing := *st.Ext.Listing
+		return &listing
+	}
+	at := st.WebhookAt
+	if at == 0 {
+		at = st.LastEventAt
+	}
+	return &Listing{By: listedByRecord, At: at}
+}
+
+// settlementFrom is the write of a pull request's record from value, the head's evidence record
+// (writeHead), keeping every field the build before's record holds and following its rules:
+//
+//   - A record derived from a newer evidence record (Ext's EvidenceSeq above value's) changes
+//     nothing: a write that lost its race never takes a record back.
+//   - A record holding what value lacks, or holds at an earlier state (accountsFor), which another
+//     writer wrote since the bridge read it, changes nothing and sets stale, so writeHead bridges it
+//     before it writes.
+//   - Its checks, suites and statuses become value's (pullFields), its Ext too. A change of an entry
+//     as the build before's fold re-arms the head (applyCheckRun, recordSuite, recordStatus) re-arms
+//     it here, clears SettledHash and stamps LastEventAt: an entry made or gone, a check's run,
+//     status, conclusion, URL or time, a suite's state or time, a status's state, and, on a record
+//     that holds Ext, an entry of OtherRuns or a context's newest status that is not terminal (the
+//     snapshot's own entries). A change of a check's App alone, of a suite's listing alone, of a
+//     status's time, link or description alone, or of Ext's other fields is written and re-arms
+//     nothing.
+//   - On a record the build before wrote last, which holds no Ext, Ext and schema 2 come back with
+//     no change of an entry: the write re-arms nothing and moves no generation (State.restored).
+//
+// The listing a write names the pull request by (listing, nil for none) replaces the record's own
+// where it comes from another source, or where the record is written anyway. No claim id, merge
+// window mark or settled hash is made: each is kept as found, and SettledHash cleared only by a
+// re-arm. A record that holds nothing, of a head value holds nothing of, is not made.
+func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *bool) func(*State) bool {
+	return func(st *State) bool {
+		if st.Ext != nil && st.Ext.EvidenceSeq > value.Seq {
+			return false
+		}
+		if !value.accountsFor(*st) {
+			*stale = true
+			return false
+		}
+		now := s.clock.Now().UnixMilli()
+		next := value.pullFields(*st, now)
+		if len(next.checks) == 0 && len(next.suites) == 0 && len(next.statuses) == 0 && len(next.ext.AllStatuses) == 0 &&
+			st.Ext == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
+			return false
+		}
+		next.ext.Listing = heldListing(*st)
+		if listing != nil && (next.ext.Listing == nil || next.ext.Listing.By != listing.By) {
+			next.ext.Listing = listing
+		}
+		checksRearm, checksWrite := diffChecks(st.Checks, next.checks)
+		suitesRearm, suitesWrite := diffSuites(st.Suites, next.suites)
+		statusesRearm, statusesWrite := diffStatuses(st.Statuses, next.statuses)
+		extRearm, extWrite := diffExt(st.Ext, next.ext)
+		rearms := checksRearm || suitesRearm || statusesRearm || extRearm
+		if !rearms && !checksWrite && !suitesWrite && !statusesWrite && !extWrite {
+			return false
+		}
+		if listing != nil {
+			next.ext.Listing = listing
+		}
+		restoring := st.Ext == nil
+		st.Checks, st.Suites, st.Statuses = next.checks, next.suites, next.statuses
+		ext := next.ext
+		st.Ext = &ext
+		if rearms {
+			rearm(st)
+			st.SettledHash = ""
+			st.LastEventAt = now
+			st.restored = false
+		} else if restoring {
+			st.restored = true
+		}
+		return true
+	}
+}
+
+// diffChecks is how next's checks differ from current's (settlementFrom): rearms where an entry is
+// made, gone, or changed in more than its App, as applyCheckRun re-arms; writes where only an App
+// changed.
+func diffChecks(current, next map[string]Check) (rearms, writes bool) {
+	for name, check := range next {
+		held, ok := current[name]
+		switch {
+		case !ok:
+			rearms = true
+		case held == check:
+		default:
+			withApp := held
+			withApp.AppID = check.AppID
+			if withApp == check {
+				writes = true
+			} else {
+				rearms = true
+			}
+		}
+	}
+	for name := range current {
+		if _, ok := next[name]; !ok {
+			rearms = true
+		}
+	}
+	return rearms, writes
+}
+
+// diffSuites is how next's suites differ from current's: rearms where a suite is made, gone or
+// changed in more than its listing (NoPullRequest), as recordSuite re-arms; writes where only its
+// listing changed.
+func diffSuites(current, next map[string]Suite) (rearms, writes bool) {
+	for id, suite := range next {
+		held, ok := current[id]
+		switch {
+		case !ok:
+			rearms = true
+		case held == suite:
+		default:
+			relisted := held
+			relisted.NoPullRequest = suite.NoPullRequest
+			if relisted == suite {
+				writes = true
+			} else {
+				rearms = true
+			}
+		}
+	}
+	for id := range current {
+		if _, ok := next[id]; !ok {
+			rearms = true
+		}
+	}
+	return rearms, writes
+}
+
+// diffStatuses is how next's statuses differ from current's: rearms where a context is made, gone
+// or in another state, as recordStatus re-arms; writes where only its time, link or description
+// changed.
+func diffStatuses(current, next map[string]Status) (rearms, writes bool) {
+	for name, status := range next {
+		held, ok := current[name]
+		switch {
+		case !ok:
+			rearms = true
+		case held == status:
+		case held.State != status.State:
+			rearms = true
+		default:
+			writes = true
+		}
+	}
+	for name := range current {
+		if _, ok := next[name]; !ok {
+			rearms = true
+		}
+	}
+	return rearms, writes
+}
+
+// diffExt is how next differs from current, a record's Ext: on a record without one (the build
+// before wrote it last) next is written back and re-arms nothing (settlementFrom); otherwise a
+// change of the snapshot's own entries (an OtherRuns entry's id, status or conclusion, a context
+// whose newest status is not terminal and its state) re-arms, and any other change is written.
+func diffExt(current *RecordExt, next RecordExt) (rearms, writes bool) {
+	if current == nil {
+		return false, true
+	}
+	if !slices.EqualFunc(current.OtherRuns, next.OtherRuns, func(a, b Check) bool {
+		return a.Name == b.Name && a.CheckRunID == b.CheckRunID && a.Status == b.Status && a.Conclusion == b.Conclusion
+	}) || !maps.Equal(newestUnfinished(current.AllStatuses), newestUnfinished(next.AllStatuses)) {
+		return true, true
+	}
+	writes = !slices.Equal(current.OtherRuns, next.OtherRuns) || !maps.Equal(current.AllStatuses, next.AllStatuses) ||
+		current.EvidenceSeq != next.EvidenceSeq || !equalListings(current.Listing, next.Listing)
+	return false, writes
+}
+
+// newestUnfinished is the state of each context of all whose newest status is not terminal, which
+// the snapshot takes (State.snapshot).
+func newestUnfinished(all map[string]Status) map[string]string {
+	states := map[string]string{}
+	for name, status := range all {
+		if !contracts.TerminalStatusState(status.State) {
+			states[name] = status.State
+		}
+	}
+	return states
+}
+
+func equalListings(a, b *Listing) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}

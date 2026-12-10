@@ -1,7 +1,7 @@
 package cistore
 
 import (
-	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -22,13 +22,11 @@ func evidenceRun(o contracts.CIObservation) cievidence.CheckRun {
 	}
 }
 
-func (s *Store) recordEvidenceRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
-	if !s.evidence.Opened() || len(observations) == 0 {
-		return false, nil
-	}
-	o := observations[0]
-	head := cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}
-	_, changed, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
+// foldRuns is the fold of check-run observations, all of one head, into its evidence record
+// (writeHead applies it after the bridge). A record it starts for a head the store held no record
+// of asks a read unless each run is at its first state, queued.
+func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint64) bool {
+	return func(value *evidenceValue, seq uint64) bool {
 		fresh := value.Seq == 0
 		changed := false
 		for _, o := range observations {
@@ -41,8 +39,7 @@ func (s *Store) recordEvidenceRuns(ctx context.Context, observations []contracts
 		}
 		value.askForHeldRuns()
 		return changed
-	})
-	return changed, err
+	}
 }
 
 // takeRun follows CompareRun and the model's takeRun: an unresolved result keeps
@@ -141,6 +138,13 @@ func (value *evidenceValue) hasHeldRun() bool {
 	return false
 }
 
+// holdsForRead reports whether the record knows a run or a status only from a pull request's
+// record the build before wrote, whose other fields only a read answer gives: the record is not
+// complete while it does.
+func (value *evidenceValue) holdsForRead() bool {
+	return value.hasHeldRun() || len(value.HeldStatuses) > 0
+}
+
 func (value *evidenceValue) askForHeldRuns() {
 	for _, run := range value.Record.CheckRuns {
 		if run.Held {
@@ -151,6 +155,9 @@ func (value *evidenceValue) askForHeldRuns() {
 			value.AskReason = "differing completed observations"
 			return
 		}
+	}
+	if len(value.HeldStatuses) > 0 {
+		value.AskReason = "commit status held for a whole read"
 	}
 }
 
@@ -173,24 +180,35 @@ func takeEvidenceStatus(statuses *[]cievidence.Status, incoming cievidence.Statu
 	return true
 }
 
+// takeStatus folds an observed status, or a read answer's, into the record: the context's newest
+// status in any state and its newest terminal one. A status GitHub gave replaces one the bridge
+// held from a pull request's record (bridgeStatus), and so ends that hold.
 func (value *evidenceValue) takeStatus(status cievidence.Status) bool {
 	changed := takeEvidenceStatus(&value.Record.Statuses, status)
+	if changed {
+		value.HeldStatuses = slices.DeleteFunc(value.HeldStatuses, func(context string) bool { return context == status.Context })
+		if len(value.HeldStatuses) == 0 {
+			value.HeldStatuses = nil
+		}
+	}
 	if contracts.TerminalStatusState(string(status.State)) && takeEvidenceStatus(&value.TerminalStatuses, status) {
 		changed = true
 	}
 	return changed
 }
 
-func (s *Store) recordEvidenceStatus(ctx context.Context, o contracts.StatusObservation) (bool, error) {
-	_, changed, err := s.changeEvidence(ctx, cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}, func(value *evidenceValue, _ uint64) bool {
-		// A status carries its whole state, so a first one shows no missed history and asks nothing.
+// foldStatus is the fold of one commit status observation into its head's evidence record. A
+// status carries its whole state, so a first one shows no missed history and asks nothing.
+func foldStatus(o contracts.StatusObservation) func(*evidenceValue, uint64) bool {
+	return func(value *evidenceValue, _ uint64) bool {
 		return value.takeStatus(evidenceStatus(o))
-	})
-	return changed, err
+	}
 }
 
-func (s *Store) recordEvidenceSuite(ctx context.Context, o contracts.CIObservation) (bool, error) {
-	_, changed, err := s.changeEvidence(ctx, cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}, func(value *evidenceValue, _ uint64) bool {
+// foldSuite is the fold of one check-suite observation, or of a workflow run's event of a suite,
+// into its head's evidence record.
+func foldSuite(o contracts.CIObservation) func(*evidenceValue, uint64) bool {
+	return func(value *evidenceValue, _ uint64) bool {
 		current, exists := value.Suites[o.SuiteID]
 		next := current
 		if o.Status != "" {
@@ -224,8 +242,7 @@ func (s *Store) recordEvidenceSuite(ctx context.Context, o contracts.CIObservati
 			value.AskReason = "late observation of an unknown head"
 		}
 		return true
-	})
-	return changed, err
+	}
 }
 
 // suitePastStart reports whether a check suite's status is past every status a new head's suite
@@ -292,16 +309,23 @@ func (value evidenceValue) settled() bool {
 	return true
 }
 
-// revisionRecord leaves out held runs, but never changes the source value.
+// revisionRecord leaves out held runs and held statuses, but never changes the source value.
 func (value evidenceValue) revisionRecord() cievidence.Record {
 	record := value.Record
-	if !value.hasHeldRun() {
-		return record
+	if value.hasHeldRun() {
+		record.CheckRuns = make([]cievidence.CheckRun, 0, len(value.Record.CheckRuns))
+		for _, run := range value.Record.CheckRuns {
+			if !run.Held {
+				record.CheckRuns = append(record.CheckRuns, run)
+			}
+		}
 	}
-	record.CheckRuns = make([]cievidence.CheckRun, 0, len(value.Record.CheckRuns))
-	for _, run := range value.Record.CheckRuns {
-		if !run.Held {
-			record.CheckRuns = append(record.CheckRuns, run)
+	if len(value.HeldStatuses) > 0 {
+		record.Statuses = make([]cievidence.Status, 0, len(value.Record.Statuses))
+		for _, status := range value.Record.Statuses {
+			if !slices.Contains(value.HeldStatuses, status.Context) {
+				record.Statuses = append(record.Statuses, status)
+			}
 		}
 	}
 	return record

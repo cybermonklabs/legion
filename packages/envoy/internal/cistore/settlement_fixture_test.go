@@ -111,8 +111,8 @@ func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
 	if len(fixture.Settlement.Statuses) == 0 {
 		t.Fatal("the shared fixture's settlement names no status")
 	}
-	// The reconcile's mapping keeps no pending status, so the fixture's pending one is never
-	// recorded.
+	// The record keeps a terminal status alone, so the fixture's pending one, which the
+	// reconcile's mapping hands its writer, is never recorded there.
 	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "42", sha: "abcdef1234567890abcdef1234567890abcdef12"},
 		[]string{"pending"})
 }
@@ -138,13 +138,13 @@ func TestTheListenerSettlesACapturedHeadAsItsFixtureSays(t *testing.T) {
 // settlesAsTheFixtureSays delivers a fixture's check runs and statuses on head and fails unless
 // the listener settles them as the fixture says. Each run is delivered as its check_run webhook
 // through the real handler, configured with the fixture's verdict App, into the real CI store;
-// each status the reconcile's mapping keeps is recorded by a writer of the same bucket, and the
-// states of the statuses it keeps none of are wantUnrecorded. The store, the writer and the summary
-// loop run at cmd/listener's debounce and tick on one fake clock the test moves past the debounce
-// once every delivery is in the cache (loopClock), so the loop settles the head once, on all of
-// them. That settlement must name the fixture's check_runs entries, each with its name, its run's
-// id and GitHub's conclusion word of that run, the fixture's failed, cancelled and skipped checks,
-// its passed ones where it writes them, and its statuses.
+// each status the reconcile's mapping gives goes to a writer of the same bucket, and the states of
+// the statuses the mapping gives none of or the record keeps none of are wantUnrecorded. The
+// store, the writer and the summary loop run at cmd/listener's debounce and tick on one fake clock
+// the test moves past the debounce once every delivery is in the cache (loopClock), so the loop
+// settles the head once, on all of them. That settlement must name the fixture's check_runs
+// entries, each with its name, its run's id and GitHub's conclusion word of that run, the fixture's
+// failed, cancelled and skipped checks, its passed ones where it writes them, and its statuses.
 func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
 	t.Helper()
 	names := func(list []fixtureName) []string {
@@ -211,20 +211,26 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}`, head.number, head.sha, repository), "d0")
 	// Each status goes through the reconcile's mapping into its writer, as Dispatch's CI reconcile
 	// records what it reads of GitHub: the listener drops every status webhook. They are recorded
-	// before the check runs, so the settlement that names every run already holds them.
+	// before the check runs, so the settlement that names every run already holds them. The writer
+	// takes every mapped status, and the record keeps a terminal one alone, so a status of another
+	// state changes nothing.
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
 		observation, ok := contracts.GithubStatusObservation(status, head.owner, head.repo, head.number, head.sha)
-		if !ok || !contracts.TerminalStatusState(observation.State) {
+		if !ok {
 			unrecorded = append(unrecorded, fmt.Sprint(status["state"]))
 			continue
 		}
-		if changed, err := writer.RecordStatus(ctx, observation); err != nil || !changed {
-			t.Fatalf("record the status %s: changed %v, %v", observation.Context, changed, err)
+		changed, err := writer.RecordStatus(ctx, observation)
+		if err != nil {
+			t.Fatalf("record the status %s: %v", observation.Context, err)
+		}
+		if !changed {
+			unrecorded = append(unrecorded, fmt.Sprint(status["state"]))
 		}
 	}
 	if !slices.Equal(unrecorded, wantUnrecorded) {
-		t.Fatalf("the fixture's statuses the reconcile recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
+		t.Fatalf("the fixture's statuses the record keeps none of are in states %v, want %v", unrecorded, wantUnrecorded)
 	}
 	for i, run := range fixture.CheckRuns {
 		var name fixtureName

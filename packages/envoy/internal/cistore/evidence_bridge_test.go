@@ -1,0 +1,950 @@
+package cistore
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// mainBuildHead is the head every record of testdata/main-build is of (its capture.txt,
+// "Identities"), and mainBuildStart the moment the capture's fake clock stood at, which every
+// moment main stamped on those records reads.
+var (
+	mainBuildHead  = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
+	mainBuildStart = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+)
+
+// The GitHub objects testdata/main-build/capture.txt's capture test mapped into main's
+// observations, copied from its source there (captureBuildRun, captureLintRun, captureNoAppRun,
+// captureInProgressSuite, captureWaitingSuite and captureLegacyStatus), each unchanged.
+const (
+	mainBuildBuildRun = `{"id": 4001, "name": "build", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "success", "started_at": "2026-12-01T09:50:00Z", "completed_at": "2026-12-01T09:55:00Z",
+		"html_url": "https://github.com/acme/widgets/actions/runs/9001/job/4001", "app": {"id": 15368, "slug": "github-actions"}}`
+	mainBuildLintRun = `{"id": 4002, "name": "lint", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "failure", "started_at": "2026-12-01T09:51:00Z", "completed_at": "2026-12-01T09:56:00Z",
+		"html_url": "https://github.com/acme/widgets/runs/4002", "app": {"id": 57789, "slug": "other-app"}}`
+	mainBuildNoAppRun = `{"id": 4003, "name": "build", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "success", "started_at": "2026-12-01T09:50:00Z", "completed_at": "2026-12-01T09:55:00Z",
+		"html_url": "https://github.com/acme/widgets/runs/4003"}`
+	mainBuildInProgressSuite = `{"id": 5001, "head_sha": "0123456789abcdef0123456789abcdef01234567", "head_branch": "feature",
+		"status": "in_progress", "conclusion": null, "updated_at": "2026-12-01T09:51:00Z",
+		"pull_requests": [{"number": 7}], "app": {"id": 15368, "slug": "github-actions"}}`
+	mainBuildWaitingSuite = `{"id": 5002, "head_sha": "0123456789abcdef0123456789abcdef01234567", "head_branch": "feature",
+		"status": "completed", "conclusion": "action_required", "updated_at": "2026-12-01T09:52:00Z",
+		"pull_requests": [], "app": {"id": 15368, "slug": "github-actions"}}`
+	mainBuildLegacyStatus = `{"context": "ci/legacy", "state": "success", "created_at": "2026-12-01T09:53:00Z",
+		"target_url": "https://ci.example.com/acme/widgets/7", "description": "legacy CI passed"}`
+)
+
+// bridgeRig is this build's listener store and Dispatch writer of one isolated account's CI bucket
+// and evidence bucket, both stamping on fake, which stands at mainBuildStart until a row moves it.
+type bridgeRig struct {
+	conn     *natsgo.Conn
+	js       jetstream.JetStream
+	store    *Store
+	writer   *Writer
+	evidence jetstream.KeyValue
+	fake     *clocktest.Fake
+}
+
+func newBridgeRig(t *testing.T) *bridgeRig {
+	t.Helper()
+	conn, closeConn := connectNATS(t)
+	t.Cleanup(closeConn)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, Storage: jetstream.MemoryStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := bus.OpenKeyValue(t.Context(), conn, legacy, cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(mainBuildStart)
+	return &bridgeRig{
+		conn: conn, js: js, evidence: kv, fake: fake,
+		store:  openStore(t, conn, WithEvidenceBucket(handle), WithClock(stampsOn(fake))),
+		writer: dispatchWriter(t, conn, WithWriterEvidenceBucket(handle), WithWriterClock(stampsOn(fake))),
+	}
+}
+
+// mainFold is a store of the same CI bucket with no evidence bucket: its writes fold observations
+// by the build before's rules (applyCheckRun, recordSuite and recordStatus, unchanged since the
+// merge base) and drop Ext, as the build before writes a record.
+func (r *bridgeRig) mainFold(t *testing.T) *Store {
+	t.Helper()
+	return openStore(t, r.conn, WithClock(stampsOn(r.fake)))
+}
+
+// expireEvidence removes every value of the evidence bucket with no marker left, as the bucket's
+// backstop removes an expired head's values: the head's evidence record is gone.
+func (r *bridgeRig) expireEvidence(t *testing.T) {
+	t.Helper()
+	stream, err := r.js.Stream(t.Context(), "KV_"+cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(t.Context(), jetstream.WithPurgeSubject("$KV."+cievidence.EvidenceBucketName+".>")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mainBuildFile is testdata/main-build/name, the bytes main stored or published, without the one
+// newline capture.txt says each file ends with.
+func mainBuildFile(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/main-build/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.TrimSuffix(raw, []byte("\n"))
+}
+
+// mainBuildStatePaths is testdata/main-build/state-fields.txt: the json path of every field of
+// main's State and of each struct it holds.
+func mainBuildStatePaths(t *testing.T) []string {
+	t.Helper()
+	return strings.Split(strings.TrimSpace(string(mainBuildFile(t, "state-fields.txt"))), "\n")
+}
+
+// mainBuildRun is the check run or check suite raw of the capture as this build maps it.
+func mainBuildRun(t *testing.T, kind, raw string) contracts.CIObservation {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal([]byte(raw), &object); err != nil {
+		t.Fatal(err)
+	}
+	h := mainBuildHead
+	o, ok := contracts.GithubCIObservation(kind, object, h.owner, h.repo, h.number)
+	if !ok {
+		t.Fatalf("no observation of %s", raw)
+	}
+	return o
+}
+
+func mainBuildStatus(t *testing.T, raw string) contracts.StatusObservation {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal([]byte(raw), &object); err != nil {
+		t.Fatal(err)
+	}
+	h := mainBuildHead
+	o, ok := contracts.GithubStatusObservation(object, h.owner, h.repo, h.number, h.sha)
+	if !ok {
+		t.Fatalf("no status of %s", raw)
+	}
+	return o
+}
+
+// putRaw stores raw at key as the build before stored it, and waits until s's copy holds it.
+func putRaw(t *testing.T, s *Store, key string, raw []byte) {
+	t.Helper()
+	revision, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), key, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedAt(t, s, key, revision)
+}
+
+// cachedAt waits until s's copy holds key at revision or later.
+func cachedAt(t *testing.T, s *Store, key string, revision uint64) {
+	t.Helper()
+	testwait.Until(t, "the copy to hold "+key, func() (cachedRecord, bool) {
+		row, ok := s.cached(key)
+		return row, ok && row.Revision >= revision
+	})
+}
+
+// storedRaw is key's record as the bucket holds it, its bytes, decoded wire and revision.
+func storedRaw(t *testing.T, s *Store, key string) ([]byte, map[string]json.RawMessage, uint64) {
+	t.Helper()
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatalf("read %s: %v", key, err)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
+		t.Fatal(err)
+	}
+	return entry.Value(), wire, entry.Revision()
+}
+
+// recordPathValues is each value path names in record (a record decoded as JSON), keyed by the
+// entry it is of: a path of state-fields.txt names the entries of a map by its key placeholder
+// (<name>, <id>, <context>).
+func recordPathValues(record map[string]any, path string) map[string]any {
+	values := map[string]any{}
+	var walk func(node any, parts []string, at string)
+	walk = func(node any, parts []string, at string) {
+		if len(parts) == 0 {
+			values[at] = node
+			return
+		}
+		object, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if strings.HasPrefix(parts[0], "<") {
+			for key, child := range object {
+				walk(child, parts[1:], at+"."+key)
+			}
+			return
+		}
+		if child, ok := object[parts[0]]; ok {
+			walk(child, parts[1:], at+"."+parts[0])
+		}
+	}
+	walk(record, strings.Split(path, "."), "")
+	return values
+}
+
+func decodeWire(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// statePaths adds the json path of each exported field of typ, a struct of the record, under
+// prefix, with a map's entries under its key placeholder (state-fields.txt's form).
+func statePaths(typ reflect.Type, prefix string, paths map[string]bool) {
+	placeholders := map[string]string{"checks": "<name>", "suites": "<id>", "statuses": "<context>", "ext.all_statuses": "<context>"}
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.IsExported() || name == "" || name == "-" {
+			continue
+		}
+		path := prefix + name
+		paths[path] = true
+		elem := field.Type
+		if elem.Kind() == reflect.Pointer {
+			elem = elem.Elem()
+		}
+		switch {
+		case elem.Kind() == reflect.Struct:
+			statePaths(elem, path+".", paths)
+		case elem.Kind() == reflect.Map && elem.Elem().Kind() == reflect.Struct && placeholders[path] != "":
+			statePaths(elem.Elem(), path+"."+placeholders[path]+".", paths)
+		}
+	}
+}
+
+// This build reads a record main wrote whole and keeps every field of it: its State holds each
+// path of testdata/main-build/state-fields.txt, by reflection, and decodes and encodes
+// testdata/main-build/every-field-set.json (a record with every one of them set) to its own bytes.
+// That record stored at main's key, this build's write of a run the record already holds (Dispatch's
+// read of lint) keeps the value at each path: it restores schema 2 and Ext and re-arms nothing. A
+// write that re-arms (a new run) keeps #7974's claim id, merge window mark and App ids, and every
+// other path main's re-arming write keeps, and moves last_event_at, generation, settled_emitted and
+// settled_hash as main's does.
+func TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote(t *testing.T) {
+	paths := mainBuildStatePaths(t)
+	ours := map[string]bool{}
+	statePaths(reflect.TypeOf(State{}), "", ours)
+	for _, path := range paths {
+		if !ours[path] {
+			t.Errorf("this build's State holds no field at %s, which main's State holds", path)
+		}
+	}
+	raw := mainBuildFile(t, "every-field-set.json")
+	before := decodeWire(t, raw)
+	for _, path := range paths {
+		if len(recordPathValues(before, path)) == 0 {
+			t.Fatalf("every-field-set.json leaves %s unset", path)
+		}
+	}
+	var decoded State
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := json.Marshal(decoded); err != nil || !bytes.Equal(again, raw) {
+		t.Fatalf("this build's State does not keep main's record whole (%v):\nmain %s\nthis %s", err, raw, again)
+	}
+
+	r := newBridgeRig(t)
+	key := mainBuildHead.key()
+	putRaw(t, r.store, key, raw)
+	lint := mainBuildRun(t, "check_run", mainBuildLintRun)
+	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{lint}); err != nil {
+		t.Fatal(err)
+	}
+	written, wire, _ := storedRaw(t, r.store, key)
+	after := decodeWire(t, written)
+	for _, path := range paths {
+		if path == "schema" {
+			continue
+		}
+		if want, got := recordPathValues(before, path), recordPathValues(after, path); !reflect.DeepEqual(want, got) {
+			t.Errorf("this build's write changed %s: main wrote %v, this build wrote %v", path, want, got)
+		}
+	}
+	if string(wire["schema"]) != "2" || wire["ext"] == nil {
+		t.Fatalf("this build's write restored no schema 2 and Ext: %s", written)
+	}
+
+	r.fake.Advance(time.Minute)
+	test := lint
+	test.CheckName, test.CheckRunID, test.Status, test.Conclusion, test.CompletedAt = "test", 4010, "queued", "", ""
+	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{test}); err != nil {
+		t.Fatal(err)
+	}
+	rearmed, _, _ := storedRaw(t, r.store, key)
+	afterRearm := decodeWire(t, rearmed)
+	moved := map[string]bool{"schema": true, "last_event_at": true, "generation": true, "settled_emitted": true, "settled_hash": true}
+	for _, path := range paths {
+		if moved[path] {
+			continue
+		}
+		got := recordPathValues(afterRearm, path)
+		for entry, want := range recordPathValues(before, path) {
+			if path == "checks" || path == "statuses" || path == "suites" || path == "claim" {
+				continue
+			}
+			if !reflect.DeepEqual(got[entry], want) {
+				t.Errorf("this build's re-arming write changed %s: main wrote %v, this build wrote %v", entry, want, got[entry])
+			}
+		}
+	}
+	var st State
+	if err := json.Unmarshal(rearmed, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SettledHash != "" || st.SettledEmitted || st.Generation != decoded.Generation+1 || st.LastEventAt != r.fake.Now().UnixMilli() ||
+		st.Claim == nil || st.Claim.ID != "holder-identity" || !st.Checks["lint"].MergeWindow || st.Checks["build"].AppID != "15368" {
+		t.Fatalf("the re-arming write is not main's re-arm keeping #7974's fields: %s", rearmed)
+	}
+}
+
+// A run that only a record main wrote holds is folded into the head's evidence record by its
+// check-run id, held, with the App id main gave or none: the evidence record is not complete, a read
+// is asked, and no revision carries the run, until a read answer gives its App and fields. Rows start
+// from testdata/main-build/check-without-app-id.json (no App id) and
+// testdata/main-build/two-checks-with-app-id.json (main's App ids), from a newer state of a run that
+// main's fold took while this build held an earlier one, and from a run main wrote into a record
+// whose evidence record was complete, which this build folds before it claims the record; the last
+// row's earlier release drops what rewriteAsEarlierRelease drops.
+func TestARunTheBuildBeforeWroteIsFoldedIntoTheHeadRecord(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		apps    map[int64]int64
+	}{
+		{"check-without-app-id.json", map[int64]int64{4003: 0}},
+		{"two-checks-with-app-id.json", map[int64]int64{4001: 15368, 4002: 57789}},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			r := newBridgeRig(t)
+			key := mainBuildHead.key()
+			raw := mainBuildFile(t, tc.fixture)
+			putRaw(t, r.store, key, raw)
+			// This build's next write of the head: Dispatch reads a commit status of it.
+			if _, err := r.writer.RecordStatus(t.Context(), mainBuildStatus(t, mainBuildLegacyStatus)); err != nil {
+				t.Fatal(err)
+			}
+			head := cievidence.Head{Owner: mainBuildHead.owner, Repo: mainBuildHead.repo, SHA: mainBuildHead.sha}
+			value, _, err := r.store.readEvidence(t.Context(), head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value.Complete || len(value.revisionRecord().CheckRuns) != 0 || len(value.Record.CheckRuns) != len(tc.apps) {
+				t.Fatalf("the evidence record carries main's runs unheld or lost one: %+v", value)
+			}
+			for _, run := range value.Record.CheckRuns {
+				if !run.Held || run.AppID != tc.apps[run.ID] || run.Status != cievidence.RunCompleted {
+					t.Fatalf("main's run %d is not held with main's App id %d: %+v", run.ID, tc.apps[run.ID], run)
+				}
+			}
+			if _, err := r.store.kv().WatchHandle().Get(t.Context(), cievidence.AskKey(head)); err != nil {
+				t.Fatalf("no read asked for main's held runs: %v", err)
+			}
+			_, wire, _ := storedRaw(t, r.store, key)
+			if want := decodeWire(t, raw)["checks"]; !reflect.DeepEqual(decodeWire(t, wire["checks"]), want) {
+				t.Fatalf("the pull request's record lost main's checks: %s, want %v", wire["checks"], want)
+			}
+
+			// The read answer gives each run its App and fields, and ends the hold.
+			var runs []cievidence.CheckRun
+			for _, run := range value.Record.CheckRuns {
+				run.Held, run.AppID, run.AppSlug, run.CheckSuiteID = false, 15368, "github-actions", 9001
+				run.StartedAt = run.CompletedAt.Add(-time.Minute)
+				runs = append(runs, run)
+			}
+			if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: runs,
+				Statuses: []cievidence.Status{{ID: 77, Context: "ci/legacy", State: cievidence.StateSuccess, CreatedAt: time.Date(2026, 12, 1, 9, 53, 0, 0, time.UTC), CreatorLogin: "ci-bot", CreatorID: 5}}}); err != nil {
+				t.Fatal(err)
+			}
+			value, _, err = r.store.readEvidence(t.Context(), head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !value.Complete || len(value.revisionRecord().CheckRuns) != len(tc.apps) || value.hasHeldRun() {
+				t.Fatalf("the read answer did not end the hold: %+v", value)
+			}
+		})
+	}
+
+	t.Run("a newer state main's fold took", func(t *testing.T) {
+		r := newBridgeRig(t)
+		main := r.mainFold(t)
+		key := mainBuildHead.key()
+		build := mainBuildRun(t, "check_run", mainBuildBuildRun)
+		running := build
+		running.Status, running.Conclusion, running.CompletedAt, running.ObservedAt = "in_progress", "", "", build.StartedAt
+		if err := r.store.Record(t.Context(), running); err != nil {
+			t.Fatal(err)
+		}
+		// Main's listener takes the run's completion during the rolling deploy.
+		if err := main.Record(t.Context(), build); err != nil {
+			t.Fatal(err)
+		}
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		lint := mainBuildRun(t, "check_run", mainBuildLintRun)
+		if err := r.store.Record(t.Context(), lint); err != nil {
+			t.Fatal(err)
+		}
+		value := evidenceOf(t, r.store, build)
+		run := value.Record.CheckRuns[0]
+		if run.ID != 4001 || run.Status != cievidence.RunCompleted || !run.Held || run.AppSlug != "github-actions" || value.Complete {
+			t.Fatalf("main's completion was not taken held: %+v", run)
+		}
+		if st := getState(t, r.store, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha); st.Checks["build"].Status != "completed" || st.Ext == nil {
+			t.Fatalf("this build's write took the record back to the run's start: %+v", st.Checks)
+		}
+	})
+
+	t.Run("a run main wrote into a complete record, before a claim", func(t *testing.T) {
+		r := newBridgeRig(t)
+		main := r.mainFold(t)
+		run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
+		run.AppID, run.AppSlug, run.CheckSuiteID, run.StartedAt, run.CompletedAt = "15368", "github-actions", "900", "2026-11-22T00:04:00Z", run.ObservedAt
+		if err := r.store.Record(t.Context(), run); err != nil {
+			t.Fatal(err)
+		}
+		head := evidenceHeadOf(run)
+		value := evidenceOf(t, r.store, run)
+		if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(run)}}); err != nil {
+			t.Fatal(err)
+		}
+		if !evidenceOf(t, r.store, run).Complete {
+			t.Fatal("the read answer left the record not complete")
+		}
+		late := recordRunsCheck("late", 2, "completed", "failure", "2026-11-22T00:06:00Z")
+		late.AppID = "57789"
+		if err := main.Record(t.Context(), late); err != nil {
+			t.Fatal(err)
+		}
+		rewriteAsEarlierRelease(t, r.store)
+		cached, ok := r.store.cached(verifyRecordKey)
+		if !ok {
+			t.Fatal("no row of the record main wrote")
+		}
+		r.fake.Advance(time.Minute)
+		if _, claimed, err := r.store.ClaimSettlement(verifyRecordKey, cached.Hash(), cached.Generation, r.fake.Now().UnixMilli(), 0); err != nil || claimed {
+			t.Fatalf("claimed a record holding a run the evidence record lacks: %v, %v", claimed, err)
+		}
+		value = evidenceOf(t, r.store, run)
+		i := slices.IndexFunc(value.Record.CheckRuns, func(run cievidence.CheckRun) bool { return run.ID == 2 })
+		if i < 0 || !value.Record.CheckRuns[i].Held || value.Record.CheckRuns[i].AppID != 0 || value.Complete {
+			t.Fatalf("the run main wrote, its App dropped by the earlier release, is not held: %+v", value)
+		}
+		assertEvidenceAsk(t, r.store, run, true)
+		st, _ := recordRunsStored(t, r.store)
+		if st.Checks["late"].CheckRunID != 2 || st.Ext == nil || st.Ext.EvidenceSeq != value.Seq {
+			t.Fatalf("the pull request's record was not written again from the evidence record: %+v", st)
+		}
+	})
+}
+
+// Each pull request's record this build writes holds main's fold of the same runs, entry for entry,
+// byte for byte: the records main stored for testdata/main-build's captured observations
+// (two-checks-with-app-id.json, check-without-app-id.json, suite-holds.json, and every-field-set.json's
+// suite and status), field for field but schema, and, for runs no captured record holds (two Apps'
+// runs of one name in either order, a completion before its queued observation, a pending status
+// newer than a success), the record main's fold writes of them on another head.
+func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		keys    []string
+		record  func(t *testing.T, r *bridgeRig)
+	}{
+		{"two-checks-with-app-id.json", nil, func(t *testing.T, r *bridgeRig) {
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+		}},
+		{"check-without-app-id.json", nil, func(t *testing.T, r *bridgeRig) {
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildNoAppRun))
+		}},
+		{"suite-holds.json", nil, func(t *testing.T, r *bridgeRig) {
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
+			if err := r.store.RecordSuite(t.Context(), mainBuildRun(t, "check_suite", mainBuildInProgressSuite)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"every-field-set.json", []string{"suites", "statuses"}, func(t *testing.T, r *bridgeRig) {
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+			if err := r.store.RecordSuite(t.Context(), mainBuildRun(t, "check_suite", mainBuildWaitingSuite)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.writer.RecordStatus(t.Context(), mainBuildStatus(t, mainBuildLegacyStatus)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			r := newBridgeRig(t)
+			tc.record(t, r)
+			written, wire, _ := storedRaw(t, r.store, mainBuildHead.key())
+			var main map[string]json.RawMessage
+			if err := json.Unmarshal(mainBuildFile(t, tc.fixture), &main); err != nil {
+				t.Fatal(err)
+			}
+			keys := tc.keys
+			if keys == nil {
+				for key := range main {
+					if key != "schema" {
+						keys = append(keys, key)
+					}
+				}
+				for key := range wire {
+					if _, ok := main[key]; !ok && key != "ext" {
+						t.Errorf("this build's record holds %s, which main's record of the same runs does not", key)
+					}
+				}
+			}
+			for _, key := range keys {
+				if !bytes.Equal(wire[key], main[key]) {
+					t.Errorf("%s: main wrote %s, this build wrote %s", key, main[key], wire[key])
+				}
+			}
+			if string(wire["schema"]) != "2" {
+				t.Errorf("this build's record has schema %s, want 2: %s", wire["schema"], written)
+			}
+		})
+	}
+
+	// Derived from mainBuildBuildRun: a second App's run of build, App 57789 (other-app), at a
+	// higher check-run id; and mainBuildLegacyStatus's context pending a minute after its success.
+	other := head{"acme", "widgets", "9", "89abcdef0123456789abcdef0123456789abcdef"}
+	onHead := func(o contracts.CIObservation, h head) contracts.CIObservation {
+		o.Owner, o.Repo, o.Number, o.SHA = h.owner, h.repo, h.number, h.sha
+		return o
+	}
+	build := mainBuildRun(t, "check_run", mainBuildBuildRun)
+	second := build
+	second.CheckRunID, second.AppID, second.AppSlug, second.Conclusion, second.URL = 4005, "57789", "other-app", "failure", "https://github.com/acme/widgets/runs/4005"
+	queued := build
+	queued.Status, queued.Conclusion, queued.CompletedAt, queued.ObservedAt = "queued", "", "", build.StartedAt
+	success := mainBuildStatus(t, mainBuildLegacyStatus)
+	pending := success
+	pending.State, pending.CreatedAt = "pending", "2026-12-01T09:54:00Z"
+	for _, tc := range []struct {
+		name     string
+		runs     []contracts.CIObservation
+		statuses []contracts.StatusObservation
+		others   int
+	}{
+		{"two Apps' runs of one name, the lower id first", []contracts.CIObservation{build, second}, nil, 1},
+		{"two Apps' runs of one name, the higher id first", []contracts.CIObservation{second, build}, nil, 1},
+		{"a completion before its queued observation", []contracts.CIObservation{build, queued}, nil, 0},
+		{"a pending status newer than a success", []contracts.CIObservation{build}, []contracts.StatusObservation{success, pending}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBridgeRig(t)
+			main := r.mainFold(t)
+			for _, run := range tc.runs {
+				observeEvidence(t, r.store, run)
+				if err := main.Record(t.Context(), onHead(run, other)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, status := range tc.statuses {
+				if _, err := r.writer.RecordStatus(t.Context(), status); err != nil {
+					t.Fatal(err)
+				}
+				status.Owner, status.Repo, status.Number, status.SHA = other.owner, other.repo, other.number, other.sha
+				if _, err := main.recordStatus(t.Context(), status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, wire, _ := storedRaw(t, r.store, mainBuildHead.key())
+			_, mainWire, _ := storedRaw(t, main, other.key())
+			for _, key := range []string{"checks", "suites", "statuses"} {
+				if !bytes.Equal(wire[key], mainWire[key]) {
+					t.Errorf("%s: main's fold wrote %s, this build wrote %s", key, mainWire[key], wire[key])
+				}
+			}
+			var ext RecordExt
+			if err := json.Unmarshal(wire["ext"], &ext); err != nil {
+				t.Fatal(err)
+			}
+			if len(ext.OtherRuns) != tc.others || tc.others > 0 && ext.OtherRuns[0].CheckRunID != 4001 {
+				t.Fatalf("other runs %+v, want %d of App 15368's run", ext.OtherRuns, tc.others)
+			}
+			if tc.statuses != nil && ext.AllStatuses[pending.Context].State != "pending" {
+				t.Fatalf("all statuses %+v lack the newer pending status", ext.AllStatuses)
+			}
+		})
+	}
+}
+
+// The only value this build writes into the CI bucket main reads is the contract's read request,
+// ci.ask.<owner>.<repository>.<sha>, which main's readers pass over with no decode error: its key's
+// tokens fail main's state-key check (decodeState), so the copy keeps no row of it and logs no
+// malformed value, and the marks scan, whose filter takes four tokens, never reads it. Every other
+// value of the bucket is a pull request's record at main's key, which main's State decodes whole,
+// dropping Ext alone. The evidence bucket is another bucket: no key of it reaches the CI bucket,
+// whose watch is the only one main's store holds.
+func TestEveryValueOnlyThisBuildWritesIsPassedOverByTheBuildBefore(t *testing.T) {
+	r := newBridgeRig(t)
+	var logs bytes.Buffer
+	r.store.logger = logging.NewWithWriter("test", &logs)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, r.store, o)
+	second := o
+	second.Number = "3"
+	observeEvidence(t, r.store, second)
+	head := evidenceHeadOf(o)
+	ask := cievidence.AskKey(head)
+	entry, err := r.store.kv().WatchHandle().Get(t.Context(), ask)
+	if err != nil {
+		t.Fatalf("this build asked no read: %v", err)
+	}
+	asked := putEntry(entry.Key(), entry.Value())
+	if _, keep, err := decodeState(asked); keep || err != nil {
+		t.Fatalf("main's state-key check kept the read request (%v) or failed to decode it: %v", keep, err)
+	}
+	if _, keep, err := decodeRecord(asked); keep || err != nil {
+		t.Fatalf("main's copy kept a row of the read request (%v) or failed to decode it: %v", keep, err)
+	}
+	if isRequestKey(ask) {
+		t.Fatalf("the read request %s is taken for a verify or read request of main's", ask)
+	}
+	if strings.Count(ask, ".") == strings.Count(recordKeys, ".") {
+		t.Fatalf("the read request %s has the token count of main's record keys %s", ask, recordKeys)
+	}
+	if _, err := r.writer.ReadMarks(t.Context(), time.Now(), time.Now().Add(-time.Hour), MarksCursor{}); err != nil {
+		t.Fatalf("main's marks scan failed beside the read request: %v", err)
+	}
+
+	keys, err := r.store.kv().WatchHandle().Keys(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainState := mainStateType()
+	records := 0
+	for _, key := range keys {
+		if key == ask {
+			continue
+		}
+		raw, wire, _ := storedRaw(t, r.store, key)
+		st, keep, err := decodeState(putEntry(key, raw))
+		if err != nil || !keep || st.Ext == nil {
+			t.Fatalf("the CI bucket holds %s, which is no pull request's record of this build (%v)", key, err)
+		}
+		records++
+		decoded := reflect.New(mainState)
+		if err := json.Unmarshal(raw, decoded.Interface()); err != nil {
+			t.Fatalf("main's State does not decode this build's record %s: %v", key, err)
+		}
+		again, err := json.Marshal(decoded.Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(wire, "ext")
+		withoutExt, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decodeWire(t, again), decodeWire(t, withoutExt)) {
+			t.Fatalf("main's State lost more than Ext of %s:\nthis build %s\nmain       %s", key, raw, again)
+		}
+		if _, ok := r.store.cached(key); !ok {
+			t.Fatalf("the copy holds no row of the record %s", key)
+		}
+	}
+	if records != 2 {
+		t.Fatalf("the CI bucket holds %d records, want the two pull requests' (%v)", records, keys)
+	}
+	if _, ok := r.store.cached(ask); ok {
+		t.Fatal("the copy holds a row of the read request")
+	}
+	if strings.Contains(logs.String(), "malformed") {
+		t.Fatalf("a reader logged the read request as malformed: %s", logs.String())
+	}
+	evidenceKeys, err := r.evidence.Keys(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range evidenceKeys {
+		if !strings.HasPrefix(key, evidencePrefix(head)+"src.") || slices.Contains(keys, key) {
+			t.Fatalf("the evidence bucket holds %s, outside its head's source keys or in the CI bucket", key)
+		}
+	}
+	if r.store.kv().Bucket() != bus.CIStateBucket || r.writer.store.kv().Bucket() != bus.CIStateBucket || bus.CIStateBucket == cievidence.EvidenceBucketName {
+		t.Fatal("main's store reads a bucket other than the CI bucket")
+	}
+}
+
+// mainStateType is main's State as a type: this build's State without Ext, the one field main's
+// lacks (TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote holds the rest equal).
+func mainStateType() reflect.Type {
+	typ := reflect.TypeOf(State{})
+	var fields []reflect.StructField
+	for i := range typ.NumField() {
+		if field := typ.Field(i); field.IsExported() && field.Name != "Ext" {
+			fields = append(fields, field)
+		}
+	}
+	return reflect.StructOf(fields)
+}
+
+// putEntry is a put of raw at key as the copy's watch delivers it.
+func putEntry(key string, raw []byte) kvwatch.Entry {
+	return kvwatch.Entry{Key: key, Value: raw, Op: kvwatch.OpPut}
+}
+
+// Each pull request's record names its own head: its key is the key its owner, repository, number
+// and SHA build, so main's state-key check keeps it, and it has schema 2, so main's handover rule
+// for a record with no schema (legacyBacklog) never holds it back after a rollback. One SHA on two
+// pull requests gives two records, each of its own number.
+func TestEachPullRequestRecordNamesItsOwnHeadAndASchema(t *testing.T) {
+	r := newBridgeRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, r.store, o)
+	second := o
+	second.Number = "3"
+	observeEvidence(t, r.store, second)
+	seq := evidenceOf(t, r.store, o).Seq
+	for _, number := range []string{"2", "3"} {
+		key := Key(o.Owner, o.Repo, number, o.SHA)
+		raw, _, revision := storedRaw(t, r.store, key)
+		st, keep, err := decodeState(putEntry(key, raw))
+		if err != nil || !keep {
+			t.Fatalf("main's state-key check passes over %s (%v)", key, err)
+		}
+		if st.Owner != o.Owner || st.Repo != o.Repo || st.Number != number || st.SHA != o.SHA {
+			t.Fatalf("the record at %s names %s/%s#%s@%s", key, st.Owner, st.Repo, st.Number, st.SHA)
+		}
+		if st.Schema != derivedSchema || st.Ext == nil || st.Ext.EvidenceSeq != seq {
+			t.Fatalf("the record at %s has schema %d and Ext %+v, want schema 2 at evidence %d", key, st.Schema, st.Ext, seq)
+		}
+		if legacyBacklog(cachedOf(st, revision), st.LastEventAt+(30*24*time.Hour).Milliseconds(), 5*time.Second) {
+			t.Fatalf("main's handover rule holds the record at %s back", key)
+		}
+		cachedAt(t, r.store, key, revision)
+	}
+}
+
+// A pull request's record is written only for the pull request the newest listing names: the one
+// a write's observation names, as GitHub's pull_requests names each carrying pull request and the
+// webhook makes one observation of each. A read answer names none, so a head no record lists gets
+// no record and no settlement from it; a pull request whose record is gone gets none from another
+// pull request's change; a pull request whose record stands but which the newest observation does
+// not name (closed, or moved on) keeps its record byte for byte and gets no new settlement; and a
+// listing of a pull request alone is no change of the head's evidence record, which keeps no
+// listing.
+func TestAPullRequestNoListingNamesGetsNoNewSettlement(t *testing.T) {
+	t.Run("a read answer names no pull request", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := capturedEvidenceRun(t)
+		if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}); err != nil {
+			t.Fatal(err)
+		}
+		evidenceOf(t, r.store, o)
+		if records, err := r.store.headRecords(t.Context(), evidenceHeadOf(o)); err != nil || len(records) != 0 {
+			t.Fatalf("a read answer made pull requests' records %+v (%v)", records, err)
+		}
+		pub := &recPub{}
+		runSummaryTick(r.store, pub, 0, logging.New("test"))
+		if pub.count() != 0 {
+			t.Fatalf("a head no listing names settled: %+v", pub.all())
+		}
+	})
+
+	t.Run("a pull request whose record is gone", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := capturedEvidenceRun(t)
+		observeEvidence(t, r.store, o)
+		gone := o
+		gone.Number = "3"
+		observeEvidence(t, r.store, gone)
+		goneKey := Key(o.Owner, o.Repo, "3", o.SHA)
+		if err := r.store.kv().WatchHandle().Purge(t.Context(), goneKey); err != nil {
+			t.Fatal(err)
+		}
+		next := o
+		next.CheckName, next.CheckRunID = "next", o.CheckRunID+1
+		observeEvidence(t, r.store, next)
+		if _, err := r.store.kv().WatchHandle().Get(t.Context(), goneKey); !errors.Is(err, jetstream.ErrKeyNotFound) {
+			t.Fatalf("pull request 3's record, gone, was made again: %v", err)
+		}
+		_, wire, revision := storedRaw(t, r.store, Key(o.Owner, o.Repo, o.Number, o.SHA))
+		if !strings.Contains(string(wire["checks"]), `"next"`) {
+			t.Fatalf("pull request 2's record lacks the new run: %s", wire["checks"])
+		}
+		cachedAt(t, r.store, Key(o.Owner, o.Repo, o.Number, o.SHA), revision)
+		pub := &recPub{}
+		runSummaryTick(r.store, pub, 0, logging.New("test"))
+		for _, env := range pub.all() {
+			if strings.HasSuffix(env.Topic, ".pr.3.checks") {
+				t.Fatalf("pull request 3, which no listing names, settled: %+v", env)
+			}
+		}
+		if pub.count() != 1 {
+			t.Fatalf("settled %d pull requests, want pull request 2 alone", pub.count())
+		}
+	})
+
+	t.Run("a pull request the newest observation does not name", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := capturedEvidenceRun(t)
+		observeEvidence(t, r.store, o)
+		other := o
+		other.Number = "3"
+		observeEvidence(t, r.store, other)
+		key2, key3 := Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA)
+		for _, key := range []string{key2, key3} {
+			_, _, revision := storedRaw(t, r.store, key)
+			cachedAt(t, r.store, key, revision)
+		}
+		pub := &recPub{}
+		runSummaryTick(r.store, pub, 0, logging.New("test"))
+		if pub.count() != 2 {
+			t.Fatalf("settled %d pull requests, want 2 and 3", pub.count())
+		}
+		settled3, _, revision3 := storedRaw(t, r.store, key3)
+		cachedAt(t, r.store, key3, revision3)
+		next := o
+		next.CheckName, next.CheckRunID = "next", o.CheckRunID+1
+		observeEvidence(t, r.store, next)
+		after3, _, again3 := storedRaw(t, r.store, key3)
+		if again3 != revision3 || !bytes.Equal(after3, settled3) {
+			t.Fatalf("pull request 3's record, which the observation does not name, was written (revision %d to %d):\nbefore %s\nafter  %s", revision3, again3, settled3, after3)
+		}
+		_, wire2, revision2 := storedRaw(t, r.store, key2)
+		if !strings.Contains(string(wire2["checks"]), `"next"`) {
+			t.Fatalf("pull request 2's record lacks the run its observation names: %s", wire2["checks"])
+		}
+		cachedAt(t, r.store, key2, revision2)
+		runSummaryTick(r.store, pub, 0, logging.New("test"))
+		for _, env := range pub.all()[2:] {
+			if strings.HasSuffix(env.Topic, ".pr.3.checks") {
+				t.Fatalf("pull request 3, which the observation does not name, settled again: %+v", env)
+			}
+		}
+		if pub.count() != 3 {
+			t.Fatalf("settled %d times, want pull request 2's new settlement alone after the first two", pub.count())
+		}
+	})
+
+	t.Run("a listing alone", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := capturedEvidenceRun(t)
+		observeEvidence(t, r.store, o)
+		before := evidenceOf(t, r.store, o)
+		listed := o
+		listed.Number = "3"
+		observeEvidence(t, r.store, listed)
+		if after := evidenceOf(t, r.store, o); !reflect.DeepEqual(before, after) {
+			t.Fatalf("a listing alone changed the evidence record: %+v, then %+v", before, after)
+		}
+		key := Key(o.Owner, o.Repo, "3", o.SHA)
+		st := getState(t, r.store, o.Owner, o.Repo, "3", o.SHA)
+		if st.Ext == nil || st.Ext.Listing == nil || st.Ext.Listing.By != listedByWebhook || st.Ext.Listing.At != r.fake.Now().UnixMilli() {
+			t.Fatalf("pull request 3's record keeps no webhook listing: %+v", st.Ext)
+		}
+		_, _, revision := storedRaw(t, r.store, key)
+		observeEvidence(t, r.store, listed)
+		if _, _, again := storedRaw(t, r.store, key); again != revision {
+			t.Fatalf("the same listing wrote pull request 3's record again (revision %d to %d)", revision, again)
+		}
+	})
+}
+
+// A late old pass after the head's evidence record expired settles nothing over newer evidence: a
+// pull request's settled failure is seeded into the evidence record made again (the bridge), the
+// late success makes the run unresolved, which is projected running, so no settlement passes it and
+// a read is asked; the read answer settles it. No generation orders the record made again: the
+// pull request's generation goes on from its record.
+func TestAnExpiredRecordTakesNoLateOldPass(t *testing.T) {
+	r := newBridgeRig(t)
+	o := capturedEvidenceRun(t)
+	o.Conclusion = "failure"
+	observeEvidence(t, r.store, o)
+	key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+	_, _, revision := storedRaw(t, r.store, key)
+	cachedAt(t, r.store, key, revision)
+	pub := &recPub{}
+	runSummaryTick(r.store, pub, 0, logging.New("test"))
+	if pub.count() != 1 {
+		t.Fatalf("the failure settled %d times, want once", pub.count())
+	}
+	settled := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+
+	r.expireEvidence(t)
+	if value, _, err := r.store.readEvidence(t.Context(), evidenceHeadOf(o)); err != nil || value.Seq != 0 {
+		t.Fatalf("the evidence record did not expire: %+v, %v", value, err)
+	}
+	late := o
+	late.Conclusion = "success"
+	observeEvidence(t, r.store, late)
+
+	value := evidenceOf(t, r.store, o)
+	run := value.Record.CheckRuns[0]
+	if !run.Unresolved || run.Conclusion != cievidence.ConclusionFailure || value.Complete {
+		t.Fatalf("the late pass was taken over the seeded failure: %+v", value)
+	}
+	assertEvidenceAsk(t, r.store, o, true)
+	st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+	if check := st.Checks[o.CheckName]; check.Status != "in_progress" || settlementReady(st) || st.Generation <= settled.Generation {
+		t.Fatalf("the record passes the late success or its generation went back: %+v", st)
+	}
+	_, _, revision = storedRaw(t, r.store, key)
+	cachedAt(t, r.store, key, revision)
+	runSummaryTick(r.store, pub, 0, logging.New("test"))
+	if pub.count() != 1 {
+		t.Fatalf("a settlement followed the late pass: %+v", pub.last())
+	}
+
+	if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}); err != nil {
+		t.Fatal(err)
+	}
+	// The read answer names no pull request; Dispatch's next read of the open pull request names it
+	// and its record takes the settled run.
+	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{o}); err != nil {
+		t.Fatal(err)
+	}
+	st = getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+	if check := st.Checks[o.CheckName]; check.Status != "completed" || check.Conclusion != "failure" {
+		t.Fatalf("the read answer did not settle the run as GitHub read it: %+v", check)
+	}
+}

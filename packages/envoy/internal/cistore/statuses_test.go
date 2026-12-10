@@ -126,10 +126,11 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 
 // The record keeps the newest success, failure or error status of each context, by the time GitHub
 // gives it: a newer status replaces the kept one whatever its state, and an older one, or the kept
-// one read again, changes nothing. The reconcile filters mapped observations with
-// TerminalStatusState before writing this legacy store, so a newer pending status leaves the
-// kept one in place. The store itself
-// refuses a status in any other state, or with no context, before it reads or writes a record.
+// one read again, changes nothing. The reconcile writes every mapped observation, pending included,
+// and a store with no evidence bucket keeps a terminal status alone (TerminalStatusState, the rule
+// of statuses): a status in any other state changes nothing, is no error and writes no record, so a
+// newer pending status leaves the kept one in place. A status with no context is refused before
+// the store reads or writes a record.
 func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -172,27 +173,27 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 
 	pending := map[string]any{"context": "ci/build", "state": "pending", "created_at": t4, "target_url": "https://ci.example.com/ci/build"}
 	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); !ok || contracts.TerminalStatusState(observation.State) {
-		t.Fatalf("a newer pending status maps to %+v, %v; want a non-terminal observation for the reconcile to leave out", observation, ok)
+		t.Fatalf("a newer pending status maps to %+v, %v; want a non-terminal observation for the reconcile to write", observation, ok)
 	}
 	before := getRecord(t, s, h.key()).revision
 	for _, state := range []string{"pending", "expected", "EXPECTED", "SUCCESS", "cancelled", ""} {
-		if changed, err := recordStatus(t, s, h.status("ci/build", state, t4)); err == nil || changed {
-			t.Fatalf("the store took a status in state %q: changed %v, %v; want it refused", state, changed, err)
+		if changed, err := recordStatus(t, s, h.status("ci/build", state, t4)); err != nil || changed {
+			t.Fatalf("the store took a status in state %q: changed %v, %v; want no change and no error", state, changed, err)
 		}
 	}
 	if changed, err := recordStatus(t, s, h.status("", "success", t4)); err == nil || changed {
 		t.Fatalf("the store took a status with no context: changed %v, %v; want it refused", changed, err)
 	}
 	if after := getRecord(t, s, h.key()).revision; after != before {
-		t.Fatalf("a refused status wrote the record (revision %d to %d)", before, after)
+		t.Fatalf("a status the record keeps none of wrote the record (revision %d to %d)", before, after)
 	}
-	kept(t, "the refused statuses", "success", t3)
+	kept(t, "the statuses the record keeps none of", "success", t3)
 	other := head{h.owner, h.repo, "8", h.sha}
-	if _, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err == nil {
-		t.Fatal("the store took a pending status of a head it holds no record of")
+	if changed, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err != nil || changed {
+		t.Fatalf("a pending status of a head the store holds no record of: changed %v, %v; want no change and no error", changed, err)
 	}
 	if _, err := s.kv().WatchHandle().Get(testnats.Context(t), other.key()); !errors.Is(err, jetstream.ErrKeyNotFound) {
-		t.Fatalf("a refused status of a head with no record left a record (%v), want none", err)
+		t.Fatalf("a pending status of a head with no record left a record (%v), want none", err)
 	}
 }
 
