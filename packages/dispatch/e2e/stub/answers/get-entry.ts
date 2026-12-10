@@ -123,7 +123,9 @@ function commentThreadPage(comments: CommentList): {
   }
   // Both keys order byte by byte, as Postgres orders these timestamps and lower-case UUIDs.
   const ordered = [...groups]
-    .flatMap(([id, group]) => (group.root === undefined ? [] : [{ ...group, id, root: group.root }]))
+    .flatMap(([id, group]) =>
+      group.root === undefined ? [] : [{ ...group, id, root: group.root }]
+    )
     .sort((left, right) =>
       left.at !== right.at ? (left.at < right.at ? 1 : -1) : left.id < right.id ? 1 : -1
     );
@@ -136,7 +138,8 @@ function commentThreadPage(comments: CommentList): {
     const replies: CommentList = [];
     for (const [reply, index] of group.replies.entries()) {
       const comment = comments[index];
-      if (comment === undefined) throw new Error(`reply ${index} of ${group.id} is not in the list`);
+      if (comment === undefined)
+        throw new Error(`reply ${index} of ${group.id} is not in the list`);
       places[index] = { thread, reply };
       replies.push(comment);
     }
