@@ -2769,8 +2769,8 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				case secondDial <- struct{}{}:
 				default:
 				}
-				// A cutting dial's own bound is deadlineCancelTimeout on the wall clock, which a
-				// stalled runner can outlast, so this one ends on the watch's stop instead (stop).
+				// End the cutting dial on the watch's stop, not its own deadline, so this test
+				// controls when that dial returns.
 				<-stopped
 				<-ctx.Done()
 				return nil, context.Canceled
@@ -2787,9 +2787,9 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			}
 			defer stop()
 			fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
-			// The watch arms its cut after its first tick, relative to its own reading of the fake
-			// (cut.Sub(c.Now())), so a move between that reading and the arm would put the cut an
-			// interval past D: wait for the cut at D before the first move.
+			// The watch arms the cut after arming its first tick timer. A move between
+			// reading the fake and arming the cut could put it an interval past D, so wait
+			// for the cut at D before the first move.
 			fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 			fake.Advance(interval)
 			testwait.Receive(t, "the pre-D dial to start", dialStarted)
