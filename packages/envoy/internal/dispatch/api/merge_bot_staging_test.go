@@ -14,10 +14,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// These fixture rows use the lowercase journal format, not the domain structs' JSON names.
+type stagingDayRankRow struct {
+	Known     bool   `json:"known"`
+	Unread    string `json:"unread,omitempty"`
+	HasIssue  bool   `json:"has_issue"`
+	IssueKey  string `json:"issue_key,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Priority  *int   `json:"priority,omitempty"`
+	BoardRank string `json:"board_rank,omitempty"`
+}
+
+type stagingDayMemberRow struct {
+	Number int               `json:"number"`
+	Head   string            `json:"head"`
+	Rank   stagingDayRankRow `json:"rank"`
+	Lower  int               `json:"lower,omitempty"`
+}
+
 func stagingDayRow(t *testing.T, db *store.Store, repo string, at time.Time, members []mergebot.Member) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
-	body, err := json.Marshal(members)
+	rows := make([]stagingDayMemberRow, len(members))
+	for i, member := range members {
+		rank := member.Rank
+		rows[i] = stagingDayMemberRow{Number: member.Number, Head: member.Head, Lower: member.Lower, Rank: stagingDayRankRow{
+			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
+			Project: rank.Project, Priority: rank.Priority, BoardRank: rank.BoardRank,
+		}}
+	}
+	body, err := json.Marshal(rows)
 	if err != nil {
 		t.Fatal(err)
 	}

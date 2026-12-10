@@ -79,7 +79,14 @@ func (w *modeWritePaths) snapshot() ([]string, int) {
 
 func seedModeStagings(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	members, err := json.Marshal([]mergebot.Member{{Number: 1, Head: botHead(1)}})
+	members, err := json.Marshal([]struct {
+		Number int    `json:"number"`
+		Head   string `json:"head"`
+		Rank   struct {
+			Known    bool `json:"known"`
+			HasIssue bool `json:"has_issue"`
+		} `json:"rank"`
+	}{{Number: 1, Head: botHead(1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
