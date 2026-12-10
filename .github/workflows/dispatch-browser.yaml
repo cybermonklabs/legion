@@ -788,7 +788,7 @@ jobs:
         if: inputs.ci-ok-changes != ''
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
-        env:
+        env: &embedder-postgres
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
@@ -802,9 +802,7 @@ jobs:
       - name: Browser-test the bar's two tiers against a counting embedder, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        env: *embedder-postgres
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
@@ -812,22 +810,17 @@ jobs:
       - name: Browser-test the bar's answers and its agent against fake models
         # why: .github/ci-notes/dispatch-browser.md#what-the-embedder-jobs-models-step-runs-and-why-it-calls-playwright-directly
         timeout-minutes: 4 # 202 s × 1.15 = 232 s -> 4 min.
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          DISPATCH_E2E_MODELS=fake bunx playwright test --config e2e/playwright.config.ts --project=chromium going-agent- going-answer going-blocks
+        env: *embedder-postgres
+        run: DISPATCH_E2E_MODELS=fake bunx playwright test --config e2e/playwright.config.ts --project=chromium going-agent- going-answer going-blocks
         working-directory: packages/dispatch
       - name: Install Playwright Firefox
         timeout-minutes: 4
         run: bunx playwright install firefox
         working-directory: packages/dispatch
       - name: Browser-test the bar's side place in Firefox against fake models
-        # why: .github/ci-notes/dispatch-browser.md#what-the-embedder-jobs-models-step-runs-and-why-it-calls-playwright-directly
         timeout-minutes: 4
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          DISPATCH_E2E_MODELS=fake bunx playwright test --config e2e/playwright.config.ts --project=firefox going-agent-place
+        env: *embedder-postgres
+        run: DISPATCH_E2E_MODELS=fake bunx playwright test --config e2e/playwright.config.ts --project=firefox going-agent-place
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-upload-runs-on-failure-alone-and-serves-both-browser-steps
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
