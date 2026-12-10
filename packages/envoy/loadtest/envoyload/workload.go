@@ -1300,7 +1300,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 // workloadCloseConcurrency bounds parallel deregistrations at step teardown.
 const (
 	workloadSessionConcurrency = 4
-	workloadCloseConcurrency   = 32
+	workloadCloseConcurrency   = 4
 )
 
 // workloadSessions is a step's sessions. mu guards specs, roles, registrations and initialStarts,
