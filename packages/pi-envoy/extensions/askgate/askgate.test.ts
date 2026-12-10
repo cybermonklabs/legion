@@ -8896,7 +8896,6 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       test(`a lookup that reads no signal and never settles holds the gate ${budgetMs} ms${timeoutMs === undefined ? "" : ` under a ${timeoutMs} ms deadline`}, and its file is refused with no marker`, async () => {
         enterRow();
         const ownRow = rowCheck();
-        const boundMs = Math.floor(timeLeft());
         jest.useFakeTimers();
         try {
           const signals: AbortSignal[] = [];
@@ -8916,7 +8915,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
               answer.result = result;
               answer.done = true;
             });
-          await turnsUntil(() => signals.length > 0, "the gate's lookup to start", { boundMs });
+          await turnsUntil("the gate's lookup to start", () => signals.length > 0);
           stillOn(ownRow, "moving the test's clock to a millisecond short of the lookups' budget");
           jest.advanceTimersByTime(budgetMs - 1);
           await turn();
@@ -8925,7 +8924,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           stillOn(ownRow, "moving the test's clock to the lookups' budget");
           jest.advanceTimersByTime(1);
           expect(signals[0].aborted).toBe(true);
-          await turnsUntil(() => answer.done, "the gate to answer at the budget", { boundMs });
+          await turnsUntil("the gate to answer at the budget", () => answer.done);
           expect(answer.result?.block).toBe(true);
           expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
           expect(markersIn(g.store)).toEqual([]);
@@ -8936,7 +8935,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           if (ownRow()) jest.useRealTimers();
         }
         // What can hang is a lookup the gate never starts or a gate that never answers at the
-        // budget; each wait ends at the row's deadline (`boundMs`).
+        // budget; each wait ends at the row's deadline.
       });
 
     // An override reaches no CLI: the gate removes it and puts it back as a shell comment. So a

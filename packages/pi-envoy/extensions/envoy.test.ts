@@ -17667,9 +17667,9 @@ console.log(JSON.stringify(args));
       if (agent === undefined) throw new Error("agent subject was not subscribed");
       jest.useFakeTimers();
       agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
-      await turnsUntil(() => replies.length > 0, "the BTW reply to reach Dispatch");
+      await turnsUntil("the BTW reply to reach Dispatch", () => replies.length > 0);
       jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
-      await turnsUntil(() => warnedKeys.length > 0, "the running reply to be logged");
+      await turnsUntil("the running reply to be logged", () => warnedKeys.length > 0);
 
       expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
       expect(warnedKeys).toHaveLength(1);
