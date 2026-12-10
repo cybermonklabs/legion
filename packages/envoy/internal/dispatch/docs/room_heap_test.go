@@ -384,7 +384,14 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 		nextWeak = weak.Make(live)
 	}
 
+	// The peer answers type_over once its frame is written, not once the room has taken it, and
+	// the agent's edit below does not wait for the browser's either. So the browser's keystroke is
+	// waited for here, by the stored head: the connect stored nothing (the peer's copy held nothing
+	// the room lacked), and until the agent's edit, which moves the head too, the keystroke is the
+	// only update of this document anything writes.
+	head := storedHead(t, service.store, docID)
 	peer.typeOver(t, heapBrowserOld, heapBrowserNew)
+	awaitStoredPast(t, service.store, docID, head, "the browser's keystroke")
 
 	outcome, err := joinedApplyOps(service, docID, []model.EditOp{
 		{Op: "replace", Find: heapAgentOld, With: heapAgentNew},
