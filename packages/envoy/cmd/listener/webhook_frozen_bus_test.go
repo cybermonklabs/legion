@@ -122,16 +122,16 @@ type observedCIRecord struct {
 	run, suite chan error
 }
 
-func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.Record(ctx, observation)
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.Record(ctx, observation)
 	r.run <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.RecordSuite(ctx, observation)
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.RecordSuite(ctx, observation)
 	r.suite <- err
-	return err
+	return decision, err
 }
 
 // A check_suite or check_run delivery writes its commit's CI record, and nats.go's KV reads and

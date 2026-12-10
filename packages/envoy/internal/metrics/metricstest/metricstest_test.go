@@ -16,9 +16,9 @@ func TestTheInventoryRejectsMissingOrUnboundedSeries(t *testing.T) {
 	paths := metrics.Label{Name: "path", Values: []string{"direct", "role"}}
 	r.NewFixedHistogramWithMax("envoy_test_receipt_seconds", "Seconds from a send to its receipt", []float64{1}, nil, paths)
 	r.NewFixedCounter("envoy_test_fixed_total", "A counter with no labels")
-	whole := []string{"plugin", "plugin_version", "event", "hook"}
+	whole := []string{"route", "plugin", "plugin_version", "event", "hook"}
 	r.NewCounter("envoy_test_hooks_total", "Hooks the test counts").Inc(
-		[2]string{"plugin", "pi-envoy"}, [2]string{"plugin_version", "1.0.0"},
+		[2]string{"route", "github"}, [2]string{"plugin", "pi-envoy"}, [2]string{"plugin_version", "1.0.0"},
 		[2]string{"event", "tool_result"}, [2]string{"hook", "before"})
 	r.NewCounter("envoy_test_registrations_total", "Registrations the test counts").Inc([2]string{"plugin", "pi-envoy"})
 	r.NewCounter("envoy_test_sessions_total", "Sessions the test counts").Inc([2]string{"session", "s-1"})

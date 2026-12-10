@@ -14,47 +14,56 @@ import (
 )
 
 // HandlerOption configures one provider for the lifetime of a handler.
-type HandlerOption func(*handlerWaits)
+type HandlerOption func(*handlerOptions)
 
-type handlerWaits struct {
+// handlerOptions is what a handler's options set: the Slack route's waits and clocks, and the
+// series every route counts in.
+type handlerOptions struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
+	series                       *Series
 }
 
-func webhookWaits(opts []HandlerOption) handlerWaits {
-	waits := handlerWaits{
+func webhookOptions(opts []HandlerOption) handlerOptions {
+	options := handlerOptions{
 		slackAnswer:      SlackAnswerBudget,
 		slackRoom:        SlackRoomWait,
 		slackClock:       clock.Real(),
 		slackAnswerClock: clock.Real(),
 	}
 	for _, opt := range opts {
-		opt(&waits)
+		opt(&options)
 	}
-	return waits
+	return options
+}
+
+// WithSeries sets the series a handler counts its deliveries in (NewSeries); a handler given none
+// counts nothing.
+func WithSeries(series *Series) HandlerOption {
+	return func(o *handlerOptions) { o.series = series }
 }
 
 // WithSlackAnswerBudget sets the time a Slack handler has to answer a delivery.
 func WithSlackAnswerBudget(wait time.Duration) HandlerOption {
-	return func(w *handlerWaits) { w.slackAnswer = wait }
+	return func(o *handlerOptions) { o.slackAnswer = wait }
 }
 
 // WithSlackClock sets the clock for the Slack signature window. By default, the handler
 // uses the real clock. This option does not affect the handler's timeouts.
 func WithSlackClock(c clock.Clock) HandlerOption {
-	return func(w *handlerWaits) { w.slackClock = c }
+	return func(o *handlerOptions) { o.slackClock = c }
 }
 
 // WithSlackAnswerClock sets the clock a Slack handler's answer budget (WithSlackAnswerBudget) runs
 // on. By default it is the real clock; a test whose verdict is not the budget's sets a clock it
 // does not move, so a loaded machine ends no publish the test waits for.
 func WithSlackAnswerClock(c clock.Clock) HandlerOption {
-	return func(w *handlerWaits) { w.slackAnswerClock = c }
+	return func(o *handlerOptions) { o.slackAnswerClock = c }
 }
 
 // WithSlackRoomWait sets how long a Slack handler waits for room in the shared body budget.
 func WithSlackRoomWait(wait time.Duration) HandlerOption {
-	return func(w *handlerWaits) { w.slackRoom = wait }
+	return func(o *handlerOptions) { o.slackRoom = wait }
 }
 
 // Publisher publishes a webhook's envelopes, each within the context its handler gives it, which

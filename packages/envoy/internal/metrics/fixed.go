@@ -44,6 +44,13 @@ type labelSet struct {
 // over, which a scrape refuses, so the registration panics, naming the metric, the label and the
 // value.
 func newLabelSet(name string, labels []Label) labelSet {
+	return newLabelSetAfter(name, nil, labels)
+}
+
+// newLabelSetAfter is the label set newLabelSet makes, each series of which writes the labels of
+// prefix before its own in its label text: one tuple of whole values of a metric whose leading
+// labels are kept whole (whole.go). A series' values stay its own labels' values alone.
+func newLabelSetAfter(name string, prefix [][2]string, labels []Label) labelSet {
 	s := labelSet{labels: make([]Label, len(labels)), index: make([]map[string]int, len(labels)), strides: make([]int, len(labels))}
 	size := 1
 	for i, l := range labels {
@@ -72,10 +79,11 @@ func newLabelSet(name string, labels []Label) labelSet {
 
 	s.values, s.formatted, s.order = make([][]string, size), make([]string, size), make([]int, size)
 	for n := range size {
-		values, pairs := make([]string, len(s.labels)), make([][2]string, len(s.labels))
+		values, pairs := make([]string, len(s.labels)), make([][2]string, len(prefix)+len(s.labels))
+		copy(pairs, prefix)
 		for i, l := range s.labels {
 			values[i] = l.Values[n/s.strides[i]%len(l.Values)]
-			pairs[i] = [2]string{l.Name, values[i]}
+			pairs[len(prefix)+i] = [2]string{l.Name, values[i]}
 		}
 		s.values[n], s.formatted[n], s.order[n] = values, labelFormat(pairs), n
 	}
