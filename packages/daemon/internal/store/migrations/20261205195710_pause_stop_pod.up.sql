@@ -26,8 +26,14 @@
 -- of the last read: a launch's silent keep, or the idle release's, of a read that could not be made
 -- moves that reason and tells nobody. Before this release the told check read a row whose role is
 -- the controller as told of its reason, so the upgrade sets told_reason to the reason of each such
--- row that names a told pod (told_pod), and a row whose reason a silent failed read moved takes
--- that failed read. Every other row the upgrade finds reads NULL.
+-- row that names a told pod (told_pod), but leaves NULL on such a row whose reason is
+-- workspace_unread: under the release before, a silent failed read can have moved the row's reason
+-- to workspace_unread while it told nobody, and the upgrade cannot tell that row from one whose
+-- failed read the controller was told of. So the controller's next keep of that pod tells it,
+-- whatever that read finds. Where that read fails too and the controller was told of the failed
+-- read before, the notice is a duplicate, which costs the controller one turn; a missed notice of a
+-- failed read would hide that notice's remedy from it, that repeating replace_pod will not make the
+-- same read succeed. Every other row the upgrade finds reads NULL.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
@@ -63,4 +69,4 @@ create index project_pause_stops_stopped_pods on project_pause_stops (issue, pro
 
 alter table idle_release_declines add column told_reason text;
 
-update idle_release_declines set told_reason = reason where role = 'controller' and told_pod is not null;
+update idle_release_declines set told_reason = reason where role = 'controller' and told_pod is not null and reason <> 'workspace_unread';
