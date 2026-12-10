@@ -181,12 +181,19 @@ func takeEvidenceStatus(statuses *[]cievidence.Status, incoming cievidence.Statu
 }
 
 // takeStatus folds an observed status, or a read answer's, into the record: the context's newest
-// status in any state and its newest terminal one. A status GitHub gave replaces one the bridge
-// held from a pull request's record (bridgeStatus), and so ends that hold.
+// status in any state and its newest terminal one. A status GitHub gave whole replaces one the
+// bridge held from a pull request's record (bridgeStatus), and so ends that hold. A newest status
+// that lacks a field R2 requires of a status (its id, its created_at or its creator) is held as the
+// bridge's is: no revision carries it, the record is not complete, and a read is asked, whose answer
+// gives it whole.
 func (value *evidenceValue) takeStatus(status cievidence.Status) bool {
 	changed := takeEvidenceStatus(&value.Record.Statuses, status)
 	if changed {
 		value.HeldStatuses = slices.DeleteFunc(value.HeldStatuses, func(context string) bool { return context == status.Context })
+		if statusNeedsRead(status) {
+			value.HeldStatuses = append(value.HeldStatuses, status.Context)
+			slices.Sort(value.HeldStatuses)
+		}
 		if len(value.HeldStatuses) == 0 {
 			value.HeldStatuses = nil
 		}
@@ -197,11 +204,23 @@ func (value *evidenceValue) takeStatus(status cievidence.Status) bool {
 	return changed
 }
 
+// statusNeedsRead reports whether status lacks a field a revision's status must carry
+// (cievidence.Status): its GitHub id, its created_at or its creator.
+func statusNeedsRead(status cievidence.Status) bool {
+	return status.ID <= 0 || status.CreatedAt.IsZero() || status.CreatorLogin == "" || status.CreatorID <= 0
+}
+
 // foldStatus is the fold of one commit status observation into its head's evidence record. A
-// status carries its whole state, so a first one shows no missed history and asks nothing.
+// status carries its whole state, so a first one shows no missed history and asks nothing, unless
+// it lacks a field a revision's status carries (takeStatus): then it asks a read.
 func foldStatus(o contracts.StatusObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, _ uint64) bool {
-		return value.takeStatus(evidenceStatus(o))
+		status := evidenceStatus(o)
+		changed := value.takeStatus(status)
+		if changed && slices.Contains(value.HeldStatuses, status.Context) {
+			value.askForHeldRuns()
+		}
+		return changed
 	}
 }
 

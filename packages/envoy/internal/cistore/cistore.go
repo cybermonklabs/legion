@@ -607,8 +607,19 @@ type Store struct {
 	// connection on every reconnect, so each attempt takes the handle installed last; a writer
 	// (OpenWriter) has no watcher and holds one bound handle instead.
 	kv func() bus.KeyValue
-	// evidence is an optional, caller-opened bucket. Only changeEvidence writes it.
+	// evidence is an optional, caller-opened bucket. Only the head fence writes a head's state in it
+	// (changeHead), and the revision loop's lease and publishing state are its only other keys.
 	evidence bus.KeyValue
+	// refusals counts the source changes of the evidence bucket this store refused before commit
+	// (refuseChange).
+	refusals refusalCounts
+	// fenceHook, when set, runs with each refusal of a head write's expectation the head fence
+	// classified as a conflict (changeHead), before it reads the head again. Nil in every store but
+	// a test's.
+	fenceHook func(head cievidence.Head, err error)
+	// slotHook, when set, runs with a head each time a source change of it finds both its revision
+	// slots owed and waits (changeHead). Nil in every store but a test's.
+	slotHook func(head cievidence.Head)
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since

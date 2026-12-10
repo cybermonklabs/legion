@@ -3,28 +3,31 @@ package cistore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/id"
 )
 
 const evidenceKind = "ci-source"
 
-// evidenceValue is the current source series of one head. Sending state, retained
-// revision text and transition accounting can be added without changing Record's
-// public encoding or sharing this value with an older settlement-record reader.
-// No source payload is kept in Store: each mutation reads the leader afresh.
+// evidenceValue is one source series of a head, at its key src.<series> (D3): the head's current
+// evidence, the current revision it owes (Seq, LowestSeq, Complete and AnswersRead, with the
+// record), at most one kept revision's frozen text (Kept) and the head's transition ledger as of
+// the transition that wrote it. The current revision's text is the encoding of this value's
+// revision (evidenceValue.revision), fixed once its first send begins, since from then on a change
+// keeps it in the kept slot before it replaces it (sourceTransition). The value is never shared
+// with an older settlement-record reader. No source payload is kept in Store: each mutation reads
+// the leader afresh.
 type evidenceValue struct {
-	Kind      string                `json:"kind"`
-	Series    string                `json:"series"`
+	Kind   string `json:"kind"`
+	Series string `json:"series"`
+	// Seq is the sequence of the head's newest change, the current revision's, and LowestSeq the
+	// first change the current revision carries: a change that joins the revision advances Seq
+	// alone (D3).
 	Seq       uint64                `json:"seq"`
 	LowestSeq uint64                `json:"lowest_seq"`
 	Complete  bool                  `json:"complete"`
@@ -42,6 +45,22 @@ type evidenceValue struct {
 	HeldStatuses []string `json:"held_statuses,omitempty"`
 	// A failed Ask is retried even when the redelivered observation is Equal.
 	AskReason string `json:"ask_reason,omitempty"`
+	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer).
+	AnswersRead bool `json:"answers_read,omitempty"`
+	// Kept is the one revision the head owes besides the current one: its range and its text,
+	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
+	// until a change finds it acknowledged.
+	Kept *keptRevision `json:"kept,omitempty"`
+	// Ledger is the head's ledger as of the transition that wrote this value (headLedger).
+	Ledger headLedger `json:"ledger"`
+}
+
+// keptRevision is a revision a source series keeps besides its current one: its inclusive range
+// and its text, which no later change rewrites.
+type keptRevision struct {
+	Seq       uint64          `json:"seq"`
+	LowestSeq uint64          `json:"lowest_seq"`
+	Text      json.RawMessage `json:"text"`
 }
 
 type evidenceSuite struct {
@@ -68,14 +87,33 @@ func evidencePrefix(head cievidence.Head) string {
 }
 
 func evidenceFilter(head cievidence.Head) string {
-	return "$KV." + cievidence.EvidenceBucketName + "." + evidencePrefix(head) + ">"
+	return evidenceSubject(head, ">")
 }
 
-// readEvidence uses STREAM.MSG.GET, not a direct get: a direct get may be
-// answered by a replica behind the leader. jetstream.Stream.GetLastMsgForSubject
-// chooses a direct get on an AllowDirect bucket and offers no leader-only option.
-// Keep the response's JetStream API error, including its numeric error code.
-func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenceValue, uint64, error) {
+// evidenceSubject is the subject of key, one key of head's state (sourceKeyPrefix, sentKey), in the
+// evidence bucket's stream.
+func evidenceSubject(head cievidence.Head, key string) string {
+	return "$KV." + cievidence.EvidenceBucketName + "." + evidencePrefix(head) + key
+}
+
+// evidenceStream is the stream that holds the evidence bucket.
+const evidenceStream = "KV_" + cievidence.EvidenceBucketName
+
+// leaderMessage is a message of the evidence bucket's stream as its leader's STREAM.MSG.GET answers
+// it: its subject, its stream sequence, its data and when the leader stored it.
+type leaderMessage struct {
+	Subject  string    `json:"subject"`
+	Sequence uint64    `json:"seq"`
+	Data     []byte    `json:"data"`
+	Time     time.Time `json:"time"`
+}
+
+// lastOnLeader is the last message of the evidence bucket's stream on filter, a subject or a subject
+// pattern, as the stream's leader holds it, and false where it holds none. It uses STREAM.MSG.GET,
+// not a direct get: a direct get may be answered by a replica behind the leader.
+// jetstream.Stream.GetLastMsgForSubject chooses a direct get on an AllowDirect bucket and offers no
+// leader-only option. It keeps the response's JetStream API error, with its numeric error code.
+func (s *Store) lastOnLeader(ctx context.Context, filter string) (leaderMessage, bool, error) {
 	js := s.evidence.Streams()
 	opts := js.Options()
 	prefix := opts.APIPrefix
@@ -87,128 +125,57 @@ func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenc
 	}
 	request, err := json.Marshal(struct {
 		LastFor string `json:"last_by_subj"`
-	}{evidenceFilter(head)})
+	}{filter})
 	if err != nil {
-		return evidenceValue{}, 0, err
+		return leaderMessage{}, false, err
 	}
-	msg, err := js.Conn().RequestWithContext(ctx, strings.TrimSuffix(prefix, ".")+".STREAM.MSG.GET.KV_"+cievidence.EvidenceBucketName, request)
+	msg, err := js.Conn().RequestWithContext(ctx, strings.TrimSuffix(prefix, ".")+".STREAM.MSG.GET."+evidenceStream, request)
 	if err != nil {
-		return evidenceValue{}, 0, err
+		return leaderMessage{}, false, err
 	}
 	var response struct {
 		Error   *jetstream.APIError `json:"error"`
-		Message *struct {
-			Subject  string `json:"subject"`
-			Sequence uint64 `json:"seq"`
-			Data     []byte `json:"data"`
-		} `json:"message"`
+		Message *leaderMessage      `json:"message"`
 	}
 	if err := json.Unmarshal(msg.Data, &response); err != nil {
-		return evidenceValue{}, 0, fmt.Errorf("cistore: decode head leader response: %w", err)
+		return leaderMessage{}, false, fmt.Errorf("cistore: decode head leader response: %w", err)
 	}
 	if response.Error != nil {
 		if response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-			return evidenceValue{}, 0, nil
+			return leaderMessage{}, false, nil
 		}
-		return evidenceValue{}, 0, response.Error
+		return leaderMessage{}, false, response.Error
 	}
 	if response.Message == nil || response.Message.Sequence == 0 {
-		return evidenceValue{}, 0, jetstream.ErrInvalidJetStreamResponse
+		return leaderMessage{}, false, jetstream.ErrInvalidJetStreamResponse
 	}
-	var value evidenceValue
-	if err := json.Unmarshal(response.Message.Data, &value); err != nil {
-		return value, 0, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
-	}
-	want := "$KV." + cievidence.EvidenceBucketName + "." + evidencePrefix(head) + "src." + value.Series
-	if value.Kind != evidenceKind || value.Series == "" || value.Record.Head != head || response.Message.Subject != want {
-		return evidenceValue{}, 0, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, response.Message.Subject)
-	}
-	return value, response.Message.Sequence, nil
+	return *response.Message, true, nil
 }
 
-func evidenceConflict(err error) bool {
-	var api *jetstream.APIError
-	return errors.As(err, &api) && (api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
-}
-
-// changeEvidence is the one evidence write path. The filter expectation fences
-// the whole head, including competing creations, rather than one source key or
-// the entire stream. A refused expectation rereads and reapplies the mutation.
-func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
-	if !s.evidence.Opened() {
-		return evidenceValue{}, false, nil
+// readEvidence is head's current source series as the stream's leader holds it, with the stream
+// sequence of its message, or the zero value and 0 where the head has none.
+func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenceValue, uint64, error) {
+	msg, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, sourceKeyPrefix+">"))
+	if err != nil || !ok {
+		return evidenceValue{}, 0, err
 	}
-	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	for attempt := 0; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return evidenceValue{}, false, err
-		}
-		value, frontier, err := s.readEvidence(ctx, head)
-		if err != nil {
-			return evidenceValue{}, false, err
-		}
-		next := value.Seq + 1
-		if now := s.clock.Now().UnixMicro(); now > 0 && uint64(now) > next {
-			next = uint64(now)
-		}
-		if value.Seq == 0 {
-			value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: head}}
-		}
-		changed := apply(&value, next)
-		if changed {
-			value.Seq = next
-			if value.LowestSeq == 0 {
-				value.LowestSeq = next
-			}
-			value.Complete = value.Read != nil && !value.holdsForRead()
-			buf, err := s.encodeEvidence(&value)
-			if err != nil {
-				return evidenceValue{}, false, err
-			}
-			subject := "$KV." + cievidence.EvidenceBucketName + "." + evidencePrefix(head) + "src." + value.Series
-			_, err = s.evidence.Streams().PublishMsg(ctx, &nats.Msg{Subject: subject, Data: buf}, jetstream.WithExpectLastSequenceForSubject(frontier, evidenceFilter(head)), jetstream.WithExpectStream("KV_"+cievidence.EvidenceBucketName))
-			if evidenceConflict(err) {
-				if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
-					return evidenceValue{}, false, err
-				}
-				continue
-			}
-			if err != nil {
-				return evidenceValue{}, false, fmt.Errorf("cistore: write evidence of %s: %w", head, err)
-			}
-		}
-		if value.AskReason != "" {
-			_, err = kvask.Ask(ctx, s.kv().WatchHandle(), cievidence.ReadRequest{Head: head, Reason: value.AskReason, AskedAt: s.clock.Now()})
-			if err != nil {
-				return value, changed, err
-			}
-		}
-		return value, changed, nil
-	}
-}
-
-func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
-	buf, err := json.Marshal(value)
-	if err != nil || len(buf) <= maxRecordBytes {
-		return buf, err
-	}
-	// Drop output before any identity or source state. The change still contains
-	// every run and status. No frozen publication text is trimmed here.
-	for i := range value.Record.CheckRuns {
-		value.Record.CheckRuns[i].Output = cievidence.Output{}
-	}
-	buf, err = json.Marshal(value)
+	value, err := decodeSource(head, msg)
 	if err != nil {
-		return nil, err
+		return evidenceValue{}, 0, err
 	}
-	if len(buf) > maxRecordBytes {
-		err = fmt.Errorf("%w: evidence of %s is %d bytes without output, bound %d", bus.ErrTooLarge, value.Record.Head, len(buf), maxRecordBytes)
-		s.logger.Slog().Warn("ci evidence record refused", "repo", value.Record.Head.Owner+"/"+value.Record.Head.Repo, "sha", value.Record.Head.SHA, "reason", err)
-		return nil, err
+	return value, msg.Sequence, nil
+}
+
+// decodeSource is msg, a message of head's source keys, as its source series.
+func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, error) {
+	var value evidenceValue
+	if err := json.Unmarshal(msg.Data, &value); err != nil {
+		return evidenceValue{}, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
 	}
-	s.logger.Slog().Warn("ci evidence output dropped at record bound", "repo", value.Record.Head.Owner+"/"+value.Record.Head.Repo, "sha", value.Record.Head.SHA, "bytes", len(buf), "bound", maxRecordBytes)
-	return buf, nil
+	if value.Kind != evidenceKind || value.Series == "" || value.Record.Head != head || msg.Subject != evidenceSubject(head, sourceKeyPrefix+value.Series) {
+		return evidenceValue{}, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, msg.Subject)
+	}
+	return value, nil
 }
 
 // RecordAnswer folds a whole GitHub read, including its source boundary and read
@@ -237,6 +204,7 @@ func (s *Store) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) 
 			value.Read = &point
 		}
 		value.AskReason = ""
+		value.AnswersRead = true
 		value.askForHeldRuns()
 		return true
 	})

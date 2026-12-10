@@ -1,0 +1,805 @@
+package cistore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cievidence/kvask"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
+)
+
+// The keys of one head's state in the evidence bucket, each under the head's prefix
+// (evidencePrefix), so the head fence's filter (evidenceFilter) holds every one of them (D3): each
+// source series at sourceKeyPrefix and its series id, and the head's one sending state at sentKey.
+const (
+	sourceKeyPrefix = "src."
+	sentKey         = "sent"
+	sentKind        = "ci-sent"
+)
+
+// maxEvidenceValueBytes bounds the stored value of a source series: its current evidence, at most
+// maxRecordBytes, and the frozen text of the revision it keeps, with their metadata (D16). A change
+// whose value would pass it is refused before commit; no frozen text is trimmed to fit.
+const maxEvidenceValueBytes = 960 << 10
+
+// headPublishWait bounds the wait for the acknowledgement of one write of a head's state. A write
+// that has none by then has an unknown outcome, not a refused one: the head fence reads the head
+// again within its caller's deadline and finds whether the write committed (changeHead).
+const headPublishWait = recordBudget / 2
+
+// The kinds of transition a head's ledger names (ledgerDelta.Kind): a source change that starts a
+// revision of its own, a source change that joins the current revision, the first send of a revision
+// begun, a revision the stream acknowledged, and a send that failed.
+const (
+	transitionChange = "change"
+	transitionJoin   = "join"
+	transitionSend   = "send"
+	transitionAck    = "ack"
+	transitionFail   = "fail"
+)
+
+// The reasons a send of a revision fails (failedCounts), a bounded set (sendFailure).
+const (
+	failNoStream   = "no stream"
+	failNoGrant    = "no grant"
+	failFullStream = "full stream"
+	failTimeout    = "timeout"
+	failError      = "error"
+)
+
+// The reasons the store refuses a source change before it commits it, leaving its input pending
+// (refuseChange): its evidence above maxRecordBytes once output gave way, its stored value above
+// maxEvidenceValueBytes with the revision it keeps, a revision no reader would take, and no revision
+// slot within the write's deadline.
+const (
+	refusedRecordBound = "record bound"
+	refusedValueBound  = "stored-value bound"
+	refusedRevision    = "revision encoding"
+	refusedSlotsFull   = "revision slots full"
+)
+
+// ErrRevisionSlotsFull is a source change's refusal when the head already owes two revisions, the
+// current and the kept, and no acknowledgement freed a slot by the write's deadline (D3, healthy
+// changes): nothing committed, and the input that made the change stays pending for its caller to
+// give again (the webhook answers its delivery failed, Dispatch's loop retries its read).
+var ErrRevisionSlotsFull = errors.New("cistore: revision slots full")
+
+// errSlotWait is a source transition's answer that its change waits for a revision slot.
+var errSlotWait = errors.New("cistore: the change waits for a revision slot")
+
+// headLedger is a head's transition ledger (D3): the series it counts, the number of this
+// transition and of the one it follows, the counts of committed effects since the series began
+// (source changes, changes joined into a revision already owed, acknowledged revisions by their
+// flags, failed sends by reason, revisions expired while owed), the revisions the head owes after
+// the transition (at most two) and the transition's own delta. Each write of a head's state carries
+// the ledger the head fence read, moved on by exactly that write's transition (follow), so the
+// newest value of the head holds every count even where a reader missed a version of its other key.
+// Every field is bounded: no transition appends to it.
+type headLedger struct {
+	Series      string          `json:"series"`
+	Transition  uint64          `json:"transition"`
+	Predecessor uint64          `json:"predecessor"`
+	Changes     uint64          `json:"changes"`
+	Joined      uint64          `json:"joined"`
+	Published   publishedCounts `json:"published"`
+	Failed      failedCounts    `json:"failed"`
+	Expired     uint64          `json:"expired"`
+	Owed        []owedRange     `json:"owed,omitempty"`
+	Delta       ledgerDelta     `json:"delta"`
+}
+
+// publishedCounts counts the revisions the stream acknowledged, each once, by its settled and
+// complete flags.
+type publishedCounts struct {
+	SettledComplete uint64 `json:"settled_complete,omitempty"`
+	Settled         uint64 `json:"settled,omitempty"`
+	Complete        uint64 `json:"complete,omitempty"`
+	Neither         uint64 `json:"neither,omitempty"`
+}
+
+func (p *publishedCounts) add(settled, complete bool) {
+	switch {
+	case settled && complete:
+		p.SettledComplete++
+	case settled:
+		p.Settled++
+	case complete:
+		p.Complete++
+	default:
+		p.Neither++
+	}
+}
+
+// failedCounts counts the failed sends by their reason, one counter for each reason there is.
+type failedCounts struct {
+	NoStream   uint64 `json:"no_stream,omitempty"`
+	NoGrant    uint64 `json:"no_grant,omitempty"`
+	FullStream uint64 `json:"full_stream,omitempty"`
+	Timeout    uint64 `json:"timeout,omitempty"`
+	Error      uint64 `json:"error,omitempty"`
+}
+
+func (f *failedCounts) add(reason string) {
+	switch reason {
+	case failNoStream:
+		f.NoStream++
+	case failNoGrant:
+		f.NoGrant++
+	case failFullStream:
+		f.FullStream++
+	case failTimeout:
+		f.Timeout++
+	default:
+		f.Error++
+	}
+}
+
+// ledgerDelta is what one transition did: its kind, the sequence of the change or the revision it
+// concerns, the reason of a failed send, and Op, the identity of the head fence's call that wrote it,
+// by which a call whose acknowledgement was lost finds its own write (changeHead).
+type ledgerDelta struct {
+	Kind   string `json:"kind"`
+	Seq    uint64 `json:"seq,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Op     string `json:"op"`
+}
+
+// owedRange is the inclusive range of record changes one revision carries.
+type owedRange struct {
+	LowestSeq uint64 `json:"lowest_seq"`
+	Seq       uint64 `json:"seq"`
+}
+
+// follow is the ledger after ledger, the head's newest, for one transition of series: the next
+// transition of the same series with ledger's counts, or the first of a new series, whose counts
+// start at zero. Its Owed is left for the transition to set.
+func (ledger headLedger) follow(series string, delta ledgerDelta) headLedger {
+	next := ledger
+	if ledger.Series != series {
+		next = headLedger{Series: series}
+	}
+	next.Predecessor = next.Transition
+	next.Transition++
+	next.Owed = nil
+	next.Delta = delta
+	return next
+}
+
+// sentValue is a head's sending state, at its key sentKey (D3): the series it is of, the sequence
+// of the head's first frozen send, from which on the head is activated and its healthy changes join
+// no revision, the revision whose first send began and that the stream has not acknowledged with its
+// failed sends and the newest one's reason, the sequence of the series' newest acknowledged
+// revision, and the head's ledger as of the transition that wrote it. It holds no evidence and no
+// revision text.
+type sentValue struct {
+	Kind      string     `json:"kind"`
+	Series    string     `json:"series"`
+	FirstSent uint64     `json:"first_sent"`
+	Sending   *owedRange `json:"sending,omitempty"`
+	Failures  uint32     `json:"failures,omitempty"`
+	Failure   string     `json:"failure,omitempty"`
+	Acked     uint64     `json:"acked"`
+	Ledger    headLedger `json:"ledger"`
+}
+
+func (sent sentValue) write() (*headWrite, error) {
+	data, err := json.Marshal(sent)
+	if err != nil {
+		return nil, err
+	}
+	return &headWrite{key: sentKey, data: data}, nil
+}
+
+// headWrite is the one write a transition makes: the key of the head's state it writes and the
+// value's bytes.
+type headWrite struct {
+	key  string
+	data []byte
+}
+
+// headSnapshot is one consistent read of a head's state (readHead): its source series and its
+// sending state, each with the stream sequence of its message, and the head's frontier, the stream
+// sequence of the newest write of any of its keys, which the head's next write names (changeHead).
+type headSnapshot struct {
+	head     cievidence.Head
+	frontier uint64
+	source   evidenceValue
+	sourceAt uint64
+	sent     sentValue
+	sentAt   uint64
+}
+
+// take places msg, a message of a key of the head, in the snapshot. A message with no data, a marker
+// no writer of this build leaves, holds no value.
+func (snap *headSnapshot) take(msg leaderMessage) error {
+	key, ok := strings.CutPrefix(msg.Subject, evidenceSubject(snap.head, ""))
+	switch {
+	case !ok:
+		return fmt.Errorf("cistore: the message at %s is no state of %s", msg.Subject, snap.head)
+	case len(msg.Data) == 0:
+		return nil
+	case key == sentKey:
+		var sent sentValue
+		if err := json.Unmarshal(msg.Data, &sent); err != nil || sent.Kind != sentKind || sent.Series == "" {
+			return fmt.Errorf("cistore: invalid sending state of %s at %s", snap.head, msg.Subject)
+		}
+		snap.sent, snap.sentAt = sent, msg.Sequence
+	case strings.HasPrefix(key, sourceKeyPrefix):
+		value, err := decodeSource(snap.head, msg)
+		if err != nil {
+			return err
+		}
+		snap.source, snap.sourceAt = value, msg.Sequence
+	default:
+		return fmt.Errorf("cistore: the key %s of %s is no key of a head's state", key, snap.head)
+	}
+	return nil
+}
+
+// ledger is the head's newest ledger: the sending state's where it is of the source series and was
+// written after it, the source series' otherwise.
+func (snap *headSnapshot) ledger() headLedger {
+	if snap.sent.Series == snap.source.Series && snap.sentAt > snap.sourceAt || snap.sourceAt == 0 {
+		return snap.sent.Ledger
+	}
+	return snap.source.Ledger
+}
+
+// acked is the sequence of the source series' newest acknowledged revision, 0 for none.
+func (snap *headSnapshot) acked() uint64 {
+	if snap.sent.Series == snap.source.Series {
+		return snap.sent.Acked
+	}
+	return 0
+}
+
+// sending is the source series' revision whose first send began and that the stream has not
+// acknowledged, nil for none.
+func (snap *headSnapshot) sending() *owedRange {
+	if snap.sent.Series == snap.source.Series {
+		return snap.sent.Sending
+	}
+	return nil
+}
+
+// activated reports whether the sender has committed a first frozen send of the head: from then on
+// a healthy change of the head joins no revision (D3, per-head activation).
+func (snap *headSnapshot) activated() bool {
+	return snap.sent.FirstSent != 0
+}
+
+// owedRevision is one revision a head owes: its range, and whether the source series keeps it in
+// its kept slot (its text is Kept's) rather than as its current revision.
+type owedRevision struct {
+	owedRange
+	kept bool
+}
+
+// owed is each revision the head owes, the kept one first, in the order of their sequence.
+func (snap *headSnapshot) owed() []owedRevision {
+	acked := snap.acked()
+	var owed []owedRevision
+	if kept := snap.source.Kept; kept != nil && kept.Seq > acked {
+		owed = append(owed, owedRevision{owedRange{kept.LowestSeq, kept.Seq}, true})
+	}
+	if snap.source.Seq > acked {
+		owed = append(owed, owedRevision{owedRange{snap.source.LowestSeq, snap.source.Seq}, false})
+	}
+	return owed
+}
+
+// owedRanges is the ledger's projection of what a head whose source series is value owes once the
+// series' revisions up to acked are acknowledged.
+func owedRanges(value evidenceValue, acked uint64) []owedRange {
+	var owed []owedRange
+	if value.Kept != nil && value.Kept.Seq > acked {
+		owed = append(owed, owedRange{value.Kept.LowestSeq, value.Kept.Seq})
+	}
+	if value.Seq > acked {
+		owed = append(owed, owedRange{value.LowestSeq, value.Seq})
+	}
+	return owed
+}
+
+// text is rev's text: the kept slot's frozen text, or the encoding of the source series' current
+// revision, which no change rewrites once its first send began.
+func (snap *headSnapshot) text(rev owedRevision) ([]byte, error) {
+	if rev.kept {
+		return snap.source.Kept.Text, nil
+	}
+	return cievidence.EncodeRevision(snap.source.revision())
+}
+
+// nextSeq is the sequence of the head's next change: past every sequence the head's state names,
+// and at least now in Unix microseconds, so the sequence goes on rising across a series made again.
+func (snap *headSnapshot) nextSeq(now time.Time) uint64 {
+	next := max(snap.source.Seq, snap.sent.Acked) + 1
+	if sending := snap.sent.Sending; sending != nil {
+		next = max(next, sending.Seq+1)
+	}
+	if micros := now.UnixMicro(); micros > 0 && uint64(micros) > next {
+		next = uint64(micros)
+	}
+	return next
+}
+
+// revisionSlot is where a head's next healthy change goes (headSnapshot.slot).
+type revisionSlot int
+
+const (
+	// slotNew: the head owes nothing, so the change starts the current revision.
+	slotNew revisionSlot = iota
+	// slotJoin: the change joins the current revision, which is not frozen and whose head is not
+	// activated.
+	slotJoin
+	// slotKeep: the change keeps the current revision's text in the free kept slot and starts a new
+	// current revision.
+	slotKeep
+	// slotFull: the head owes two revisions and joins neither, so the change waits.
+	slotFull
+)
+
+// slot is where the head's next change goes (D3): a head that owes nothing starts a revision; a
+// current revision whose first send has not begun collects the change while its head is not
+// activated; otherwise the current revision goes to the kept slot, frozen, where that slot is free,
+// and the change waits where it is not.
+func (snap *headSnapshot) slot() revisionSlot {
+	acked := snap.acked()
+	if snap.source.Seq == 0 || snap.source.Seq <= acked {
+		return slotNew
+	}
+	sending := snap.sending()
+	if (sending == nil || sending.Seq != snap.source.Seq) && !snap.activated() {
+		return slotJoin
+	}
+	if kept := snap.source.Kept; kept != nil && kept.Seq > acked {
+		return slotFull
+	}
+	return slotKeep
+}
+
+// sentFor is the head's sending state for series, as the next sending transition starts from it:
+// the snapshot's where it is of series, else a new one that keeps the head's activation.
+func (snap *headSnapshot) sentFor(series string) sentValue {
+	if snap.sent.Series == series {
+		sent := snap.sent
+		if sent.Sending != nil {
+			sending := *sent.Sending
+			sent.Sending = &sending
+		}
+		return sent
+	}
+	return sentValue{Kind: sentKind, Series: series, FirstSent: snap.sent.FirstSent}
+}
+
+// revision is the current revision value holds: its range, its flags and its record with held
+// runs and statuses left out.
+func (value evidenceValue) revision() cievidence.Revision {
+	return cievidence.Revision{Seq: value.Seq, LowestSeq: value.LowestSeq, Settled: value.settled(), Complete: value.Complete, AnswersRead: value.AnswersRead, Record: value.revisionRecord()}
+}
+
+// readHead reads head's state from the stream's leader in one consistent snapshot (D3): the newest
+// message of any key of the head, then the newest of the key kind it is not (the source series or
+// the sending state), then the newest of any key again. It takes the snapshot only where the two
+// reads of the head's newest message agree, which makes the newest value it read the head's
+// frontier; otherwise it reads again.
+func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapshot, error) {
+	filter := evidenceFilter(head)
+	for attempt := 0; ; attempt++ {
+		snap := headSnapshot{head: head}
+		front, ok, err := s.lastOnLeader(ctx, filter)
+		if err != nil || !ok {
+			return snap, err
+		}
+		snap.frontier = front.Sequence
+		if err := snap.take(front); err != nil {
+			return snap, err
+		}
+		for _, key := range []string{sourceKeyPrefix + ">", sentKey} {
+			if snap.sourceAt == front.Sequence && key != sentKey || snap.sentAt == front.Sequence && key == sentKey {
+				continue
+			}
+			msg, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, key))
+			if err != nil {
+				return snap, err
+			}
+			if ok {
+				if err := snap.take(msg); err != nil {
+					return snap, err
+				}
+			}
+		}
+		again, _, err := s.lastOnLeader(ctx, filter)
+		if err != nil {
+			return snap, err
+		}
+		if again.Sequence == front.Sequence {
+			return snap, nil
+		}
+		if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
+			return snap, err
+		}
+	}
+}
+
+// changeHead is the head fence (D3): the one write of any key of a head's state, its source series
+// and its sending state alike. No writer of a head's key uses an ordinary KV put, create, update,
+// delete or purge. It reads the head in one consistent snapshot (readHead), has decide make exactly
+// one transition of it, and publishes that transition's value with the expectation that the newest
+// message of the head's whole filter (evidenceFilter) is still the snapshot's frontier, on the
+// evidence bucket's stream: never the global expected stream sequence, nor one key's own last
+// sequence. A refused expectation, JetStream's 10071 (another write of the head committed) or 10164
+// (a write of the filter is still being replicated), is classified by its code, counts nothing and
+// reads the head again. A write whose acknowledgement does not come is an unknown outcome: the
+// helper reads the head again and returns committed where the head's newest values carry this
+// call's identity (ledgerDelta.Op), else decides again. A transition that waits for a revision slot
+// (errSlotWait) reads the head again after a short pause, until the caller's deadline, and then
+// fails with ErrRevisionSlotsFull. decide answers nil for no transition; changeHead answers whether
+// a transition committed.
+func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide func(snap *headSnapshot, op string) (*headWrite, error)) (bool, error) {
+	op := id.New()
+	unknown := false
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		snap, err := s.readHead(ctx, head)
+		if err != nil {
+			return false, err
+		}
+		if unknown && (snap.source.Ledger.Delta.Op == op || snap.sent.Ledger.Delta.Op == op) {
+			return true, nil
+		}
+		write, err := decide(&snap, op)
+		if errors.Is(err, errSlotWait) {
+			if s.slotHook != nil {
+				s.slotHook(head)
+			}
+			if err := s.clock.Sleep(ctx, slotPoll(attempt)); err != nil {
+				return false, fmt.Errorf("%w: %s owes two revisions and none was acknowledged within the write's deadline", ErrRevisionSlotsFull, head)
+			}
+			continue
+		}
+		if err != nil || write == nil {
+			return false, err
+		}
+		err = s.commitHead(ctx, head, snap.frontier, write)
+		switch {
+		case err == nil:
+			return true, nil
+		case evidenceConflict(err):
+			if s.fenceHook != nil {
+				s.fenceHook(head, err)
+			}
+			if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
+				return false, err
+			}
+		case unknownOutcome(err) && ctx.Err() == nil:
+			unknown = true
+		default:
+			return false, fmt.Errorf("cistore: write %s of %s: %w", write.key, head, err)
+		}
+	}
+}
+
+// commitHead publishes write under the head fence: at the head's frontier, on the evidence bucket's
+// stream, waiting headPublishWait at most for the acknowledgement.
+func (s *Store) commitHead(ctx context.Context, head cievidence.Head, frontier uint64, write *headWrite) error {
+	ctx, cancel := s.clock.WithTimeout(ctx, headPublishWait)
+	defer cancel()
+	_, err := s.evidence.Streams().PublishMsg(ctx, &nats.Msg{Subject: evidenceSubject(head, write.key), Data: write.data},
+		jetstream.WithExpectLastSequenceForSubject(frontier, evidenceFilter(head)), jetstream.WithExpectStream(evidenceStream))
+	return err
+}
+
+// evidenceConflict reports whether err is the stream's refusal of a head write's expectation, by its
+// JetStream error code: 10071, the filter's newest message is another, and 10164, a write of the
+// filter is still being replicated. bus.IsCASConflict matches the legacy nats error values alone,
+// and jetstream.PublishMsg returns a wrapped *jetstream.APIError.
+func evidenceConflict(err error) bool {
+	var api *jetstream.APIError
+	return errors.As(err, &api) && (api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// unknownOutcome reports whether err leaves a write's outcome unknown: its acknowledgement did not
+// come, which is no proof that the write did not commit.
+func unknownOutcome(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout)
+}
+
+// slotPoll is the pause before a change that waits for a revision slot reads its head again: 20 ms,
+// doubled at each read, never more than 200 ms.
+func slotPoll(attempt int) time.Duration {
+	wait := 20 * time.Millisecond << min(attempt, 4)
+	return min(wait, 200*time.Millisecond)
+}
+
+// changeEvidence is a source change of head's evidence record through the head fence, within
+// RecordWait: apply changes the evidence as of the snapshot's source series at the change's
+// sequence, and answers whether it changed it. An unchanged record commits nothing. A change commits
+// one source transition (sourceTransition), unless its head owes two revisions already, where it
+// waits for a slot and at the write's deadline fails with ErrRevisionSlotsFull, its refusal counted
+// and logged (refuseChange). A read the change asks for is asked once it committed, and again on a
+// redelivered change that changes nothing.
+func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
+	if !s.evidence.Opened() {
+		return evidenceValue{}, false, nil
+	}
+	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	var value evidenceValue
+	changed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+		return s.sourceTransition(snap, op, apply, &value)
+	})
+	if errors.Is(err, ErrRevisionSlotsFull) {
+		s.refuseChange(head, refusedSlotsFull, err)
+	}
+	if err != nil {
+		return evidenceValue{}, false, err
+	}
+	if value.AskReason != "" {
+		_, err = kvask.Ask(ctx, s.kv().WatchHandle(), cievidence.ReadRequest{Head: head, Reason: value.AskReason, AskedAt: s.clock.Now()})
+		if err != nil {
+			return value, changed, err
+		}
+	}
+	return value, changed, nil
+}
+
+// sourceTransition is one source change of snap's head (D3): the change's next sequence, a new
+// series where the head has none, and apply's change at that sequence. Where the change goes
+// depends on the head's slots (headSnapshot.slot): it starts the current revision, joins it, or
+// keeps the current revision's text in the kept slot first; with both slots owed it waits
+// (errSlotWait). The value carries the ledger moved on by the change, and is checked against its
+// bounds before it is written (encodeEvidence). out is the value as apply left it, written or not.
+func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evidenceValue, uint64) bool, out *evidenceValue) (*headWrite, error) {
+	value := snap.source
+	next := snap.nextSeq(s.clock.Now())
+	if value.Seq == 0 {
+		value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: snap.head}}
+	}
+	slot := snap.slot()
+	var kept *keptRevision
+	if slot == slotKeep {
+		text, err := cievidence.EncodeRevision(snap.source.revision())
+		if err != nil {
+			return nil, fmt.Errorf("cistore: the revision %d of %s does not encode: %w", snap.source.Seq, snap.head, err)
+		}
+		kept = &keptRevision{Seq: snap.source.Seq, LowestSeq: snap.source.LowestSeq, Text: text}
+	}
+	if slot != slotJoin {
+		value.AnswersRead = false
+	}
+	changed := apply(&value, next)
+	*out = value
+	if !changed {
+		return nil, nil
+	}
+	if slot == slotFull {
+		return nil, errSlotWait
+	}
+	acked := snap.acked()
+	if value.Kept != nil && value.Kept.Seq <= acked {
+		value.Kept = nil
+	}
+	if kept != nil {
+		value.Kept = kept
+	}
+	if slot != slotJoin {
+		value.LowestSeq = next
+	}
+	value.Seq = next
+	value.Complete = value.Read != nil && !value.holdsForRead()
+	delta := ledgerDelta{Kind: transitionChange, Seq: next, Op: op}
+	if slot == slotJoin {
+		delta.Kind = transitionJoin
+	}
+	value.Ledger = snap.ledger().follow(value.Series, delta)
+	value.Ledger.Changes++
+	if slot == slotJoin {
+		value.Ledger.Joined++
+	}
+	value.Ledger.Owed = owedRanges(value, acked)
+	data, err := s.encodeEvidence(&value)
+	*out = value
+	if err != nil {
+		return nil, err
+	}
+	return &headWrite{key: sourceKeyPrefix + value.Series, data: data}, nil
+}
+
+// encodeEvidence is value's stored bytes, checked against its bounds before commit (D7, D16): its
+// evidence without the kept revision at most maxRecordBytes, run output giving way first (logged),
+// identity and status never; its current revision one a reader takes (cievidence.EncodeRevision);
+// and the whole value, with the kept revision's frozen text, at most maxEvidenceValueBytes. A value
+// that passes a bound is refused with its reason (refuseChange) and nothing is written: no frozen
+// text is trimmed and no accepted run dropped.
+func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
+	head := value.Record.Head
+	kept := value.Kept
+	value.Kept = nil
+	defer func() { value.Kept = kept }()
+	buf, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) > maxRecordBytes {
+		// Drop output before any identity or source state. The change still holds every run and
+		// status.
+		for i := range value.Record.CheckRuns {
+			value.Record.CheckRuns[i].Output = cievidence.Output{}
+		}
+		if buf, err = json.Marshal(value); err != nil {
+			return nil, err
+		}
+		if len(buf) > maxRecordBytes {
+			err := fmt.Errorf("%w: evidence of %s is %d bytes without output, bound %d", bus.ErrTooLarge, head, len(buf), maxRecordBytes)
+			s.refuseChange(head, refusedRecordBound, err)
+			return nil, err
+		}
+		s.logger.Slog().Warn("ci evidence output dropped at record bound", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "bytes", len(buf), "bound", maxRecordBytes)
+	}
+	if _, err := cievidence.EncodeRevision(value.revision()); err != nil {
+		err = fmt.Errorf("cistore: the change %d of %s makes no revision a reader takes: %w", value.Seq, head, err)
+		s.refuseChange(head, refusedRevision, err)
+		return nil, err
+	}
+	if kept == nil {
+		return buf, nil
+	}
+	value.Kept = kept
+	if buf, err = json.Marshal(value); err != nil {
+		return nil, err
+	}
+	if len(buf) > maxEvidenceValueBytes {
+		err := fmt.Errorf("%w: evidence of %s is %d bytes with the revision it keeps, bound %d", bus.ErrTooLarge, head, len(buf), maxEvidenceValueBytes)
+		s.refuseChange(head, refusedValueBound, err)
+		return nil, err
+	}
+	return buf, nil
+}
+
+// refuseChange counts and logs a source change of head the store refused before commit, for reason
+// (one of the refused* reasons): its input stays pending with its caller, and nothing is dropped in
+// silence.
+func (s *Store) refuseChange(head cievidence.Head, reason string, err error) {
+	repo := head.Owner + "/" + head.Repo
+	s.refusals.add(repo, reason)
+	s.logger.Slog().Warn("ci evidence record refused", "repo", repo, "sha", head.SHA, "refusal", reason, "reason", err.Error())
+}
+
+// refusalCounts counts the source changes a store refused before commit, by repository and reason
+// (refuseChange): the counts of the process's hourly accounting. It is bounded by the repositories
+// the store writes and the four reasons there are.
+type refusalCounts struct {
+	mu     sync.Mutex
+	counts map[refusalKey]uint64
+}
+
+type refusalKey struct{ repo, reason string }
+
+func (r *refusalCounts) add(repo, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.counts == nil {
+		r.counts = make(map[refusalKey]uint64)
+	}
+	r.counts[refusalKey{repo, reason}]++
+}
+
+// count is how many changes of repo the store refused for reason.
+func (r *refusalCounts) count(repo, reason string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.counts[refusalKey{repo, reason}]
+}
+
+// pendingRevision is the next revision a head owes, as its send takes it (startSend): the series it
+// is of, its range, whether the source keeps it in its kept slot, and its text.
+type pendingRevision struct {
+	series string
+	owedRevision
+	text []byte
+}
+
+// startSend takes the next revision head owes, in the order of their sequence, and commits its
+// first send under the head fence before the caller publishes it (D3, the join and send start race):
+// a change that commits first moves the frontier, and the send reads again; a send whose first
+// send began already (a send again, after a failure, a lost acknowledgement or a crash) commits
+// nothing and keeps the revision's sequence and text. The first frozen send of the head activates
+// it. It answers false where the head owes nothing.
+func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRevision, bool, error) {
+	var next pendingRevision
+	_, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+		next = pendingRevision{}
+		owed := snap.owed()
+		if len(owed) == 0 {
+			return nil, nil
+		}
+		text, err := snap.text(owed[0])
+		if err != nil {
+			return nil, fmt.Errorf("cistore: the revision %d of %s does not encode: %w", owed[0].Seq, head, err)
+		}
+		next = pendingRevision{series: snap.source.Series, owedRevision: owed[0], text: text}
+		if sending := snap.sending(); sending != nil && *sending == owed[0].owedRange {
+			return nil, nil
+		}
+		sent := snap.sentFor(snap.source.Series)
+		sending := owed[0].owedRange
+		sent.Sending, sent.Failures, sent.Failure = &sending, 0, ""
+		if sent.FirstSent == 0 {
+			sent.FirstSent = sending.Seq
+		}
+		sent.Ledger = snap.ledger().follow(sent.Series, ledgerDelta{Kind: transitionSend, Seq: sending.Seq, Op: op})
+		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
+		return sent.write()
+	})
+	if err != nil {
+		return pendingRevision{}, false, err
+	}
+	return next, next.Seq != 0, nil
+}
+
+// ackSend marks rev acknowledged under the head fence and counts it published once, by its flags,
+// where the same obligation is still owed: rev's series is the head's, and the head owes rev's
+// range. A sequence already acknowledged, and a revision the head no longer owes, commit nothing. It
+// answers whether the acknowledgement committed.
+func (s *Store) ackSend(ctx context.Context, head cievidence.Head, rev pendingRevision, settled, complete bool) (bool, error) {
+	return s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+		if snap.source.Series != rev.series || snap.acked() >= rev.Seq || !snap.owes(rev.owedRange) {
+			return nil, nil
+		}
+		sent := snap.sentFor(rev.series)
+		sent.Acked = rev.Seq
+		if sent.Sending != nil && sent.Sending.Seq <= rev.Seq {
+			sent.Sending, sent.Failures, sent.Failure = nil, 0, ""
+		}
+		sent.Ledger = snap.ledger().follow(rev.series, ledgerDelta{Kind: transitionAck, Seq: rev.Seq, Op: op})
+		sent.Ledger.Published.add(settled, complete)
+		sent.Ledger.Owed = owedRanges(snap.source, rev.Seq)
+		return sent.write()
+	})
+}
+
+// failSend records a failed send of rev for reason under the head fence: the revision stays owed,
+// frozen, with its failures counted. A revision whose send is no longer the head's records nothing.
+// It answers the failures of rev's send so far, the one recorded included.
+func (s *Store) failSend(ctx context.Context, head cievidence.Head, rev pendingRevision, reason string) (uint32, error) {
+	var failures uint32
+	_, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+		failures = 0
+		sending := snap.sending()
+		if snap.source.Series != rev.series || sending == nil || *sending != rev.owedRange {
+			return nil, nil
+		}
+		sent := snap.sentFor(rev.series)
+		sent.Failures++
+		sent.Failure = reason
+		failures = sent.Failures
+		sent.Ledger = snap.ledger().follow(rev.series, ledgerDelta{Kind: transitionFail, Seq: rev.Seq, Reason: reason, Op: op})
+		sent.Ledger.Failed.add(reason)
+		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
+		return sent.write()
+	})
+	return failures, err
+}
+
+// owes reports whether the head owes the revision of range r.
+func (snap *headSnapshot) owes(r owedRange) bool {
+	for _, owed := range snap.owed() {
+		if owed.owedRange == r {
+			return true
+		}
+	}
+	return false
+}
