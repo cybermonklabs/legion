@@ -26,6 +26,14 @@ type mergeBotDayQuery struct {
 	Day string `query:"day" required:"true"`
 }
 
+// MergeBotRecords combines the read-only dependencies of the four merge-bot reports.
+// Each report helper takes only its own reader.
+type MergeBotRecords interface {
+	mergeBotShadowReads
+	mergeBotStagingReads
+	mergeBotTreeCheckReads
+}
+
 // mergeBotGroupsV2 is GET /api/v2/merge-bot/groups's answer: the groups the bot recorded for the
 // repository on the day, oldest first.
 type mergeBotGroupsV2 struct {

@@ -25,7 +25,6 @@ const groupRef = "refs/heads/gh-readonly-queue/main/pr-8338-f6e969538d9747d457ad
 
 // treeGitHub replaces only GitHub; each transition below uses the real database store.
 type treeGitHub struct {
-	mergebot.GitHubReads
 	mu        sync.Mutex
 	tree      string
 	checks    map[string][]int64
@@ -146,7 +145,7 @@ func newTreeHarness(t *testing.T) *treeHarness {
 	st := mergebotstore.New(pool)
 	gh := &treeGitHub{tree: "tree", checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}, jobs: []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "success"}}}
 	w := &treeWrites{gh: gh, visible: true}
-	return &treeHarness{t, pool, st, &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: st, GitHub: gh, Writes: w, Now: func() time.Time { panic("tree check read the pod clock") }}, gh, w}
+	return &treeHarness{t, pool, st, &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: st, TreeGitHub: gh, Writes: w, Now: func() time.Time { panic("tree check read the pod clock") }}, gh, w}
 }
 func (h *treeHarness) exec(q string, args ...any) {
 	h.t.Helper()
@@ -345,7 +344,7 @@ func TestMergeBotGroupCheckSendsNothingOutsideLand(t *testing.T) {
 var errTreeStop = errors.New("stop after remote accepted")
 
 type stopTreeAdvance struct {
-	mergebot.BotStore
+	mergebot.TreeCheckStore
 	from mergebot.TreeCheckState
 	once bool
 }
@@ -355,18 +354,18 @@ func (s *stopTreeAdvance) AdvanceTreeCheck(ctx context.Context, repo string, id 
 		s.once = true
 		return false, errTreeStop
 	}
-	return s.BotStore.AdvanceTreeCheck(ctx, repo, id, from, to)
+	return s.TreeCheckStore.AdvanceTreeCheck(ctx, repo, id, from, to)
 }
 func TestMergeBotGroupCheckAStopAfterGitHubAcceptedThePostPostsOnce(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
-	h.bot.Store = &stopTreeAdvance{BotStore: h.st, from: mergebot.TreePostSending}
+	h.bot.TreeChecks = &stopTreeAdvance{TreeCheckStore: h.st, from: mergebot.TreePostSending}
 	h.step()
 	if h.row().State != mergebot.TreePostSending {
 		t.Fatalf("stop was retried within one step: %+v", h.row())
 	}
 	h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '2 minutes' where kind='merge_group'`)
-	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: h.gh, Writes: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
+	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
 	h.step()
 	if len(h.w.posts) != 1 || h.row().CheckRun != 501 {
 		t.Fatalf("POSTs=%d row=%+v", len(h.w.posts), h.row())
@@ -375,7 +374,7 @@ func TestMergeBotGroupCheckAStopAfterGitHubAcceptedThePostPostsOnce(t *testing.T
 func TestMergeBotGroupCheckAStopAfterGitHubAcceptedTheDispatchSendsNoSecond(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
-	h.bot.Store = &stopTreeAdvance{BotStore: h.st, from: mergebot.TreeCISending}
+	h.bot.TreeChecks = &stopTreeAdvance{TreeCheckStore: h.st, from: mergebot.TreeCISending}
 	h.step()
 	if h.row().State != mergebot.TreeCISending {
 		t.Fatalf("stop was retried within one step: %+v", h.row())
@@ -392,7 +391,7 @@ func TestMergeBotGroupCheckAStopRightAfterTheIntentPostsOnce(t *testing.T) {
 			h := newTreeHarness(t)
 			h.group(treeQueue())
 			if afterBinding {
-				h.bot.Store = &stopTreeAdvance{BotStore: h.st, from: mergebot.TreeBinding}
+				h.bot.TreeChecks = &stopTreeAdvance{TreeCheckStore: h.st, from: mergebot.TreeBinding}
 			}
 			id := uuid.Must(uuid.NewV7())
 			if ok, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "merge_group", HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", State: mergebot.TreeBinding}); err != nil || !ok {
@@ -582,7 +581,7 @@ func TestMergeBotGroupCheckRecoveryLeavesTheMergeGroupRunAlone(t *testing.T) {
 }
 
 type checkLookupBarrier struct {
-	mergebot.GitHubReads
+	mergebot.TreeCheckReads
 	mu      sync.Mutex
 	calls   int
 	started chan struct{}
@@ -619,10 +618,10 @@ func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
 		t.Fatal(err)
 	}
-	barrier := &checkLookupBarrier{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
 	writes := &serialCheckWrites{LandWrites: h.w}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: writes}
-	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: writes}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes}
+	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	<-barrier.started

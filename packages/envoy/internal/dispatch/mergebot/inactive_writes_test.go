@@ -154,8 +154,10 @@ func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 			g, client := newRecordingGitHub(t)
 			controlModeRecorder(t, g)
 			paths := &modeWritePaths{}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: mergebotstore.New(database.Pool),
-				GitHub: mergebotgithub.New(client), Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+			records := mergebotstore.New(database.Pool)
+			reads := mergebotgithub.New(client)
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
+				GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 			bot.OnPass(t.Context(), botRepo)
 			bot.Step(t.Context())
 			_, writes := g.requests()
@@ -173,8 +175,10 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	seedModeStagings(t, database.Pool)
 	g, client := newRecordingGitHub(t)
 	paths := &modeWritePaths{}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: mergebotstore.New(database.Pool),
-		GitHub: mergebotgithub.New(client), Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+	records := mergebotstore.New(database.Pool)
+	reads := mergebotgithub.New(client)
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
+		GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	requests, _ := paths.snapshot()

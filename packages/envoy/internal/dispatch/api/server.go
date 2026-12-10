@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -167,9 +166,9 @@ type Deps struct {
 	// the removal of a queue's tail for these repositories alone, with that cap.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	// MergeBot is the merge bot's records, which both merge-bot reads answer; nil where Deps has
-	// no Store, where both reads answer 404 FEATURE_OFF.
-	MergeBot mergebot.Store
+	// MergeBot is the read-only record surface for all four merge-bot reports.
+	// It is nil without a Store; those reports then answer 404 FEATURE_OFF.
+	MergeBot MergeBotRecords
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured

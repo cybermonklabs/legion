@@ -13,12 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Store is the merge bot's Store (mergebot.Store) on Dispatch's database.
+// Store implements the bot's group/outcome, staging, tree-check and report dependencies.
 type Store struct {
 	pool *store.Pool
 }
 
 var _ mergebot.Store = (*Store)(nil)
+var _ mergebot.BotStore = (*Store)(nil)
+var _ mergebot.StagingStore = (*Store)(nil)
+var _ mergebot.TreeCheckStore = (*Store)(nil)
 
 // New returns the Store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }

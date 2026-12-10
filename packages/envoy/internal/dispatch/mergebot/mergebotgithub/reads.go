@@ -1,6 +1,5 @@
-// Package mergebotgithub answers the merge bot's reads of GitHub (mergebot.GitHubReads) through
-// Dispatch's GitHub App, with delivery's readers of runs, artifacts and pull requests. It reads
-// and writes nothing else: the bot's print mode holds GitHub through these reads alone.
+// Package mergebotgithub implements the merge bot's outcome, staging and tree-check
+// read interfaces through Dispatch's GitHub App and delivery's readers.
 package mergebotgithub
 
 import (
@@ -23,8 +22,7 @@ import (
 // cause.
 const FailedTargetsLimit = 32 << 20
 
-// Reads is mergebot.GitHubReads on client, the App's. Each read of a page waits between its tries
-// on clock, as delivery's readers ask.
+// Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client   *githubapp.Client
 	clock    clock.Clock
@@ -32,6 +30,8 @@ type Reads struct {
 }
 
 var _ mergebot.GitHubReads = Reads{}
+var _ mergebot.StagingReads = Reads{}
+var _ mergebot.TreeCheckReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {

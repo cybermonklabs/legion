@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mergeBotShadowReads is what GET /api/v2/merge-bot/shadow reads of the merge bot's records: the
-// part of mergebot.Store it needs, with the Store's own signatures, so any mergebot.Store serves
-// it.
+// mergeBotShadowReads is the historical evidence the print-only comparison reads.
 type mergeBotShadowReads interface {
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)

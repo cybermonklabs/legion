@@ -36,14 +36,6 @@ type GitHubReads interface {
 	// pull request whose head is no longer head answers Truncated, since its files now are not
 	// the change GitHub's merge group held.
 	Changes(ctx context.Context, repo string, number int, head string) (MemberChange, error)
-	StagingRuns(ctx context.Context, repo, sha string) ([]StagingRun, error)
-	RunJobs(ctx context.Context, repo string, run int64) ([]RunJob, error)
-	ExecutedTargets(ctx context.Context, repo string, run int64) ([]ExecutedTarget, error)
-	CommitTree(ctx context.Context, repo, sha string) (string, error)
-	AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error)
-	IntentRuns(ctx context.Context, repo, sha, intent string) ([]StagingRun, error)
-	CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error)
-	TreeCheckRuns(ctx context.Context, repo, head, name, externalID string) ([]githubapp.CheckRun, error)
 }
 
 // PullRequestState is a pull request as GitHub holds it now: its head, and whether it merged and
@@ -94,37 +86,6 @@ type BotStore interface {
 	// ClaimOutcomeStep uses the database clock to allow at most one claim per
 	// interval across pods. It holds no connection while the outcome step runs.
 	ClaimOutcomeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
-	StartStaging(ctx context.Context, s Staging) (bool, error)
-	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
-	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
-	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
-	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
-	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
-	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
-	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
-	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error)
-	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string) (bool, error)
-	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string) (bool, error)
-	StagingHold(ctx context.Context, repo string, members []Member) (StagingHold, error)
-	StagingUnitHold(ctx context.Context, repo string, members []Member) (StagingHold, error)
-	NextHalf(ctx context.Context, repo string) (split Staging, members []int, ok bool, err error)
-	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error)
-	LastEndedStaging(ctx context.Context, repo string) (Staging, bool, error)
-	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
-	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
-	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
-	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
-	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
-	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
-	ClaimTreeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
-	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
-	NewMergeGroups(ctx context.Context, repo string, limit int) ([]MergeGroup, error)
-	StartTreeCheck(ctx context.Context, c TreeCheck) (bool, error)
-	UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
-	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
-	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
-	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
-	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
 }
 
 // The bot's bounds.
@@ -161,18 +122,22 @@ const GitHubCaller = "merge_bot"
 // gate's own answer, api.GateResultsAt, which the results route's read makes too. Now is the bot's
 // time, time.Now when nil.
 type Bot struct {
-	Modes      Modes
-	GroupSizes GroupSizes
-	Store      BotStore
-	GitHub     GitHubReads
-	Results    func(ctx context.Context, issueKey, head string) (IssueResults, error)
-	Log        *slog.Logger
-	Now        func() time.Time
-	Builder    StagingBuilder
-	Tokens     StagingTokens
-	Teller     Teller
-	Flaky      FlakyRecord
-	Writes     LandWrites
+	Modes         Modes
+	GroupSizes    GroupSizes
+	Store         BotStore
+	GitHub        GitHubReads
+	Stagings      StagingStore
+	StagingGitHub StagingReads
+	TreeChecks    TreeCheckStore
+	TreeGitHub    TreeCheckReads
+	Results       func(ctx context.Context, issueKey, head string) (IssueResults, error)
+	Log           *slog.Logger
+	Now           func() time.Time
+	Builder       StagingBuilder
+	Tokens        StagingTokens
+	Teller        Teller
+	Flaky         FlakyRecord
+	Writes        LandWrites
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
@@ -403,14 +368,14 @@ func (b *Bot) Step(ctx context.Context) {
 			b.recordOutcomes(ctx, repo, now)
 		}
 		if mode == ModeStage || mode == ModeLand {
-			claimed, err := b.Store.ClaimStagingStep(ctx, repo, StagingInterval)
+			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, StagingInterval)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
 				b.stageStep(ctx, repo)
 			}
 			if mode == ModeLand {
-				claimed, err := b.Store.ClaimTreeStep(ctx, repo, TreeInterval)
+				claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, TreeInterval)
 				if err != nil {
 					b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
 				} else if claimed {
@@ -452,7 +417,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		for i, pr := range seen.snapshot.PullRequests {
 			candidates[i] = Member{Number: pr.Number, Head: pr.Head}
 		}
-		excluded, err = b.Store.ExcludedHeads(ctx, repo, candidates)
+		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false

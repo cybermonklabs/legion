@@ -57,7 +57,7 @@ func TestStagingIncompleteRunStillRecoversAnOutsideCancel(t *testing.T) {
 	}
 }
 
-type noStagingCompletionStamp struct{ mergebot.BotStore }
+type noStagingCompletionStamp struct{ mergebot.StagingStore }
 
 func (noStagingCompletionStamp) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
 	return false, nil
@@ -65,12 +65,12 @@ func (noStagingCompletionStamp) RecordStagingCompletion(context.Context, string,
 func TestStagingDoesNotJudgeAnUnstampedCompletedRun(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.b.Store = noStagingCompletionStamp{r.s}
+	r.b.Stagings = noStagingCompletionStamp{r.s}
 	r.step(t)
 	if s := r.first(t); s.Verdict != "" || !s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("unstamped completed run received a verdict: %+v", s)
 	}
-	r.b.Store = r.s
+	r.b.Stagings = r.s
 	r.step(t)
 	if s := r.first(t); s.Verdict != mergebot.StagingPassed || s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("positive completion stamp did not permit judgment: %+v", s)

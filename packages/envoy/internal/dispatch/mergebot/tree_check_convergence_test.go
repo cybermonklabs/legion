@@ -63,9 +63,9 @@ func TestMergeBotGroupCheckADeadClaimBeforePostingWaitsForTheGrace(t *testing.T)
 func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
-	barrier := &checkLookupBarrier{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: h.w}
-	h.bot.GitHub = barrier
+	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
+	h.bot.TreeGitHub = barrier
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	<-barrier.started
@@ -119,7 +119,7 @@ func TestMergeBotGroupCheckAnAcceptedPostHiddenPastTheGraceConverges(t *testing.
 	h.bot.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	h.group(treeQueue())
 	delayed := &delayedCheckAcceptance{LandWrites: h.w, gh: h.gh, accepted: make(chan struct{}), release: make(chan struct{})}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: h.gh, Writes: delayed, Log: h.bot.Log}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: delayed, Log: h.bot.Log}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	<-delayed.accepted
@@ -343,7 +343,7 @@ func TestMergeBotGroupCheckRecordedGroupTimeBoundsReconciliationWithoutAQueueRea
 }
 
 type staleIntentReads struct {
-	mergebot.GitHubReads
+	mergebot.TreeCheckReads
 	started, release chan struct{}
 	first            bool
 }
@@ -355,7 +355,7 @@ func (g *staleIntentReads) IntentRuns(ctx context.Context, repo, sha, intent str
 		<-g.release
 		return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100}}, {GroupRun: mergebot.GroupRun{ID: 200}}}, nil
 	}
-	return g.GitHubReads.IntentRuns(ctx, repo, sha, intent)
+	return g.TreeCheckReads.IntentRuns(ctx, repo, sha, intent)
 }
 
 func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) {
@@ -367,8 +367,8 @@ func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) 
 		h.step()
 		h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 200}}}
 		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}
-		barrier := &staleIntentReads{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: h.w}
+		barrier := &staleIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
 		done := make(chan struct{})
 		go func() { defer close(done); stale.TreeStepForTest(t.Context(), treeRepo) }()
 		<-barrier.started

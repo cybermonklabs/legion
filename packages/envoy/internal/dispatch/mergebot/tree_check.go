@@ -72,7 +72,7 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
 // treeStep is dormant outside land, including already persisted check and dispatch intents.
 func (b *Bot) treeStep(ctx context.Context, repo string) {
-	if b.Modes[repo] != ModeLand || b.Writes == nil || b.GitHub == nil || b.Store == nil {
+	if b.Modes[repo] != ModeLand || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil {
 		return
 	}
 	b.mu.Lock()
@@ -87,7 +87,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	}
 	b.mu.Unlock()
 	resume := func() bool {
-		checks, now, err := b.Store.UnfinishedTreeChecks(ctx, repo, 64)
+		checks, now, err := b.TreeChecks.UnfinishedTreeChecks(ctx, repo, 64)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read tree checks", "repo", repo, "error", err)
 			return false
@@ -113,7 +113,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	if !resume() {
 		return
 	}
-	groups, err := b.Store.NewMergeGroups(ctx, repo, 64)
+	groups, err := b.TreeChecks.NewMergeGroups(ctx, repo, 64)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: read new merge groups", "repo", repo, "error", err)
 		return
@@ -121,7 +121,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	for _, g := range groups {
 		id, err := uuid.NewV7()
 		if err == nil {
-			_, err = b.Store.StartTreeCheck(ctx, TreeCheck{Repo: repo, ID: id, Kind: "merge_group",
+			_, err = b.TreeChecks.StartTreeCheck(ctx, TreeCheck{Repo: repo, ID: id, Kind: "merge_group",
 				HeadSHA: g.HeadSHA, HeadRef: g.HeadRef, BaseSHA: g.BaseSHA, State: TreeBinding})
 		}
 		if err != nil {
@@ -136,7 +136,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$`)
 
 func (b *Bot) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time) (TreeCheck, bool, error) {
-	read, found, err := b.Store.QueueReadHolding(ctx, c.Repo, c.HeadSHA)
+	read, found, err := b.TreeChecks.QueueReadHolding(ctx, c.Repo, c.HeadSHA)
 	if err != nil {
 		return c, false, err
 	}
@@ -160,13 +160,13 @@ func (b *Bot) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time) (Tr
 			for j, m := range members {
 				staged[j] = Member{Number: m.Number, Head: m.Head}
 			}
-			exact, prefix, hasExact, hasPrefix, err := b.Store.PassedStagingFor(ctx, c.Repo, staged, read.ReadAt)
+			exact, prefix, hasExact, hasPrefix, err := b.TreeChecks.PassedStagingFor(ctx, c.Repo, staged, read.ReadAt)
 			if err != nil {
 				return c, false, err
 			}
 			c.Verdict = "runs_ci"
 			if hasExact {
-				tree, err := b.GitHub.CommitTree(ctx, c.Repo, c.HeadSHA)
+				tree, err := b.TreeGitHub.CommitTree(ctx, c.Repo, c.HeadSHA)
 				if err != nil {
 					return c, false, err
 				}
@@ -247,7 +247,7 @@ func (b *Bot) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) e
 			if !found || !run.Completed {
 				return nil
 			}
-			jobs, err := b.GitHub.RunJobs(ctx, c.Repo, c.CIRun)
+			jobs, err := b.TreeGitHub.RunJobs(ctx, c.Repo, c.CIRun)
 			if err != nil {
 				return err
 			}
@@ -271,7 +271,7 @@ func (b *Bot) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) e
 		default:
 			return fmt.Errorf("unknown tree check state %q", from)
 		}
-		changed, err := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, from, to)
+		changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, from, to)
 		if err != nil || !changed {
 			return err
 		}
@@ -281,12 +281,12 @@ func (b *Bot) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) e
 			if err != nil {
 				if errors.Is(err, ErrCheckWriteBudget) {
 					c.State = TreePostIntended
-					_, releaseErr := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreePostSending, c)
+					_, releaseErr := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreePostSending, c)
 					return releaseErr
 				}
 				return err
 			}
-			changed, err := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreePostSending, next)
+			changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreePostSending, next)
 			if err != nil || !changed {
 				return err
 			}
@@ -300,7 +300,7 @@ func (b *Bot) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) e
 			}
 			to = c
 			to.State = TreeCIDispatched
-			changed, err := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreeCISending, to)
+			changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreeCISending, to)
 			if err != nil || !changed {
 				return err
 			}
@@ -311,7 +311,7 @@ func (b *Bot) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) e
 }
 
 func (b *Bot) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, error) {
-	ids, err := b.GitHub.CheckRunsByExternalID(ctx, c.Repo, c.HeadSHA, c.ID.String())
+	ids, err := b.TreeGitHub.CheckRunsByExternalID(ctx, c.Repo, c.HeadSHA, c.ID.String())
 	if err != nil {
 		return c, err
 	}
@@ -337,7 +337,7 @@ func (b *Bot) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, error)
 
 // The first follow fixes the canonical run. A later-visible earlier id is still an extra.
 func (b *Bot) treeIntentRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
-	runs, err := b.GitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
+	runs, err := b.TreeGitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
 	if err != nil {
 		return StagingRun{}, false, err
 	}
@@ -382,7 +382,7 @@ func (b *treeReadBudget) take() error {
 
 func (b *Bot) reconcileTreeChecks(ctx context.Context, repo string) {
 	// At most three reader operations per row, so every selected row fits the pass's budget.
-	checks, _, err := b.Store.TreeChecksToReconcile(ctx, repo, TreeReconcileReadsPerStep/3)
+	checks, _, err := b.TreeChecks.TreeChecksToReconcile(ctx, repo, TreeReconcileReadsPerStep/3)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
 		return
@@ -402,7 +402,7 @@ func (b *Bot) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) 
 	if c.Kind != "head" {
 		return c.SubjectActive, nil
 	}
-	pr, err := b.GitHub.PullRequest(ctx, c.Repo, c.Number)
+	pr, err := b.TreeGitHub.PullRequest(ctx, c.Repo, c.Number)
 	if err != nil {
 		return false, err
 	}
@@ -411,7 +411,7 @@ func (b *Bot) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) 
 
 func (b *Bot) retireTreeCheck(ctx context.Context, c TreeCheck) error {
 	b.log().Info("dispatch: merge bot: stop reconciling an inactive check head", "head", c.HeadSHA)
-	return b.Store.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
+	return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
 }
 
 func (b *Bot) reconcileTreeCheck(ctx context.Context, c TreeCheck, reads *treeReadBudget) error {
@@ -430,7 +430,7 @@ func (b *Bot) reconcileTreeCheck(ctx context.Context, c TreeCheck, reads *treeRe
 	if err := reads.take(); err != nil {
 		return err
 	}
-	runs, err := b.GitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
+	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
 	if err != nil {
 		return err
 	}
@@ -448,7 +448,7 @@ func (b *Bot) reconcileTreeCheck(ctx context.Context, c TreeCheck, reads *treeRe
 			b.log().Warn("dispatch: merge bot: duplicate check run", "head", c.HeadSHA, "check_run", id)
 		}
 	}
-	if err := b.Store.RecordTreeReconciled(ctx, c.Repo, c.ID, ids, true); err != nil {
+	if err := b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, ids, true); err != nil {
 		return err
 	}
 	if c.Conclusion != "" {

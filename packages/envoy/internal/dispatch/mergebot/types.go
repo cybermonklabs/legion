@@ -199,9 +199,7 @@ type QueueEntry struct {
 	Position int
 }
 
-// Store keeps the bot's records. Each day is a time.Time at the start of a UTC day (truncated to
-// the UTC day), and a read of a day answers the records whose time falls in
-// [day, day + 24 hours), oldest first.
+// Store keeps the group and outcome records the bot's print loop reads and writes.
 type Store interface {
 	// RecordGroup locks and advances the repository's accepted judgement. Stale
 	// judgements are refused; new ones require a nonzero PassAt. Unchanged
@@ -210,38 +208,14 @@ type Store interface {
 	RecordGroup(ctx context.Context, g Group) (bool, error)
 	// LastGroup answers the newest recorded judgement and its latest recheck.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
-	// GroupAtOrBefore keeps the inclusive upper bound, an optional strict lower bound, and no
-	// member left out for an unread queue place, then picks the newest judgement.
-	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (Group, bool, error)
-	// TestedBases answers GitHub's recorded bases for the requested group heads. A head absent
-	// from the map has no tested base; the queue reader's fallback is not evidence.
-	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	// QueueEntryStart answers the current entry's first read and the end of its previous entry
-	// at this head. The second value is nil without a previous entry. The ambiguity result
-	// means an unnamed read in this span did not positively name this member at its head.
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
-	// DayGroups answers that UTC day's groups in judgement/recheck order.
-	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
-	// DayStagings answers the stagings that started on that UTC day, oldest first.
-	DayStagings(ctx context.Context, repo string, day time.Time) ([]Staging, error)
-	// PassedStagingFor returns exact and strict-prefix tested groups applicable to the membership read at at.
-	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
-	// DayTreeChecks answers checks intended on the UTC day, including unfinished checks.
-	DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]TreeCheck, error)
-	// DayStagingLeft answers departures of the day's stagings with their tell state.
-	DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]StagingLeftTold, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
 	// OutcomesBetween answers the outcomes of repo whose At falls in [from, to), in At order,
 	// oldest first.
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
-	// DayQueueReads answers repo's queue reads whose ReadAt falls in day.
-	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]QueueRead, error)
 	// RecordRunCause inserts once on repository, run and attempt, answering whether inserted.
 	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)
-	// RunCausesBetween reads repo's causes in [from, to), oldest first.
-	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]RunCause, error)
 }
 
 // StagingVerdict is how a staging ended; an empty verdict is still in flight.

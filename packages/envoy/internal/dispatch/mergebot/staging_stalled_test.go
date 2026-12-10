@@ -102,7 +102,7 @@ func TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.b.GitHub = unreadableStagingCause{r.g}
+	r.b.StagingGitHub = unreadableStagingCause{r.g}
 	r.b.Now = func() time.Time { t.Fatal("completed-run bound read the pod clock"); return time.Time{} }
 	r.step(t)
 	if s := r.first(t); s.Verdict != "" || s.Pushes[0].CompletedAt.IsZero() {

@@ -73,7 +73,7 @@ func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 			r.g.jobs[100] = redStagingJobs()
 			if tc.known {
 				r.g.failures[100] = mergebot.RunFailures{Files: [][]byte{stagingFile(t, "staging-failed-targets.json")}}
-				r.b.GitHub = allReachedStagingChanges{r.g}
+				r.b.StagingGitHub = allReachedStagingChanges{r.g}
 			}
 			r.step(t)
 			requireUnknownStaging(t, r, 1)
