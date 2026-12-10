@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -311,10 +312,13 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 
 // awaitCluster requires a common meta leader that holds its two followers current and online,
 // primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
-// route, and then waits until the leader places a three-copy stream. The leader places copies only
-// on members whose JetStream configuration and statistics it holds, which reach it in each
-// member's STATSZ and which /jsz does not show; until it holds them, a create of a declared store
-// fails "no suitable peers for placement, peer offline" (internal/testnats's AwaitStatistics).
+// route, and then waits until the leader places a three-copy stream while every route stays as it
+// was. The leader places copies only on members whose JetStream configuration and statistics it
+// holds, which reach it in each member's STATSZ and which /jsz does not show. nats-server v2.15.1
+// also forgets both when the first route connection to a peer registers (server/route.go:2368-2389),
+// as each reconnect after a duplicate route does in a cluster's first seconds; until the peer's
+// next STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
+// (internal/testnats's AwaitStatistics).
 func (h *hub) awaitCluster(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
@@ -403,27 +407,76 @@ func (h *hub) awaitCluster(t *testing.T) {
 		Name: placement, Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
 	})
 	require.NoError(t, err)
-	testwait.Until(t, "the meta leader places a three-copy stream", func() (string, bool) {
+	request := func(subject string, body []byte) string {
 		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
 		defer cancel()
-		msg, err := admin.conn.RequestWithContext(ctx, jsAPI+"STREAM.CREATE."+placement, config)
+		msg, err := admin.conn.RequestWithContext(ctx, subject, body)
 		if err != nil {
-			return err.Error(), false
+			return err.Error()
 		}
 		var answer struct {
 			Error *struct{ Description string } `json:"error"`
 		}
 		if err := json.Unmarshal(msg.Data, &answer); err != nil {
-			return err.Error(), false
+			return err.Error()
 		}
 		if answer.Error != nil {
-			return answer.Error.Description, false
+			return answer.Error.Description
+		}
+		return ""
+	}
+	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
+		before, settled, err := h.routeSet()
+		if err != nil || !settled {
+			return fmt.Sprint(before, err), false
+		}
+		if refused := request(jsAPI+"STREAM.CREATE."+placement, config); refused != "" {
+			return refused, false
+		}
+		if refused := request(jsAPI+"STREAM.DELETE."+placement, nil); refused != "" {
+			return "delete the placement probe's stream: " + refused, false
+		}
+		after, settled, err := h.routeSet()
+		if err != nil || !settled || after != before {
+			return fmt.Sprintf("routes changed during the probe: %s, then %s (%v)", before, after, err), false
 		}
 		return "", true
 	})
-	msg, err := admin.conn.RequestWithContext(testwait.Context(t), jsAPI+"STREAM.DELETE."+placement, nil)
-	require.NoError(t, err)
-	require.Contains(t, string(msg.Data), `"success":true`, "delete the placement probe's stream")
+}
+
+// routeSettle is how long each route of every member must have stood before the placement probe.
+const routeSettle = 2 * time.Second
+
+// routeSet is every member's route connections, each as member, route id and peer, sorted, and
+// whether they are settled: each member routes to both of its peers, and each route started at
+// least routeSettle ago. A route that registers again resets the peer's record on its member.
+func (h *hub) routeSet() (string, bool, error) {
+	var set []string
+	for i := range h.monitors {
+		var info struct {
+			Routes []struct {
+				Rid        uint64    `json:"rid"`
+				RemoteName string    `json:"remote_name"`
+				Start      time.Time `json:"start"`
+			} `json:"routes"`
+		}
+		if err := h.monitor(i, "/routez", &info); err != nil {
+			return "", false, err
+		}
+		peers := map[string]bool{}
+		for _, route := range info.Routes {
+			if age := time.Since(route.Start); age < routeSettle {
+				return fmt.Sprintf("member %d's route %d to %s started %s ago", i+1, route.Rid, route.RemoteName, age.Round(time.Millisecond)), false, nil
+			}
+			peers[route.RemoteName] = true
+			set = append(set, fmt.Sprintf("n%d/%d/%s", i+1, route.Rid, route.RemoteName))
+		}
+		if len(peers) != len(h.monitors)-1 {
+			return fmt.Sprintf("member %d routes to %v", i+1, slices.Sorted(maps.Keys(peers))), false, nil
+		}
+	}
+	slices.Sort(set)
+	return strings.Join(set, " "), true, nil
 }
 
 // probe observes asynchronous errors on its connection, not just request timeouts.
