@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The no-act carry tests (`internal/dispatch/docs`, `seededActDocument`) settle their seed
+  explicitly on a held clock, so no settlement runs between the test's steps or while a joined
+  transaction is held. Before, a settlement fired a second after each live write, so one could run
+  between a test's two answers and split them into two versions, or run while the test held its
+  joined transaction.
+time: 2026-12-10T09:51:10Z
+custom:
+    Issue: no-act-carry-settlement
