@@ -10,7 +10,10 @@
 // 64 MiB where that maximum is 0. Every other row takes at least ⌈its stated input at ten times ÷
 // 0.7⌉, rounded up to a MiB (Sizing), each number of the input with its source. The two rows sized
 // by a rate, CIRevisionsStream and DPoPProofBucket, keep their stated input once measured too and
-// take the larger of the two limits, and CIStateBucket adds its owed revisions (OwedRevisions).
+// take the larger of the two limits. A key-value bucket production does not hold states its input
+// as a bound on every key it keeps, its system keys and the inactive records and markers it keeps
+// among them, each key's largest record and the records it keeps of each key (Term.History), and
+// keeps 64 MiB where that input ÷ 0.7 is smaller.
 //
 // The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
 // and nothing else of the Envoy module (TestTopologyImportsNoServingPackage). natsgrant builds the
@@ -23,6 +26,7 @@ import (
 	"encoding/hex"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -201,8 +205,6 @@ type Store struct {
 	// either class for the rows sized by a rate, CIRevisionsStream and DPoPProofBucket. Nil for a
 	// row whose limit comes from its measured bytes alone.
 	Sizing *Sizing
-	// Owed is CIStateBucket's input beside its measured bytes, and nil for every other row.
-	Owed *OwedRevisions
 
 	// stamps are the metadata the row's rendered configuration carries (Config): VersionMetadataKey
 	// and InputsMetadataKey, and on Stream StreamGenerationMetadataKey too. DeclaredFor sets them.
@@ -252,20 +254,30 @@ type Sizing struct {
 
 // Term is one part of a Sizing: messages of Size bytes, as many as Rate writes in Hold or, for a
 // part its owner bounds by a count rather than a rate, Count. Exactly one of Rate, with Hold, and
-// Count is set.
+// Count is set. For a bucket's keys the term counts keys: Rate is the rate its keys are made and
+// Hold the time a key stays until the code deletes it or the bucket's age removes it, or Count is
+// the code's cap on them, and History the records the bucket keeps of each key, so that the term
+// holds Size × History bytes for each key.
 type Term struct {
 	// What names what the term counts, such as "GitHub deliveries".
 	What string
-	// Size is the bytes of one message.
+	// Size is the bytes of one message: for a bucket's key, its largest record as the file store
+	// keeps it, the subject, the headers and the value with the record's own bytes (recordBytes).
 	Size Number
-	// Rate is the messages written each second, and its basis.
+	// Rate is the messages written each second, or for a bucket the keys made each second, and its
+	// basis.
 	Rate *Rate
 	// Hold is how long, in seconds, the store holds each message Rate writes: its age or TTL, or
-	// for a store with no age limit the capacity budget its owner states.
+	// for a store with no age limit the capacity budget its owner states; for a bucket's key, the
+	// time the key stays until the code deletes it or the bucket's age removes it.
 	Hold *Number
 	// Count is how many messages the store holds at ten times today's load, for a part its owner
-	// bounds by a count.
+	// bounds by a count; for a bucket's keys, the code's cap on them, whose source says why it
+	// covers every key of the part the bucket keeps.
 	Count *Number
+	// History is, for a bucket's keys, how many records the bucket keeps of each key, its
+	// History; nil for a term of a stream or an object store.
+	History *Number
 }
 
 // Rate is a rate of a stated input, in messages a second, with its basis.
@@ -301,31 +313,44 @@ type Number struct {
 	Owed string
 }
 
-// OwedRevisions is CIStateBucket's input beside its measured bytes: the texts of the CI revisions
-// each head owes, at most two (the one whose send started and the one that collects the changes
-// after it), and the evidence records the revision publisher's release adds, one for each head,
-// which the 7-day maximum does not hold until production has held them for 7 days. The byte limit
-// is ⌈(10 × M + E + 2 × 10 × H × L) ÷ 0.7⌉, rounded up to a whole MiB: M is Measured.Bytes, H the
-// larger of Heads and Measured.Subjects, L is Largest, and E is 10 × H × L while the window starts
-// before Released or no rollout is recorded, and 0 once the whole window follows Released.
-type OwedRevisions struct {
-	// Largest is L, the largest encoded revision, in bytes.
-	Largest Number
-	// Typical is the p99 encoded revision where the publisher's pull request states one, else its
-	// mean, in bytes, and TypicalIs names which: "p99" or "mean".
-	Typical   Number
-	TypicalIs string
-	// Heads is the head count the revision publisher's issue states.
-	Heads Number
-	// WindowStart and WindowEnd bound the 7 days whose maximum Measured.Bytes is.
-	WindowStart, WindowEnd time.Time
-	// Released is when the revision publisher's evidence writer first ran in production, as the
-	// deployment's image and successful rollout record give it, and zero while none records it.
-	Released time.Time
-	// ReleaseSource is the record Released comes from, or why none does.
-	ReleaseSource string
-	// Source is where the formula comes from.
-	Source string
+// recordBytes is the bytes nats-server 2.15.3's file store takes for one message whose subject,
+// headers and value are subject, header and value bytes long (server/filestore.go
+// fileStoreMsgSizeRaw): 22 bytes of the record's length, sequence, time and subject length, the
+// subject, the headers and their 4-byte length where it has any, the value, and an 8-byte
+// checksum.
+func recordBytes(subject, header, value int) int {
+	if header == 0 {
+		return 22 + subject + value + 8
+	}
+	return 22 + subject + 4 + header + value + 8
+}
+
+// kvUpdateHeader is the most bytes of the headers nats.go v1.55.0 sends with a bucket's create or
+// update (kv.go update: Nats-Expected-Last-Subject-Sequence), which nats-server stores with the
+// value: "NATS/1.0\r\n", "Nats-Expected-Last-Subject-Sequence: " and a revision of at most 20
+// digits with its "\r\n", and the closing "\r\n", 71 bytes (nats.go headerBytes).
+const kvUpdateHeader = len("NATS/1.0\r\n") + len("Nats-Expected-Last-Subject-Sequence: ") + 20 + len("\r\n\r\n")
+
+// oneRecordPerKey is the History of a keyed term of a bucket that keeps one record per key, as
+// every declared bucket does (TestEveryDeclaredBucketKeepsOneRecordPerKey).
+func oneRecordPerKey() *Number {
+	return &Number{Value: "1", Source: "the bucket's History, 1: one record per key, a write replacing the record before it"}
+}
+
+// holdBarrier is the term of bucket's hold barrier, a system key the writer hold keeps in every
+// bucket: internal/holdrecord's Barrier writes the one key $KV.<bucket>.hold.barrier with a plain
+// put of the hold's id, a 22-character nuid (infra/writerhold's newHoldID), each put replacing the
+// record before it, as infra/streams' BarrierRecordBytes counts it.
+func holdBarrier(bucket string) Term {
+	return Term{
+		What: "the hold barrier",
+		Size: Number{
+			Value:  strconv.Itoa(recordBytes(len("$KV."+bucket+".hold.barrier"), 0, 22)),
+			Source: "internal/holdrecord/client.go Barrier: a plain put on $KV.<bucket>.hold.barrier of a 22-character nuid hold id (infra/writerhold newHoldID), in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw), as infra/streams BarrierRecordBytes counts it",
+		},
+		Count:   &Number{Value: "1", Source: "internal/holdrecord/client.go Barrier writes the one key hold.barrier for every hold"},
+		History: oneRecordPerKey(),
+	}
 }
 
 // Declared is the table for a deployment that sets no input: DeclaredFor(DefaultInputs()).

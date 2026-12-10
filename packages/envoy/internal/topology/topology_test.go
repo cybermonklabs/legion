@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -787,6 +788,56 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			}
 			if stored > 0 && info.State.Msgs != stored {
 				t.Fatalf("after the apply %s holds %d messages, want the %d it stored", deployed.Name, info.State.Msgs, stored)
+			}
+		})
+	}
+}
+
+// A stream Apply leaves partly as the hub holds it keeps the topology stamps of the inputs it was
+// last applied for: the listener state bucket at an age above the row's and with an older version
+// and inputs digest is refused its age and keeps both stamps, so its stamps read as stale rather
+// than as the inputs this apply could not carry out. The control is the same bucket at the row's
+// age, whose stamps Apply moves to the row's.
+func TestApplyKeepsTheStampsOfAStreamItRefusesToChange(t *testing.T) {
+	t.Parallel()
+	older := map[string]string{topology.VersionMetadataKey: "1", topology.InputsMetadataKey: "sha256:older-inputs"}
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		refused bool
+	}{
+		{"an age above the row's", 30 * time.Minute, true},
+		{"control: the row's age", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			store := rowNamed(t, "KV_envoy_listener")
+			declared := store.Config()
+			deployed := declared
+			if row.age > 0 {
+				deployed.MaxAge = row.age
+			}
+			deployed.Metadata = maps.Clone(declared.Metadata)
+			maps.Copy(deployed.Metadata, older)
+			h.cluster.CreateStream(t, deployed)
+			h.cluster.AwaitStream(t, deployed.Name, strings.TrimSuffix(deployed.Subjects[0], ">")+"a")
+
+			_, err := h.apply(t, []topology.Store{store})
+			after := h.stream(t, deployed.Name)
+			want := older
+			if !row.refused {
+				if err != nil {
+					t.Fatalf("apply: %v", err)
+				}
+				want = map[string]string{topology.VersionMetadataKey: declared.Metadata[topology.VersionMetadataKey], topology.InputsMetadataKey: declared.Metadata[topology.InputsMetadataKey]}
+			} else if !strings.Contains(fmt.Sprint(err), "max_age") {
+				t.Fatalf("apply returned %v, want the refusal of max_age", err)
+			}
+			for key, value := range want {
+				if got := after.Metadata[key]; got != value {
+					t.Fatalf("after the apply %s's metadata %s is %q, want %q", deployed.Name, key, got, value)
+				}
 			}
 		})
 	}

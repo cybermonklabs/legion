@@ -16,10 +16,11 @@ const ciRevisionsSubjects = CIRevisionsSubjectPrefix + ">"
 // 50,776,244,224 bytes.
 const revisionsMaxBytes = 48_424 << 20
 
-// ciStateMaxBytes is CIStateBucket's byte limit: ten times its measured bytes alone,
-// ⌈10 × 1,191,336,906 B ÷ 0.7⌉ = 17,019,098,658 B, 16,230.68 MiB, so 16,231 MiB. The owed revisions
-// of ciStateOwed add to it once the revision publisher's pull request states the largest encoded
-// revision; until then TestTheCIStateLimitHoldsTwoOwedRevisionsForEachHead fails, naming it.
+// ciStateMaxBytes is CIStateBucket's byte limit: ten times its measured bytes,
+// ⌈10 × 1,191,336,906 B ÷ 0.7⌉ = 17,019,098,658 B, 16,230.68 MiB, so 16,231 MiB. The bucket holds
+// read requests and pull-request settlement records; the CI revision publisher's evidence and owed
+// revision texts live in envoy_ci_evidence (INFRA-8376's spec version 22), which INFRA-8727
+// provisions, and add nothing here.
 const ciStateMaxBytes = 16_231 << 20
 
 // intakeQueueMaxBytes and intakeQueueMaxMsgs are the byte and count limits INFRA-8421's spec
@@ -69,27 +70,6 @@ func ciRevisionsSizing() *Sizing {
 			Hold: &Number{Value: "3600", Source: "dispatch://INFRA-8492/spec#b-rev-limit: 1 hour of revisions that Dispatch has not acknowledged, a capacity budget"},
 		}},
 		Source: "dispatch://INFRA-8492/spec#b-rev-limit, from dispatch://INFRA-7052/spec#b-storage-bytes",
-	}
-}
-
-// ciStateOwed is CIStateBucket's input beside its measured bytes, as
-// topology/testdata/ci-state-sizing.json records it: the revision publisher's issue states the head
-// count, its pull request has stated neither the largest nor the p99 encoded revision, and its
-// evidence writer has no rollout in production, so the measured window starts before it.
-func ciStateOwed() *OwedRevisions {
-	return &OwedRevisions{
-		Largest: Number{
-			Owed: "INFRA-8376: its pull request states the largest encoded revision from its measurement (its spec's R4); cybermonklabs/legion#8560 at 9c659d18 stated none on 2026-12-10",
-		},
-		Typical: Number{
-			Owed: "INFRA-8376: its pull request states the p99 encoded revision beside the largest (its spec's R4); cybermonklabs/legion#8560 at 9c659d18 stated none on 2026-12-10",
-		},
-		TypicalIs:     "p99",
-		Heads:         Number{Value: "87691", Source: "dispatch://INFRA-8376/spec version 22, Problem: 87,691 records of envoy_ci_state, read on 2026-12-01; its pull request states no head count"},
-		WindowStart:   measuredAt.Add(-7 * 24 * time.Hour),
-		WindowEnd:     measuredAt,
-		ReleaseSource: "no rollout record: the evidence writer is in INFRA-8376's pull request cybermonklabs/legion#8560, open at 9c659d18 on 2026-12-10, so no deployment image or rollout of it exists",
-		Source:        "dispatch://INFRA-7052/artifact/plan-md, s-limits step 2 (decision 30), over dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 
@@ -257,8 +237,7 @@ func rowsINFRA7056() []Store {
 			WriteRule: "one record per commit of a pull request, expiring a week after its last change",
 			BackedUp:  true,
 			Measured:  &MeasuredStore{Bytes: 1_191_336_906, Subjects: 105_716, EvaluatedAt: measuredAt},
-			Owed:      ciStateOwed(),
-			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json, and the owed revisions of INFRA-8376 (Owed)",
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × the 7-day maximum ÷ 0.7⌉; the evidence and owed revision texts live in envoy_ci_evidence (dispatch://INFRA-8376 spec version 22, \"Values and their reasons\"), which dispatch://INFRA-8727 provisions",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{

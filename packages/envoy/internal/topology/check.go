@@ -189,6 +189,7 @@ const (
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
 	changedConsumerStorage = "nats-server changes no consumer's storage in place"
+	stampsHeld             = "Apply refuses another difference of this stream, so it keeps the stream's topology stamps: a stamp of inputs it did not apply would say the stream holds them"
 )
 
 // streamFields are the compared fields in which deployed, a stream's configuration on the hub,
@@ -268,6 +269,26 @@ func streamFields(declared, deployed nats.StreamConfig, stored uint64) fields[na
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
+	}
+	return holdStampsOnRefusal(f)
+}
+
+// holdStampsOnRefusal is f with each topology stamp (topology.VersionMetadataKey,
+// topology.InputsMetadataKey, topology.StreamGenerationMetadataKey) refused for stampsHeld where any
+// other field of f is refused: a stream Apply leaves partly as the hub holds it keeps the stamps of
+// the inputs it was last applied for, so a reader of its stamps (a serving process's topology
+// report, Check) reads it as stale rather than as current.
+func holdStampsOnRefusal(f fields[nats.StreamConfig]) fields[nats.StreamConfig] {
+	stamps := []string{"metadata." + topology.VersionMetadataKey, "metadata." + topology.InputsMetadataKey, "metadata." + topology.StreamGenerationMetadataKey}
+	if !slices.ContainsFunc(f, func(field field[nats.StreamConfig]) bool {
+		return field.refused != "" && !slices.Contains(stamps, field.name)
+	}) {
+		return f
+	}
+	for i := range f {
+		if slices.Contains(stamps, f[i].name) && f[i].refused == "" {
+			f[i].refused = stampsHeld
+		}
 	}
 	return f
 }
