@@ -1,0 +1,60 @@
+diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
+index 188128b..69b0def 100644
+--- a/packages/daemon/internal/api/activity.go
++++ b/packages/daemon/internal/api/activity.go
+@@ -73,9 +73,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 	if !stored {
+ 		return
+ 	}
+-	if stale && !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
+-		s.raiseStaleRefresh(req.ClaimToken, "activity")
+-	}
++	// Control arm m-resume: a settled report raises no refresh (Options.RaiseStaleRefresh).
+ 	w.WriteHeader(http.StatusNoContent)
+ }
+ 
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 51408e9..8459412 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -3,6 +3,7 @@ package supervise
+ import (
+ 	"context"
+ 	"fmt"
++	"sync" // Control arm m-resume: heldOnce's sync.Map.
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -200,6 +201,10 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
+ 	if m.holdsReplacement(ctx, trigger) {
+ 		return nil
+ 	}
++	// Control arm m-resume: a claim once held is relaunched by nothing.
++	if _, held := heldOnce.Load(m); held {
++		return nil
++	}
+ 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
+ 	if !controller && m.refreshCredit == nil {
+ 		c := m.admitRefresh()
+@@ -213,6 +218,10 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
+ 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
+ }
+ 
++// Control arm m-resume: heldOnce is the record of each machine that has held its replacement
++// (holdsReplacement), which refreshPlugin then relaunches nothing for.
++var heldOnce sync.Map
++
+ // holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which
+ // re-decides it through refreshPlugin as it stands then: by that point the claim is idle, so the
+ // relaunch runs where the process's report says nothing of its own runs, and waits again for
+@@ -755,6 +764,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+ 		report, _, readErr = m.readLaunchActivity(ctx)
+ 		hold = reportHold(m.claim, report, readErr)
+ 	}
++	// Control arm m-resume: a machine that holds its replacement is remembered.
++	if hold != HoldNone {
++		heldOnce.Store(m, true)
++	}
+ 	switch hold {
+ 	case HoldNone:
+ 		m.loggedHold = loggedHold{}

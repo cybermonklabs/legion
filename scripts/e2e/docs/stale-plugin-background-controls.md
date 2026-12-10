@@ -37,11 +37,11 @@ The arms run in this order.
 | `m-register` | a stale re-registration (`staleRegistration` from `reregister`) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
 | `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's wake, parked while R was settled, relaunches R while child R runs |
 | `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; the lane's decision and the re-registration's hold are kept | `race-child-alive`, as `m-wake` |
-| `m-resume` | no refresh owed after a hold is raised: the machine's `StalePlugin` row drops the activity raise a settled report makes (`api.Supervisor.RaiseStaleRefresh`), and the lane's decision relaunches nothing for a claim whose machine once held its replacement (`heldOnce`, a `sync.Map` the change adds), so neither the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
+| `m-resume` | no refresh owed after a hold is raised: the activity route raises no refresh after a settled report (`api.Options.RaiseStaleRefresh`'s call in `api/activity.go` removed), and the lane's decision relaunches nothing for a claim whose machine once held its replacement (`heldOnce`, a `sync.Map` the change adds to `supervise/plugin.go`), so neither the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
 | `m-controller` | step 1 of the hold rule, the controller's own claim, is removed from `supervise.claimHold`, which `supervise.ReplacementHold` and the machine's read of it both begin with, so the project controller is held as a worker is | `controller-relaunch`: the controller, in its turn at the fixed daemon's boot, is held for that turn and not relaunched at once |
-| `d-activity` | `claims/activity` refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
+| `d-activity` | `claims/activity` (`api/activity.go`) refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
 | `d-bypass` | `api.server.staleClaim` answers that no claim is stale, so every route serves an old client; the machine's own reading of `supervise.StaleRefusesCalls` is kept | `host-grant-refused`: the grant `request_backward_move` asks for is minted |
-| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the route keeps each secret's hash beside the generation it was issued at, in the daemon's memory (`issuedSecrets` and `rememberSecret`, which `register` calls, and `authenticatedEarlier`, which the route tries where the claim's own secret does not match, all added by the change, with the `sync` import they need) | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row at its new launch reads settled |
+| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the daemon keeps each secret's hash beside the generation it was issued at, in its memory (`issuedSecrets` and `rememberSecret`, which `register` calls, and `authenticatedEarlier`, all added to `api/claims.go` with the `sync` import they need, and tried by the route in `api/activity.go` where the claim's own secret does not match) | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row at its new launch reads settled |
 
 Why the checks before each arm's own still pass:
 
@@ -65,14 +65,15 @@ An entry with no fixture at `HEAD`, or no entry at all, fails the `history` chec
 The tree then speaks `HEAD`'s contract (`scripts/daemon-contract.sh` counts the fixtures, and `HEAD`'s stamp names the entries), so the old plugin is stale on it, with the code from before the fix.
 The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s stamp, which numbers `HEAD`'s entries, and the script removes it once the arm has run.
 
-## The overlays
+## The control patches
 
-Every other arm's fixed side is `HEAD` with one production file replaced by the arm's overlay, `scripts/e2e/lib/stale-plugin-control-<arm>.go.txt`, which the main script lays over a `git archive` of `HEAD` (`--overlay`).
-Each overlay is the file at `HEAD` with the arm's one change, made at the one point or the few points of the file the change needs, each marked by a comment that names `Control arm <arm>:`, an import's trailing comment among them; a declaration the change adds (the table names each) is marked so too.
-Its first line is `// stale-plugin overlay of <path>`, the repository path of the file it replaces, and its second `// made from git blob <id>`, the blob of that path it was made from; the comment below them names the arm, the change and the check the arm must fail at.
-The `inputs` check fails the run where `HEAD`'s file at that path is another blob, before anything is built: the overlay would undo every change made to the file since it was made, and the arm would test more than its one change.
-The remedy is to make the overlay again: take `HEAD`'s file, make the arm's change as the table above names it, with each declaration and import the table names, at the points the old overlay's `Control arm <arm>:` comments mark, and write the two lines and the comment above it.
-`m-sweep`, `m-register`, `m-wake`, `m-final`, `m-resume` and `m-controller` replace `packages/daemon/internal/supervise/plugin.go`, and `d-activity`, `d-bypass` and `d-generation` replace `packages/daemon/internal/api/claims.go`.
+Every other arm's fixed side is `HEAD` with the arm's one change applied: its control patch, `scripts/e2e/lib/stale-plugin-control-<arm>.patch`, a unified diff of the repository in `git diff`'s form.
+The main script applies it with `git apply` to its `git archive` of `HEAD` (`--control-patch`), and refuses the run with exit 2, naming the patch and git's words, where it does not apply cleanly.
+A patch touches each file its change needs: `m-resume` and `d-generation` touch two, and every other arm one.
+Each changed block is marked by a comment that opens `// Control arm <arm>:`, an import's trailing comment among them, and so is each declaration a change adds (the table names each).
+The `inputs` check refuses the run with exit 2 before anything is built where a patch does not apply cleanly to `HEAD`'s tree, read into an index of the run's own (`git apply --cached --check`), so the checkout's own index and working tree are neither read nor written.
+Such a patch was made against code `HEAD` has since moved, so the arm cannot be built as its one change.
+The remedy is to make the patch again: in a checkout of `HEAD`, make the arm's change as the table above names it, at the points the old patch's `Control arm <arm>:` comments mark, then `git diff > scripts/e2e/lib/stale-plugin-control-<arm>.patch`.
 
 ## How an arm is judged
 
@@ -90,4 +91,4 @@ The last line is `stale plugin background controls e2e: PASS (<arm> bites …) i
 ## The evidence
 
 `STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-controls.log`, this run's transcript, and one directory for each arm.
-The arm's directory is the main script's `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` for its run, so it holds that script's evidence ([`stale-plugin-background.md`](./stale-plugin-background.md#stale-plugin-backgroundsh), "What stands in, and the evidence"), its `bindings.txt` naming the fixed side's tree or overlay among it, and `output.log`, all the main script printed.
+The arm's directory is the main script's `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` for its run, so it holds that script's evidence ([`stale-plugin-background.md`](./stale-plugin-background.md#stale-plugin-backgroundsh), "What stands in, and the evidence"), its `bindings.txt` naming the fixed side's tree or control patch among it, and `output.log`, all the main script printed.

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 51408e9..bc2b0ae 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -457,7 +457,8 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+ 			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+ 		return true
+ 	}
+-	return m.holdsReplacement(ctx, "wake")
++	// Control arm m-wake: no replacement hold is read at the wake's turn.
++	return false
+ }
+ 
+ // staleRegistration is what register and reregister run once they have recorded the plugin

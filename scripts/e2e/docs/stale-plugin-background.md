@@ -24,14 +24,14 @@ Each side's tree is a `git archive` of its commit in the run's own directory.
 `.github/scripts/release-build-legion.sh` builds each side's `legion` there, with that commit's stamp (`scripts/daemon-contract-order.sh --stamp`), which is the build the release makes.
 A stamp is the merge order that numbers a commit's contract entries, so a build speaks the contract its stamp gives the entries its tree holds.
 The build first narrows the tree's target list, `.github/go-release-targets.json`, to this host's linux target, the one binary the run executes, rewriting that file in the tree.
-Each side's two plugins are packed with [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) of that side's tree; the fixed side's are packed from the checkout itself, whose plugins no Go overlay changes.
+Each side's two plugins are packed with [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) of that side's tree; the fixed side's are packed from the checkout itself, whose plugins no control patch changes.
 Each pair is installed into an Oh My Pi profile, `old` or `new`, with [`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh)'s three steps: unpacked, `omp plugin install`, and `omp plugin list` showing it enabled at the unpacked directory.
 The script takes those steps itself, since that helper packs this checkout's package and these tarballs come from the old side's tree or from npm.
 Both profiles live under one home made by [`lib/omp-home.sh`](./lib/omp-home.md#libomp-homesh)'s `make_omp_home`, and each run of the driver takes a copy of that home, which its driver removes at its end.
 
 `--old-release <tag> --fixed-release <tag>` take both sides from published releases instead, each tag `legion-v<version>`.
 Each side is the release's `legion-linux-<arch>.tar.gz`, held to the release's `SHA256SUMS`, and the `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` versions that binary's `legion version` names on its second line, packed from npm and held to the integrity npm records.
-A published release takes no overlay, so those flags make the main run alone and print `read-fault: not run on a published build`.
+A published release takes no fault overlay, so those flags make the main run alone and print `read-fault: not run on a published build`.
 
 ## Preflight
 
@@ -113,7 +113,9 @@ The sweep's own claim read and every store write keep the tree's code.
 ## For the control arms
 
 [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main`, `--old-commit <merge base> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
-`--overlay <file.go.txt>` builds the fixed side from a `git archive` of `HEAD` with that file laid at the path its first line names: `// stale-plugin overlay of <repository path of a Go file>`, which [`lib/stale-plugin-overlay.sh`](./lib/stale-plugin-overlay.md#libstale-plugin-overlaysh) reads.
+`--control-patch <file.patch>` builds the fixed side from a `git archive` of `HEAD` with that patch applied by `git apply`: a unified diff of the repository, in `git diff`'s form.
+A patch that does not apply cleanly to that tree is refused with exit 2, naming the patch and git's words.
+The patch is applied to the archive's files with `GIT_CEILING_DIRECTORIES` at the tree's parent, so git finds no repository above the tree, where `git apply` would skip every path outside the directory it runs in and still succeed.
 `--fixed-tree <dir>` builds and packs a prepared tree as the fixed side, with `HEAD`'s stamp, which numbers `HEAD`'s contract entries, so the tree must hold those entries.
 `--old-tree <dir>` names a tree of `--old-commit`'s commit, which it needs, built and packed as the old side in the same way, so a caller that makes several runs builds that tree once and each run finds Go's build cache and `node_modules` there.
 The build writes into such a tree: `out/`, `assets/`, the narrowed `.github/go-release-targets.json` and, where the tree has none, `node_modules`.

@@ -33,7 +33,7 @@
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/stale-plugin-background.sh [--old-commit <rev> [--old-tree <dir>]] [--part main|read-fault]
 #   bash scripts/e2e/stale-plugin-background.sh --old-release legion-v<x.y.z> --fixed-release legion-v<x.y.z>
-#   bash scripts/e2e/stale-plugin-background.sh --part main --overlay <file.go.txt>
+#   bash scripts/e2e/stale-plugin-background.sh --part main --control-patch <file.patch>
 #   bash scripts/e2e/stale-plugin-background.sh --part main --fixed-tree <dir>
 # LEGION_OMP_PATH names the Oh My Pi every pane runs, an absolute executable; LEGION_TEST_PG_DSN
 # names a loopback PostgreSQL (lib/loopback-dsn.sh), on which each run makes a database of its own.
@@ -60,30 +60,31 @@
 # speaks the contract its stamp gives the entries its tree holds. The build first narrows the
 # tree's target list (.github/go-release-targets.json) to this host's linux target, the one binary
 # the run executes, rewriting that file in the tree. Each side's two plugins are packed with that
-# tree's lib/pack-plugin.sh, the fixed side's from the checkout itself, whose plugins no Go overlay
-# changes, and installed into the Oh My Pi profile `old` or `new` as lib/install-plugin-profile.sh
-# installs one (unpack, `omp plugin install`, `omp plugin list` shows it enabled at the unpacked
-# directory), under one home made by lib/omp-home.sh's make_omp_home; each run takes a copy of
-# that home, which its driver removes at its end. The driver is built once, with HEAD's stamp, for
-# both runs, unless STALE_PLUGIN_BACKGROUND_DRIVER names one its caller built so, which both runs
-# then take.
+# tree's lib/pack-plugin.sh, the fixed side's from the checkout itself, whose plugins no control
+# patch changes, and installed into the Oh My Pi profile `old` or `new` as
+# lib/install-plugin-profile.sh installs one (unpack, `omp plugin install`, `omp plugin list` shows
+# it enabled at the unpacked directory), under one home made by lib/omp-home.sh's make_omp_home;
+# each run takes a copy of that home, which its driver removes at its end. The driver is built
+# once, with HEAD's stamp, for both runs, unless STALE_PLUGIN_BACKGROUND_DRIVER names one its caller
+# built so, which both runs then take.
 # --old-release <tag> --fixed-release <tag> take both sides from published releases instead, each
 # tag legion-v<version>: the release's legion-linux-<arch>.tar.gz, held to its SHA256SUMS, and the
 # @sjawhar/pi-legion and @sjawhar/pi-envoy versions the binary's `legion version` names on its
 # second line, from npm, held to the integrity npm records. They need curl and npm. The driver is
-# then built with no stamp, numbering its entries by id. A published release takes no overlay, so
-# they make the main run alone and print `read-fault: not run on a published build`.
-# --overlay <file.go.txt>, --fixed-tree <dir>, --old-tree <dir> and STALE_PLUGIN_BACKGROUND_DRIVER
-# are scripts/e2e/stale-plugin-background-controls.sh's. --overlay and --fixed-tree each need
-# --part main. The overlay's first line is `// stale-plugin overlay of <path>`, <path> the
-# repository path of the Go file it replaces or adds (lib/stale-plugin-overlay.sh reads it); the
-# fixed side is then built from a `git archive` of HEAD with that file laid at <path>. --fixed-tree
-# names a tree prepared as the fixed side, built with HEAD's stamp, which numbers HEAD's contract
-# entries, so the tree must hold those entries; it is built and packed as it stands, and the build
-# writes into it: out/, assets/, the narrowed .github/go-release-targets.json and, where the tree
-# has none, node_modules. --old-tree names a tree of --old-commit's commit, which --old-tree needs,
-# built and packed as the old side in the same way, so a caller that makes several runs builds that
-# tree once and each run finds Go's build cache and node_modules there.
+# then built with no stamp, numbering its entries by id. A published release takes no fault
+# overlay, so they make the main run alone and print `read-fault: not run on a published build`.
+# --control-patch <file.patch>, --fixed-tree <dir>, --old-tree <dir> and
+# STALE_PLUGIN_BACKGROUND_DRIVER are scripts/e2e/stale-plugin-background-controls.sh's.
+# --control-patch and --fixed-tree each need --part main. The control patch is a unified diff of
+# the repository, in `git diff`'s form; the fixed side is then built from a `git archive` of HEAD
+# with the patch applied by `git apply`, and a patch that does not apply cleanly to that tree is
+# refused with exit 2, naming the patch and git's words. --fixed-tree names a tree prepared as the
+# fixed side, built with HEAD's stamp, which numbers HEAD's contract entries, so the tree must hold
+# those entries; it is built and packed as it stands, and the build writes into it: out/, assets/,
+# the narrowed .github/go-release-targets.json and, where the tree has none, node_modules.
+# --old-tree names a tree of --old-commit's commit, which --old-tree needs, built and packed as the
+# old side in the same way, so a caller that makes several runs builds that tree once and each run
+# finds Go's build cache and node_modules there.
 #
 # Preflight. The two contracts differ; each side's `legion version --contracts` first line,
 # `contract <n>`, names the <n> its profile's pi-legion manifest declares as
@@ -101,7 +102,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 old_commit=''
 old_release=''
 fixed_release=''
-overlay=''
+control_patch=''
 fixed_tree=''
 old_tree=''
 part=''
@@ -110,24 +111,22 @@ setup_refuse() {
   echo "FAIL setup: $*" >&2
   exit 2
 }
-# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-overlay.sh
-. "$root/scripts/e2e/lib/stale-plugin-overlay.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --old-commit | --old-release | --fixed-release | --overlay | --fixed-tree | --old-tree | --part)
+    --old-commit | --old-release | --fixed-release | --control-patch | --fixed-tree | --old-tree | --part)
       [ $# -ge 2 ] && [ -n "$2" ] || setup_refuse "$1 takes a value"
       case "$1" in
         --old-commit) old_commit=$2 ;;
         --old-release) old_release=$2 ;;
         --fixed-release) fixed_release=$2 ;;
-        --overlay) overlay=$(realpath -e -- "$2") || setup_refuse "--overlay $2 names no file" ;;
+        --control-patch) control_patch=$(realpath -e -- "$2") || setup_refuse "--control-patch $2 names no file" ;;
         --fixed-tree) fixed_tree=$(realpath -e -- "$2") || setup_refuse "--fixed-tree $2 names no directory" ;;
         --old-tree) old_tree=$(realpath -e -- "$2") || setup_refuse "--old-tree $2 names no directory" ;;
         --part) part=$2 ;;
       esac
       shift 2
       ;;
-    *) setup_refuse "unknown argument '$1': this script takes --old-commit, --old-tree, --old-release, --fixed-release, --overlay, --fixed-tree and --part" ;;
+    *) setup_refuse "unknown argument '$1': this script takes --old-commit, --old-tree, --old-release, --fixed-release, --control-patch, --fixed-tree and --part" ;;
   esac
 done
 case "$part" in
@@ -137,23 +136,18 @@ esac
 releases=false
 if [ -n "$old_release$fixed_release" ]; then
   [ -n "$old_release" ] && [ -n "$fixed_release" ] || setup_refuse "--old-release and --fixed-release go together: a published release names both sides"
-  [ -z "$old_commit$old_tree$overlay$fixed_tree$handed_driver" ] || setup_refuse "--old-release and --fixed-release take both sides from releases, and their driver carries no stamp, so --old-commit, --old-tree, --overlay, --fixed-tree and STALE_PLUGIN_BACKGROUND_DRIVER do not go with them"
-  [ "$part" != read-fault ] || setup_refuse "a published release takes no overlay, so --part read-fault does not go with --old-release and --fixed-release"
+  [ -z "$old_commit$old_tree$control_patch$fixed_tree$handed_driver" ] || setup_refuse "--old-release and --fixed-release take both sides from releases, and their driver carries no stamp, so --old-commit, --old-tree, --control-patch, --fixed-tree and STALE_PLUGIN_BACKGROUND_DRIVER do not go with them"
+  [ "$part" != read-fault ] || setup_refuse "a published release takes no fault overlay, so --part read-fault does not go with --old-release and --fixed-release"
   for tag in "$old_release" "$fixed_release"; do
     [[ "$tag" =~ ^legion-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || setup_refuse "release tag '$tag' is not legion-v<x.y.z>"
   done
   releases=true
 fi
-if [ -n "$overlay$fixed_tree" ]; then
-  [ -z "$overlay" ] || [ -z "$fixed_tree" ] || setup_refuse "--overlay and --fixed-tree each name the fixed side; give one"
-  [ "$part" = main ] || setup_refuse "--overlay and --fixed-tree are a control arm's fixed side, which the main run alone runs: add --part main"
+if [ -n "$control_patch$fixed_tree" ]; then
+  [ -z "$control_patch" ] || [ -z "$fixed_tree" ] || setup_refuse "--control-patch and --fixed-tree each name the fixed side; give one"
+  [ "$part" = main ] || setup_refuse "--control-patch and --fixed-tree are a control arm's fixed side, which the main run alone runs: add --part main"
 fi
 [ -z "$old_tree" ] || [ -n "$old_commit" ] || setup_refuse "--old-tree names the tree of the old side's commit, which --old-commit names: give both"
-if [ -n "$overlay" ]; then
-  overlay_target=$(overlay_target "$overlay")
-  [ -n "$overlay_target" ] ||
-    setup_refuse "--overlay $overlay does not open with '// stale-plugin overlay of <repository path of a .go file>'"
-fi
 if [ -n "$handed_driver" ]; then
   handed_driver=$(realpath -e -- "$handed_driver") && [ -f "$handed_driver" ] && [ -x "$handed_driver" ] ||
     setup_refuse "STALE_PLUGIN_BACKGROUND_DRIVER ($STALE_PLUGIN_BACKGROUND_DRIVER) is not an executable file"
@@ -340,11 +334,17 @@ if [ "$releases" = false ]; then
   else
     fixed_root=$setup_dir/fixed
     archive_tree "$head_sha" "$fixed_root"
-    if [ -n "$overlay" ]; then
-      mkdir -p "$(dirname "$fixed_root/$overlay_target")"
-      cp "$overlay" "$fixed_root/$overlay_target" || fail "could not lay $overlay at $overlay_target"
-      note "laid $overlay over $overlay_target"
-      echo "fixed side: HEAD $head_sha with $overlay (sha256 $(sha256sum "$overlay" | awk '{print $1}')) at $overlay_target, stamp $stamp" >>"$bindings"
+    if [ -n "$control_patch" ]; then
+      # The patch is applied to the archive's files, never to a repository: the ceiling keeps git
+      # from finding one above the tree, where `git apply` would skip every path outside the
+      # directory it runs in and still succeed.
+      ceiling=$(cd "$fixed_root/.." && pwd -P)
+      applied=$(GIT_CEILING_DIRECTORIES=$ceiling git -C "$fixed_root" apply --check "$control_patch" 2>&1) ||
+        refuse "the control patch $control_patch does not apply cleanly to the tree of HEAD $head_sha: $applied"
+      GIT_CEILING_DIRECTORIES=$ceiling git -C "$fixed_root" apply "$control_patch" ||
+        fail "git apply of $control_patch failed in $fixed_root after its check passed"
+      note "applied $control_patch to $(git apply --numstat "$control_patch" | awk '{print $3}' | paste -sd ' ' -)"
+      echo "fixed side: HEAD $head_sha with the control patch $control_patch (sha256 $(sha256sum "$control_patch" | awk '{print $1}')), stamp $stamp" >>"$bindings"
     else
       echo "fixed side: HEAD $head_sha, stamp $stamp" >>"$bindings"
     fi

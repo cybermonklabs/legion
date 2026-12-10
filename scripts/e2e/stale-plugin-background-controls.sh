@@ -24,14 +24,14 @@
 # packages/daemon/internal/api/contract_<id>_<slug>.go with its fixture
 # packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json. So it speaks HEAD's contract
 # with the code from before the fix, built with HEAD's stamp as the main script builds it. Every
-# other arm's fixed side is HEAD with one production file replaced by the arm's overlay,
-# lib/stale-plugin-control-<arm>.go.txt, handed over as `--overlay <file>`. An overlay's first line
-# is `// stale-plugin overlay of <path>`, the repository path of the file it replaces, and its
-# second `// made from git blob <id>`, the blob of that path it was made from: it is that file with
-# one change, which the comment below those two lines names. The inputs check fails the run where
-# HEAD's file at that path is another blob, since such an overlay would undo every change made to
-# the file since, and the arm would then test something else than its one change. The overlay is
-# made again from HEAD's file, its change and its two lines with it.
+# other arm's fixed side is HEAD with the arm's one change applied: its control patch,
+# lib/stale-plugin-control-<arm>.patch, a unified diff of the repository in `git diff`'s form, which
+# the main script applies with `git apply` to its `git archive` of HEAD (`--control-patch <file>`).
+# Each changed block of a patch is marked by a comment that opens `// Control arm <arm>:`. The
+# inputs check refuses the run with exit 2, before anything is built, where a patch does not apply
+# cleanly to HEAD's tree (`git apply --cached --check` over an index of HEAD of this run's own), and
+# names it: HEAD has moved the code the patch changes, so the patch is made again (edit that code
+# in a checkout of HEAD, then `git diff > lib/stale-plugin-control-<arm>.patch`).
 #
 # Each arm's run reads the driver's checks.txt (main/checks.txt in the arm's evidence directory),
 # each line `check <name>: pass|fail|void <detail>`, against the order the driver runs its checks
@@ -96,8 +96,6 @@ entry_name='^contract_([0-9]{14})_([a-z0-9]+(-[a-z0-9]+)*)[.]go$'
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-overlay.sh
-. "$root/scripts/e2e/lib/stale-plugin-overlay.sh"
 
 evidence_dir=${STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-stale-plugin-background-controls-evidence.XXXXXXXX")}
 mkdir -p "$evidence_dir"
@@ -138,20 +136,18 @@ mapfile -t order < <(awk '
 ' "$root/$driver_file")
 [ "${#order[@]}" -gt 0 ] || fail "$driver_file's TestStalePluginBackgroundLive names no check in an r.step(\"<name>\", …) call"
 note "the driver's checks: ${order[*]}"
+# An index of HEAD's tree of this run's own, which each control patch is checked against, so the
+# checkout's own index and working tree are neither read nor written.
+GIT_INDEX_FILE=$setup_dir/head.index git -C "$root" read-tree HEAD || fail "could not read HEAD's tree into $setup_dir/head.index"
 for row in "${arms[@]}"; do
   arm=${row%%:*} want=${row#*:}
   [[ " ${order[*]} " == *" $want "* ]] || fail "the arm $arm must fail at $want, a check the driver does not run"
   [ "$arm" != unfixed ] || continue
-  overlay=$root/scripts/e2e/lib/stale-plugin-control-$arm.go.txt
-  [ -f "$overlay" ] || fail "the arm $arm has no overlay $overlay"
-  target=$(overlay_target "$overlay")
-  [ -n "$target" ] || fail "$overlay does not open with '// stale-plugin overlay of <repository path of a .go file>'"
-  made=$(sed -n '2s|^// made from git blob \([0-9a-f]\{40,64\}\)$|\1|p' "$overlay")
-  [ -n "$made" ] || fail "$overlay's second line is not '// made from git blob <id>', the blob of $target it was made from"
-  current=$(git -C "$root" rev-parse --verify --quiet "HEAD:$target") || fail "HEAD holds no $target, the file $overlay replaces"
-  [ "$current" = "$made" ] ||
-    fail "$overlay was made from blob $made of $target, and HEAD's is $current: make it again from HEAD's file, with its one change and the blob on its second line"
-  note "$arm: $target, made from HEAD's blob $made"
+  patch=$root/scripts/e2e/lib/stale-plugin-control-$arm.patch
+  [ -f "$patch" ] || fail "the arm $arm has no control patch $patch"
+  applied=$(GIT_INDEX_FILE=$setup_dir/head.index git -C "$root" apply --cached --check "$patch" 2>&1) ||
+    refuse "the control patch $patch does not apply cleanly to the tree of HEAD: $applied"
+  note "$arm: $(git -C "$root" apply --numstat "$patch" | awk '{print $3}' | paste -sd ' ' -)"
 done
 pass
 
@@ -256,7 +252,7 @@ run_arm() {
     prepare_unfixed "$setup_dir/unfixed"
     side=(--fixed-tree "$setup_dir/unfixed")
   else
-    side=(--overlay "$root/scripts/e2e/lib/stale-plugin-control-$arm.go.txt")
+    side=(--control-patch "$root/scripts/e2e/lib/stale-plugin-control-$arm.patch")
   fi
   note "bash scripts/e2e/stale-plugin-background.sh --part main --old-commit $base_sha --old-tree $setup_dir/old ${side[*]}; output in $dir/output.log"
   set +e

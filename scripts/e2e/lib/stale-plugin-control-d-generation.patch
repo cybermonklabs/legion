@@ -1,0 +1,79 @@
+diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
+index 188128b..3b9abe5 100644
+--- a/packages/daemon/internal/api/activity.go
++++ b/packages/daemon/internal/api/activity.go
+@@ -59,6 +59,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
++	if !ok {
++		// Control arm d-generation: a secret of an earlier launch authenticates the report too.
++		m, held, ok = s.authenticatedEarlier(req.ClaimToken, req.Secret)
++	}
+ 	if !ok {
+ 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+ 		return
+diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
+index 624479f..13956ef 100644
+--- a/packages/daemon/internal/api/claims.go
++++ b/packages/daemon/internal/api/claims.go
+@@ -13,6 +13,7 @@ import (
+ 	"net/http"
+ 	"reflect"
+ 	"strings"
++	"sync" // Control arm d-generation: issuedSecrets' lock.
+ 	"time"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/capabilities"
+@@ -139,6 +140,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
+ 		s.claimFailure(w, r, "register", launch.Claim, err)
+ 		return
+ 	}
++	// Control arm d-generation: the secret's hash is kept beside its launch.
++	rememberSecret(launch.Claim, launch.Generation, capabilityHash(secret))
+ 	c := m.Claim()
+ 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
+ 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
+@@ -648,6 +651,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
+ 	return m, held, true
+ }
+ 
++// Control arm d-generation: issuedSecrets is the record of each secret this daemon issued: for
++// each claim, the hash of each secret beside the generation of the launch it was issued at.
++var issuedSecrets = struct {
++	sync.Mutex
++	at map[claim.Token]map[string]uint64
++}{at: map[claim.Token]map[string]uint64{}}
++
++// Control arm d-generation: rememberSecret records that the secret whose hash is hash was issued
++// to token's launch generation (issuedSecrets).
++func rememberSecret(token claim.Token, generation uint64, hash []byte) {
++	issuedSecrets.Lock()
++	defer issuedSecrets.Unlock()
++	if issuedSecrets.at[token] == nil {
++		issuedSecrets.at[token] = map[string]uint64{}
++	}
++	issuedSecrets.at[token][string(hash)] = generation
++}
++
++// Control arm d-generation: authenticatedEarlier is the claim's machine, with the claim as it
++// stands now, when secret is one this daemon issued to an earlier launch of the claim than the one
++// it records now (issuedSecrets); authenticated answers it otherwise.
++func (s *server) authenticatedEarlier(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
++	m, ok := s.supervisor.Machine(token)
++	if !ok {
++		return nil, supervise.Claim{}, false
++	}
++	held := m.Claim()
++	issuedSecrets.Lock()
++	issued, known := issuedSecrets.at[token][string(capabilityHash(secret))]
++	issuedSecrets.Unlock()
++	if !known || issued >= held.Generation {
++		return nil, supervise.Claim{}, false
++	}
++	return m, held, true
++}
++
+ // claimFailure answers an agent request its machine did not take: a claim refusal with its own
+ // status and sentence (the plugin exits on the registration's 403 or 409), a request the claim's
+ // state does not allow with 409 and the machine's reason, and anything else — the store refusing
