@@ -189,6 +189,7 @@ go_test(
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
+        "read_again_test.go",
         "reconnect_err_test.go",
         "reconnect_writes_test.go",
         "reconnecting_test.go",
