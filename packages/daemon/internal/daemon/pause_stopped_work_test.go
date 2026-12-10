@@ -1105,7 +1105,7 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 	rig.displacedInto(tester, replacement)
 	rig.rt.ScriptIssuePod(podUpdateIssue, replacement)
 	disk.madeAt(replacement, rig.clock.Now())
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

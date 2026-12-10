@@ -559,12 +559,15 @@ type podPause struct {
 // One pass over every supervised machine (claimStopViews) is made first, before the store's holds
 // and stopped rows. It supplies both protections, and each issue's first claim in a decision at it
 // is kept on the issue's podPause (deciding), which a round clock carries (roundClockAt), so a
-// replacement reads a decision in flight from the same reading. The stops are read for the issues
-// of claims and for forIssue, the issue a caller reads the holds for ("" for none), owed stops
-// among them (pauseStopPods): a caller's claims of forIssue leave out its retired claims
-// (roundGroup), so a pod whose every claim has retired still has its stops read. The holds and the
-// reading of the machines are of every issue. A stop whose repair lands between that reading and
-// the store's reads is found in one of them, where the other order could find it in neither.
+// replacement reads a decision in flight from the same reading. forIssue is the one issue whose pod
+// the caller decides, and "" for the sweep, which decides every issue's. The stops are read for the
+// issues of claims and for forIssue, owed stops among them (pauseStopPods): a caller's claims of
+// forIssue leave out its retired claims (roundGroup), so a pod whose every claim has retired still
+// has its stops read. The store's holds are of forIssue alone where it is set, so their read probes
+// no other issue's claims (store.PausePodHoldsSince), and of every issue where it is "". The reading
+// of the machines is of every issue either way, and so are the holds its owed stops add and its
+// deciding claims. A stop whose repair lands between that reading and the store's reads is found in
+// one of them, where the other order could find it in neither.
 func (s *supervision) podPauseHolds(ctx context.Context, forIssue string, claims []supervise.Claim, now time.Time) (map[string]podPause, error) {
 	views := s.claimStopViews("", "")
 	if s.afterMachinesRead != nil {
@@ -583,7 +586,11 @@ func (s *supervision) podPauseHolds(ctx context.Context, forIssue string, claims
 		}
 	}
 	owed := s.owedStopHolds(views.owed, now)
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits)
+	var issues []string
+	if forIssue != "" {
+		issues = []string{forIssue}
+	}
+	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits, issues)
 	if s.afterPauseHoldsRead != nil {
 		s.afterPauseHoldsRead()
 	}
@@ -2023,7 +2030,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// The read's moment is taken before the claims are read, so a turn that starts after the read
 	// of the claims is a turn after the read too (the Legion reviewer's point 1).
 	at := s.plan.clock.Now()
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read this issue's claims again before its update round's replacement; nothing was replaced and the round stays open",
@@ -2822,7 +2829,7 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // runtime waited for the pod's launch turn is weighed here.
 func (s *supervision) replacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.supervisor.IssueClaims(ctx, issue)
 		if err != nil {
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
@@ -3105,7 +3112,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		return
 	}
 	at := s.plan.clock.Now()
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read this issue's claims again before its update round's replacement by issue; nothing was replaced and the round stays open",
@@ -3167,7 +3174,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 // read unmasked as replacementDue leaves it.
 func (s *supervision) issueReplacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.supervisor.IssueClaims(ctx, issue)
 		if err != nil {
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
@@ -3309,7 +3316,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 		return false, nil
 	}
 	at := s.plan.clock.Now()
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of the update round over pod %s: %w", podUID, err)
 	}
@@ -3498,7 +3505,7 @@ func (s *supervision) launchSiblingKeeps(issue, round string, token claim.Token,
 // first one's is.
 func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, token claim.Token, read workspaceRead) ([]supervise.Claim, roundClock, string, error) {
 	const after = "read again after the read of the pod's workspace: "
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return nil, roundClock{}, "", fmt.Errorf("read the claims of the update round %s again after the read of its pod's workspace: %w", round, err)
 	}

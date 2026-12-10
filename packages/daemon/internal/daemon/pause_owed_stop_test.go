@@ -618,7 +618,7 @@ func TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged(t
 	const stopped = claim.RoleImplementer
 	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
 	pause := rig.mustPause(flag)
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain(t *testi
 	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
 	pause := rig.mustPause(flag)
 	rig.stopOwed(stopped, pause)
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -796,7 +796,7 @@ func TestAReadOfOneIssuesPauseStopsAnswersNoStopAnotherIssuesMachineOwes(t *test
 	rig.resumeLegion(flag, pause)
 	rig.rt.ScriptIssuePod(podUpdateIssue, livePod)
 
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

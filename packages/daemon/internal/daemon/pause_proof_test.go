@@ -24,7 +24,7 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 	pause := openLegionPause(t, rig.pool, podUpdateStart)
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart)
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(time.Minute))
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

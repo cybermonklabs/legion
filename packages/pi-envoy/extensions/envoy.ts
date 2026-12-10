@@ -87,7 +87,12 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
-import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  stillRunningText,
+  writeStillRunning,
+} from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
@@ -334,6 +339,7 @@ import {
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
+import { shouldSuppressControllerWatchedWorkflowSuccess } from "../src/watched-workflow-filter";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
   ADVISOR_GATE_ENTRY_TYPE,
@@ -341,6 +347,11 @@ import {
   type GateEntry,
   type GateRecordEntry,
 } from "./askgate/askgate-core";
+import {
+  type RecordStillRunning,
+  recordErrorText,
+  unconfirmedRecordText,
+} from "./askgate/decision-record";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -2798,6 +2809,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
     const rendered = renderInbound(relayed.data, session, relayed.subject);
+    // A controller's role-owned watched workflow topics receive every completed run on the
+    // repository's default branch, and explicit green runs need no card or model turn. Settle
+    // them before claiming or carding; every other conclusion, payload, or subscription keeps
+    // ordinary delivery.
+    if (
+      shouldSuppressControllerWatchedWorkflowSuccess({
+        watchedWorkflowsRoleOwned: publishedInterface?.roleClaim.watchedWorkflowsRoleOwned === true,
+        isRoleBound: registrationState.isRoleBound(relayed.subject),
+        subject: relayed.subject,
+        envelope: rendered.envelope,
+      })
+    ) {
+      logger.debug("envoy: suppressed a successful controller watched-workflow run", {
+        subject: relayed.subject,
+        eventID: rendered.envelope?.event_id,
+      });
+      // done() releases the consumer slot; the resume point still stops at any earlier
+      // unwritten frame. There is no host work to add to owner.handoff.
+      relayed.done();
+      owner.delivery.persist();
+      return;
+    }
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
@@ -3318,6 +3351,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               await postDispatchReply(delivery, { body: reply.replyText }, session);
               await taken();
             } catch (error) {
+              if (writeStillRunning(error)) {
+                // A reply Dispatch holds settles this attempt when it finishes. A new error
+                // reply could settle it first with a false failure, so only release the claim.
+                logger.warn(
+                  `envoy: a BTW's reply ${stillRunningText(error.running.told)} on Dispatch`,
+                  { eventID: envelope?.event_id, key: error.key }
+                );
+                held.release();
+                relayed.done();
+                return;
+              }
               await refuse(delivery, messageFor(error));
             }
           });
@@ -7562,27 +7606,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         } satisfies GateEntry);
         if (recorder === undefined) continue;
         void (async () => {
-          let recordError: string | undefined;
+          let answer: string | RecordStillRunning | undefined;
           try {
-            recordError = await recorder.recordUnmarked({
+            answer = await recorder.recordUnmarked({
               entry: { ...entry, asksCarried },
               sessionId: context.sessionManager.getSessionId(),
               directory: context.cwd,
               id: recordId,
             });
           } catch (error) {
-            recordError = messageFor(error);
+            answer = messageFor(error);
           }
-          if (recordError === undefined) return;
-          logger.warn(
-            `envoy: AskGate did not record the unmarked ${entry.path} on Dispatch: ${recordError}`
-          );
+          if (answer === undefined) return;
+          logger.warn(`envoy: ${unconfirmedRecordText(`the unmarked ${entry.path}`, answer)}`);
           try {
             pi.appendEntry(ADVISOR_GATE_RECORD_ENTRY_TYPE, {
               toolCallId: entry.toolCallId,
               tool: entry.tool,
               recordId,
-              recordError,
+              recordError: recordErrorText(answer),
             } satisfies GateRecordEntry);
           } catch {
             // The session is sealed or its file is gone: there is nothing left to tell, and the

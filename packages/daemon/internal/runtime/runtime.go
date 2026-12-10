@@ -467,6 +467,17 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
+// (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
+// issue's exact key, read from the pod's own provisioning command, not from its issue label,
+// which past 63 characters is shortened and hashed; the controller's pod is the controller's; a
+// pod of neither kind, such as a repository cache, names no claim.
+type CallerPod struct {
+	UID        string
+	Issue      string
+	Controller bool
+}
+
 // ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
 // slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
 // that slot, or none of that role's own resources, and a launch that replaced it would end every
@@ -778,14 +789,14 @@ type WorkspaceWork struct {
 const StartAtBranchTimeout = 2 * time.Minute
 
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
-// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
-// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
-// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
-// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
-// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
-// merged head: without it the start cannot tell that pull request's commits from work only the
-// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
-// no start.
+// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
+// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
+// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
+// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
+// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
+// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
+// without it the start cannot tell that pull request's commits from work only the workspace holds,
+// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`

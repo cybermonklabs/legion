@@ -208,7 +208,7 @@ func TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastRe
 			swept := make(chan error, 1)
 			go func() {
 				ctx := rig.worker()
-				claims, err := rig.sup.Claims(ctx)
+				claims, err := rig.sup.EveryClaimOfProject(ctx)
 				if err == nil {
 					rig.s.reconcilePodUpdates(ctx, claims)
 				}

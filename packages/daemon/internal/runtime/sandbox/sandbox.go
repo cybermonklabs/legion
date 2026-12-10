@@ -924,12 +924,17 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 	return obj.(*corev1.Pod)
 }
 
-// PodAt is the uid of the project's pod whose address is addr, as the synced store holds it, and
-// false for an address no running pod of the project holds: the operator's machine, the daemon
-// itself. A pod's traffic to the daemon's Service keeps the pod's own address, so this is the pod
-// a request from addr came from (api's Options.CallerPod). A pod that has run to its end is passed
-// over, since the address it last held may already be a new pod's.
-func (r *Runtime) PodAt(addr netip.Addr) (string, bool) {
+// PodAt is the project's pod whose address is addr, as the synced store holds it, and false for an
+// address no running pod of the project holds: the operator's machine, the daemon itself. A pod's
+// traffic to the daemon's Service keeps the pod's own address, so this is the pod a request from
+// addr came from (api's Options.CallerPod). A pod that has run to its end is passed over, since
+// the address it last held may already be a new pod's.
+//
+// The answer names whose claims can name the pod: an issue pod's exact issue key, read from its
+// workspace-init container (provisionedIssue), not from its issue label, which past 63 characters
+// is shortened and hashed; the controller's pod, by its labels (podKindOf); and neither for a
+// repository cache, which carries the project's label and provisions no issue.
+func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 	for _, obj := range r.pods.GetStore().List() {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -938,11 +943,17 @@ func (r *Runtime) PodAt(addr netip.Addr) (string, bool) {
 		held := append([]corev1.PodIP{{IP: pod.Status.PodIP}}, pod.Status.PodIPs...)
 		for _, ip := range held {
 			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
-				return string(pod.UID), true
+				caller := runtime.CallerPod{UID: string(pod.UID)}
+				if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+					caller.Issue = issue
+				} else if kind, err := podKindOf(pod.Labels); err == nil {
+					_, caller.Controller = kind.(controllerPod)
+				}
+				return caller, true
 			}
 		}
 	}
-	return "", false
+	return runtime.CallerPod{}, false
 }
 
 // ownedBy reports whether p is controller-owned by the Sandbox with uid: the one relationship
@@ -1373,19 +1384,18 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 // refusal of the rule. Every refusal opens with "read <issue>'s workspace: ", and a claim with no
 // locator holds "no role process to read it".
 func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, supervise.Claim, error) {
-	claims, err := r.store.Claims(ctx)
+	stored, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
 		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if index < 0 || claims[index].Locator == nil {
+	if !found || stored.Locator == nil {
 		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
 	}
-	conn, err := r.runningProcessConn(*claims[index].Locator)
+	conn, err := r.runningProcessConn(*stored.Locator)
 	if err != nil {
 		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	return conn, claims[index], nil
+	return conn, stored, nil
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
