@@ -100,9 +100,12 @@ type mergeResult struct {
 	stages        map[string][]string
 }
 
-// merge preserves the script's named refs, conflict entries and conflict-message
-// paths. Private refs let comparisons run concurrently without moving a name
-// another comparison is using, including the labels written into conflict text.
+// merge points refs/heads/<leftName> at leftSHA and refs/heads/<rightName> at rightSHA, then runs
+// `git merge-tree --write-tree -z` with options on those names, so git labels the conflicts it
+// writes with them. A conflicted result keeps each path's stage entries and every path those
+// entries and git's conflict messages name. The refs are the runner's own, so comparisons run
+// concurrently without moving a name another comparison is using, including the labels written
+// into conflict text.
 func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftSHA, rightName, rightSHA string) (mergeResult, error) {
 	if g.unchanged {
 		for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
@@ -200,12 +203,12 @@ func parseConflictMessages(result *mergeResult, fields [][]byte, i int) (int, bo
 // squash writes tree as one commit on parent. The runner fixes the author, the committer and the
 // date, so a squash of the same tree on the same parent has the same SHA every time.
 func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, error) {
-	out, err := g.run(ctx, []byte("priority-conflicts\n"), "commit-tree", "-p", parent, "--", tree)
+	out, err := g.run(ctx, []byte("merge-window squash\n"), "commit-tree", "-p", parent, "--", tree)
 	return strings.TrimSpace(string(out)), err
 }
 
 // judge answers whether landing q.Head on base adds a conflict to q.Protected: the change lands
-// as the queue lands it (land), then the script's three steps judge it (steps).
+// as the queue lands it (land), then steps judges the landed change on its parent.
 func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict, []string, error) {
 	parent, change, conflicts, err := g.land(ctx, base, q)
 	if err != nil {
@@ -406,8 +409,12 @@ func hasMovedAsideSuffix(r mergeResult, leftRef, rightRef string) bool {
 	return false
 }
 
-// steps is the script's judge: whether change, one commit on base, adds a conflict to protected,
-// by the script's three steps.
+// steps answers whether change, one commit on base, adds a conflict to protected, in up to three
+// steps. Step 1 merges change with protected: where that merge is clean, change adds no conflict.
+// Step 2 merges base with protected: where that merge is clean, every conflict of step 1 is the
+// change's. Otherwise protected already conflicts with base and owns those conflicts, so step 3
+// applies the change's edits, over base, to a commit of step 2's result. The change's conflicts
+// are then the paths that merge conflicts on or, where it is clean, the files compare names.
 func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (Verdict, []string, error) {
 	// Step 1: merge the change with the priority head, using git's merge base.
 	ours, err := g.merge(ctx, nil, "change", change, "priority", protected)
@@ -465,8 +472,8 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	return VerdictConflict, normalNames(first), nil
 }
 
-// normalNames is the script's unaside: each path without the ~change, ~priority or ~landed git
-// adds to a path it moves aside, once each, sorted.
+// normalNames returns each path without the ~change, ~priority or ~landed that git adds to a path
+// it moves aside under merge's ref names, once each, sorted.
 func normalNames(paths map[string]bool) []string {
 	names := make(map[string]bool, len(paths))
 	for path := range paths {
@@ -489,7 +496,8 @@ type comparison struct {
 	g       *gitRunner
 	entries map[treePath]treeEntry
 	blobs   map[string][]byte
-	// renamed is the change's renames, read once as the script reads them; nil until read.
+	// renamed maps each path the change renamed to the path it renamed it from (readRenames). It
+	// is read at most once for the comparison, and is nil until then.
 	renamed map[string]string
 }
 
@@ -515,8 +523,8 @@ func (c *comparison) entry(ctx context.Context, tree, path string) (treeEntry, e
 	return entry, nil
 }
 
-// unlabelled is the script's unlabelled: the file at path in tree with the label taken off each
-// conflict marker line, and nil for a path that is no file in tree.
+// unlabelled returns the file at path in tree with the label taken off each conflict marker line,
+// and nil for a path that is no file in tree.
 func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte, error) {
 	entry, err := c.entry(ctx, tree, path)
 	if err != nil {
@@ -565,8 +573,8 @@ func stripConflictLabels(blob []byte) []byte {
 	return result.Bytes()
 }
 
-// readRenames is the script's read_renames: each path the change renamed, mapped to the path it
-// renamed it from.
+// readRenames returns each path the change renamed, mapped to the path it renamed it from, as
+// `git diff --find-renames` from base to change finds them.
 func (g *gitRunner) readRenames(ctx context.Context, base, change string) (map[string]string, error) {
 	out, err := g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", "--end-of-options", base, change, "--")
 	if err != nil {
@@ -900,9 +908,10 @@ func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oid
 	return hashes, nil
 }
 
-// compare is the script's compare: after a clean step 3, each file where step 1's result differs
-// from step 3's, the labels of conflict markers aside, and each conflict git writes no markers for
-// whose stages differ from step 2's for the same path and for the path the change renamed it from.
+// compare returns the change's conflicts after a clean step 3: each file where step 1's result
+// differs from step 3's, the labels of conflict markers aside, and each conflict git writes no
+// markers for whose stages differ from step 2's for the same path and for the path the change
+// renamed it from.
 func (c *comparison) compare(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
 	if c.g.unchanged {
 		return c.compareUnchanged(ctx, base, change, ours, before, applied)

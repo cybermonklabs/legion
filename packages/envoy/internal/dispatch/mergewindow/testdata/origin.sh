@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared immutable commit graph from priority-conflicts.test.sh.
+# The fixed commit graph mergewindowtest.NewOrigin builds: the test cases of the shell script the
+# conflict worker ports, whose verdicts on this graph script_verdicts.json records.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
 # No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below, and no
@@ -15,7 +16,7 @@ git_fixture() {
     -c user.email=ci-test@example.com -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
-# The origin, at the path the script builds from GITHUB_SERVER_URL and GITHUB_REPOSITORY. A bare
+# The origin, at the path the worker builds from its origin and the repository, o/r. A bare
 # repository serves only its tips and ignores a filter unless told otherwise; GitHub serves both.
 server="$work/server"
 origin="$server/o/r.git"
@@ -92,7 +93,7 @@ merge_of() {
 }
 
 # r.txt's lines are long, so git finds its rename after a merge has added conflict markers to it;
-# n.txt's are short, so git finds that one only at the script's looser second try. k.txt starts
+# n.txt's are short, so git finds that one only at the method's looser second try. k.txt starts
 # with a line that reads like a conflict marker.
 rp=r-a-line-of-the-file-two-sides-rename-long-enough-for-git-to-find-the-rename-
 for prefix in s t o q w x y n; do

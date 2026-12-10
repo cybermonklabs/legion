@@ -219,7 +219,7 @@ their comment blocks stood in it.
 ## The router: every check a pull request or the merge queue runs
 
 The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; a job with an output runs when that output is true, and the lines below name the jobs that run in other cases too.
-`lint` and `priority-conflicts` run on every change.
+`lint` runs on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
 The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
@@ -665,9 +665,8 @@ So such a dispatch does what that pull request's run does:
 
 - `ci-ok` judges it as a pull request, since the verdict step's `EVENT` is `pull_request` where `changes` says so, though it reports as `ci-ok (dispatch)` (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 
-Three things a pull request's run does need the pull request itself, so such a dispatch does them as any dispatch does.
+Two things a pull request's run does need the pull request itself, so such a dispatch does them as any dispatch does.
 `pr-title` reads the pull request's title, body, commits, comments and reviews, so it runs as `pr-title (dispatch)` with its checks skipped.
-`priority-conflicts` reads the pull request's number, so its script says a dispatch lands nothing, and passes.
 The step that posts the `quality-report` check reads the pull request's head repository, so it is skipped, while the report itself runs and is kept in the job summary and the artifact.
 
 The limit: a value the event step accepts only holds slow suites back and adds the jobs only a pull request runs.
@@ -732,7 +731,7 @@ The changes job's scope step writes `two_builds_alone=true` and `every_job` empt
 this run" are skipped, `bazel/bazel-select.sh plan` chooses `two-builds`, and `answer` marks only
 `dispatch-two-builds` whole so every output that selects a job reads false except `dispatch_two_builds` and
 `dispatch_two_builds_go`, which read `steps.scope.outputs.two_builds_alone && 'true' ||` right
-after the every-job term. `lint`, `priority-conflicts`, `pr-title (dispatch)` and
+after the every-job term. `lint`, `pr-title (dispatch)` and
 `ci-ok (dispatch)` run as on any dispatch off main. The step refuses the input on a dispatch of
 main, whose `ci-ok` is the bypass check's and sets every other `ci-ok` on main's head, and beside
 `every-job`, which asks for the opposite. `ci-router-outputs.test.sh` and `bazel/bazel-select.test.sh`
@@ -818,12 +817,10 @@ daemon API contract check and its ShellCheck step, which both read the commit th
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
 merge base for its negative control, the ratchet of dispatch-ui's clone gate
 (packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline,
-priority-conflicts, which holds every pull request of the range to the approved and queued
-priority pull requests (#why-a-change-that-conflicts-with-a-priority-pull-request-fails), and
-pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
-(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing); those two read the range through
-.github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
-text-checks, priority-conflicts and pr-title run when the changes job failed too, and the changes
+and pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
+(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing) through
+.github/scripts/merge-group-entries.sh, the range's one reader. Each job finds it for itself:
+lint, text-checks and pr-title run when the changes job failed too, and the changes
 job's `base` output is then empty.
 The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
@@ -907,7 +904,6 @@ downloads pinned tools, and, in `changes`, reads the pull
 request's file list, which this public repository serves without `pull-requests: read`. The
 jobs whose scopes differ declare them in blocks of their own: pr-title (what check-pr-text.sh
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
-priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
 ci-images (the ghcr.io push its copy makes) and worker-image (the image
 push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
 
@@ -946,9 +942,7 @@ binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`, `CI_OK_MERGE_GROUP_ONLY` o
 The jobs that run on every change: no `changes` output gates one, so ci-ok-classes.jq reads each
 as always run, and ci-ok passes only when each of them succeeded — a skipped, cancelled or
 absent one fails the verdict, since nothing else says the job ran. `changes` is here because
-it selects the modelled jobs, `lint` because every change is linted, and `priority-conflicts`
-because any change can conflict with a priority pull request
-(.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
+it selects the modelled jobs, and `lint` because every change is linted.
 The native `browser-image` and `pgvector-textsearch-image` jobs have no Bazel execution unit.
 Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
 ci-ok maps the callers to those outputs in `selected_by`, not `always_run`, and accepts those dispatch skips.
@@ -1008,80 +1002,7 @@ nothing else.
 changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
 shell scripts over the image's own gh, jq, yq, git and coreutils, and builds or fetches no binary,
 so the architecture reaches nothing they compute; at busy hours the x64 pool queues a job for
-about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priority-conflicts
-runs there for the same reason: git, jq and gh are all it runs.
-
-## Why a change that conflicts with a priority pull request fails
-
-A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
-with it, which would leave the priority pull request, once approved or queued, to resolve a
-conflict it did not make. The priority-conflicts job runs .github/scripts/priority-conflicts.sh on
-every pull request that is not a draft and on every merge group, and no output of changes gates it, so
-ci-ok fails with it and the check is required without a change to main's ruleset. A person
-asked for exactly that: a blocking check that holds every other change to the priority pull
-requests all the time. The script's header says what it reads, what counts as a change's
-conflict, and why a read it could not make fails the check rather than pass it.
-
-The label is read live on every run, through GraphQL, a page of 100 at a time, and the check makes
-no Dispatch call: whoever keeps the label in step with the priorities moves it on the pull
-requests, and the next run reads it. Only a priority pull request that is approved or in the merge
-queue is held against other changes: one still in review may change much before it lands, and
-holding every other pull request to a head that may not merge would block work for nothing. A
-change whose every pull request is labelled `priority` is not held to the others; a priority pull
-request in a merge group with other pull requests is judged with them. In a merge group the change
-is every squash commit from main's commit under the group to its head
-(#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh lists:
-the group's own pull request and each entry ahead of it, which the queue lands with the group. So
-a group behind an entry that conflicts with a priority pull request fails too, and a priority
-pull request that is itself an entry of that range is passed over as one of the change's own,
-since it lands with the group. Where the group conflicts with a priority pull request, the script
-judges each commit of the range on the commit before it, and the failure names the pull requests
-whose own commits add the conflict, each to merge main. A priority entry is never one of them:
-priority pull requests are not held to each other, so a conflict that only a priority entry's
-commit adds, such as an entry ahead that conflicts with another approved priority pull request,
-fails neither that entry's group nor the groups behind it. Where no one commit adds the conflict
-alone, the failure names every pull request of the group that is not labelled `priority`.
-
-A priority pull request that has fallen behind main does not fail every other change in the
-conflicts it already has with main. The plain merge of a change with such a head carries every one
-of those conflicts, and on 2026-11-26 the one approved priority pull request, #4156, conflicted
-with main in 304 files, so a check of the plain merge would have failed every pull request of the
-repository. Where the plain merge conflicts, the script merges the change's base with the
-priority pull request too and counts only the conflicts the change's merge adds to that one: a
-new conflict anywhere, inside a file the priority pull request already conflicts on or not, fails
-the check, and one the base's merge holds alike does not. The script's header says how it tells
-them apart.
-
-Both events, because they answer two questions. On a pull request the check tells the author at
-once, at the push, and judges the change as the queue will land it, one squash commit on its
-base, so a pull request a priority pull request is stacked on gets the verdict its merge group
-will get. The merge group is the gate: a pull request that passed before a priority pull
-request was approved is checked again when it is queued, against the priority pull requests
-approved or queued then, and the ci-ok-report step posts the failing ci-ok as soon as the job
-fails at the front of the queue. A failure names the priority pull request, its title and the
-files, and the remedy: wait for it to merge, then merge main and resolve the conflict.
-
-What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
-is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
-fetches only when a priority pull request other than the event's own is approved or queued, and
-the script's header counts the git merge-tree runs it makes for each.
-
-## Priority checkout
-
-The priority-conflicts job reads only `.github`: `priority-conflicts.sh`, the scripts it runs and its report action.
-Its sparse checkout therefore names only that directory.
-
-## Priority fetch
-
-`.github/scripts/merge-group-entries.sh#base_seconds` bounds the priority check's base fetch, as the changes job's base step is bounded.
-
-## What the priority-conflicts job's scopes are for
-
-`pull-requests: read` is the script's one read: the open pull requests labelled priority,
-through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: write` are the
-ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
-token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
-step reads the queue's refs.
+about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222).
 
 ## What the changes job selects, and the two terms every job carries
 

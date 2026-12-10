@@ -172,13 +172,14 @@ entry. With the variable unset, each call generates its own.
 
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
-the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
-whether a head's new commits only merge the base in, each one a merge whose other parents the base
-holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
-the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
-`400` before any git runs.
+the layer below it in a stack, adds a conflict to another pull request's head, by the method at
+`MethodVersion`; `POST /v1/forward-merges` asks whether a head's new commits only merge the base
+in, each one a merge whose other parents the base holds; `GET /livez` answers while it serves.
+`TestConflictWorkerMatchesTheScript` holds the method to the fixed verdicts in
+`internal/dispatch/mergewindow/testdata/script_verdicts.json`. A request
+carries at most 64 questions or pairs, and the Go client sends any number of forward-merge pairs
+64 at a time; a repository that is not `<owner>/<name>` in GitHub's characters, or a commit that
+is not a full 40-digit SHA, is refused `400` before any git runs.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a

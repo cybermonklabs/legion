@@ -12,16 +12,16 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// Origin is the script's commit graph, served with partial-clone support, and the environment
-// of the git commands the fixture runs on it.
+// Origin is the commit graph testdata/origin.sh builds, served with partial-clone support, and
+// the environment of the git commands the fixture runs on it.
 type Origin struct {
 	root, home string
 	shas       map[string]string
 }
 
-// NewOrigin builds the fixture shared with the script-verdict generator. testdata/origin.sh
-// clears every GIT_ variable it inherits and gives each git it runs no global or system
-// configuration, so the caller's git settings reach none of it.
+// NewOrigin builds the fixture with testdata/origin.sh, which clears every GIT_ variable it
+// inherits and gives each git it runs no global or system configuration, so the caller's git
+// settings reach none of it.
 func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
 	root := t.TempDir()

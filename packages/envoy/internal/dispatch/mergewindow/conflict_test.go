@@ -23,9 +23,11 @@ type scriptVerdict struct {
 	About                    string
 }
 
-// TestConflictWorkerMatchesTheScript holds the worker to the answers
-// .github/scripts/priority-conflicts.sh gave on its own test cases. The expectations are the
-// script's, captured by testdata/gen-script-verdicts.sh, never computed by the port.
+// TestConflictWorkerMatchesTheScript holds the worker to the answers of the shell script whose
+// method it ports, on that script's own test cases. The expectations are the script's, never
+// computed by the port: testdata/script_verdicts.json is a fixed record, and each row's About
+// names the script and the commit its generator ran at. Commit b092495b8a64 holds the script and
+// that generator, testdata/gen-script-verdicts.sh.
 //
 // Not parallel: its subtest "runs nothing from the pull request's tree" sets HOME and
 // GIT_CONFIG_GLOBAL for the whole process, as a worker's own environment would carry them.
@@ -70,7 +72,7 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 		}
 	})
 	// Each case's commit is GitHub's test merge of a pull request's head into main, which is what
-	// the script reads; Dispatch asks with the head itself, the test merge's second parent. The
+	// the script read; Dispatch asks with the head itself, the test merge's second parent. The
 	// worker lands the head on main as the queue's squash does, so the script's verdict holds.
 	t.Run("pull request heads", func(t *testing.T) {
 		work := origin.Clone(t)

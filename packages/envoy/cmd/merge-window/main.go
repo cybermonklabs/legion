@@ -1,6 +1,6 @@
 // Command merge-window serves Dispatch's conflict worker: the merge window's conflict and
-// forward-merge questions, answered from bare, blobless clones by the method of
-// .github/scripts/priority-conflicts.sh (packages/envoy/README.md, "Merge window conflict worker").
+// forward-merge questions, answered from bare, blobless clones by the method at
+// conflicts.MethodVersion (packages/envoy/README.md, "Merge window conflict worker").
 //
 //	MERGE_WINDOW_LISTEN    the address it serves on (:8780)
 //	MERGE_WINDOW_GIT_DIR   where it keeps its clones (/var/lib/merge-window)

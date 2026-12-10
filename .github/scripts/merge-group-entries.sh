@@ -2,8 +2,7 @@
 # merge-group-entries.sh <number>: the pull requests a merge group lands, one line each, oldest
 # first, as `<sha> <number>`: a squash commit of the group's range and the pull request whose
 # number its subject ends with. It is the one reader of that range:
-# .github/scripts/priority-conflicts.sh holds every pull request of it to the priority pull
-# requests, and .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
+# .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
 # `.github/workflows/ci.yaml#pr-title` job.
 #
 # The range runs from main's commit under the group to the group's head. The queue builds each
@@ -23,13 +22,12 @@
 # pull request, and one that does not hold <number>, the pull request the group's branch names.
 #
 # Its inputs:
-#   <number>           the pull request the group's branch (merge_group.head_ref) names, which each
+#   <number>           the pull request the group's branch (merge_group.head_ref) names, which its
 #                      caller reads first, so that it refuses a branch that names none before any
 #                      read.
 #   GITHUB_EVENT_NAME  merge_group: any other event has no such range, and is refused.
 #   GITHUB_SHA         the group's head. The repository's HEAD must be this commit, since the base
-#                      script reads HEAD: the checkout's is, and priority-conflicts.sh points the
-#                      HEAD of the repository it fetched at it.
+#                      script reads HEAD: the checkout's is.
 #
 # Stdout holds the lines and nothing else. Every message goes to stderr: the base script's lines as
 # they come, and each refusal as an ::error:: line, which names a commit by its sha alone, never by
@@ -42,7 +40,7 @@
 # Run inside the repository whose HEAD is the group's head:
 #   .github/scripts/merge-group-entries.sh <number>
 # Its tests are in find-pr-payload.test.sh, beside those of that caller, whose fixture origin and
-# checkout they share; priority-conflicts.test.sh runs it through its own caller.
+# checkout they share.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

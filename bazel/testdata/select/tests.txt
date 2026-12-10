@@ -119,7 +119,6 @@
 //.github/scripts:mirror_ci_images_test
 //.github/scripts:mirror_ci_tools_test
 //.github/scripts:postgres_service_settings_test
-//.github/scripts:priority_conflicts_test
 //.github/scripts:private_names_sweep_test
 //.github/scripts:release_build_legion_test
 //.github/scripts:release_bump_test

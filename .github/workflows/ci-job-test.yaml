@@ -184,8 +184,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh
       - name: Test the pull request payload both pr-title checks read (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
-      - name: Test the priority pull request conflict check (a fixture git origin; a stand-in gh)
-        run: .github/scripts/harness-pool.sh start .github/scripts/priority-conflicts.test.sh .github/scripts/priority-conflicts.test.sh
       - name: Test the merge-group cancel decision
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
       - name: Test the merge queue's cancel acts and their report (a stand-in gh)

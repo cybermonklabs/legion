@@ -674,22 +674,6 @@ harness_test(
     ],
 )
 
-# Job test: the priority pull request conflict check (a fixture git origin; a stand-in gh). On a
-# merge group the check runs merge-group-entries.sh for the group's pull requests, which runs
-# edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
-harness_test(
-    name = "priority_conflicts_test",
-    src = "priority-conflicts.test.sh",
-    data = [
-        "edited-migrations-base.sh",
-        "fetch-depth-if-shallow.sh",
-        "gh-read.sh",
-        "merge-group-entries.sh",
-        "priority-conflicts.sh",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: the merge-group cancel decision.
 harness_test(
     name = "merge_group_cancels_test",
