@@ -17,10 +17,12 @@ export interface IssueRowItem {
 /** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
  *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
  *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing.
- *  A table's item carries more than `IssueRowItem` (the issue table's `Item`), and TanStack's
- *  `Row` is invariant in its item, so the row takes any item that holds the two. */
+ *  it away, so it keeps the focus while its write is out and its going is the press's doing. A
+ *  row draws Start next only behind the head of Legion's queue, and waits for every issue of the
+ *  listing (`allIn`). A table's item carries more than `IssueRowItem` (the issue table's `Item`),
+ *  and TanStack's `Row` is invariant in its item, so the row takes any item that holds the two. */
 export function IssueRow<TItem extends IssueRowItem>({
+  allIn,
   busy,
   index,
   measure,
@@ -28,6 +30,9 @@ export function IssueRow<TItem extends IssueRowItem>({
   onStartNext,
   row,
 }: {
+  /** Whether every issue of the listing is in, which Start next waits for (the issue table's
+   *  `AllInContext`). */
+  allIn: boolean;
   busy: boolean;
   index: number;
   measure: (element: Element | null) => void;
@@ -59,7 +64,7 @@ export function IssueRow<TItem extends IssueRowItem>({
         row={row}
         // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
-          onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
+          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
             <button
               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
               {...heldPress(busy, () => onStartNext(issue.key))}
