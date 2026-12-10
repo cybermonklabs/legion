@@ -905,7 +905,10 @@ against its SHA-256 digest instead of rejecting unchanged bytes.
 Repeated requests reuse that verification when the file's identity, size and times still match
 the validated metadata.
 
-Appends still use bounded byte samples, and selected row bodies keep their own digest checks.
+Growth checks sample bounded byte ranges of the captured prefix, and selected row bodies keep
+their own digest checks.
+If the file's times change during a growth check while its size does not, the reader hashes the
+whole captured prefix and compares it with its digest instead.
 Replacement and shrinkage invalidate the snapshot.
 These checks do not provide an atomic snapshot during concurrent rewrites and growth.
 

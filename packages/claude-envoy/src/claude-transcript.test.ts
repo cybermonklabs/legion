@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
+import type { Stats } from "node:fs"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
@@ -800,6 +801,132 @@ test("after a validated touch the same snapshot and the next read skip the prefi
     ])
     expect(indexed).toEqual(["first", "next"])
   } finally {
+    opens.mockRestore()
+  }
+})
+
+/** Spy on the reader's stats of `path` and record each one. Make `change` once, right before the
+ * second stat, which closes the check that the first stat opened. */
+function changeBeforeSecondStat(path: string, change: () => Promise<unknown>) {
+  const realStat = fs.stat
+  const seen: Stats[] = []
+  // A stat that `change` takes itself reaches the file unrecorded.
+  let changing = false
+  const stats = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (args[0] !== path || changing) return realStat(...args)
+    if (seen.length === 1) {
+      changing = true
+      try {
+        await change()
+      } finally {
+        changing = false
+      }
+    }
+    const observed = await realStat(path)
+    seen.push(observed)
+    return observed
+  }) as typeof realStat)
+  return { seen, stats }
+}
+
+test("a growth check whose closing stat shows new times at the grown size keeps an unchanged snapshot readable", async () => {
+  const { captured, path, snapshot } = await sampledTranscript()
+  const [first] = [...snapshot.messages]
+  if (first === undefined) throw new Error("Expected the indexed row")
+  await appendFile(path, `${JSON.stringify(user("next", "first", "appended"))}\n`)
+  const grown = await fs.stat(path)
+  expect(grown.size).toBeGreaterThan(captured.size)
+  // The first stat sees the growth, so the request samples the captured ranges. Right before the
+  // stat that closes that check, the times move at the grown size, and every captured byte stays.
+  const { seen, stats } = changeBeforeSecondStat(path, () => touch(path, grown))
+  try {
+    expect(await snapshot.withMessageBodies((body) => body(first))).toMatchObject({
+      content: [text("original body")],
+      tag: "first",
+    })
+  } finally {
+    stats.mockRestore()
+  }
+  const [opening, closing] = seen
+  expect(opening?.size).toBe(grown.size)
+  expect(closing?.size).toBe(grown.size)
+  expect(closing?.mtimeMs).not.toBe(opening?.mtimeMs)
+})
+
+test("an append after a touched snapshot's prefix is hashed keeps the snapshot readable", async () => {
+  const { captured, indexed, path, snapshot, source } = await sampledTranscript()
+  const [first] = [...snapshot.messages]
+  if (first === undefined) throw new Error("Expected the indexed row")
+  await touch(path, captured)
+  const row = `${JSON.stringify(user("next", "first", "appended"))}\n`
+  // The touch sends the request to a whole-prefix check at the captured size. The append lands
+  // after the hash, right before the stat that closes that check.
+  const { seen, stats } = changeBeforeSecondStat(path, () => appendFile(path, row))
+  try {
+    expect(await snapshot.withMessageBodies((body) => body(first))).toMatchObject({
+      content: [text("original body")],
+      tag: "first",
+    })
+  } finally {
+    stats.mockRestore()
+  }
+  const [opening, closing] = seen
+  expect(opening?.size).toBe(captured.size)
+  expect(closing?.size).toBe(captured.size + Buffer.byteLength(row))
+  // The growth is real: the next read extends the index with the appended row.
+  expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([
+    { tag: "first" },
+    { tag: "next" },
+  ])
+  expect(indexed).toEqual(["first", "next"])
+})
+
+test("new times after a touched snapshot's prefix is hashed reject that request, and the next request hashes the prefix again", async () => {
+  const { captured, path, snapshot } = await sampledTranscript()
+  await touch(path, captured)
+  const touched = await fs.stat(path)
+  let readBytes = 0
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    const read = opened.read.bind(opened)
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      const result = await read(buffer, offset, length, position)
+      readBytes += result.bytesRead
+      return result
+    }) as typeof opened.read
+    return opened
+  })
+  // The touch sends the request to a whole-prefix check at the captured size. A second touch
+  // lands after the hash, right before the stat that closes that check.
+  const { seen, stats } = changeBeforeSecondStat(path, () => touch(path, touched))
+  try {
+    let used = false
+    const rejected = await snapshot.withMessageBodies(async () => {
+      used = true
+      return true
+    })
+    expect(rejected).toBeUndefined()
+    expect(used).toBe(false)
+    // One hash of the prefix, and no check after the changed stat.
+    expect(readBytes).toBe(captured.size)
+    expect(seen).toHaveLength(2)
+    const [opening, closing] = seen
+    expect(closing?.size).toBe(captured.size)
+    expect(closing?.mtimeMs).not.toBe(opening?.mtimeMs)
+    // The rejected request kept no memo of the changed stat, so the next request hashes the
+    // prefix again. The memo of that validation then spares the request after it any read.
+    readBytes = 0
+    expect(await snapshot.withMessageBodies(async () => true)).toBe(true)
+    expect(readBytes).toBe(captured.size)
+    readBytes = 0
+    expect(await snapshot.withMessageBodies(async () => true)).toBe(true)
+    expect(readBytes).toBe(0)
+  } finally {
+    stats.mockRestore()
     opens.mockRestore()
   }
 })
