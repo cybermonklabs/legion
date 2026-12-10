@@ -1,15 +1,17 @@
 kind: Fixed
 body: |-
-  Dispatch's health-probe tests (`cmd/dispatch`) run the database probe's bound on a clock the
-  tests never move, so a slow first connection does not fail a test of the reported health fields.
+  Dispatch's health-probe tests (`cmd/dispatch`) no longer run the database probe's two-second
+  bound on the real clock: they run it on a clock the tests never move.
   The server keeps its two-second bound on the real clock, and so do the two outage tests,
   `TestHealthzAnswersWhilePostgresStopsAnswering` and
   `TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering`. Before, every test probe ran that
   bound on the real clock, so a first connection slower than two seconds made `/healthz` answer 503
-  with `db` false.
+  with `db` false. A test's own client timeout still bounds that first connection, such as the 3 s
+  limit of `TestHealthzAnswersWhileEveryPooledConnectionIsHeld`.
   The shutdown tests' first probe through their database relay (`relayedPool`) runs on such a
-  clock too, and the test waits up to a minute for its answer (`testwait.Eventually`), so a slow
-  first connection no longer fails that setup and a database that never answers still ends it.
+  clock too, and the test waits up to a minute for its answer (`testwait.Eventually`), so a first
+  connection slower than two seconds no longer fails that setup, and a database that never answers
+  ends it after that minute.
 time: 2026-12-10T17:06:48Z
 custom:
     Issue: pr8705
