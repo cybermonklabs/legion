@@ -16,7 +16,7 @@ type stagingQuerier interface {
 // These expressions match the exact-head partial indexes. Each authority lookup
 // reads at most three rows, independent of the repository's retained history.
 const stagingHoldMatch = `select base_sha from merge_bot_stagings
- where repo=$1 and verdict in ('unknown','stalled','cancelled_three_times')
+ where repo=$1 and verdict='unknown'
  and jsonb_path_query_array(members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(members,'$[*].head')=to_jsonb($3::text[])`
 const stagingHoldOrder = ` order by ended_at desc,id desc limit 3`
@@ -82,11 +82,17 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 		return false, errors.New("unclassified staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		count, err := nextStagingHoldCount(ctx, tx, repo, id)
+		holdCount, cooldownCount := 0, 0
+		var err error
+		if verdict == mergebot.StagingUnknown {
+			holdCount, err = nextStagingHoldCount(ctx, tx, repo, id)
+		} else {
+			cooldownCount, err = nextStagingCooldownCount(ctx, tx, repo, id)
+		}
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, reason, count)
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, reason, holdCount, cooldownCount)
 		return tag.RowsAffected() == 1, err
 	})
 }

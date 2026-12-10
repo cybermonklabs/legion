@@ -1,10 +1,10 @@
 package mergebot_test
 
 import (
-	"fmt"
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
+	"time"
 )
 
 func TestStagingBuildChangedMayRestartAtTheSameContents(t *testing.T) {
@@ -61,7 +61,7 @@ func TestStagingDedupLooksPastNonAuthoritativeEndings(t *testing.T) {
 	}
 }
 
-func TestStagingThreeCancelHoldDoesNotResetWithAnotherGroup(t *testing.T) {
+func TestStagingCancelCooldownDoesNotResetWithAnotherGroupOrBase(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	for _, run := range []int64{100, 200, 300} {
@@ -96,37 +96,45 @@ func TestStagingThreeCancelHoldDoesNotResetWithAnotherGroup(t *testing.T) {
 	r.group.BaseSHA = "new-main"
 	r.recordGroup(t)
 	r.step(t)
-	if all := r.all(t); len(all) != 3 || all[2].Verdict != mergebot.StagingPassed {
-		t.Fatalf("main move did not release the cancelled group: %+v", all)
+	if stagingCount(t, r) != 2 {
+		t.Fatal("a main move bypassed the cancellation cooldown")
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	r.step(t)
+	if stagingCount(t, r) != 3 || stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
+		t.Fatal("expired cancellation cooldown did not permit ready work")
 	}
 }
-func TestStagingThirdHeldEndingRequiresANewHead(t *testing.T) {
+func TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	for _, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
 	}
-	for n := range 3 {
-		r.group.BaseSHA = fmt.Sprintf("base-%d", n)
-		r.recordGroup(t)
+	for n, delay := range []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour} {
 		for range 3 {
 			r.step(t)
 		}
-	}
-	r.group.BaseSHA = "base-after-third"
-	r.recordGroup(t)
-	for range 3 {
+		if stagingForTimeout(t, r).Verdict != mergebot.StagingCancelledThrice {
+			t.Fatal("cancel control did not end")
+		}
+		ageStagingEndings(t, r, delay-time.Minute)
 		r.step(t)
+		if stagingCount(t, r) != n+1 {
+			t.Fatal("consecutive cancel cooldown did not double")
+		}
+		ageStagingEndings(t, r, 2*time.Minute)
+		r.step(t)
+		if stagingCount(t, r) != n+2 {
+			t.Fatal("consecutive cancel cooldown did not expire")
+		}
 	}
-	if len(r.all(t)) != 3 {
-		t.Fatal("a new base reset three held endings of the same heads")
+	for _, run := range []int64{100, 200, 300} {
+		r.g.jobs[run] = greenStagingJobs()
 	}
-	r.group.Members[0].Head = "new-head"
-	r.recordGroup(t)
-	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
-	if all := r.all(t); len(all) != 4 || all[3].Verdict != mergebot.StagingPassed {
-		t.Fatalf("new head did not release the unit: %+v", all)
+	if stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
+		t.Fatal("healthy work remained held after repeated cancels")
 	}
 }
 func TestStagingMultiUnitCancelHoldDoesNotApplyToALargerCandidate(t *testing.T) {

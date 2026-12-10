@@ -92,6 +92,7 @@ go_test(
         "staging_build_test.go",
         "staging_cleanup_test.go",
         "staging_completion_test.go",
+        "staging_cooldown_test.go",
         "staging_export_test.go",
         "staging_fetch_token_test.go",
         "staging_half_selection_test.go",

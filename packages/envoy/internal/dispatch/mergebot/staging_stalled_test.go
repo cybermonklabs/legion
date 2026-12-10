@@ -200,52 +200,35 @@ func TestStagingInitialPushSharesTheBuildStartBound(t *testing.T) {
 	}
 }
 
-func TestStagingStalledUnitUsesTheSharedHold(t *testing.T) {
+func TestStagingCooldownStreakResetsAfterASuccess(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.group.Members = []mergebot.Member{r.group.Members[1]}
 	r.recordGroup(t)
-	r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, err: errors.New("permanent build error")}
-	count := func() int {
-		t.Helper()
-		var n int
-		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	for n := range 3 {
-		r.group.BaseSHA = string(rune('a' + n))
-		r.recordGroup(t)
-		r.step(t)
-		if count() != n+1 {
-			t.Fatal("a new base did not release the below-limit stalled unit")
-		}
-		if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set started_at=now()-interval '31 minutes' where ended_at is null`); err != nil {
-			t.Fatal(err)
-		}
-		r.step(t)
-		if stagingForTimeout(t, r).Verdict != mergebot.StagingStalled {
-			t.Fatal("control did not end stalled")
-		}
-		for range 3 {
-			r.step(t)
-		}
-		if count() != n+1 {
-			t.Fatal("stalled heads restaged at the same base")
-		}
-	}
-	r.group.BaseSHA = "after-third"
-	r.recordGroup(t)
+	down := refusingStagingWork{StagingBuilder: r.builder, err: errors.New("worker unavailable")}
+	r.b.Builder = down
 	r.step(t)
-	if count() != 3 {
-		t.Fatal("a new base reset three stalled endings")
-	}
-	r.group.Members[0].Head = "new-head"
-	r.recordGroup(t)
+	endUnbuiltStagingAsStalled(t, r)
+	ageStagingEndings(t, r, 31*time.Minute)
 	r.b.Builder = r.builder
 	r.step(t)
-	if count() != 4 || stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
-		t.Fatal("a new head did not release the stalled unit")
+	if stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
+		t.Fatal("success control did not pass")
+	}
+	r.group.BaseSHA = "next-base"
+	r.recordGroup(t)
+	r.b.Builder = down
+	r.step(t)
+	endUnbuiltStagingAsStalled(t, r)
+	ageStagingEndings(t, r, 29*time.Minute)
+	r.step(t)
+	if stagingCount(t, r) != 3 {
+		t.Fatal("reset cooldown ended early")
+	}
+	ageStagingEndings(t, r, 2*time.Minute)
+	r.b.Builder = r.builder
+	r.step(t)
+	if stagingCount(t, r) != 4 || stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
+		t.Fatal("a success did not reset the infrastructure streak")
 	}
 }
