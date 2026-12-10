@@ -855,6 +855,42 @@ test("a chunk read that fails after a newer read answered its sessions leaves th
   }
 });
 
+// An answer, like a failure, speaks for the read that was sent: a read the page sent before a
+// newer one that answered the same sessions must not put back what it saw when it lands late.
+test("a chunk read that answers after a newer read answered its sessions leaves them in the newer answer's state", async () => {
+  const seen = NOW - 20 * 60_000;
+  const before = [session("s-1"), session("s-2"), session("s-3")];
+  let listed = before;
+  const view = page(() => listed);
+  const held = Promise.withResolvers<AgentStateRow[]>();
+  view.states.mockImplementationOnce(() => held.promise);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1", "s-2"]} />);
+    expect(view.states).toHaveBeenCalledTimes(1);
+    // The sessions stop answering while the first read is out, and the page's set grows, so it
+    // cuts a new chunk whose read says so.
+    listed = ["s-1", "s-2", "s-3"].map((id) =>
+      session(id, { last_seen: seen, state: "unresponsive" })
+    );
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1", "s-2"]} />
+        <Reader name="b" sessions={["s-3"]} />
+      </>
+    );
+    expect(text("a")).toBe(`s-1:unresponsive:${seen} s-2:unresponsive:${seen}`);
+    expect(text("b")).toBe(`s-3:unresponsive:${seen}`);
+    await act(async () => {
+      held.resolve(await statesOf(before)(["s-1", "s-2"], []));
+    });
+    await tick(0);
+    expect(text("a")).toBe(`s-1:unresponsive:${seen} s-2:unresponsive:${seen}`);
+    expect(text("b")).toBe(`s-3:unresponsive:${seen}`);
+  } finally {
+    view.end();
+  }
+});
+
 test("a live row's lastSeen is undefined from a chunk and the row's last_seen from the full list; an unresponsive row's is its last_seen from either", async () => {
   const seen = NOW - 20 * 60_000;
   const listed = [

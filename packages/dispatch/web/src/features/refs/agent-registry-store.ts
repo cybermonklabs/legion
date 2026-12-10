@@ -244,13 +244,13 @@ class RegistryPage extends Subscribed {
 }
 
 interface StatesEntry {
-  /** The rows of the latest read naming the value that succeeded, kept through a later failure,
+  /** The rows of the newest read naming the value that answered, kept through a newer failure,
    *  so a session's title goes on naming it. */
   readonly rows: readonly AgentStateRow[] | undefined;
   readonly current: boolean;
-  /** Why the latest read naming the value failed, kept until a read naming it succeeds, whatever
-   *  time passes: a view that mounts or draws again in that window names the same reason as the
-   *  views around it. */
+  /** Why the newest read naming the value failed, kept until a newer read naming it answers,
+   *  whatever time passes: a view that mounts or draws again in that window names the same
+   *  reason as the views around it. */
   readonly failure: Error | undefined;
 }
 
@@ -311,17 +311,22 @@ class StatesSnapshot {
 
 /**
  * Keep answers by value, not query: chunk membership and routes can change before a new answer.
- * Failures stand until a successful read names the value; elapsed time cannot clear them.
+ * The newest read sent decides each value, in whatever order the reads settle: a read sent before
+ * the one whose settlement a value holds changes nothing for it, so a slow read neither hides nor
+ * undoes a newer answer. A failure stands until a newer read answers; elapsed time cannot clear it.
  * Forget values only after both the query cache and page membership release them.
  */
 class StatesLedger extends Subscribed {
   #snapshot = new StatesSnapshot(new Map());
+  // The number of the read whose settlement each value holds (`nextRead`). It lives beside the
+  // entries, not in them, so a newer read that answers the same row keeps the entry's identity.
+  readonly #reads = new Map<string, number>();
 
   readonly snapshot = (): StatesSnapshot => this.#snapshot;
 
   // Readers use only their value's row, so unchanged rows must retain their entry identity.
-  answered(values: readonly string[], rows: readonly AgentStateRow[]): void {
-    this.#settle(values, (previous, value) =>
+  answered(values: readonly string[], rows: readonly AgentStateRow[], read: number): void {
+    this.#settle(values, read, (previous, value) =>
       previous?.current === true &&
       previous.failure === undefined &&
       (previous.rows === rows ||
@@ -331,8 +336,8 @@ class StatesLedger extends Subscribed {
     );
   }
 
-  failed(values: readonly string[], failure: Error): void {
-    this.#settle(values, (previous) =>
+  failed(values: readonly string[], failure: Error, read: number): void {
+    this.#settle(values, read, (previous) =>
       previous !== undefined && !previous.current && previous.failure === failure
         ? previous
         : { current: false, failure, rows: previous?.rows }
@@ -343,6 +348,7 @@ class StatesLedger extends Subscribed {
     let entries: Map<string, StatesEntry> | undefined;
     for (const value of values) {
       if (!this.#snapshot.entries.has(value)) continue;
+      this.#reads.delete(value);
       entries ??= new Map(this.#snapshot.entries);
       entries.delete(value);
     }
@@ -351,12 +357,16 @@ class StatesLedger extends Subscribed {
     this.notify();
   }
 
+  // Equal numbers settle in arrival order, so the seed's success then failure of one query stand.
   #settle(
     values: readonly string[],
+    read: number,
     next: (previous: StatesEntry | undefined, value: string) => StatesEntry
   ): void {
     let entries: Map<string, StatesEntry> | undefined;
     for (const value of values) {
+      if ((this.#reads.get(value) ?? 0) > read) continue;
+      this.#reads.set(value, read);
       const previous = this.#snapshot.entry(value);
       const entry = next(previous, value);
       if (entry === previous) continue;
@@ -377,6 +387,19 @@ class StatesLedger extends Subscribed {
  *  one's. The states reads keep theirs by value (`StatesLedger`). */
 const failures = new WeakMap<Query, Error>();
 
+/** The number of each query's read, taken as its fetch starts (`nextRead`), so a settlement
+ *  carries when its read was sent, not when it landed. A retry is the same fetch and keeps the
+ *  number. A query whose fetch started before its client's registry subscribed has none and
+ *  counts as 0, sent before every numbered read. */
+const sentReads = new WeakMap<Query, number>();
+let readsSent = 0;
+
+// Numbers only grow, so a larger number is a read sent later.
+function nextRead(): number {
+  readsSent += 1;
+  return readsSent;
+}
+
 const AGENT_LIST_HASH = hashKey(agentsQuery().queryKey);
 
 interface ClientRegistry {
@@ -386,7 +409,12 @@ interface ClientRegistry {
 
 const registries = new WeakMap<QueryClient, ClientRegistry>();
 
-function settleQuery(registry: ClientRegistry, query: Query, settled: "error" | "success"): void {
+function settleQuery(
+  registry: ClientRegistry,
+  query: Query,
+  settled: "error" | "success",
+  read: number
+): void {
   if (query.queryHash === AGENT_LIST_HASH) {
     if (settled === "error" && query.state.error !== null) failures.set(query, query.state.error);
     else if (settled === "success") failures.delete(query);
@@ -395,9 +423,9 @@ function settleQuery(registry: ClientRegistry, query: Query, settled: "error" | 
   const values = chunkValues(query.queryKey);
   if (values === undefined) return;
   if (settled === "success" && Array.isArray(query.state.data)) {
-    registry.ledger.answered(values, query.state.data as AgentStateRow[]);
+    registry.ledger.answered(values, query.state.data as AgentStateRow[], read);
   } else if (settled === "error" && query.state.error !== null) {
-    registry.ledger.failed(values, query.state.error);
+    registry.ledger.failed(values, query.state.error, read);
   }
 }
 
@@ -418,6 +446,8 @@ function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Que
  * One cache subscription owns settlement even when no hook is mounted.
  * The cache retains this registry for the client's lifetime, so it needs no separate unsubscribe.
  * Seed successes before failures so cached rows remain available after a failed read.
+ * Seeded queries count as read 0. A write by hand (`setQueryData`) is the newest fact, so it takes
+ * a number when it lands.
  */
 function registryOf(client: QueryClient): ClientRegistry {
   const registry = registries.get(client);
@@ -426,14 +456,17 @@ function registryOf(client: QueryClient): ClientRegistry {
   registries.set(client, made);
   const cache = client.getQueryCache();
   for (const query of cache.getAll()) {
-    if (Array.isArray(query.state.data)) settleQuery(made, query, "success");
-    if (query.state.status === "error") settleQuery(made, query, "error");
+    if (Array.isArray(query.state.data)) settleQuery(made, query, "success", 0);
+    if (query.state.status === "error") settleQuery(made, query, "error", 0);
   }
   cache.subscribe((event) => {
     if (event.type === "removed") forgetUnnamed(made, cache, event.query);
     if (event.type !== "updated") return;
     const { action, query } = event;
-    if (action.type === "error" || action.type === "success") settleQuery(made, query, action.type);
+    if (action.type === "fetch") sentReads.set(query, nextRead());
+    if (action.type !== "error" && action.type !== "success") return;
+    const manual = action.type === "success" && action.manual === true;
+    settleQuery(made, query, action.type, manual ? nextRead() : (sentReads.get(query) ?? 0));
   });
   return made;
 }
