@@ -21,6 +21,10 @@ behind the every-job term every output carries.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
 A change that breaks any of them fails its merge group instead of merging.
+Before the final probe, a runtime-stage RUN invokes `packages/daemon/docker/legion-carry-check/check.sh` by bind mount.
+It runs the image's `legion-carry` from PATH on a branch that edits a Markdown section and a text file before main splits the Markdown file and renames the text file.
+It checks exit 0, the two merge parents, the edits at their new paths, the renamed source's absence, and every other path against main byte for byte, including the split source's skeleton.
+The script and its fixture do not ship, and its scratch repository and caches are removed on every exit.
 `.github/scripts/check-image-trigger-paths.sh` fails when the image target's data miss a file the build reads.
 
 Why the merge group. The merge group tests the tree that lands: its commit is the one main gets
@@ -73,18 +77,18 @@ builds and probes the image on each push to main whose paths reach the build.
 
 ## Why the image target leaves out daemon test files and testdata
 
-The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts by its `context_files` filegroup.
+The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts and the tools packages `legion-carry` builds from by their `context_files` filegroups.
 `bazel/tree-aggregates.sh` writes the aggregates, and the Go macros of `bazel/go/defs.bzl` declare each Go package's `context_files`.
 A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
-So a change to only daemon Go test files, or only files under a directory named `testdata`, reaches no target of the job's unit, and its merge group runs no worker-image job.
-The root `.dockerignore` drops the same two kinds of file from the build's context.
-Its line `packages/daemon/**/*_test.go` stands beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
+So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no target of the job's unit, and its merge group runs no worker-image job.
+The root `.dockerignore` drops the same kinds of file from the build's context.
+Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
 The image target's data then leave out what the context lacks of those two kinds.
 
 The reads below found no image build from the root context that reads either kind of file.
-The worker Dockerfile's go stage builds `./cmd/legion` and Envoy's `./cmd/cipher`, its go-notices stage runs go-licenses over the same two, and no stage runs `go test` or `go vet`.
+The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
 `go build` compiles no `_test.go` file into a binary.
-On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context builds, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
+On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
 That read covers the embed patterns and the imports of those closures; it is no survey of every file of the repository.
 `.github/scripts/check-image-build-inputs.sh`, which the lint job runs on every change, fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
@@ -96,6 +100,38 @@ Its forward check refuses data that miss a file the context keeps: with the daem
 Its rule 6 refuses data that hold a file no build reads, for a merge-group trigger the changes job's Bazel answer selects as for a pull request, outside a directory a COPY reads.
 It passes the worker-image job over, since the job runs its image target with Bazel beside its build and so does more than build an image; nothing but `CONTEXT_EXCLUDED` keeps a test file out of the data.
 `.github/scripts/check-image-trigger-paths.test.sh` holds both refusals on a miniature of the router's merge-group call, and the data that leave out a test file and a testdata file pass there.
+
+## Why the worker image reads the tools module
+
+`legion-carry` is a separate executable of the tools module, not a package the daemon links.
+The root `go.work` uses `./tools` beside the daemon and Envoy modules, so the image builds it in the same workspace as `legion` and `agent-secrets`.
+The go-modules stage copies `tools/go.mod` and `tools/go.sum` and drops only `./packages/envoy/infra` from its copy of `go.work`.
+Its one `go mod download` then serves `legion-carry` too, before the stage removes the version lists and the checksum database cache.
+On 2026-12-09 every requirement of `tools/go.mod` was also a requirement of `packages/daemon/go.mod` or `packages/envoy/go.mod` at the same version, so the tools module added no module to that download.
+`.github/scripts/check-go-work-sum.sh` holds the root `go.work.sum` and each used module's `go.sum` to what a download in the root workspace needs, and each module's `go.mod` to the workspace's resolution.
+The go-notices stage reads the carry's licenses in `/src/tools` under the same `go.work`, and the go stage builds it there with `CGO_ENABLED=0`.
+
+The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` from tools.
+The context excludes tools' `_test.go` files, every `testdata` directory, and `internal/testrepo` and `internal/splittest`.
+Only tests import those two helper packages.
+The registry, README and other tools commands are not image inputs.
+The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
+The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
+It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, reaches no target of the job's unit.
+
+On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.
+Its first-party closure contained the command and `internal/{carry,check,gitx,manifest,refuse,transform,tsbridge,vcs}`.
+Neither `internal/testrepo` nor `internal/splittest` appeared.
+The only package with embed patterns or embedded files was `internal/tsbridge`, which embeds `bridge.ts`, its `package.json` and its `bun.lock`.
+No package in that closure embedded a `testdata` path.
+This reading covers the carry's production imports and embeds, not every file in the tools module.
+
+The release caller's push paths and `LEGION_VERSION_ARGS` cover the same tools inputs and exclusions.
+`LEGION_VERSION_ARGS` names them so a tools-only fix releases a legion version whose pin can deliver the image.
+Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper packages.
+`release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
+`.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
+`.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
 
 ## Why the workflow has build-only and attest-only calls
 
