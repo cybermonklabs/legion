@@ -55,6 +55,7 @@ go_test(
         "known_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
+        "list_by_ids_twenty_thousand_test.go",
         "parallel_rule_test.go",
         "read_test.go",
         "reaper_forms_test.go",
