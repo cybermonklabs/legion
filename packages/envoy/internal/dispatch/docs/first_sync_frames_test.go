@@ -406,12 +406,16 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 	}
 	for i := range rungs {
 		rung := &rungs[i]
+		// The update is built before the writer dials: ygo drops a socket that sends no frame within
+		// its handshake deadline (Server.HandshakeTimeout, 30 s by default), and building the chain
+		// takes as long as the machine takes.
+		update := ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))
 		injector, response, err := documentDialer(t).DialContext(ctx, socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
 		if err != nil {
 			t.Fatalf("open a writer's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
 		}
 		testcleanup.Add(t, func() { _ = injector.Close() })
-		writeHocuspocusFrame(t, injector, rung.room, hocuspocusSync, ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients)))
+		writeHocuspocusFrame(t, injector, rung.room, hocuspocusSync, update)
 		// ygo's read loop handles a socket's frames in turn, so its Pong follows applySyncUpdate's
 		// relay of the update to the peers then in the room, and connection, dialed after, gets none.
 		readToPong(t, injector, rung.room, deadline)
