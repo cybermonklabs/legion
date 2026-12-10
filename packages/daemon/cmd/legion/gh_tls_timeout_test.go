@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -41,13 +40,12 @@ func tlsRecordEnv(t *testing.T, env map[string]string) map[string]string {
 // runs: the record's probe, which asks for its timings (-w), it answers as a curl whose handshake
 // did not finish, writing its arguments, one a line, to probe and its environment beside it; every
 // other run is the leak guard's read through curl, which it answers with answer after it reads the
-// token the guard hands it on its standard input. Each path is one literal shell word
-// (shellprefix.Literal), so a temporary directory holding a ' cannot end it.
+// token the guard hands it on its standard input.
 func tlsCurlStandIn(t *testing.T, answer string) (program, probe string) {
 	t.Helper()
 	dir := t.TempDir()
 	program, probe = filepath.Join(dir, "curl"), filepath.Join(dir, "probe")
-	script := "#!/bin/sh\ncase \" $* \" in\n*\" -w \"*)\n  printf '%s\\n' \"$@\" > " + shellprefix.Literal(probe) + "\n  env > " + shellprefix.Literal(probe+".env") + "\n" +
+	script := "#!/bin/sh\ncase \" $* \" in\n*\" -w \"*)\n  printf '%s\\n' \"$@\" > '" + probe + "'\n  env > '" + probe + ".env'\n" +
 		"  printf '0.001 0.002 0.000 1.000'\n  exit 28;;\nesac\ncat >/dev/null\n" + answer
 	if err := execfile.Write(program, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
