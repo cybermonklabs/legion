@@ -588,7 +588,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                string
+		name                 string
 		older, stop, failing int64
 		firstRead, nextRead  int
 	}{

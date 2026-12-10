@@ -33,7 +33,7 @@ const (
 	repairSweepInterval = 24 * time.Hour
 	repairReadsPerPass  = 100
 	repairRunsPerWindow = 10
-	repairProject      = "CIR1"
+	repairProject       = "CIR1"
 )
 
 type repairWindow struct{ since, until time.Time }

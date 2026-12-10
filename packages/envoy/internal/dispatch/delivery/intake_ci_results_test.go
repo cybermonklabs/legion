@@ -112,7 +112,7 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 // attempt GitHub names in progress, one GitHub answers with a 502, and an envelope whose
 // run_attempt is past the int32 range, which readCIResultsRun answers as malformed, are logged at
 // WARN as the intake logs every failed read (`process event`), and the envelope is acknowledged
-// with nothing recorded: the CI reconcile pass reads the run once it can. The intake runs on a
+// with nothing recorded: the delivery reconcile's repair reads the run once it can. The intake runs on a
 // fake clock of the row's own (intakeTuning.clock), which its reader of CI-results runs waits on
 // between the tries of a page read (newIntake): a read GitHub answers 502 asks again after 1 s and
 // then 2 s (githubPageRetryWait), and the row moves the fake past each of those waits and reads

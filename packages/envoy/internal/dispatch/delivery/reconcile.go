@@ -68,11 +68,19 @@ type Reconcile struct {
 	// clock is what a pass reads its moment from (runOnce, and Run's first pass at its start),
 	// the moment the pass stamps on its success (RecordReconcileSuccess) and on each head row it
 	// refreshes or marks checked, and every window it reads ends at, and what every GitHub page
-	// read of a pass waits on between its tries (readGitHubPage): clock.Real, which NewReconcile
-	// gives it, and a test's clocktest.Fake, set before the pass, which names the pass's moment and
-	// on which a page GitHub answered its own timeout is asked again only once the test moves the
-	// fake past the wait before it.
+	// read of a pass waits on between its tries (readGitHubPage) and its repair of CI-results runs
+	// paces its calls on (paceCIResults): clock.Real, which NewReconcile gives it, and a test's
+	// clocktest.Fake, set before the pass, which names the pass's moment and on which a page GitHub
+	// answered its own timeout is asked again only once the test moves the fake past the wait
+	// before it.
 	clock reconcileClock
+	// ciResults is the reader of CI-results runs the pass's last step reads each run an event
+	// missed with (repairCIResultsRuns): NewReconcile builds it on the pool, the App client and the
+	// attributor's rename pairs, and nil without the App, which repairs nothing. ciRuns is the
+	// state of each listing of a CI-results workflow's runs of a repository (ciRunsListing). It is
+	// in memory alone, so a process's first pass sweeps. Only runOnce touches them.
+	ciResults *CIResults
+	ciRuns    map[ciRunsKey]ciRunsListing
 }
 
 // reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), and the waits of
@@ -83,10 +91,16 @@ type reconcileClock interface {
 }
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
-// attributor, the Attributor of the rename pairs the process read at boot, and whose passes read
-// their moment, and whose page reads wait between their tries, on the real clock.
+// attributor, the Attributor of the rename pairs the process read at boot, reads the CI-results
+// runs no event brought with a reader of CI-results runs (NewCIResults) on pool, github and those
+// pairs, and whose passes read their moment, and whose page reads wait between their tries, on the
+// real clock. A nil github builds no reader.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
-	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+	r := &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+	if github != nil {
+		r.ciResults = NewCIResults(pool, github, attributor.renames)
+	}
+	return r
 }
 
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
@@ -178,10 +192,39 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce refreshes pull request heads, then runs the close step if enabled. Where delivery is
-// configured, it also checks permissions (so a missing Actions or Pull-requests read grant is
-// named, never confused with a transient failure), searches for merged pull requests, reads
-// the deploy and PR-checks workflows' runs and jobs, and completes any partial rows.
+// runOnce runs one reconcile pass at the pass's moment on its clock: the delivery timeline's steps
+// (reconcileTimeline), then the repair of the CI-results runs no event brought
+// (repairCIResultsRuns). The repair runs whichever way the timeline's steps ended, with delivery
+// settings missing or malformed, a permission refused or a step failed among them, since it reads
+// each project's default repository and no delivery setting. It runs after them, so a failure of
+// its own reaches no last_error and leaves a timeline pass that succeeded recorded as succeeded.
+//
+// It is the pass the lease runs (leasedPass), so it is one attempt at reading GitHub
+// (githubreads), recorded through RecordGitHubReads' recorder when it ends: the GitHub client
+// notes on it each request and each failure no caller takes as data, and the pass notes each part
+// of its read it gives up on an answer the client leaves to it: the permission check, a step that
+// reads GitHub and fails (recordRead), a row of such a step it logs and skips
+// (reconcilePullRequestHeads, attributeHead, completePartialPullRequest, readAttributionInputs),
+// and a listing or a read of the repair that fails (readCIResultsRuns, readRunsOf, readRun). An
+// answer a step takes as data is no failure, and neither are the steps that read no GitHub nor
+// the runs backfills, which never fail the pass (the client still notes what they meet). It is
+// recorded on the context the lease handed the pass, so a pass this process's shutdown cut short
+// records nothing. Begin also names the read as the caller kind its calls to GitHub are counted
+// under, for the rate reading.
+func (r *Reconcile) runOnce(ctx context.Context) {
+	caller := ctx
+	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
+	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
+	now := r.clock.Now()
+	r.reconcileTimeline(ctx, now)
+	r.repairCIResultsRuns(ctx, now)
+}
+
+// reconcileTimeline runs the delivery timeline's steps of the pass at now: it refreshes pull
+// request heads, then runs the close step if enabled. Where delivery is configured, it also checks
+// permissions (so a missing Actions or Pull-requests read grant is named, never confused with a
+// transient failure), searches for merged pull requests, reads the deploy and PR-checks workflows'
+// runs and jobs, and completes any partial rows.
 // Each windowed step keeps its own progress (delivery_reconcile_progress), so a step that
 // fails part way through resumes where it stopped
 // rather than restarting its whole window: a 28-day backfill of a busy deploy repository is tens
@@ -217,23 +260,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // work to the settings (Intake.Run, route). Its first bind starts at the stream's next sequence,
 // so turning the intake on hands it none of the stream's 72-hour retained history
 // (heldDurable.takeOver, takeOverStart).
-//
-// It is the pass the lease runs (leasedPass), so it is one attempt at reading GitHub
-// (githubreads), recorded through RecordGitHubReads' recorder when it ends: the GitHub client
-// notes on it each request and each failure no caller takes as data, and the pass notes each part
-// of its read it gives up on an answer the client leaves to it: the permission check, a step that
-// reads GitHub and fails (recordRead), and a row of such a step it logs and skips
-// (reconcilePullRequestHeads, attributeHead, completePartialPullRequest, readAttributionInputs).
-// An answer a step takes as data is no failure, and neither are the steps that read no GitHub nor
-// the runs backfills, which never fail the pass (the client still notes what they meet). It is
-// recorded on the context the lease handed the pass, so a pass this process's shutdown cut short
-// records nothing. Begin also names the read as the caller kind its calls to GitHub are counted
-// under, for the rate reading.
-func (r *Reconcile) runOnce(ctx context.Context) {
-	caller := ctx
-	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
-	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
-	now := r.clock.Now()
+func (r *Reconcile) reconcileTimeline(ctx context.Context, now time.Time) {
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
@@ -658,7 +685,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		// A head this pass gives up, whatever failed: the pass's attempt notes it (githubreads).
 		// The answers the refresh takes as data (a pull request GitHub no longer has, a
 		// repository the App cannot read) stamped the row and came back nil, and a rate limit
-		// stops the batch above, which runOnce notes as the step's failure.
+		// stops the batch above, which reconcileTimeline notes as the step's failure.
 		githubreads.NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", head.Repo, head.Number, err)
 		return nil
 	}
