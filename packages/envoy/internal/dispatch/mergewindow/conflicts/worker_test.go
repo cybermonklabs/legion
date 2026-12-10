@@ -716,7 +716,11 @@ const deadlineAhead = time.Minute
 //
 // Not parallel: it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
+	// The test logs where its time goes, the shared fixture's span and the rest's: the worker's own
+	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
+	start := time.Now()
 	o := mergewindowtest.NewOrigin(t)
+	fixture := time.Since(start)
 	base := o.SHA("main")
 	pairs := deadlinePairs(t, o)
 	want := forwardWithNoDeadline(t, o, base, pairs)
@@ -775,6 +779,7 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	if !answersEqual(again, want[1:2]) {
 		t.Fatalf("the held pair's answer once let go: %+v, want %+v", again, want[1:2])
 	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
 // TestADeadlineAnswersAPairBehindTheFetchLock: a forward-merge request whose pair waits for the
@@ -787,7 +792,9 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 // fetches its commits and gets its answer.
 func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	o := mergewindowtest.NewOrigin(t)
+	fixture := time.Since(start)
 	base := o.SHA("main")
 	fake := clocktest.New(workerArrival)
 	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, nil)
@@ -825,6 +832,7 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 		t.Fatalf("the pair's work ran %d fetches once the lock was let go, want none: its context had ended", n)
 	}
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pair})
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
 // TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay: a forward-merge pair whose re-merge
@@ -841,10 +849,12 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 // Not parallel: it sets the package variable gitWaitDelay, and it bounds on the wall clock the span
 // from the move to git merge-tree's return, against that wait.
 func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
+	start := time.Now()
 	// os/exec's wait for the output runs on the wall clock, so the test shortens the worker's 10 s.
 	const gitWaitDelay = 100 * time.Millisecond
 	conflicts.SetGitWaitDelay(t, gitWaitDelay)
 	o := mergewindowtest.NewOrigin(t)
+	fixture := time.Since(start)
 	work := o.Clone(t)
 	main := o.SHA("main")
 	// Two edits of s.txt far apart merge cleanly.
@@ -956,6 +966,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	if n := mergeTrees() - before; n != 2 {
 		t.Fatalf("git merge-tree ran %d times, want 2: the stopped re-merge and the next request's, since the stopped one kept no verdict", n)
 	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
 // TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair: a forward-merge request with no

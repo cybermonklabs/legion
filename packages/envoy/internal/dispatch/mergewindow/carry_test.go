@@ -446,10 +446,14 @@ func TestApprovalCarry(t *testing.T) {
 // never ready, while a lower-ranked pull request gets a success from a real conflict answer.
 func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 	t.Parallel()
+	// The test logs where its time goes, the shared fixture's span and the rest's: the evaluator's
+	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
+	start := time.Now()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	fixture := time.Since(start)
 	o := h.Origin
-	work := o.Clone(t)
+	work := h.Work()
 	main := o.SHA("main")
 	base := o.Commit(t, work, main, "advance main", map[string]string{"base.txt": "base\n"})
 	earlier := o.Commit(t, work, main, "first change", map[string]string{"one.txt": "one\n"})
@@ -474,6 +478,7 @@ func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 		strings.Contains(run.Summary, "; approved at ") {
 		t.Fatalf("an unanswered carry became ready instead of staying unread: %+v", run)
 	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
 // TestAPartialCarryReadsAccountsInItsReserve proves that answers returned before another base's
@@ -482,10 +487,12 @@ func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 // unread.
 func TestAPartialCarryReadsAccountsInItsReserve(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	fixture := time.Since(start)
 	o := h.Origin
-	work := o.Clone(t)
+	work := h.Work()
 	main := o.SHA("main")
 	base := o.Commit(t, work, main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
 	mine := o.Commit(t, work, main, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
@@ -518,6 +525,7 @@ func TestAPartialCarryReadsAccountsInItsReserve(t *testing.T) {
 		strings.Contains(run.Summary, "; approved at ") {
 		t.Fatalf("the stalled layer's unanswered carry did not stay unread: %+v", run)
 	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
 // TestAPartialCarryRetriesOnlyUnansweredPairs proves that one ForwardMerges call's completed
@@ -525,8 +533,10 @@ func TestAPartialCarryReadsAccountsInItsReserve(t *testing.T) {
 // only that second request's pairs, and all approvals become ready.
 func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	fixture := time.Since(start)
 	base := h.Origin.SHA("main")
 	var prs []mergewindow.PullRequest
 	var pairs []conflicts.ForwardMergePair
@@ -605,6 +615,7 @@ func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
 			t.Fatalf("the second pass did not prove #%d's approval: %+v", p.Number, latest)
 		}
 	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
 // holdCarryAt puts a worker beside the harness's real worker which ignores the deadline of each
