@@ -78,6 +78,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -125,6 +126,7 @@ func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAga
 		t.Helper()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		return pool, apply, root
@@ -208,6 +210,7 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			apply := applyFacts(t, pool, noCheckEngine())
 			if row.linked {
 				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")

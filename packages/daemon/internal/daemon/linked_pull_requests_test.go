@@ -952,12 +952,12 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			root := "CAPTURE-1"
 			records := record.NewStore()
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
 					return err
 				}
-				if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Parent: &root, Project: "CAPTURE", Title: "child", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "V"}); err != nil {
+				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Parent: &root, Project: "CAPTURE", Title: "child", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "V"}, tc.at); err != nil {
 					return err
 				}
 				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim"}); err != nil {

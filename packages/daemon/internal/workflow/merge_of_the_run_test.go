@@ -77,6 +77,7 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 			clock := &checkClock{now: stepClock}
 			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			tc.link(t, pool, apply, root.Key)
 
@@ -270,6 +271,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			name: "the close after the last pull request that held it closes without a merge", key: "LEGION-208", number: 42, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
+				seedAt(t, r.pool, root, phase.Merging)
 				other := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
 				mustSpend(t, "the links", r.apply("linked", linkEvent(t, r.pool, root.Key, "", 2, deployLink, other)))
 				mustSpend(t, "the read of acme/deploy#7000", r.apply("read-7000", linkRead(root.Key, other.Repo, other.Number, record.PullRequestOpen, "fix/other")))
@@ -287,6 +289,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			name: "the entry into merging on its own pull request merged already", key: "LEGION-208", number: 42, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Retro)
+				seedAt(t, r.pool, root, phase.Retro)
 				seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 					Branch: claim.IssueBranch(root.Key), HeadSHA: "head", HeadUpdatedAt: eight, MergeSHA: "merge-42", MergedAt: ten, Failing: []string{}})
 				seedPhase(t, r.pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -302,6 +305,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			name: "the boot's sweep", key: "LEGION-208", number: deployLink.Number, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
+				seedAt(t, r.pool, root, phase.Merging)
 				linkDeploy(t, r.pool, r.apply, root.Key, "", 2, "fix/deploy")
 				mustSpend(t, "the merge of #42 at 09:00", r.apply("merged-42", own(42, nine)))
 				stillOpen(t, r.pool, root.Key, phase.Merging, "the merge of #42 while "+linkedPR+" holds the close")
@@ -318,6 +322,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: 42, merges: []int{42},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
+				seedAt(t, r.pool, root, phase.Merging)
 				seedIssue(t, r.pool, record.Issue{Key: "LEGION-300", Repo: "acme/deploy", DefaultBranch: "main", GitHubRepo: "acme/deploy", Tree: "LEGION-300",
 					Project: "LEGION", Title: "another root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 				seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-300", Repo: "acme/deploy", Number: 300,

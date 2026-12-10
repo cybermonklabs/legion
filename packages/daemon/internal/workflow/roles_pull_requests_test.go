@@ -66,6 +66,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Helper()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, at)
+		seedAt(t, pool, root, at)
 		linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
 		return pool, engine, root
 	}
@@ -101,6 +102,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Parallel()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, root, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -158,6 +160,7 @@ func reviewingWithLink(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intak
 	t.Helper()
 	pool, engine := migratedPool(t), noCheckEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -343,6 +346,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 			clock := &checkClock{now: stepClock}
 			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 
@@ -417,6 +421,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the first read of "+linkedPR+", merged", apply("read-6990",
@@ -444,6 +449,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		own, linked := ownMerge, deployMerged

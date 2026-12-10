@@ -42,22 +42,17 @@ func storedLinks(t *testing.T, pool *pgxpool.Pool, key string) []record.PullRequ
 	return links
 }
 
-// planRoot seeds LEGION-208 in testing with a single-task plan whose task a holds legion/LEGION-208.a.
+// planRoot seeds LEGION-208 in testing on a single-task plan whose task a holds legion/LEGION-208.a.
+// The plan and a's branch are written first, so the seed at testing (seedTestingRoot) places a at
+// its tester's step, with the runs of its walk, and writes no default plan beside it.
 func planRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
-	root := seedTestingRoot(t, pool)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "tester")
+	seedStepsPlan(t, pool, "LEGION-208", 1, "tester")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
-			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `update plan_tasks set branch = 'legion/LEGION-208.a' where issue = $1 and generation = $2`,
-			root.Key, root.Generation)
+		_, err := tx.Exec(t.Context(), `update plan_tasks set branch = 'legion/LEGION-208.a' where issue = $1 and generation = $2`, "LEGION-208", 1)
 		return err
 	})
-	return root
+	return seedTestingRoot(t, pool)
 }
 
 // The set of an issue's pull requests is the pull request of each of its tasks and each pull
@@ -234,8 +229,8 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 
 	t.Run("a pull request linked after the retro began joins the set", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-			Project: "LEGION", Title: "root", Phase: phase.Retro, Generation: 1, Status: PhaseStatus(phase.Retro), Rank: "U", LastDispatchSeq: 1})
+		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+			Project: "LEGION", Title: "root", Phase: phase.Retro, Generation: 1, Status: PhaseStatus(phase.Retro), Rank: "U", LastDispatchSeq: 1}, phase.Retro)
 		seedTreeLifecycle(t, pool, "LEGION-208")
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		mustSpend(t, "the link of #6990", apply("linked-6990", linksOf("LEGION-208", 2, PhaseStatus(phase.Retro), deploy(6990))))
@@ -283,13 +278,14 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		t.Helper()
 		pool := migratedPool(t)
 		holder := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, holder, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
 		linkDeploy(t, pool, apply, holder.Key, "", 2, "fix/deploy")
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, holder.Key, phase.Merging, "the merge of #42")
 		taker := record.Issue{Key: "LEGION-207", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-207",
 			Project: "LEGION", Title: "another root", Phase: phase.Testing, Generation: 1, Status: status, Rank: "T", LastDispatchSeq: 1}
-		seedIssue(t, pool, taker)
+		seedAt(t, pool, taker, phase.Testing)
 		seedTreeLifecycle(t, pool, taker.Key)
 		return pool, apply, holder, taker
 	}
