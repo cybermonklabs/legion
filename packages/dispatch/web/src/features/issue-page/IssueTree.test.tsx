@@ -14343,11 +14343,13 @@ interface StackedPage {
  *  stacked in the outline's order from 300 px down the window, less the page's scroll, which
  *  `window.scrollBy` moves as the page's own scroll does (`readers-place.ts`'s `moveTheScroll`).
  *  The page's placing port is the window (`document.documentElement.clientHeight`, which
- *  happy-dom lays out as 0). `restore` gives back the boxes, the scroll and the port. */
-function rowsStackedOnThePage(): StackedPage {
+ *  happy-dom lays out as 0). `read`, where given, is called at each read of a row's box or of
+ *  the port's height, as it is made. `restore` gives back the boxes, the scroll and the port. */
+function rowsStackedOnThePage(read?: () => void): StackedPage {
   let scrolledTo = 0;
   const boxes = htmlBoxes(function (this: HTMLElement) {
     if (!this.matches("[data-node-row]")) return new DOMRect();
+    read?.();
     const above = [...(this.parentElement?.querySelectorAll("[data-node-row]") ?? [])].indexOf(
       this
     );
@@ -14360,7 +14362,10 @@ function rowsStackedOnThePage(): StackedPage {
   const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
   Object.defineProperty(root, "clientHeight", {
     configurable: true,
-    get: () => window.innerHeight,
+    get: () => {
+      read?.();
+      return window.innerHeight;
+    },
   });
   return {
     restore: () => {
@@ -14376,7 +14381,7 @@ function rowsStackedOnThePage(): StackedPage {
 
 // Rows a later slice draws above the row the reader is at would move that row down the screen,
 // and the page does not leave holding it to the browser's own scroll anchoring: the tree reads
-// the row's top as each slice starts and, where no landing holds a row of its own, scrolls the
+// the row's top before each slice draws and, where no landing holds a row of its own, scrolls the
 // page after the slice by the row's distance from that top. The same hold writes nothing where a
 // slice draws rows below the reader's row alone: the row stands at the top it was read at, a
 // distance of 0. Here the page opens on its first row, with no address, and a read then brings
@@ -14468,6 +14473,84 @@ test("rows a slice draws above the row the reader is at while the reader is scro
     view.unmount();
     frames?.restore();
     page.restore();
+  }
+});
+
+// No slice of the outline's rows starts by laying the page out. The browser lays the page out at
+// the first read of a box after a write, and a slice follows the task before it with no frame
+// between them, so a read at its start would lay out, inside the slice's task, whatever the task
+// before wrote. The read of the reader's row the hold needs is taken where the layout is laid out
+// already (`row-paint.ts`'s `aroundSlices`): for a draw's first slice in a task of its own before
+// it, and for a later slice in the batch before it, between that batch's reads and its writes.
+// happy-dom lays nothing out, so the case counts reads instead: each read of a row's box or of
+// the window's height made while the row the slice under way draws is not in the page yet. The
+// clock is held, and with it the time a task draws rows for (`row-paint.ts`'s `ROW_SLICE_MS`),
+// so each slice draws every row queued; a read between a slice and the task that ends the draw
+// queues a later slice of the same draw, as in "End focuses a row drawn in a later batch before
+// the draw ends". Each slice still holds the row the reader is at where it stood.
+test("a slice of the outline's rows reads no layout before it draws its first row, and still holds the row the reader is at", async () => {
+  setViewport(1440);
+  const placed = addressedComment("placed", "The entry the page opened on.");
+  const one = addressedComment("one", "The entry a read brought.");
+  const two = addressedComment("two", "The entry a later read brought.");
+  // The row the slice under way draws, and the reads made while that row is not in the page.
+  let drawing: string | undefined;
+  let early = 0;
+  const page = rowsStackedOnThePage(() => {
+    if (drawing !== undefined && rowsFor(document.body, drawing).length === 0) early += 1;
+  });
+  const frames = framesByHand();
+  jest.useFakeTimers();
+  try {
+    const view = renderTree(issueOf([placed]));
+    const { container } = view;
+    const top = () => rowsFor(container, "placed")[0]?.getBoundingClientRect().top;
+    const pendingLine = () => container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`);
+    // The frame and the task after the render draw the first row, the opening's frame puts the
+    // focus on it, and the task after that ends the draw.
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    expect(focusedRow(container), "the page did not open on its first row").toBe("placed");
+    await jump(0);
+    expect(pendingLine(), "the first draw did not end").toBeNull();
+    expect(top(), "the row the page opened on stood elsewhere than its draw put it").toBe(300);
+
+    // A read brings a row above it, in a draw of its own: its read before the slice, its frame,
+    // then the slice.
+    view.reread(issueOf([one, placed]));
+    await jump(0);
+    await frames.run();
+    drawing = "one";
+    await jump(0);
+    drawing = undefined;
+    expect(rowsFor(container, "one"), "the draw's first slice drew no row").toHaveLength(1);
+    expect(early, "the draw's first slice read the layout before it drew its row").toBe(0);
+    expect(page.scrolledTo(), "the first slice moved the page by other than 100 px").toBe(100);
+    expect(top(), "the row the first slice drew above the reader's row moved it").toBe(300);
+
+    // Another read, before the task that ends that draw, brings a row above them both: a later
+    // slice of the same draw.
+    view.reread(issueOf([two, one, placed]));
+    drawing = "two";
+    await jump(0);
+    drawing = undefined;
+    expect(rowsFor(container, "two"), "the later slice drew no row").toHaveLength(1);
+    expect(pendingLine(), "the draw ended before its later slice").not.toBeNull();
+    expect(early, "the later slice read the layout before it drew its row").toBe(0);
+    expect(page.scrolledTo(), "the two slices moved the page by other than 200 px").toBe(200);
+    expect(top(), "the row the later slice drew above the reader's row moved it").toBe(300);
+  } finally {
+    try {
+      cleanup();
+    } finally {
+      try {
+        realClock();
+      } finally {
+        frames.restore();
+        page.restore();
+      }
+    }
   }
 });
 

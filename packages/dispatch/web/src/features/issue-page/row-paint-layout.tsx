@@ -42,23 +42,28 @@ export function layoutLandingRows(row: Element, previous: ReadonlySet<Element>):
 }
 
 /** The acknowledgment reserves space after the rows. Its fixed text follows that space by a
- *  transform, which moves it without a layout shift. Expose its placement for batch geometry. */
+ *  transform, which moves it without a layout shift. `measure` reads where that space stands and
+ *  answers the write that moves the text there, so a slice's batch reads all its geometry before
+ *  it writes any (`IssueTree.tsx`'s placing around the slices). */
 export function useDrawingRows(
   tree: RefObject<HTMLElement | null>,
   pending: boolean
-): { readonly acknowledgment: ReactNode; readonly place: () => void } {
+): { readonly acknowledgment: ReactNode; readonly measure: () => () => void } {
   const anchor = useRef<HTMLDivElement | null>(null);
   const line = useRef<HTMLParagraphElement | null>(null);
-  const place = useCallback(() => {
+  const measure = useCallback((): (() => void) => {
     const space = anchor.current;
     const text = line.current;
-    if (space === null || text === null) return;
+    if (space === null || text === null) return writeNothing;
     const box = space.getBoundingClientRect();
     const width = `${box.width}px`;
     const transform = `translate(${box.left}px, ${box.top}px)`;
-    if (text.style.width !== width) text.style.width = width;
-    if (text.style.transform !== transform) text.style.transform = transform;
+    return () => {
+      if (text.style.width !== width) text.style.width = width;
+      if (text.style.transform !== transform) text.style.transform = transform;
+    };
   }, []);
+  const place = useCallback(() => measure()(), [measure]);
   // Called after the tree's landing correction in this commit, before observers sample the
   // frame. The observer also follows later layout changes, such as a font or picture arriving.
   useLayoutEffect(place);
@@ -88,5 +93,8 @@ export function useDrawingRows(
       </p>
     </div>
   );
-  return { acknowledgment, place };
+  return { acknowledgment, measure };
 }
+
+/** The write of a pending line that is not drawn: none. */
+function writeNothing(): void {}

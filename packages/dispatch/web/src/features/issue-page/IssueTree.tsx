@@ -988,13 +988,17 @@ export function IssueTree({
   // at their skipped height the page can clamp the correction, leaving the row too low for a
   // frame until those rows are laid out. Count actual heights, not a fixed number of rows.
   // Both render effects and batches without a tree render use the last committed landing inputs.
+  // The rows no longer near the landing are let go of only after every read, by the write this
+  // answers: each keeps the height it was last laid out at (`contain-intrinsic-block-size: auto`,
+  // `styles.css`), so letting go moves no row, and a batch makes that write after the reads that
+  // follow this one, which one layout then serves.
   const laidOut = useRef(new Set<Element>());
   const landingRow = useRef<{
     readonly acts: RefObject<AbortController | undefined> | undefined;
     readonly following: string | undefined;
     readonly key: string | undefined;
   }>({ acts: undefined, following: undefined, key: undefined });
-  const placeLanding = useCallback(() => {
+  const placeLanding = useCallback((): (() => void) => {
     const { acts, following, key } = landingRow.current;
     const held = taken.current;
     const ended =
@@ -1002,27 +1006,31 @@ export function IssueTree({
       (held !== undefined && held.key === following && held.acts.signal.aborted);
     const element =
       ended || key === undefined ? null : body.current?.querySelector(rowSelectorOf(key));
+    const previous = laidOut.current;
     const next =
       element === null || element === undefined
         ? new Set<Element>()
-        : layoutLandingRows(element, laidOut.current);
-    for (const row of laidOut.current) {
-      if (!next.has(row)) row.removeAttribute(LAID_OUT_ATTRIBUTE);
-    }
+        : layoutLandingRows(element, previous);
     laidOut.current = next;
+    const letGo = () => {
+      for (const row of previous) {
+        if (!laidOut.current.has(row)) row.removeAttribute(LAID_OUT_ATTRIBUTE);
+      }
+    };
     const place = landingPlace.current;
-    if (place === undefined) return;
+    if (place === undefined) return letGo;
     if (ended || place.following !== following || !place.row.isConnected) {
       landingPlace.current = undefined;
-      return;
+      return letGo;
     }
     const moved = place.row.getBoundingClientRect().top - place.top;
     if (moved !== 0) moveTheScroll(place.row, moved);
+    return letGo;
   }, []);
   useLayoutEffect(() => {
     paint.drawFrom(namedKey, keys);
     landingRow.current = { acts: addressActs, following: landingKey, key: namedKey };
-    placeLanding();
+    placeLanding()();
   });
 
   // The page opens with the keyboard focus on the first open question that waits on the reader,
@@ -1470,24 +1478,47 @@ export function IssueTree({
     };
   }, [landing]);
 
-  const { acknowledgment, place: placeAcknowledgment } = useDrawingRows(body, pending);
+  const { acknowledgment, measure: measureAcknowledgment } = useDrawingRows(body, pending);
   // The row the reader is at stays where they last saw it while later slices draw rows above
-  // it, whatever the browser's own scroll anchoring does: its place is read as each slice starts
-  // (`readersRow`) and held after the slice (`holdReadersRow`), where no landing place holds a row
-  // of its own. One callback fixes the order even after resubscription: that read before the
-  // slice draws, then landing geometry, the reader's row, then pending text.
+  // it, whatever the browser's own scroll anchoring does: its place is read before each slice
+  // draws (`readersRow`) and held after the slice (`holdReadersRow`), where no landing place holds
+  // a row of its own. No slice starts by laying the page out for that read: it is taken where the
+  // layout is laid out already (`row-paint.ts`'s `aroundSlices`), for a queue's first slice in a
+  // task of its own and for each later slice in the batch before it, once that batch has read the
+  // landing's geometry and the reader's row, made the scroll either needs, which lays nothing out,
+  // and read the pending text's place, and before its writes change the layout. One callback
+  // fixes that order even after resubscription.
   useLayoutEffect(
     () =>
       paint.aroundSlices(() => {
         const reader = readersRow(body.current);
         return () => {
-          placeLanding();
+          const letGo = placeLanding();
           if (landingPlace.current === undefined) holdReadersRow(body.current, reader);
-          placeAcknowledgment();
+          const moveLine = measureAcknowledgment();
+          return () => {
+            letGo();
+            moveLine();
+          };
         };
       }),
-    [paint, placeAcknowledgment, placeLanding]
+    [paint, measureAcknowledgment, placeLanding]
   );
+  // A scroll or a focus change between that read and its slice moves what it read, so the read
+  // is taken again (`RowPaint`'s `readAgain`): a scroll the reader made since is in it and never
+  // undone, and the row the hold keeps is the one that holds the focus as the slice starts. No
+  // read is held while a slice draws, so a focus the slice moves is its placing's to answer.
+  useLayoutEffect(() => {
+    if (!pending) return;
+    window.addEventListener("scroll", paint.readAgain, { capture: true, passive: true });
+    document.addEventListener("focusin", paint.readAgain, true);
+    document.addEventListener("focusout", paint.readAgain, true);
+    return () => {
+      window.removeEventListener("scroll", paint.readAgain, true);
+      document.removeEventListener("focusin", paint.readAgain, true);
+      document.removeEventListener("focusout", paint.readAgain, true);
+    };
+  }, [paint, pending]);
   const outline = (
     <div className="mb-3 flex min-w-0 flex-col">
       {/* Over the tree and never in it: an alert inside the tree would break its structure of
@@ -1780,8 +1811,10 @@ interface ReadersRow {
  * The row the reader is at in `tree` as a slice of its rows starts, before the slice draws any:
  * the row that holds the focus or contains it, where its box meets the scrollport of the box that
  * scrolls the tree (`readers-place.ts`), else the first drawn row whose box meets it; undefined
- * where no row's does. Taken before the slice writes anything, its reads meet the layout last
- * painted, and a scroll the reader made since the last slice is in it, never undone.
+ * where no row's does. Read before the slice where the layout is laid out already, and read again
+ * at a scroll or a focus change until the slice starts (`row-paint.ts`'s `aroundSlices` and
+ * `readAgain`), its reads lay nothing out, and a scroll the reader made since the last slice is
+ * in it, never undone.
  */
 function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
   if (tree === null) return undefined;
@@ -1820,18 +1853,19 @@ function firstRowBelow(
 }
 
 /**
- * Puts the row `reader` read as the slice started back where it stood then, now that the slice
- * has drawn its rows: scrolls the box that carries the tree by the row's distance from that top
+ * Puts the row `reader` read before the slice back where it stood then, now that the slice has
+ * drawn its rows: scrolls the box that carries the tree by the row's distance from that top
  * (`moveTheScroll`, the page's own scroll, which ends no landing, hold or watch over the reader's
  * acts), so rows the slice drew above it leave it where the reader last saw it. A distance of 0
  * writes nothing, so a row the browser's own scroll anchoring already held is not moved twice. A
- * row the slice took off the page is held no more. Nor is any row where the slice placed the
- * reader itself: the focus went to another row, or the page scrolled itself to place a row
- * (`thePageLeftItThere`), as a key's move to a row the slice drew does, and that row as it takes
- * the focus and places itself on screen. Undoing that scroll would take the reader off the row it
- * brought on screen. Nothing is written either while the reader's own scroll may still be moving
- * the page (`readers-scroll.ts`'s `theReaderIsScrolling`), which a script's scroll ends in WebKit:
- * the rows stand where the slice drew them, and the next slice reads the row's place again.
+ * row the slice took off the page is held no more. Nor is any row where the page placed the
+ * reader itself after that read: the focus went to another row, or the page scrolled itself to
+ * place a row (`thePageLeftItThere`), as a key's move to a row the slice drew does, and that row
+ * as it takes the focus and places itself on screen. Undoing that scroll would take the reader
+ * off the row it brought on screen. Nothing is written either while the reader's own scroll may
+ * still be moving the page (`readers-scroll.ts`'s `theReaderIsScrolling`), which a script's
+ * scroll ends in WebKit: the rows stand where the slice drew them, and the next slice's read
+ * takes the row's place again.
  */
 function holdReadersRow(tree: HTMLElement | null, reader: ReadersRow | undefined): void {
   if (tree === null || reader === undefined || !reader.row.isConnected) return;

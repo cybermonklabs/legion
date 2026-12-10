@@ -6,11 +6,11 @@ import { paintAcrossTasks, type SliceYield } from "../../lib/paint-tasks";
 
 /** How long `RowPaint`'s `#slices` draws rows before it yields their batch (`yield "page"`),
  *  which ends the task (`paintSlice`): it draws one row after another until this much time has
- *  passed, the last of them whole. What the task does around those rows - reading the tree's
- *  geometry before them, and after their batch publishing it and placing the landing, the
- *  reader's row and the pending line (`#batch`) - is bounded neither by this nor by a document
- *  paint's bound (`lib/paint-tasks.ts`'s `SLICE_MS`). The bound is elapsed time, not a row count:
- *  rows have different bodies and controls. */
+ *  passed, the last of them whole. What the task does after those rows - publishing their batch,
+ *  placing the landing, the reader's row and the pending line, and reading the tree's geometry
+ *  for the next slice (`#batch`) - is bounded neither by this nor by a document paint's bound
+ *  (`lib/paint-tasks.ts`'s `SLICE_MS`). The bound is elapsed time, not a row count: rows have
+ *  different bodies and controls. */
 const ROW_SLICE_MS = 25;
 
 /** The mark of the line an outline draws while it holds rows it has not drawn yet. */
@@ -23,6 +23,11 @@ export interface Arrival {
   readonly key: string;
   readonly placesItself: boolean;
 }
+
+/** What a tree places after a slice's batch (`RowPaint`'s `aroundSlices`). It reads the geometry
+ *  it needs and makes any scroll that answers it - a scroll leaves the layout laid out - and
+ *  answers its writes that change the layout, which run once the next slice's geometry is read. */
+type SlicePlacing = () => () => void;
 
 /** One outline's pending row draws. Each draw updates its own mounted React component.
  *  Only the first batch and batches needed by waiting tree effects publish another tree render. */
@@ -37,9 +42,11 @@ export class RowPaint {
   /** Independent draw waits by row key; `undefined` waits for the next batch. */
   readonly #waits = new Map<string | undefined, Set<object>>();
   /** Geometry around each slice (`aroundSlices`), independent of tree renders. */
-  #around: (() => () => void) | undefined;
-  /** What the read at this slice's start answered, which places after the slice's batch. */
-  #placing: (() => void) | undefined;
+  #around: (() => SlicePlacing) | undefined;
+  /** What the read for the next slice answered, held until that slice starts. */
+  #upcoming: SlicePlacing | undefined;
+  /** What the read for this slice answered, which places after the slice's batch. */
+  #placing: SlicePlacing | undefined;
   #seen = false;
   /** Whether this batch drew a row the tree waits on. */
   #woken = false;
@@ -94,16 +101,28 @@ export class RowPaint {
     };
   }
 
-  /** Registers geometry around every slice: `read` runs as the slice starts, before it draws any
-   *  row, so its reads meet the layout last painted, and the placing it answers runs after the
-   *  slice's batch, in the same task before paint. The tree owns one callback; a later
-   *  registration replaces it. */
-  aroundSlices(read: () => () => void): () => void {
+  /** Registers geometry around every slice. `read` reads what the slice's placing needs before
+   *  the slice draws any row, where the layout is laid out already, so no slice starts by laying
+   *  the page out: for a queue's first slice in a task of its own before it (`add`), and for each
+   *  slice after that in the batch before it, between that batch placing's reads and its writes
+   *  (`#batch`). A slice that follows in a zero-delay task gets no frame, and so no layout, of its
+   *  own first. `readAgain` takes the read again until the slice starts. The placing it answers
+   *  runs after the slice's batch, in the same task before paint. The tree owns one callback; a
+   *  later registration replaces it. */
+  aroundSlices(read: () => SlicePlacing): () => void {
     this.#around = read;
     return () => {
       if (this.#around === read) this.#around = undefined;
     };
   }
+
+  /** Takes the read for the next slice again (`aroundSlices`), where one is held: what it read
+   *  has moved since - the tree listens with this for a scroll or a focus change - and the slice
+   *  is to start from the page as it stands. A slice under way holds the read it started from, so
+   *  what moves during it is its placing's to answer. */
+  readonly readAgain = (): void => {
+    if (this.#upcoming !== undefined) this.#upcoming = this.#around?.();
+  };
 
   #arrivalChanged(key: string): void {
     for (const changed of this.#arrivalWatchers.get(key) ?? []) changed();
@@ -145,29 +164,51 @@ export class RowPaint {
       this.#seen = false;
       this.#woken = false;
       this.#publish(true);
+      // The first slice's read, in a task of its own (`aroundSlices`). Set before the frame the
+      // slice waits for, it runs before the slice's task unless the browser holds it back (a
+      // nested timer's 4 ms): a read not taken by then is dropped, and that slice holds nothing
+      // rather than lay the page out as it starts. Once cancelled it reads nothing, even where
+      // its timer fires after all (`afterComponents`).
+      let reading = true;
+      const read = window.setTimeout(() => {
+        if (reading) this.#upcoming = this.#around?.();
+      }, 0);
+      const stopReading = () => {
+        reading = false;
+        window.clearTimeout(read);
+      };
       // The pending line must reach a paint before any NodeRow is mounted.
-      this.#stop = afterComponents(() => {
+      const painting = afterComponents(() => {
+        stopReading();
         let running = true;
         const stop = paintAcrossTasks(this.#slices(), this.#batch, () => {
           running = false;
           this.#stop = undefined;
+          this.#upcoming = undefined;
           this.#publish(false);
         });
         if (running) this.#stop = stop;
       });
+      this.#stop = () => {
+        stopReading();
+        painting();
+      };
     }
     return () => {
       this.#due.delete(draw);
       if (this.#due.size !== 0 || this.#drawing) return;
       this.#stop?.();
       this.#stop = undefined;
+      this.#upcoming = undefined;
       if (this.#state.pending) this.#publish(false);
     };
   }
 
   *#slices(): Generator<SliceYield> {
     while (this.#due.size > 0) {
-      this.#placing = this.#around?.();
+      // The read for this slice, taken before it started (`aroundSlices`): none is taken here.
+      this.#placing = this.#upcoming;
+      this.#upcoming = undefined;
       const until = performance.now() + ROW_SLICE_MS;
       do {
         const draw = this.#next();
@@ -236,10 +277,14 @@ export class RowPaint {
         this.#drawing = false;
       }
     }
-    // Run after any published commit and its effects have finished changing the rows.
+    // Run after any published commit and its effects have finished changing the rows: the
+    // placing's reads and its scroll, then the next slice's read while the layout those reads
+    // laid out still stands, then the placing's writes that change it.
     const placing = this.#placing;
     this.#placing = undefined;
-    placing?.();
+    const write = placing?.();
+    this.#upcoming = this.#around?.();
+    write?.();
   };
 
   /** Cancels queued work and releases the tree's arrivals, waits and geometry callback. */
@@ -250,6 +295,7 @@ export class RowPaint {
     this.#arrivals.clear();
     this.#waits.clear();
     this.#around = undefined;
+    this.#upcoming = undefined;
     this.#placing = undefined;
     this.#seen = false;
     this.#woken = false;
