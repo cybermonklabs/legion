@@ -40,7 +40,9 @@ import (
 // itself answers with, in its own casing, and every record and every settlement is keyed by those
 // rather than the row's.
 const (
-	rowRepository    = "acme/widgets"
+	rowOwner         = "acme"
+	rowName          = "widgets"
+	rowRepository    = rowOwner + "/" + rowName
 	gitHubOwner      = "Acme"
 	gitHubName       = "Widgets"
 	gitHubRepository = gitHubOwner + "/" + gitHubName
@@ -679,6 +681,90 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("the record is not JSON: %v", err)
 	}
 	return &state, entry.Revision()
+}
+
+// putRecordAt writes st as the record of pull at the key owner and repo spell (cistore.Key), as a
+// pass writes a head's record under its row's lower-cased spelling before a read taught it the
+// name GitHub gives the repository, the record a key in that spelling holds.
+func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.State) {
+	h.t.Helper()
+	st.Owner, st.Repo, st.Number, st.SHA = owner, repo, strconv.FormatInt(pull.number, 10), pull.sha
+	st.Schema, st.Generation = 1, 1
+	raw, err := json.Marshal(st)
+	if err != nil {
+		h.t.Fatalf("encode the record of %s/%s#%d: %v", owner, repo, pull.number, err)
+	}
+	if _, err := h.ci.Put(cistore.Key(owner, repo, st.Number, pull.sha), raw); err != nil {
+		h.t.Fatalf("store the record of %s/%s#%d: %v", owner, repo, pull.number, err)
+	}
+}
+
+// completedRecord is a record that holds one run, ci-ok, completed with success, as GitHub lists
+// the harness repository's run 1 (checkRun), with no webhook mark, its last event now on the
+// harness's clock.
+func (h *harness) completedRecord() cistore.State {
+	return cistore.State{
+		Checks: map[string]cistore.Check{
+			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
+		},
+		Suites:      map[string]cistore.Suite{},
+		LastEventAt: h.ciClock.Now().UnixMilli(),
+	}
+}
+
+// The lines of a process's start read (readStart) and of a repair (noteRepair), as an operator
+// reads them.
+const (
+	startMissingLine = "ci reconcile start: no record for head"
+	startSummaryLine = "ci reconcile start: records read"
+	repairedLine     = "ci reconcile repaired a head's CI record"
+)
+
+// startSummary is the one summary line of h's start read. Where there is not exactly one it fails
+// the test and answers nil, which wantStartCounts reads as nothing to check, so a test goes on to
+// list every other assertion that fails.
+func startSummary(t *testing.T, h *harness) map[string]any {
+	t.Helper()
+	lines := h.lines(startSummaryLine)
+	if len(lines) != 1 {
+		t.Errorf("the process logged %d start summaries, want one:\n%s", len(lines), h.logs.String())
+		return nil
+	}
+	return lines[0]
+}
+
+// wantStartCounts fails the test unless summary counts inspected heads, missing records and
+// uncarried records as given and says whether the read was complete as given. A nil summary, one
+// startSummary did not find, it leaves alone.
+func wantStartCounts(t *testing.T, summary map[string]any, inspected, missing, uncarried int, complete bool) {
+	t.Helper()
+	if summary == nil {
+		return
+	}
+	got := [3]int{number(t, summary, "heads_inspected"), number(t, summary, "records_missing"), number(t, summary, "records_uncarried")}
+	if got != [3]int{inspected, missing, uncarried} || summary["complete"] != complete {
+		t.Errorf("the start summary is %v, want heads_inspected %d, records_missing %d, records_uncarried %d, complete %t",
+			summary, inspected, missing, uncarried, complete)
+	}
+}
+
+// wantStartMissing fails the test unless the start read named exactly the heads of these numbers
+// missing, in any order.
+func wantStartMissing(t *testing.T, h *harness, numbers ...int64) {
+	t.Helper()
+	lines := h.lines(startMissingLine)
+	named := map[float64]bool{}
+	for _, line := range lines {
+		pr, _ := line["pr"].(float64)
+		named[pr] = true
+	}
+	ok := len(lines) == len(numbers)
+	for _, n := range numbers {
+		ok = ok && named[float64(n)]
+	}
+	if !ok {
+		t.Errorf("the start read named %d heads missing: %v; want exactly pull requests %v", len(lines), lines, numbers)
+	}
 }
 
 // post sends the listener's real webhook handler one GitHub event, as GitHub sends it, and fails
