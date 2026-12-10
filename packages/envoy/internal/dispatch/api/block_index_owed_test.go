@@ -853,3 +853,73 @@ func TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp(t *testing.T) {
 		})
 	}
 }
+
+// The references read of a block whose block index is owed, and the read once a reconciliation
+// pass indexed that version, answer the same last change on a build that creates math as on one
+// that does not: the change is decided by the two versions' renderer stamps, which the reader's
+// build does not move. The versions are written by a build that creates no math and stamped as
+// in TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp; the reads and the pass then run
+// on a build that creates math, as a server of the release that creates the math nodes reads and
+// indexes what an earlier build wrote. "Costs $x$ here." stamped base in both versions is the same
+// text in both, so d0 was last changed at version 1, and the index of version 2 still holds d0.
+func TestTheReferencesReadOfAnOwedBlockOnABuildThatCreatesMathReadsItByItsVersionsStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	base, math := pmdoc.RendererVersion, pmdoc.MathRendererVersion
+	for _, row := range []struct {
+		name, words      string
+		first, owedStamp int
+		keepsFirst       bool
+	}{
+		{name: "text stamped base", words: "Costs $x$ here.", first: base, owedStamp: base, keepsFirst: true},
+		{name: "a formula stamped math", words: "Costs $x$ here.", first: base, owedStamp: math},
+		{name: "a code span stamped math after base", words: "use `$x` here", first: base, owedStamp: math},
+		{name: "a code span stamped math after math", words: "use `$x` here", first: math, owedStamp: math, keepsFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+			decision := ":::decision{#d0}\n" + row.words + "\n:::\n"
+			issue := createInteractionIssue(t, handler, "OWED", "An owed spec whose decision holds dollars", decision)
+			var heavy strings.Builder
+			for range itemsOverTheBlockBound {
+				heavy.WriteString("- x\n")
+			}
+			heavy.WriteString("\n" + decision)
+			owed := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", heavy.String()).Version.Number
+			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed != nil {
+				t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", owed, *indexed)
+			}
+			stampVersion(t, database, issue.PrimaryArtifactID, 1, &row.first)
+			stampVersion(t, database, issue.PrimaryArtifactID, owed, &row.owedStamp)
+			want := owed
+			if row.keepsFirst {
+				want = 1
+			}
+			defer pmdoc.CreateStagedForTest()()
+			block := refs.BlockRef("dispatch://"+issue.Key+"/spec", "d0")
+			read := graphTreesRead(t, handler, block).Node
+			if read.ChangedVersion != want {
+				t.Errorf("on a build that creates math, ?to= d0 of version %d stamped %d, after version 1 stamped %d, answers changed_version %d while owed, want %d (tree %s)",
+					owed, row.owedStamp, row.first, read.ChangedVersion, want, json.RawMessage(read.TextTree))
+			}
+			if _, err := database.Pool.Exec(context.Background(),
+				`delete from doc_settlements_pending where artifact_id = $1`, issue.PrimaryArtifactID); err != nil {
+				t.Fatalf("take the spec's settlement mark off: %v", err)
+			}
+			reconcileBlockIndexPass(t, deps)
+			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != owed {
+				t.Fatalf("one pass of the block-index reconciliation left the spec indexed at %v, want version %d", indexed, owed)
+			}
+			var rows int
+			if err := database.Pool.QueryRow(context.Background(),
+				`select count(*) from document_blocks where artifact_id = $1 and block_id = 'd0'`, issue.PrimaryArtifactID).Scan(&rows); err != nil {
+				t.Fatalf("read d0's index row: %v", err)
+			}
+			if rows != 1 {
+				t.Fatalf("on a build that creates math, the index of version %d stamped %d holds %d rows of d0, want 1", owed, row.owedStamp, rows)
+			}
+			if after := graphTreesRead(t, handler, block).Node; after.ChangedVersion != want {
+				t.Errorf("on a build that creates math, ?to= d0 answers changed_version %d once indexed, want %d", after.ChangedVersion, want)
+			}
+		})
+	}
+}
