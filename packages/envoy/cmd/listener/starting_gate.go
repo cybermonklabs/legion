@@ -118,9 +118,10 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 // address with no Ready check (pkg/neg/syncers/utils.go:254). So a replica whose /healthz answers
 // 503 for a cut bus stays in the NEG, and only this answer stops the balancer sending it /v1
 // requests. /healthz does not serve here: it answers 503 "starting" too until the pod can serve
-// (listenerHealth), but it is the pod's readiness probe and reads more than /v1 needs, the active
-// pod's durable consumer among them, so a fault of those would take a pod that serves /v1 out of
-// the balancer's backends.
+// (listenerHealth), or in the fresh naming mode 503 "not_ready" while the pod's selection state
+// refuses every call (startingHealth), but it is the pod's readiness probe and reads more than /v1
+// needs, the active pod's durable consumer among them, so a fault of those would take a pod that
+// serves /v1 out of the balancer's backends.
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()

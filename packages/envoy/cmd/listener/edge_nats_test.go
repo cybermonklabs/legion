@@ -14,11 +14,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -255,6 +257,46 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 	}
 	if record := refusal(storeBucketRefusedLine, bus.InterestBucket, bus.RoleClaimBucket); record["grant"] != edgeListenerGrant {
 		t.Fatalf("the edge listener's refusal of %v names the grant %v, want its own, %q: %v", record["bucket"], record["grant"], edgeListenerGrant, record)
+	}
+}
+
+// An edge listener's main client runs the process's consumer naming mode (ENVOY_CONSUMER_NAMES),
+// as every other listener's does, so its durable and its sessions' consumers, whose connection
+// takes the mode from this client (connectSessionDelivery), are named by the mode its start logs.
+// The client of the listener that owns the stream, which takes the mode through
+// listenerStreamOptions, is read beside it under the same settings.
+func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Setenv("ENVOY_MACHINE_ID", "edge-naming-mode")
+			t.Setenv("NATS_URLS", testnats.URL(t))
+			t.Setenv(consumernames.ModeEnvVar, string(mode))
+			t.Setenv(config.EdgeProjectsEnvVar, edgeProject)
+			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar, bus.ListenerRoleEnvVar} {
+				fixtureenv.Unset(t, name)
+			}
+			cfg, err := config.Load(9020)
+			if err != nil {
+				t.Fatalf("load the edge listener's settings: %v", err)
+			}
+			owning, err := connectListenerBus(cfg, nil, listenerTryInstance, newNATSStart(listenerCredentialWait))
+			if err != nil {
+				t.Fatalf("connect the listener that owns the stream: %v", err)
+			}
+			t.Cleanup(owning.Close)
+			edge, err := connectListenerBus(cfg, testEdgeGrant(t, metrics.New()), listenerTryInstance, newNATSStart(listenerCredentialWait))
+			if err != nil {
+				t.Fatalf("connect the edge listener: %v", err)
+			}
+			t.Cleanup(edge.Close)
+			if got := owning.ConsumerNames(); got != mode {
+				t.Errorf("the client that owns the stream runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			}
+			if got := edge.ConsumerNames(); got != mode {
+				t.Errorf("the edge listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			}
+		})
 	}
 }
 

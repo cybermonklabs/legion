@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -723,7 +724,10 @@ type healthAnswer struct {
 // answers 503 in its place. It answers 503 "starting" until main publishes deps, which it does
 // once NATS is connected, the webhook and /v1 gates are open and the receive loop has started,
 // and until the interest copy has completed its first read of its bucket since the process
-// started (interestCopyRead), which a later read of it does not undo.
+// started (interestCopyRead), which a later read of it does not undo. In the fresh consumer naming
+// mode a pod that would answer "starting" while its selection state refuses every call answers 503
+// "not_ready" instead, naming the selection bucket and why (startingHealth,
+// startingSelectionHealth).
 // Then it answers 200 "healthy" once every dependency answers, naming this pod's "role": "active"
 // while it receives the durable (it holds the lease and is subscribed, or it runs without a lease
 // and receives), with the durable's lag (num_pending, num_ack_pending), or "standby" otherwise,
@@ -742,14 +746,18 @@ type healthAnswer struct {
 // gone, or the durable consumer is "not bound to this listener's subscription" because it was
 // recreated server-side and now delivers elsewhere; and 200
 // "degraded" for a transient KV failure the self-health monitor and the NATS reconnect retry, an
-// active pod's durable lag that could not be read, or a KV watch rebuild stalled past
-// bus.RepairGrace (below). A pod that holds the lease, or runs without one, and fails to read,
-// create, correct or subscribe to the durable answers 200 "degraded" with the failure in "error"
-// and how long it has failed in "receive_failing_ms", and 503 "unhealthy" once that has lasted
-// the alarm bound (durableTakeoverAlarmAfter): a holder gives the lease up then and is a standby
-// again. A failure that is the NATS grant's refusal of the durable's read, create or correction
-// answers 503 "unhealthy" from the first refused try for as long as the refusal lasts, and the
-// holder keeps the lease through it (durableReceiver.prepare); /livez answers 204 throughout.
+// active pod's durable lag that could not be read, a KV watch rebuild stalled past
+// bus.RepairGrace (below), or, in the fresh naming mode, a selection state that refuses every
+// registration (sessionSelectionHealth). The healthy answer, and every degraded one that keeps its
+// fields, names the configured naming mode in "consumer_names", and an active pod whose read of the
+// durable failed names it "UNKNOWN", with why in "consumer_names_unknown". A pod that holds the
+// lease, or runs without one, and fails to read, create, correct or subscribe to the durable answers
+// 200 "degraded" with the failure in "error" and how long it has failed in "receive_failing_ms",
+// and 503 "unhealthy" once that has lasted the alarm bound (durableTakeoverAlarmAfter): a holder
+// gives the lease up then and is a standby again. A failure that is the NATS grant's refusal of
+// the durable's read, create or correction answers 503 "unhealthy" from the first refused try for
+// as long as the refusal lasts, and the holder keeps the lease through it
+// (durableReceiver.prepare); /livez answers 204 throughout.
 // A listener that mounts no GitHub webhook route keeps no CI cache, and its answer
 // carries "ci_cache": "not_applicable". The checks run under one healthzDeadline, and an answer
 // they have not reached by then is 503 "unhealthy".
@@ -778,6 +786,11 @@ type healthAnswer struct {
 // (internal/bus/recovery.go, recoverUntilHealthy), so a rebuild under the bound is being repaired,
 // and a listener would otherwise read as degraded over every reconnect. The stall is one
 // bus.Client's, naming no cache, so a listener that keeps no CI cache needs no branch of its own.
+// In the fixed naming mode the client's last hook reads the cutover marker on the new connection
+// (bus.Client.GateOnMarker, registered after the cache rewatch), so a stall whose last failure is
+// that read (bus.ErrMarkerRead) has rebuilt the watches: it is reported as the dependency "cutover
+// marker read", with the selection bucket and the sentinel's key beside the error, so neither the
+// answer nor the paging alarm sends an operator to watchers that are fine (hookStallHealth).
 //
 // The checks that go to the bus share one healthzBudget taken from that deadline and armed on d's
 // clock (d.clk(), the real clock in production): the flush, each cache's KV ping and the active
@@ -823,8 +836,8 @@ type healthAnswer struct {
 // one binary. A late repair is the scheduled read's to repair, while the grant guard
 // (roleOwnSessionVerdict) refuses to give a role away from its holder meanwhile, and GET
 // /v1/sessions keeps answering the copy, which it refuses only when the view cannot be served. The
-// answers dependencyHealth gives carry only status and error, as before: they report a fault
-// below the copy, not its freshness.
+// answers dependencyHealth gives carry only status and error, and the extra fields
+// dependencyHealthWith names, as before: they report a fault below the copy, not its freshness.
 //
 // Every answer, starting, healthy, degraded and unhealthy alike, also carries the fields issuers
 // sets (issuerHealthFields: the identity token issuers' "oidc" and "google"); nil sets neither,
@@ -834,8 +847,10 @@ type healthAnswer struct {
 // listener's start waits out a refusal of its NATS credential, /healthz answers 503 naming the
 // refusal before this handler is asked (natsStart.healthz). Before the start's first refusal and
 // once the connect that met it has got in (natsStart.admitted), this handler answers, 503
-// "starting" until the pod can serve (listenerHealth).
-func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func(*listenerwire.Health)) http.HandlerFunc {
+// "starting" until the pod can serve (listenerHealth), or in the fresh naming mode the 503
+// "not_ready" above. starting is the client the start holds once it connects, whose selection
+// state that answer reads.
+func healthzHandler(deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	// The latch of the interest copy's first read (interestCopyRead): main builds this handler once,
 	// so it lasts as long as the process.
 	var interestsRead atomic.Bool
@@ -843,7 +858,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func(*listenerwi
 		ctx, cancel := context.WithTimeout(r.Context(), healthzDeadline)
 		defer cancel()
 		answered := make(chan healthAnswer, 1)
-		go func() { answered <- listenerHealth(ctx, deps.Load(), &interestsRead) }()
+		go func() { answered <- startingHealth(ctx, listenerHealth(ctx, deps.Load(), &interestsRead), starting) }()
 		var answer healthAnswer
 		select {
 		case answer = <-answered:
@@ -856,6 +871,35 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func(*listenerwi
 		w.Header().Set("Content-Type", "application/json")
 		writeHealth(w, answer, issuers)
 	}
+}
+
+// startingHealth is answer, or in the fresh consumer naming mode, while answer is "starting" and the
+// selection state of the client starting holds refuses every call, the 503 "not_ready" naming the
+// selection bucket and why (startingSelectionHealth), read within healthzBudget: a pod over such a
+// state serves no registration, so its answer says so rather than only that it is starting. starting
+// is nil in a handler built without the start's client, and holds nil until that client connects.
+func startingHealth(ctx context.Context, answer healthAnswer, starting *atomic.Pointer[bus.Client]) healthAnswer {
+	if answer.body.Status != listenerwire.HealthStarting || starting == nil {
+		return answer
+	}
+	ctx, cancel := context.WithTimeout(ctx, healthzBudget)
+	defer cancel()
+	if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
+		return healthAnswer{http.StatusServiceUnavailable, *body}
+	}
+	return answer
+}
+
+// sessionSelectionHealth is, in the fresh consumer naming mode, why the session consumers' calls
+// are refused (bus.SessionConsumers.SelectionHealth): the selection bucket, its sentinel or a key
+// missing, or the cutover not run, each named. Every registration is then refused, while the
+// listener's other routes serve, so /healthz answers degraded rather than unhealthy. nil in the
+// fixed mode, whose /healthz answers as it did before the setting.
+func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
+	if d.consumers == nil || d.consumers.consumers == nil {
+		return nil
+	}
+	return d.consumers.consumers.SelectionHealth(ctx)
 }
 
 // listenerHealth runs /healthz's checks over d, nil until main publishes it, within ctx, its bus
@@ -887,7 +931,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.
 			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil || errors.Is(err, nats.ErrConnectionClosed))
 		}
 	}
-	response := listenerwire.Health{Status: listenerwire.HealthHealthy, SessionCache: sessionHealthFields(d.sessions)}
+	response := listenerwire.Health{Status: listenerwire.HealthHealthy, ConsumerNames: string(d.client.ConsumerNames()), SessionCache: sessionHealthFields(d.sessions)}
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
@@ -917,21 +961,30 @@ func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.
 			}
 			response.Status = listenerwire.HealthDegraded
 		}
-		return okAnswer(response, d)
+		return okAnswer(ctx, response, d)
 	}
 	response.Role = listenerwire.RoleActive
 	if !report.SubscriptionValid {
 		return unhealthy(listenerwire.Health{Role: listenerwire.RoleActive, Error: "subscription inactive"})
 	}
-	consumerInfo, err := d.client.JS().ConsumerInfo(bus.Stream, d.receiver.consumer, nats.Context(ctx))
+	consumerInfo, err := durableInfo(ctx, d.client, d.receiver.consumer)
+	var unknown listenerwire.Health
+	if err != nil {
+		// Whether the durable the server holds is named as this process names it is unknown then,
+		// so consumer_names says so, and why, beside the configured mode.
+		unknown = listenerwire.Health{ConsumerNames: "UNKNOWN", ConsumerNamesUnknown: fmt.Sprintf(
+			"the durable consumer's read failed, so the %s naming mode this process runs is unconfirmed on the server: %v",
+			d.client.ConsumerNames(), err)}
+		response.ConsumerNames, response.ConsumerNamesUnknown = unknown.ConsumerNames, unknown.ConsumerNamesUnknown
+	}
 	switch {
 	case errors.Is(err, nats.ErrConsumerNotFound):
-		return dependencyHealth("durable consumer", err, true)
+		return dependencyHealthWith("durable consumer", err, true, unknown)
 	case err != nil && ctx.Err() != nil:
 		// A read ctx ended did not answer, the info read's own form of healthzPing's unanswered.
 		// A read the connection dropped under since the flush is named as the reconnect it is by
 		// the client's JetStream context (bus.Client.JS), and answers degraded below.
-		return dependencyHealth("durable consumer", err, true)
+		return dependencyHealthWith("durable consumer", err, true, unknown)
 	case err != nil:
 		response.Status = listenerwire.HealthDegraded
 		response.Error = "durable consumer unavailable: " + err.Error()
@@ -943,7 +996,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.
 	default:
 		response.DurableLag = &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending}
 	}
-	return okAnswer(response, d)
+	return okAnswer(ctx, response, d)
 }
 
 // interestCopyRead reports whether d's interest copy has completed its first read of the interest
@@ -1028,16 +1081,20 @@ func healthzPing(ctx context.Context, conn *nats.Conn, cache kvCache) (answered 
 // dependencyHealth is /healthz's answer for a dependency that failed with err: 503 "unhealthy"
 // when the failure is terminal, else 200 "degraded".
 func dependencyHealth(dependency string, err error, terminal bool) healthAnswer {
+	return dependencyHealthWith(dependency, err, terminal, listenerwire.Health{})
+}
+
+// dependencyHealthWith is dependencyHealth with the fields extra sets beside status and error,
+// whose own Status and Error it replaces.
+func dependencyHealthWith(dependency string, err error, terminal bool, extra listenerwire.Health) healthAnswer {
 	statusCode := http.StatusOK
 	status := listenerwire.HealthDegraded
 	if terminal {
 		statusCode = http.StatusServiceUnavailable
 		status = listenerwire.HealthUnhealthy
 	}
-	return healthAnswer{statusCode, listenerwire.Health{
-		Status: status,
-		Error:  dependencyUnavailable(dependency, err),
-	}}
+	extra.Status, extra.Error = status, dependencyUnavailable(dependency, err)
+	return healthAnswer{statusCode, extra}
 }
 
 // okAnswer is /healthz's 200 answer over response, and the last thing the endpoint decides. Only
@@ -1055,20 +1112,26 @@ func dependencyHealth(dependency string, err error, terminal bool) healthAnswer 
 // a repair past its bound is reported only while the view answers, since a view that cannot answer
 // is what every read of the copy is refused by.
 //
+// Then, in the fresh consumer naming mode and only while the view answers and its repair is in
+// bound, the session consumers' selection state (sessionSelectionHealth): a bucket, a sentinel or a
+// key missing, or a cutover not run, refuses every registration while the pod's other routes serve.
+//
 // Then the rewatch: a rewatch of the KV caches that keeps failing after a reconnect ends no
 // watcher and clears no cache, so every other check answers while the caches follow buckets they
 // no longer watch; this reads the client's HookStall for exactly that. A stall that
-// has reached bus.RepairGrace names the "KV watch rebuild", and a shorter one is reported
-// nowhere: the bus runs the hooks again within seconds of a failure (internal/bus/recovery.go,
-// recoverUntilHealthy), so a rebuild under the bound is being repaired and a listener would
-// otherwise read as degraded over every reconnect.
+// has reached bus.RepairGrace names the "KV watch rebuild", or the "cutover marker read" with the
+// selection bucket and the sentinel's key when the fixed naming mode's read of the marker is its
+// last failure (hookStallHealth), and a shorter one is reported nowhere: the bus runs the hooks
+// again within seconds of a failure (internal/bus/recovery.go, recoverUntilHealthy), so a rebuild
+// under the bound is being repaired and a listener would otherwise read as degraded over every
+// reconnect.
 //
 // Each report makes the answer "degraded" and is carried beside, not instead of, one the pod
 // already has - a standby's failing takeover, an active pod's durable lag that could not be read,
 // the role claim view or its late repair - in the order they are read here (carryReport): every
 // one of them is this same 200 "degraded", and an operator reading the answer wants the whole of
 // what is wrong, not whichever part the endpoint found last.
-func okAnswer(response listenerwire.Health, d *listenerDeps) healthAnswer {
+func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps) healthAnswer {
 	viewErr := d.registry.RoleViewErr()
 	repair := d.registry.RoleClaimRepair()
 	response.RoleClaimRepair = roleClaimRepairHealthOf(repair)
@@ -1076,19 +1139,18 @@ func okAnswer(response listenerwire.Health, d *listenerDeps) healthAnswer {
 		carryReport(&response, "role claim view", viewErr)
 	} else if err := repair.Err(); err != nil {
 		carryReport(&response, "role claim repair", err)
+	} else if err := sessionSelectionHealth(ctx, d); err != nil {
+		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
 	}
 	stall, hookErr := d.client.HookStall()
 	if stall < bus.RepairGrace {
 		return healthAnswer{http.StatusOK, response}
 	}
-	rebuild := fmt.Errorf("no rebuild has succeeded for %s", stall.Round(time.Second))
-	if hookErr != nil {
-		// The last failure says what is broken; the stall, for how long. A run still in flight past
-		// the grace has no error of its own, and a dependency report needs one, so then the stall
-		// is the whole of it.
-		rebuild = fmt.Errorf("%w (%w)", hookErr, rebuild)
+	dependency, stalled, extra := hookStallHealth(stall, hookErr)
+	carryReport(&response, dependency, stalled)
+	if extra.Bucket != "" {
+		response.Bucket, response.Key = extra.Bucket, extra.Key
 	}
-	carryReport(&response, "KV watch rebuild", rebuild)
 	return healthAnswer{http.StatusOK, response}
 }
 
@@ -1910,6 +1972,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithSilentCutDetection(),
+		bus.WithConsumerNames(cfg.ConsumerNames),
 	}
 }
 
@@ -2120,6 +2183,14 @@ func main() {
 	// meets them.
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
+	// Before any NATS connect, so a listener the writer hold refuses still names its mode. The line
+	// also carries ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's
+	// mode check reads beside the naming mode.
+	streamsOperatorMade := slog.Any("streams_operator_made", nil)
+	if value, set := os.LookupEnv("ENVOY_STREAMS_OPERATOR_MADE"); set {
+		streamsOperatorMade = slog.String("streams_operator_made", value)
+	}
+	logger.Info("session consumer naming mode", slog.String("consumer_names", string(cfg.ConsumerNames)), streamsOperatorMade)
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
@@ -2309,11 +2380,13 @@ func main() {
 	// credential while the start waits it out, and otherwise 503 "starting" until the listener is
 	// ready and its interest copy has completed its first read; /livez answers 204 throughout. Every
 	// /healthz answer carries the identity token issuers' fields (issuerHealthFields), which never
-	// decide its status (registerProbeRoutes).
+	// decide its status (registerProbeRoutes). While the pod is starting, /healthz reads the selection
+	// bucket's sentinel through startingClient, once that client connects (startingHealth).
+	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
 	// The main client, role lane and session consumers all take these options through start.
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	registerProbeRoutes(mux, &deps, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
 	// GaugeFunc for consumer pending — queries NATS at scrape time
 
@@ -2374,6 +2447,7 @@ func main() {
 	// ends it, waits out the cluster's state, the grant, the account's or the server's state or the
 	// credential, or waits for NATS by the start rule (cmd/listener/README.md, "Start").
 	client := connectListener(cfg, edge, instance, logger, start)
+	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. Each open waits on the cluster until
 	// it answers (a bucket's create, a raise's copies, a member applying a create, a stream's
@@ -2845,6 +2919,21 @@ func main() {
 	// starts the sweep, the two callers (passRecords); the configuration and each copy made of it
 	// already hold the answer this sets.
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
+	// The consumer naming mode's start steps run once the session consumers have connected and
+	// before any receive term creates, corrects or subscribes to the durable (startConsumerNaming):
+	// in the fixed mode they gate the session consumers' connection and the main client on the
+	// selection bucket's cutover marker, and a reconnect that finds the store converted ends the
+	// process (converted).
+	converted := func(err error) {
+		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
+		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
+		delivery.close()
+		client.Conn.Close()
+		os.Exit(1)
+	}
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it), opened by the start rule
@@ -3046,6 +3135,7 @@ func main() {
 				sessions: sessions,
 				deps:     ready,
 				relays:   relays,
+				edge:     edge != nil,
 				logger:   logger,
 			}, sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)),
 		}

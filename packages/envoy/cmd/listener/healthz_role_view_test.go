@@ -53,6 +53,36 @@ func healthzRoleViewRig(t *testing.T, machineID string) (func() (int, map[string
 	return get, registry, client, rig.consumer
 }
 
+// /healthz names the process's consumer naming mode (ENVOY_CONSUMER_NAMES): the rig's client was
+// connected with no mode, so it runs, and reports, the fixed default.
+func TestHealthzReportsTheConsumerNamingMode(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	get, _, client, _ := healthzRoleViewRig(t, "healthz-naming-mode")
+	code, body := get()
+	if code != http.StatusOK || body["consumer_names"] != "fixed" || string(client.ConsumerNames()) != "fixed" {
+		t.Fatalf("/healthz = %d %v (client mode %s); want 200 with consumer_names fixed", code, body, client.ConsumerNames())
+	}
+}
+
+// A /healthz whose read of the durable fails cannot say how the process's consumers are named on
+// the server, so the active pod reports consumer_names UNKNOWN and says why, beside the durable's
+// own error. The control is the same pod before the durable was removed, which reports its mode.
+func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	get, _, client, consumer := healthzRoleViewRig(t, "healthz-names-unknown")
+	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" {
+		t.Fatalf("control: /healthz = %d %v; want 200 with consumer_names fixed", code, body)
+	}
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+		t.Fatal(err)
+	}
+	code, body := get()
+	why, _ := body["consumer_names_unknown"].(string)
+	if code != http.StatusServiceUnavailable || body["consumer_names"] != "UNKNOWN" || !strings.Contains(why, "durable consumer") || !strings.Contains(why, "fixed") {
+		t.Fatalf("/healthz after the durable's read failed = %d %v; want 503 with consumer_names UNKNOWN naming the failed read and the configured mode", code, body)
+	}
+}
+
 // breakRoleClaimView leaves registry's role claim view where a listener start leaves it before
 // its first complete read of the role bucket: the watcher runs, the buckets answer, and the view
 // refuses every read (refuseRoleClaimView).

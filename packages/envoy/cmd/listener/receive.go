@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -653,17 +654,38 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 const settleHoldLine = "listener lease term must settle; receiving at once and holding what arrives until the durable's outstanding messages are in hand"
 
 // prepare reads the durable, creating it when it is missing and, when correct is set, correcting
-// its policy when it has drifted (correctListenerDurable), retrying every bindPoll until it
-// answers, and records its deliver subject in the lease. Each failure counts toward the term's
-// alarm bound (failed). A failure that is the NATS grant's refusal (bus.ErrPublishDenied) is
-// logged at ERROR at every retry, durableGrantRefusedLine with the refused subject and the
-// server's text, and its retries wait bindPoll, then twice as long each time, up to
-// durableRefusedRetryCap; any other failure is logged once, at WARN, and retried every bindPoll.
-// It returns a refusal (errListenerDurableRefused), errDurableStuck once a holder's failures
-// other than the grant's refusal have lasted that bound, or ctx's error.
+// its policy when it has drifted (correctListenerDurable) and asking the client's marker gate
+// (bus.Client.MarkerUnread), since the term subscribes to what that call returns, retrying every
+// bindPoll until it answers, and records its deliver subject in the lease. A gate that stays shut
+// fails each attempt with bus.ErrMarkerUnread. Each failure counts toward the term's alarm bound
+// (failed). A failure that is the NATS grant's refusal (bus.ErrPublishDenied) is logged at ERROR at
+// every retry, durableGrantRefusedLine with the refused subject and the server's text, and its
+// retries wait bindPoll, then twice as long each time, up to durableRefusedRetryCap; any other
+// failure is logged once, at WARN, and retried every bindPoll.
+// A failure the selection bucket's sentinel causes in the fresh naming mode (sentinelRefusal:
+// absent, another family, malformed) is logged at ERROR once more each time its reason changes,
+// naming the bucket, the key and the reason, and its end once the sentinel stops refusing. It
+// returns a refusal (errListenerDurableRefused), errDurableStuck once a holder's failures other
+// than the grant's refusal have lasted that bound, or ctx's error.
 func (r *durableReceiver) prepare(ctx context.Context, correct bool) (*nats.ConsumerInfo, error) {
 	failing := false
 	refusedWait := r.timing.bindPoll
+	var sentinel string
+	sentinelChanged := func(err error) {
+		reason, _ := sentinelRefusal(err)
+		if reason == sentinel {
+			return
+		}
+		if reason == "" {
+			r.logger.Info("the selection bucket's sentinel no longer refuses the listener's durable",
+				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey), slog.String("was", sentinel))
+		} else {
+			r.logger.Error("the listener's durable waits on the selection bucket's sentinel",
+				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey),
+				slog.String("reason", reason), slog.String("error", err.Error()))
+		}
+		sentinel = reason
+	}
 	for {
 		attempt := time.Now()
 		step := "read"
@@ -675,6 +697,11 @@ func (r *durableReceiver) prepare(ctx context.Context, correct bool) (*nats.Cons
 			}
 			info, err = correctListenerDurable(ctx, r.client, r.consumer, info)
 		}
+		if err == nil && correct {
+			step = "subscribe to"
+			err = r.client.MarkerUnread()
+		}
+		sentinelChanged(err)
 		if err == nil {
 			if failing {
 				r.logger.Info("durable consumer read recovered", slog.String("consumer", r.consumer))

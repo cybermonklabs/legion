@@ -319,7 +319,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		// main publishes what /healthz reads once /v1 is open and the receive loop has started.
 		var published atomic.Pointer[listenerDeps]
 		published.Store(deps)
-		mux.Handle("/healthz", healthzHandler(&published, nil))
+		mux.Handle("/healthz", healthzHandler(&published, nil, nil))
 	}
 	rig.handler = mux
 	return rig
