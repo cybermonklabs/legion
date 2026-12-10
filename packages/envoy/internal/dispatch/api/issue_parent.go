@@ -719,7 +719,12 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 	hold.steps = append(hold.steps, ownerStep)
 	if writesDocuments {
 		hold.reserved = s.deps.Docs.ReserveLiveWrites(documents)
-		hold.steps = append(hold.steps, hold.reserved.Steps()...)
+		live, err := hold.reserved.Steps(ctx)
+		if err != nil {
+			hold.reserved.Release()
+			return patchHolding{}, err
+		}
+		hold.steps = append(hold.steps, live...)
 	}
 	if p0.namesParent {
 		root, err := s.deps.SpecForm.specTermsRootOfMove(ctx, pool, current, p0.parent)

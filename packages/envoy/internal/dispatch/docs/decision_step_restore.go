@@ -260,6 +260,11 @@ func (s *DecisionStep) beginRestore(ctx context.Context, issue string) (pgx.Tx, 
 			return nil, nil, fmt.Errorf("read the documents of %s before its restore: %w", issue, err)
 		}
 		reserved := s.documents.ReserveLiveWrites(documents)
+		live, err := reserved.Steps(ctx)
+		if err != nil {
+			reserved.Release()
+			return nil, nil, err
+		}
 		steps := append([]store.HoldStep{store.HoldOwners(store.IssueOwner(issue)).Then(func(ctx context.Context, q store.Queryer) error {
 			held, err := restoreDocuments(ctx, q, issue)
 			if err != nil {
@@ -269,7 +274,7 @@ func (s *DecisionStep) beginRestore(ctx context.Context, issue string) (pgx.Tx, 
 				return fmt.Errorf("%w: the documents of %s are %v, and were %v", store.ErrHoldStale, issue, held, documents)
 			}
 			return nil
-		})}, reserved.Steps()...)
+		})}, live...)
 		tx, err := s.database.Pool.BeginHolding(ctx, pgx.TxOptions{}, steps...)
 		if err == nil {
 			return tx, reserved, nil
