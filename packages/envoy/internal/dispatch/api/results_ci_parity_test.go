@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -193,15 +192,22 @@ func ciParityRevision(sha string, number int64, checks ...delivery.CopiedCheck) 
 	}
 }
 
-// revise applies rev to the copy in a transaction of its own, through the writer intake's consumer
-// writes with, and answers what it did. Of two observations of one check, or of one status context,
-// the later revision's is the newer.
+// revise applies rev to the copy in a transaction of its own (applyCIRevision), and answers what
+// it did.
 func (r ciParityRig) revise(t *testing.T, rev delivery.CIHeadRevision) delivery.CIHeadApplied {
 	t.Helper()
+	return applyCIRevision(t, r.database.Pool, rev)
+}
+
+// applyCIRevision applies rev to the copy on pool in a transaction of its own, through the writer
+// intake's consumer writes with, and answers what it did. Of two observations of one check, or of
+// one status context, the later revision's is the newer.
+func applyCIRevision(t *testing.T, pool *store.Pool, rev delivery.CIHeadRevision) delivery.CIHeadApplied {
+	t.Helper()
 	ctx := context.Background()
-	tx, err := r.database.Pool.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin revision %d of %s: %v", rev.Revision, rev.Head.HeadSHA, err)
+		t.Fatalf("begin revision %d of %s@%s: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	applied, err := delivery.ApplyCIHeadRevision(ctx, tx, rev,
@@ -212,10 +218,10 @@ func (r ciParityRig) revise(t *testing.T, rev delivery.CIHeadRevision) delivery.
 			return incoming, incoming.Revision > stored.Revision
 		})
 	if err != nil {
-		t.Fatalf("apply revision %d of %s: %v", rev.Revision, rev.Head.HeadSHA, err)
+		t.Fatalf("apply revision %d of %s@%s: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit revision %d of %s: %v", rev.Revision, rev.Head.HeadSHA, err)
+		t.Fatalf("commit revision %d of %s@%s: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
 	}
 	return applied
 }
@@ -982,13 +988,10 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 // one line ci_parity_hour at INFO, from the hour's start to its end, naming every outcome, each with
 // its count, zeros included. The second hour holds no comparison, and its line counts zero of each.
 func TestEachHourLogsItsCountsByOutcome(t *testing.T) {
-	// Not parallel: it swaps the package variable ciParityHourClock, which every server of the package reads as it is built.
+	t.Parallel()
 	start := time.Date(2026, time.December, 9, 10, 0, 0, 0, time.UTC)
 	hours := clocktest.New(start)
-	saved := ciParityHourClock
-	ciParityHourClock = func() clock.Clock { return hours }
-	t.Cleanup(func() { ciParityHourClock = saved })
-	rig := newCIParityRig(t)
+	rig := newCIParityRigWith(t, func(options *testServerOptions) { options.ciParityHourClock = hours })
 	for index, outcome := range []string{"match", "mismatch", "head_absent"} {
 		issue := rig.issue(t, "The hour's "+outcome)
 		sha := fmt.Sprintf("%040x", 0x40e7000+index)

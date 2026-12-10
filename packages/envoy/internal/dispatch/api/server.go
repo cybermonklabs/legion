@@ -265,6 +265,13 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	// CIParityHourClock is what the loop of the results reads' hour line, ci_parity_hour, runs on
+	// (ciParityState.startHours). Nil is clock.Real(), as a deployment leaves it, the server's own
+	// clock (s.clock()) there too; only a test sets another, a clocktest fake of its own it moves to
+	// each hour's end. It is not Clock, since the hour's timer would be armed on a test server's fake
+	// beside every timer a test counts and moves there for the whole life of the server; the mention
+	// sender's claim refreshes keep a clock apart for the same reason.
+	CIParityHourClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
@@ -787,7 +794,7 @@ type Background struct {
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
 // then on (liveSocketSet.wait), then for the hub's goroutines, the relay's, the mention sender's,
-// the loop of the results reads' hour line (ciParityState.runHours) and the test hooks'
+// the loop of the results reads' hour line (ciParityState.startHours) and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
@@ -1023,7 +1030,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.ciParity.total = registerCIParity(deps.Metrics)
-	s.ciParity.startHours(lifetime, ciParityHourClock())
+	s.ciParity.startHours(lifetime, cmp.Or[clock.Clock](deps.CIParityHourClock, clock.Real()))
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})

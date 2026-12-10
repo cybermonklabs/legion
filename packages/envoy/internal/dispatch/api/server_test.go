@@ -280,6 +280,10 @@ type testServerOptions struct {
 	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
 	// a fake standing at the moment it judges it from.
 	bodyDrainClock clock.Clock
+	// ciParityHourClock is the server's Deps.CIParityHourClock, which the loop of the results
+	// reads' hour line runs on: nil is clock.Real(), and a test of that line passes a fake it moves
+	// to each hour's end.
+	ciParityHourClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
@@ -629,6 +633,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.CIParityHourClock = options.ciParityHourClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)

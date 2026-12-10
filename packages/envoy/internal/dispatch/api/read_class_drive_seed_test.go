@@ -643,30 +643,18 @@ func (w *driveWorld) seedWrites(t *testing.T) {
 }
 
 // seedCICopy writes the copy of intake's CI evidence of head as intake's consumer writes it
-// (delivery.ApplyCIHeadRevision): one settled, complete revision whose one run is driveCIRunID of
-// driveCIRun, failed, where GitHub lists it passed (driveGitHub).
+// (applyCIRevision): one settled, complete revision whose one run is driveCIRunID of driveCIRun,
+// failed, where GitHub lists it passed (driveGitHub).
 func (w *driveWorld) seedCICopy(t *testing.T, head delivery.CIHead) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := w.raw.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the copy of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	completed, _ := time.Parse(time.RFC3339, ciRunCompletedAt)
-	if _, err := delivery.ApplyCIHeadRevision(ctx, tx, delivery.CIHeadRevision{
+	applyCIRevision(t, w.raw.Pool, delivery.CIHeadRevision{
 		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: completed,
 		Checks: []delivery.CopiedCheck{{
-			AppID: 15368, CheckRunID: driveCIRunID, AppSlug: "github-actions", Name: driveCIRun, Status: "completed",
+			AppID: ciParityAppID, CheckRunID: driveCIRunID, AppSlug: "github-actions", Name: driveCIRun, Status: ciRunCompleted,
 			Conclusion: "failure", CompletedAt: completed, URL: ciRunURL(driveCIRunID),
 		}},
-	}, func(_, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) { return incoming, true },
-		func(_, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) { return incoming, true }); err != nil {
-		t.Fatalf("write the copy of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the copy of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
+	})
 }
 
 // staleRoster makes the stored route roster an hour past its expiry, so the next read that needs

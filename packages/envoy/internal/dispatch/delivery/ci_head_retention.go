@@ -83,11 +83,7 @@ func (a *Attributor) CIHeadsTheResultsReadCanRead(ctx context.Context, q store.Q
 	if err != nil {
 		return nil, fmt.Errorf("list the CI heads the results read can read: %w", err)
 	}
-	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CIHead, error) {
-		var head CIHead
-		err := row.Scan(&head.Repo, &head.HeadSHA)
-		return head, err
-	})
+	heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[CIHead])
 	if err != nil {
 		return nil, fmt.Errorf("list the CI heads the results read can read: %w", err)
 	}

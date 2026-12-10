@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -398,8 +397,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE": func(t *testing.T) {
 		const name = "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE"
 		unset := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"})
-		if got := unset.ciRevisionsDurable()(); got != delivery.CIRevisionsDurable() {
-			t.Errorf("%s unset: the CI revisions reader binds %q, want the fixed %q", name, got, delivery.CIRevisionsDurable())
+		if unset.ciRevisionsDurable() != nil {
+			t.Errorf("%s unset: the CI revisions reader is handed a lookup of its durable, want nil, which leaves its fixed name", name)
 		}
 		// Its reader, the reader's lookup, reads the file at each call, so a name written after the
 		// boot is the next bind's.

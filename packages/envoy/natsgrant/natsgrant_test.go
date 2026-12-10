@@ -1274,10 +1274,13 @@ func grantOf(grant natsgrant.Permissions) testnats.Grant {
 	}
 }
 
-// grantedClient connects to uri as the nkey user whose seed is seed, with options, through
-// testnats.AwaitConnectSeed, and returns the connection, which the test's end closes, and the
-// asynchronous errors the server sends it, a refused publish's permissions violation among them.
-func grantedClient(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
+// grantedConnection connects to uri as the nkey user whose seed is seed, with options, and
+// returns the connection with the asynchronous errors the server sends it, a refused publish's
+// among them. It connects through testnats.AwaitConnectSeed, which makes the connect again when a
+// try times out, until the test binary's deadline less testwait's margin, so a handshake a loaded
+// machine answers late costs the row time and not its connection; a refusal of the connect fails
+// the row, which needs the connection. The test's end closes the connection.
+func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
 	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
@@ -1372,7 +1375,7 @@ func TestDispatchsGrantBindsTheCIRevisionsDurable(t *testing.T) {
 	require.NoError(t, err, "make the revisions stream")
 	_, err = adminJS.AddConsumer(cievidence.RevisionsStream, &durable)
 	require.NoError(t, err, "make Dispatch's durable")
-	client, errs := grantedClient(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
+	client, errs := grantedConnection(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
 	js, err := client.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 
@@ -1497,7 +1500,7 @@ func TestTheReadRequestCallsAreTheCallsAnAskMakes(t *testing.T) {
 	// open opens the CI store as the sender does, on a client of seed with the reader's prefix.
 	open := func(t *testing.T, seed string) (jetstream.KeyValue, <-chan error) {
 		t.Helper()
-		client, errs := grantedClient(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
+		client, errs := grantedConnection(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
 		js, err := jetstream.New(client, testnats.RequestTimeout(t))
 		require.NoError(t, err)
 		var kv jetstream.KeyValue

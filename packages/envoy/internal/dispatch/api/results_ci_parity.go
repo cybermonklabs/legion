@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -44,7 +43,8 @@ const (
 	// ciParityCopyBehind: GitHub's chosen run of the name is newer than the copy's by the choice
 	// both reads make (newerCIRun), so the copy has not yet received the revision that holds it.
 	ciParityCopyBehind
-	// ciParityHeadAbsent: the copy holds no revision of the head, which the read enrolls.
+	// ciParityHeadAbsent: the copy holds no revision of the head, which the read enrolls where the
+	// copy has no row of it.
 	ciParityHeadAbsent
 	// ciParityIncomplete: the head's newest revision is not complete, and it holds no run of the name.
 	ciParityIncomplete
@@ -172,15 +172,15 @@ func (c *ciParity) githubUnreadable() {
 }
 
 // compare gives the comparison of p at head one outcome, in this order: the copy could not be read;
-// it holds no revision of head, which is enrolled; its head's newest revision is not complete and
-// holds no run of p's name; its chosen run is unresolved; GitHub's chosen run is newer than its
-// own by the choice both reads make (newerCIRun), or its complete head holds no run of a name
-// GitHub has; and else the copy's answer, derived by the rule GitHub's answer is (ciAnswerAtHead),
-// matches GitHub's on every field of the parity list or differs on some. GitHub's answer there is
-// answer, with result, derived from run, GitHub's chosen run of p's name, nil where it has none.
-// Each outcome but a match and copy_unreadable is recorded: the fields that differ each in a row of
-// its own, and the other outcomes each as a row whose field names it, holding each side's run
-// (ciParityRunValue).
+// it holds no revision of head, which is enrolled where the copy has no row of it; its head's
+// newest revision is not complete and holds no run of p's name; its chosen run is unresolved;
+// GitHub's chosen run is newer than its own by the choice both reads make (newerCIRun), or its
+// complete head holds no run of a name GitHub has; and else the copy's answer, derived by the rule
+// GitHub's answer is (ciAnswerAtHead), matches GitHub's on every field of the parity list or
+// differs on some. GitHub's answer there is answer, with result, derived from run, GitHub's chosen
+// run of p's name, nil where it has none. Each outcome but a match and copy_unreadable is
+// recorded: the fields that differ each in a row of its own, and the other outcomes each as a row
+// whose field names it, holding each side's run (ciParityRunValue).
 //
 // Two observations of one run, one check-run id both hold, are compared field by field: the copy
 // keeps no order of observations of its own, and which of them is further on is intake's contract's
@@ -196,7 +196,11 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, 
 	key := delivery.CIHeadOf(head.Repo, head.HeadSHA)
 	copied := c.copied.heads[key]
 	if !copied.Held {
-		c.enroll = append(c.enroll, key)
+		// A head whose row the copy holds with no revision is enrolled already: only the retention
+		// deletes a row, and only one that holds a revision.
+		if !copied.Known {
+			c.enroll = append(c.enroll, key)
+		}
 		c.add(ciParityHeadAbsent, c.row(p, key, ciParityOutcomeNames[ciParityHeadAbsent], "", ciParityRunValue(run)))
 		return
 	}
@@ -292,20 +296,14 @@ func (s *server) recordCIParity(ctx context.Context, parity *ciParity) {
 	})
 }
 
-// ciParityHourClock is the clock the hour's line runs on (runHours): the real clock, the server's
-// own (s.clock()) in production. It is not Deps.Clock, the server's clock in a test, since the
-// hour's timer would be armed on a test server's fake beside every timer a test counts and moves
-// there for the whole life of the server; the mention sender's claim refreshes keep a clock apart
-// for the same reason. A var so the test of the hour's line runs it on a fake of its own.
-var ciParityHourClock = clock.Real
-
 // ciParityState is what one process keeps of the results reads' comparisons: the counter of each
 // comparison by outcome on Dispatch's metrics registry (envoy_dispatch_ci_parity_total), nil, which
 // counts nothing, where Deps.Metrics is nil; the counts of the hour, which the hour's line logs
-// (runHours); and the loop of that line, which wait waits for.
+// (startHours), nil, which counts nothing, on a server whose hour's line never runs; and the loop
+// of that line, which wait waits for.
 type ciParityState struct {
 	total *metrics.Counter
-	hour  [ciParityOutcomes]atomic.Int64
+	hour  *delivery.CIHourCounts
 	hours sync.WaitGroup
 	// logs is the logger the comparison writes its lines to, and slog.Default() as it is at each
 	// line while it is nil, as production's is. Only a test sets it, before its first read.
@@ -343,54 +341,21 @@ func (c *ciParityState) count(counts [ciParityOutcomes]int64) {
 			continue
 		}
 		c.total.Add(count, [2]string{"outcome", ciParityOutcomeNames[outcome]})
-		c.hour[outcome].Add(count)
+		c.hour.Add(outcome, count)
 	}
 }
 
-// startHours starts the loop of the hour's line on on, which runs until lifetime ends (runHours).
+// startHours makes the counts of the hour and starts the loop of their line on on, which runs
+// until lifetime ends: one line ci_parity_hour at the end of each hour, every outcome named, at
+// INFO, the level of the parity run's other lines, to the logger log answers at that line
+// (delivery.CIHourCounts.Run).
 func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
+	c.hour = delivery.NewCIHourCounts(ciParityHourLine, ciParityOutcomeNames[:])
 	c.hours.Add(1)
-	go c.runHours(lifetime, on)
-}
-
-// runHours logs one line ci_parity_hour at the end of each hour on on, from the moment it started,
-// with that hour's count of each outcome, every outcome named, zeros included, at INFO, the level
-// of the parity run's other lines. The hours tick on a clock.Ticker, so the next hour's end is
-// armed once the line of the hour before it is logged. When lifetime ends it logs the part of the
-// hour since its last line where that part counted any comparison, so a stop loses no count.
-func (c *ciParityState) runHours(lifetime context.Context, on clock.Clock) {
-	defer c.hours.Done()
-	ticks := clock.NewTicker(on, time.Hour, false)
-	defer ticks.Stop()
-	from := on.Now()
-	for {
-		select {
-		case <-lifetime.Done():
-			c.logHour(from, on.Now(), false)
-			return
-		case to := <-ticks.C():
-			ticks.Took()
-			c.logHour(from, to, true)
-			from = to
-			ticks.Next()
-		}
-	}
-}
-
-// logHour logs the line of the counts from from to to, and takes them away, so the next line counts
-// from zero. It logs nothing where every count is zero, unless always.
-func (c *ciParityState) logHour(from, to time.Time, always bool) {
-	attrs := make([]slog.Attr, 0, 2+len(c.hour))
-	attrs = append(attrs, slog.Time("from", from), slog.Time("to", to))
-	counted := false
-	for outcome := range c.hour {
-		count := c.hour[outcome].Swap(0)
-		counted = counted || count != 0
-		attrs = append(attrs, slog.Int64(ciParityOutcomeNames[outcome], count))
-	}
-	if counted || always {
-		c.log().LogAttrs(context.Background(), slog.LevelInfo, ciParityHourLine, attrs...)
-	}
+	go func() {
+		defer c.hours.Done()
+		c.hour.Run(lifetime, on, c.log)
+	}()
 }
 
 // wait waits for the loop of the hour's line, once the lifetime it runs on has ended.

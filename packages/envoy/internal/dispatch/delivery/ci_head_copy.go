@@ -134,30 +134,21 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
 	defer rows.Close()
+	var (
+		head     CIHead
+		copied   CopiedHead
+		hasCheck bool
+		check    ciCheckRow
+	)
+	targets := append([]any{&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
+		&copied.Settled, &copied.Complete, &hasCheck}, check.targets()...)
 	for rows.Next() {
-		var (
-			head               CIHead
-			copied             CopiedHead
-			hasCheck           bool
-			check              CopiedCheck
-			started, completed pgtype.Timestamptz
-			seq                int64
-			boundary           pgtype.Int8
-			readAt             pgtype.Timestamptz
-		)
-		if err := rows.Scan(&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
-			&copied.Settled, &copied.Complete, &hasCheck,
-			&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
-			&check.Name, &check.Status, &check.Conclusion, &started, &completed,
-			&check.URL, &check.OutputTitle, &check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt,
-			&check.Revision); err != nil {
+		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 		}
 		copied.Checks = copies[head].Checks
 		if hasCheck {
-			check.StartedAt, check.CompletedAt = started.Time, completed.Time
-			check.Seq, check.Read = uint64(seq), ciReadPointOf(boundary, readAt)
-			copied.Checks = append(copied.Checks, check)
+			copied.Checks = append(copied.Checks, check.copied())
 		}
 		copies[head] = copied
 	}
@@ -279,16 +270,10 @@ func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, e
 		repos, shas := ciHeadColumns(enroll)
 		store.QueueExec(batch, "enroll the heads", enrollCIHeadsStatement, repos, shas, now)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin the record of a results read's CI parity: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	// A batch sent on the pool runs as one implicit transaction: pgx sends one Sync after its
+	// statements, and neither of them ends a transaction.
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record a results read's CI parity, %d mismatches and %d heads: %w", len(rows), len(enroll), err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit the record of a results read's CI parity: %w", err)
 	}
 	return answered, nil
 }
@@ -441,21 +426,13 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 		return nil
 	})
 	reads.Queue(storedCIChecksStatement, head.Repo, head.HeadSHA).Query(func(rows pgx.Rows) error {
+		var row ciCheckRow
+		targets := row.targets()
 		for rows.Next() {
-			var (
-				check              CopiedCheck
-				started, completed pgtype.Timestamptz
-				seq                int64
-				boundary           pgtype.Int8
-				readAt             pgtype.Timestamptz
-			)
-			if err := rows.Scan(&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
-				&check.Name, &check.Status, &check.Conclusion, &started, &completed, &check.URL, &check.OutputTitle,
-				&check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt, &check.Revision); err != nil {
+			if err := rows.Scan(targets...); err != nil {
 				return fmt.Errorf("read the head's stored checks: %w", err)
 			}
-			check.StartedAt, check.CompletedAt = started.Time, completed.Time
-			check.Seq, check.Read = uint64(seq), ciReadPointOf(boundary, readAt)
+			check := row.copied()
 			storedChecks[ciCheckKey{check.AppID, check.CheckRunID}] = check
 		}
 		if err := rows.Err(); err != nil {
@@ -593,6 +570,34 @@ func ciReadPointOf(boundary pgtype.Int8, readAt pgtype.Timestamptz) *cievidence.
 	return &cievidence.ReadPoint{Boundary: uint64(boundary.Int64), ReadAt: readAt.Time}
 }
 
+// ciCheckRow is one check of the copy as a statement answers its 18 columns, in the order of
+// storedCIChecksStatement and of the check columns of readCIHeadCopiesStatement: the scan's
+// targets (targets), and the check they hold once a row is scanned into them (copied).
+type ciCheckRow struct {
+	check              CopiedCheck
+	started, completed pgtype.Timestamptz
+	seq                int64
+	boundary           pgtype.Int8
+	readAt             pgtype.Timestamptz
+}
+
+// targets are the scan's targets of the 18 columns, in their order.
+func (r *ciCheckRow) targets() []any {
+	c := &r.check
+	return []any{&c.AppID, &c.CheckRunID, &c.AppSlug, &c.CheckSuiteID, &c.WorkflowEvent, &c.Name, &c.Status,
+		&c.Conclusion, &r.started, &r.completed, &c.URL, &c.OutputTitle, &c.OutputSummary, &c.Unresolved, &r.seq,
+		&r.boundary, &r.readAt, &c.Revision}
+}
+
+// copied is the check of the row last scanned: its times zero where null, and its read point nil
+// where its boundary is null (ciReadPointOf).
+func (r *ciCheckRow) copied() CopiedCheck {
+	check := r.check
+	check.StartedAt, check.CompletedAt = r.started.Time, r.completed.Time
+	check.Seq, check.Read = uint64(r.seq), ciReadPointOf(r.boundary, r.readAt)
+	return check
+}
+
 // ciHeadsToAskStatement lists up to $2 enrolled heads that hold no revision and that the backfill
 // has not asked for since $1, the head asked longest ago first and a head never asked before
 // them, through ci_heads_unheld.
@@ -610,11 +615,7 @@ func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, limit int
 	if err != nil {
 		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
 	}
-	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CIHead, error) {
-		var head CIHead
-		err := row.Scan(&head.Repo, &head.HeadSHA)
-		return head, err
-	})
+	heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[CIHead])
 	if err != nil {
 		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
 	}
