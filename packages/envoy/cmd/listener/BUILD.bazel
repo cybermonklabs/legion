@@ -144,6 +144,7 @@ go_test(
         "caller_record_test.go",
         "census_frontier_live_test.go",
         "census_frontier_test.go",
+        "census_full_reset_live_test.go",
         "census_handover_live_test.go",
         "census_store_test.go",
         "chunked_left_out_test.go",
