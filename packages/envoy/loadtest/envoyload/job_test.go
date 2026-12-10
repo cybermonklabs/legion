@@ -1,0 +1,284 @@
+package envoyload
+
+import (
+	"encoding/base64"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const jobTestLoadRun = `checks: [h-v-job]
+driver: listener
+executor: load
+seed: 1
+builds:
+  - program: listener
+    commit: 0123456789abcdef0123456789abcdef01234567
+phases:
+  - name: one
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 2m
+    duration: 30m
+  - name: two
+    ramp: 1m
+    duration: 10m
+settle:
+  bound: 2m
+`
+
+const jobTestExternalRun = `checks: [h-v-capture]
+executor: external_test
+external_test:
+  source_commit: head
+  argv: [go, test, -count=1, ./loadtest/envoyload]
+  env:
+    ENVOY_CONTRACT_CAPTURE_DIR: $RUN/contract
+  max_duration: 40m
+  expected_artifacts: [contract/catalogue.json]
+  mode: capture
+`
+
+func jobTestOptions(run string) JobRenderOptions {
+	return JobRenderOptions{
+		RunID:         "job-test-1",
+		RunFile:       "loadtest/envoyload/runs/job-test.yaml",
+		RunFileData:   []byte(run),
+		ResultsFolder: "folder",
+		Bucket:        "example-bucket",
+		LabelDomain:   "example.com",
+		HarnessCommit: testHarnessCommit,
+		HarnessRepo:   "https://git.example/envoy.git",
+		Session:       "session-1",
+		Title:         `a "quoted" title`,
+		Owner:         "owner",
+		Project:       "project",
+		Image:         "registry.example/worker@sha256:" + strings.Repeat("ab", 32),
+	}
+}
+
+// yamlAt is the node at path (map keys and list indexes) of a decoded YAML document.
+func yamlAt(t *testing.T, node any, path ...any) any {
+	t.Helper()
+	for _, p := range path {
+		switch k := p.(type) {
+		case string:
+			m, ok := node.(map[string]any)
+			if !ok {
+				t.Fatalf("%v: not a map above %q", path, k)
+			}
+			if node, ok = m[k]; !ok {
+				t.Fatalf("%v: no key %q", path, k)
+			}
+		case int:
+			l, ok := node.([]any)
+			if !ok || k >= len(l) {
+				t.Fatalf("%v: no item %d", path, k)
+			}
+			node = l[k]
+		}
+	}
+	return node
+}
+
+func renderJobForTest(t *testing.T, opts JobRenderOptions) map[string]any {
+	t.Helper()
+	manifest, err := RenderJobManifest(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(manifest), "configmap") {
+		t.Error("the Job names a ConfigMap")
+	}
+	var job map[string]any
+	if err := yaml.Unmarshal([]byte(manifest), &job); err != nil {
+		t.Fatalf("the rendered Job is not YAML: %v\n%s", err, manifest)
+	}
+	return job
+}
+
+// driverEnv is the driver container's env by name.
+func driverEnv(t *testing.T, job map[string]any) map[string]any {
+	t.Helper()
+	env := map[string]any{}
+	for _, e := range yamlAt(t, job, "spec", "template", "spec", "containers", 0, "env").([]any) {
+		m := e.(map[string]any)
+		env[m["name"].(string)] = m["value"]
+	}
+	return env
+}
+
+func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
+	t.Parallel()
+	job := renderJobForTest(t, jobTestOptions(jobTestLoadRun))
+	at := func(path ...any) any {
+		t.Helper()
+		return yamlAt(t, job, path...)
+	}
+
+	// The load run's deadline: the build allowance, each phase's ramp and duration, the settle
+	// bound, and the 300-second reserve that holds the 120-second finalization.
+	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2)*time.Minute + DeadlineReserve).Seconds())
+	if at("apiVersion") != "batch/v1" || at("kind") != "Job" {
+		t.Errorf("apiVersion %v kind %v", at("apiVersion"), at("kind"))
+	}
+	if at("metadata", "generateName") != "envoy-harness-job-test-1-" || at("metadata", "namespace") != "builds" {
+		t.Errorf("generateName %v namespace %v", at("metadata", "generateName"), at("metadata", "namespace"))
+	}
+	wantLabels := map[string]any{
+		"owner":                   "owner",
+		"project":                 "project",
+		"example.com/omp-session": "session-1",
+		"example.com/kind":        "envoy-harness",
+		"example.com/cpu-qos":     "guaranteed",
+	}
+	for _, meta := range []any{at("metadata"), at("spec", "template", "metadata")} {
+		if labels := yamlAt(t, meta, "labels"); !reflect.DeepEqual(labels, wantLabels) {
+			t.Errorf("labels %v, want %v", labels, wantLabels)
+		}
+		if title := yamlAt(t, meta, "annotations", "example.com/omp-session-title"); title != `a "quoted" title` {
+			t.Errorf("title annotation %q", title)
+		}
+	}
+	for _, name := range []string{"source", "driver", "nats-0", "nats-1", "nats-2"} {
+		if s, ok := yamlAt(t, at("spec", "template", "metadata", "annotations"), "size.example.com/"+name).(string); !ok || s == "" {
+			t.Errorf("no size annotation for %s", name)
+		}
+	}
+	if at("spec", "backoffLimit") != 1 || at("spec", "podReplacementPolicy") != "Failed" || at("spec", "ttlSecondsAfterFinished") != 86400 {
+		t.Errorf("backoffLimit %v podReplacementPolicy %v ttlSecondsAfterFinished %v", at("spec", "backoffLimit"), at("spec", "podReplacementPolicy"), at("spec", "ttlSecondsAfterFinished"))
+	}
+	if at("spec", "activeDeadlineSeconds") != 2*wantPod {
+		t.Errorf("the Job's activeDeadlineSeconds %v, want two attempts of %d", at("spec", "activeDeadlineSeconds"), wantPod)
+	}
+	pod := at("spec", "template", "spec").(map[string]any)
+	if pod["restartPolicy"] != "Never" || pod["automountServiceAccountToken"] != false || pod["activeDeadlineSeconds"] != wantPod {
+		t.Errorf("restartPolicy %v automountServiceAccountToken %v activeDeadlineSeconds %v (want %d)", pod["restartPolicy"], pod["automountServiceAccountToken"], pod["activeDeadlineSeconds"], wantPod)
+	}
+	if _, ok := pod["runtimeClassName"]; ok {
+		t.Error("the pod names a runtimeClassName")
+	}
+	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-nosandbox-c4d"}) {
+		t.Errorf("nodeSelector %v", sel)
+	}
+	for _, v := range pod["volumes"].([]any) {
+		vol := v.(map[string]any)
+		if _, ok := vol["emptyDir"]; !ok || len(vol) != 2 {
+			t.Errorf("volume %v is not an emptyDir alone", vol)
+		}
+	}
+	var names []string
+	for _, c := range pod["containers"].([]any) {
+		container := c.(map[string]any)
+		names = append(names, container["name"].(string))
+		requests, limits := yamlAt(t, container, "resources", "requests"), yamlAt(t, container, "resources", "limits")
+		if !reflect.DeepEqual(requests, limits) || requests.(map[string]any)["cpu"] == nil || requests.(map[string]any)["memory"] == nil {
+			t.Errorf("%s: requests %v, limits %v, want equal with cpu and memory", container["name"], requests, limits)
+		}
+	}
+	if want := []string{"driver", "nats-0", "nats-1", "nats-2"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("containers %v, want %v", names, want)
+	}
+	env := driverEnv(t, job)
+	if env["BUCKET"] != "example-bucket" || env["EXECUTOR"] != ExecutorLoad || env["POD_DEADLINE_SECONDS"] != strconv.Itoa(wantPod) || env["OBSERVERS"] != "" {
+		t.Errorf("driver env %v", env)
+	}
+	if run, err := base64.StdEncoding.DecodeString(env["RUN_FILE_B64"].(string)); err != nil || string(run) != jobTestLoadRun || env["RUN_FILE_SHA256"] != sha256Hex([]byte(jobTestLoadRun)) {
+		t.Errorf("the Job's run file %q (%v)", run, err)
+	}
+
+	// An external test's deadline is its max_duration and the reserve.
+	external := jobTestOptions(jobTestExternalRun)
+	external.Observers = []string{"core"}
+	ext := renderJobForTest(t, external)
+	if pod, job := yamlAt(t, ext, "spec", "template", "spec", "activeDeadlineSeconds"), yamlAt(t, ext, "spec", "activeDeadlineSeconds"); pod != 2400+300 || job != 2*(2400+300) {
+		t.Errorf("an external test of 40m: pod deadline %v, Job deadline %v; want 2700 and 5400", pod, job)
+	}
+	if env := driverEnv(t, ext); env["EXECUTOR"] != ExecutorExternalTest || env["OBSERVERS"] != "core" {
+		t.Errorf("external test driver env %v", env)
+	}
+
+	refusals := map[string]func(*JobRenderOptions){
+		"-bucket":         func(o *JobRenderOptions) { o.Bucket = "" },
+		"-label-domain":   func(o *JobRenderOptions) { o.LabelDomain = "" },
+		"-results-folder": func(o *JobRenderOptions) { o.ResultsFolder = "" },
+		"-harness-commit": func(o *JobRenderOptions) { o.HarnessCommit = "" },
+		"-session":        func(o *JobRenderOptions) { o.Session = "" },
+		"-title":          func(o *JobRenderOptions) { o.Title = "" },
+		"-image":          func(o *JobRenderOptions) { o.Image = "registry.example/worker:latest" },
+		"-repo":           func(o *JobRenderOptions) { o.HarnessRepo = "" },
+		"observer":        func(o *JobRenderOptions) { o.Observers = []string{"absent"} },
+		"executor":        func(o *JobRenderOptions) { o.RunFileData = []byte("checks: [x]\nexecutor: absent\n") },
+		"max_duration": func(o *JobRenderOptions) {
+			o.RunFileData = []byte(strings.Replace(jobTestExternalRun, "40m", "forever", 1))
+		},
+	}
+	for word, mutate := range refusals {
+		opts := jobTestOptions(jobTestLoadRun)
+		if word == "max_duration" {
+			opts = jobTestOptions(jobTestExternalRun)
+		}
+		mutate(&opts)
+		if _, err := RenderJobManifest(opts); err == nil || !strings.Contains(err.Error(), word) {
+			t.Errorf("a render with a bad %s: %v, want a refusal naming it", word, err)
+		}
+	}
+
+	dir := t.TempDir()
+	runPath := filepath.Join(dir, "run.yaml")
+	if err := os.WriteFile(runPath, []byte(jobTestLoadRun), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := jobTestOptions(jobTestLoadRun)
+	flags := [][2]string{
+		{"-run", runPath}, {"-results-folder", o.ResultsFolder}, {"-bucket", o.Bucket}, {"-label-domain", o.LabelDomain},
+		{"-harness-commit", o.HarnessCommit}, {"-repo", o.HarnessRepo}, {"-session", o.Session}, {"-title", o.Title},
+		{"-owner", o.Owner}, {"-project", o.Project}, {"-image", o.Image},
+	}
+	command := func(omit, out string) error {
+		args := []string{"render"}
+		for _, f := range flags {
+			if f[0] != omit {
+				args = append(args, f[0], f[1])
+			}
+		}
+		return RunJobCommand(append(args, "-out", out))
+	}
+	for _, omit := range []string{"-bucket", "-label-domain"} {
+		out := filepath.Join(dir, "job"+omit+".yaml")
+		if err := command(omit, out); err == nil || !strings.Contains(err.Error(), omit) {
+			t.Errorf("envoy-job render without %s: %v, want a refusal naming it", omit, err)
+		}
+		if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("envoy-job render without %s wrote %s", omit, out)
+		}
+	}
+	out := filepath.Join(dir, "job.yaml")
+	if err := command("", out); err != nil {
+		t.Fatal(err)
+	}
+	var rendered map[string]any
+	if data, err := os.ReadFile(out); err != nil || yaml.Unmarshal(data, &rendered) != nil {
+		t.Fatalf("envoy-job render wrote %q (%v)", data, err)
+	}
+	if name, _ := yamlAt(t, rendered, "metadata", "generateName").(string); !strings.HasPrefix(name, "envoy-harness-run-") || len(name) > 63-5 {
+		t.Errorf("generateName %q, want envoy-harness-<run id>- from the run file's name, short enough for a pod name", name)
+	}
+
+	if err := checkTemplateLiterals(jobTemplate); err != nil {
+		t.Errorf("the committed template: %v", err)
+	}
+	for _, text := range []string{"value: host.example.com\n", "value: gs://placeholder/x\n"} {
+		if err := checkTemplateLiterals(text); err == nil {
+			t.Errorf("a template that writes %q was not refused", text)
+		}
+	}
+}

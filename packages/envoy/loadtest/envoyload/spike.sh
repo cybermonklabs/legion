@@ -11,9 +11,9 @@
 # own render of the NATS chart comes later.
 #
 #   spike.sh stage -out <file>        in a checkout: pack the exact bytes the Job runs
-#   spike.sh render <inputs> -out <f> in a checkout: fill job.yaml.tmpl, refusing an unset input
-#   spike.sh driver                   in the Job's driver container (job.yaml.tmpl starts it)
-#   spike.sh node <n>                 in the Job's nats-<n> container (job.yaml.tmpl starts it)
+#   spike.sh render <inputs> -out <f> in a checkout: fill spike/job.yaml.tmpl, refusing an unset input
+#   spike.sh driver                   in the Job's driver container (spike/job.yaml.tmpl starts it)
+#   spike.sh node <n>                 in the Job's nats-<n> container (spike/job.yaml.tmpl starts it)
 #
 # Stage, upload and render (from packages/envoy; `render -h` lists every input):
 #   bash loadtest/envoyload/spike.sh stage -out "$TMPDIR/spike-inputs.tgz"
@@ -37,7 +37,7 @@
 #   manifest.jsonl, checks.jsonl
 #   spike-complete.json   or spike-failed.json: the verdict, every check with its evidence, the
 #                         critical failures by category and each object written
-# The bootstrap in job.yaml.tmpl writes spike-failed.json itself when the input cannot be read or
+# The bootstrap in spike/job.yaml.tmpl writes spike-failed.json itself when the input cannot be read or
 # checked, or when the driver ends without its end object.
 #
 # The capture (capture.tgz, paths under capture/), each row of the plan's fixtures that names the
@@ -211,7 +211,7 @@ upload_part() {
 
 # ---- stage and render: in a checkout ----
 
-STAGED=(go.mod go.sum loadtest/envoyload/spike.sh loadtest/envoyload/job.yaml.tmpl
+STAGED=(go.mod go.sum loadtest/envoyload/spike.sh loadtest/envoyload/spike/job.yaml.tmpl
 	loadtest/envoyload/spike/raw-request.py loadtest/envoyload/spike/observe.py
 	loadtest/envoyload/spike/pull-ack.py loadtest/envoyload/spike/burst.py
 	loadtest/envoyload/spike/check.py loadtest/envoyload/spike/slow.go
@@ -330,13 +330,13 @@ render() {
 	for name in "${RENDER_INPUTS[@]}"; do
 		export "SPIKE_INPUT_$name=${inputs[$name]}"
 	done
-	SPIKE_INPUTS="${RENDER_INPUTS[*]}" python3 - "$here/job.yaml.tmpl" "$out" <<'PY'
+	SPIKE_INPUTS="${RENDER_INPUTS[*]}" python3 - "$here/spike/job.yaml.tmpl" "$out" <<'PY'
 import os, re, sys
 names = os.environ["SPIKE_INPUTS"].split()
 text = open(sys.argv[1]).read()
 absent = [n for n in names if "${" + n + "}" not in text]
 if absent:
-    sys.exit("spike.sh: render: job.yaml.tmpl uses no ${" + "}, ${".join(absent) + "}")
+    sys.exit("spike.sh: render: spike/job.yaml.tmpl uses no ${" + "}, ${".join(absent) + "}")
 text = re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ["SPIKE_INPUT_" + m[1]], text)
 with open(sys.argv[2], "w") as f:
     f.write(text)

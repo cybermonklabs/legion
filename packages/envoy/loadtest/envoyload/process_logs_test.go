@@ -1,0 +1,309 @@
+package envoyload
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// memoryObjects is an in-memory bucket: write-once objects, each with a generation.
+type memoryObjects struct {
+	mu      sync.Mutex
+	objects map[string]memoryObject
+	gen     int64
+	fail    map[string]error
+}
+
+type memoryObject struct {
+	data       []byte
+	generation int64
+	created    time.Time
+}
+
+// memoryStore is the ObjectStore and ObjectReader of the objects under prefix of a memoryObjects.
+type memoryStore struct {
+	*memoryObjects
+	prefix string
+}
+
+func newMemoryStore() memoryStore {
+	return memoryStore{memoryObjects: &memoryObjects{objects: map[string]memoryObject{}, fail: map[string]error{}}}
+}
+
+// at is the store of the folder prefix under this one, over the same objects.
+func (s memoryStore) at(prefix string) memoryStore {
+	return memoryStore{memoryObjects: s.memoryObjects, prefix: s.prefix + prefix}
+}
+
+// failInsert makes each insert of object fail with err.
+func (s memoryStore) failInsert(object string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail[s.prefix+object] = err
+}
+
+func (s memoryStore) InsertOnce(_ context.Context, object, _ string, data []byte) (ObjectRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := s.prefix + object
+	if err, ok := s.fail[name]; ok {
+		return ObjectRef{}, err
+	}
+	if _, ok := s.objects[name]; ok {
+		return ObjectRef{}, fmt.Errorf("insert %s: %w", name, ErrPreconditionFailed)
+	}
+	s.gen++
+	s.objects[name] = memoryObject{data: bytes.Clone(data), generation: s.gen, created: time.Now()}
+	return ObjectRef{Object: object, Bytes: uint64(len(data)), SHA256: sha256Hex(data), ObjectGeneration: strconv.FormatInt(s.gen, 10)}, nil
+}
+
+func (s memoryStore) ReadObject(_ context.Context, object, generation string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	obj, ok := s.objects[s.prefix+object]
+	if !ok || (generation != "" && generation != strconv.FormatInt(obj.generation, 10)) {
+		return nil, fmt.Errorf("read %s#%s: %w", s.prefix+object, generation, ErrNotFound)
+	}
+	return bytes.Clone(obj.data), nil
+}
+
+func (s memoryStore) ListObjects(_ context.Context, prefix string) ([]ObjectInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var infos []ObjectInfo
+	for name, obj := range s.objects {
+		if strings.HasPrefix(name, s.prefix+prefix) {
+			infos = append(infos, ObjectInfo{Object: strings.TrimPrefix(name, s.prefix), Generation: strconv.FormatInt(obj.generation, 10), Created: obj.created})
+		}
+	}
+	slices.SortFunc(infos, func(a, b ObjectInfo) int { return strings.Compare(a.Object, b.Object) })
+	return infos, nil
+}
+
+// names is every object name under the store, sorted.
+func (s memoryStore) names() []string {
+	infos, _ := s.ListObjects(context.Background(), "")
+	names := make([]string, len(infos))
+	for i, info := range infos {
+		names[i] = info.Object
+	}
+	return names
+}
+
+// spoolScript writes 300 numbered lines to each stream, then a last line without its newline.
+const spoolScript = `i=0
+while [ "$i" -lt 300 ]; do
+	printf 'out %04d\n' "$i"
+	printf 'err %04d\n' "$i" >&2
+	i=$((i + 1))
+done
+printf 'tail\r'
+printf 'tail\t' >&2`
+
+// spoolPartSize makes spoolScript's output span 11 parts a stream, the last one short.
+const spoolPartSize = 256
+
+func spoolLines(word, tail string) string {
+	var b strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&b, "%s %04d\n", word, i)
+	}
+	return b.String() + tail
+}
+
+var (
+	spoolStdout = spoolLines("out", "tail\r")
+	spoolStderr = spoolLines("err", "tail\t")
+)
+
+func startSpool(t *testing.T, store ObjectStore, id string, script string) *ProcessSpool {
+	t.Helper()
+	s := &ProcessSpool{Store: store, Program: "helper", InstanceID: id, PartSize: spoolPartSize}
+	if err := s.Start(context.Background(), exec.Command("/bin/sh", "-c", script)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = s.Signal(syscall.SIGKILL)
+		s.Abandon()
+	})
+	return s
+}
+
+func awaitSpool(t *testing.T, s *ProcessSpool) ProcessOutput {
+	t.Helper()
+	select {
+	case <-s.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s: the child's output did not end", s.InstanceID)
+	}
+	return s.Output()
+}
+
+func hasProblem(problems []string, word string) bool {
+	return slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, word) })
+}
+
+func TestProcessLogSpoolsCoverTheWholeChildOutput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("every byte of both streams", func(t *testing.T) {
+		t.Parallel()
+		store := newMemoryStore()
+		s := startSpool(t, store, "whole", spoolScript)
+		out := awaitSpool(t, s)
+		if p := out.Problems(); len(p) > 0 {
+			t.Fatalf("a whole output has problems: %q", p)
+		}
+		if !out.WaitResult.Succeeded() || *out.WaitResult.ExitCode != 0 {
+			t.Errorf("wait result %+v, want exit 0", out.WaitResult)
+		}
+		if out.PID == nil || *out.PID != s.PID() || out.Program != "helper" || out.InstanceID != "whole" {
+			t.Errorf("identity: pid %v program %q instance %q", out.PID, out.Program, out.InstanceID)
+		}
+		for i, want := range []string{spoolStdout, spoolStderr} {
+			st := out.Streams[i]
+			if wantParts := (len(want) + spoolPartSize - 1) / spoolPartSize; len(st.Parts) != wantParts || wantParts < 3 {
+				t.Fatalf("%s: %d parts, want %d", st.Stream, len(st.Parts), wantParts)
+			}
+			for _, p := range st.Parts[:len(st.Parts)-1] {
+				if p.Length != spoolPartSize {
+					t.Errorf("%s part %d: %d bytes, want %d", st.Stream, p.Index, p.Length, spoolPartSize)
+				}
+			}
+			if name := fmt.Sprintf("output/whole/%s-2", st.Stream); st.Parts[2].Object != name {
+				t.Errorf("%s part 2 is %q, want %q", st.Stream, st.Parts[2].Object, name)
+			}
+			if !st.EOF || !st.Flushed || len(st.Errors) != 0 || st.Bytes != int64(len(want)) {
+				t.Errorf("%s: eof %t flushed %t errors %v bytes %d", st.Stream, st.EOF, st.Flushed, st.Errors, st.Bytes)
+			}
+			got, err := ReconstructStream(ctx, store, st)
+			if err != nil || string(got) != want {
+				t.Errorf("%s: rebuilt %d bytes (%v), want the child's %d exact bytes", st.Stream, len(got), err, len(want))
+			}
+		}
+
+		tampered := out.Streams[0]
+		tampered.Parts = slices.Clone(tampered.Parts)
+		tampered.Parts[1].SHA256 = sha256Hex([]byte("other"))
+		if _, err := ReconstructStream(ctx, store, tampered); err == nil {
+			t.Error("a part whose hash differs rebuilt with no error")
+		}
+		gap := out.Streams[1]
+		gap.Parts = slices.Delete(slices.Clone(gap.Parts), 2, 3)
+		if _, err := ReconstructStream(ctx, store, gap); err == nil {
+			t.Error("parts with a gap rebuilt with no error")
+		}
+	})
+
+	t.Run("a failed part write", func(t *testing.T) {
+		t.Parallel()
+		store := newMemoryStore()
+		store.failInsert("output/write/stdout-1", errors.New("injected write failure"))
+		out := awaitSpool(t, startSpool(t, store, "write", spoolScript))
+		st := out.Streams[0]
+		if st.Flushed || len(st.Parts) != 1 || len(st.Errors) != 1 || st.Errors[0].Op != "write" {
+			t.Fatalf("stdout after a failed write: flushed %t, %d parts, errors %+v", st.Flushed, len(st.Parts), st.Errors)
+		}
+		if st.Bytes != int64(len(spoolStdout)) || !out.WaitResult.Succeeded() {
+			t.Errorf("the spool stopped reading: %d of %d bytes, wait %+v", st.Bytes, len(spoolStdout), out.WaitResult)
+		}
+		if p := out.Problems(); !hasProblem(p, "write error") || !hasProblem(p, "not flushed") {
+			t.Errorf("problems %q do not name the write", p)
+		}
+		if _, err := ReconstructStream(ctx, store, st); err == nil {
+			t.Error("a stream with a failed write rebuilt with no error")
+		}
+		if p := out.Streams[1].problems(); len(p) > 0 {
+			t.Errorf("stderr has problems %q", p)
+		}
+	})
+
+	t.Run("a failed flush", func(t *testing.T) {
+		t.Parallel()
+		store := newMemoryStore()
+		last := len(spoolStderr) / spoolPartSize
+		store.failInsert(fmt.Sprintf("output/flush/stderr-%d", last), errors.New("injected flush failure"))
+		out := awaitSpool(t, startSpool(t, store, "flush", spoolScript))
+		st := out.Streams[1]
+		if st.Flushed || !st.EOF || len(st.Parts) != last || len(st.Errors) != 1 || st.Errors[0].Op != "flush" {
+			t.Fatalf("stderr after a failed flush: flushed %t eof %t, %d parts, errors %+v", st.Flushed, st.EOF, len(st.Parts), st.Errors)
+		}
+		if p := out.Problems(); !hasProblem(p, "flush error") || !hasProblem(p, "not flushed") {
+			t.Errorf("problems %q do not name the flush", p)
+		}
+		got, err := ReconstructStream(ctx, store, st)
+		if err == nil || string(got) != spoolStderr[:last*spoolPartSize] {
+			t.Errorf("rebuilt %d bytes (%v), want the %d stored bytes and an error", len(got), err, last*spoolPartSize)
+		}
+	})
+
+	t.Run("a missing EOF", func(t *testing.T) {
+		t.Parallel()
+		store := newMemoryStore()
+		// The shell exits at once; its background sleep keeps both pipes open.
+		s := startSpool(t, store, "eof", `sleep 5 & printf partial`)
+		testwait.Eventually(t, "the child's bytes", func() bool { return s.Output().Streams[0].Bytes == int64(len("partial")) })
+		live := s.Output()
+		if p := live.Problems(); !hasProblem(p, "no Wait result") || !hasProblem(p, "no EOF") {
+			t.Errorf("an open output has problems %q, want no Wait result and no EOF", p)
+		}
+		s.Abandon()
+		out := awaitSpool(t, s)
+		st := out.Streams[0]
+		if st.EOF || len(st.Errors) != 1 || st.Errors[0].Op != "read" {
+			t.Fatalf("stdout without EOF: eof %t errors %+v", st.EOF, st.Errors)
+		}
+		if p := out.Problems(); !hasProblem(p, "no EOF") {
+			t.Errorf("problems %q do not name the missing EOF", p)
+		}
+		got, err := ReconstructStream(ctx, store, st)
+		if err == nil || string(got) != "partial" {
+			t.Errorf("rebuilt %q (%v), want the read bytes and an error", got, err)
+		}
+	})
+
+	t.Run("a killed child", func(t *testing.T) {
+		t.Parallel()
+		store := newMemoryStore()
+		s := startSpool(t, store, "killed", `printf before; printf oops >&2; exec sleep 60`)
+		testwait.Eventually(t, "the child's bytes", func() bool {
+			out := s.Output()
+			return out.Streams[0].Bytes == 6 && out.Streams[1].Bytes == 4
+		})
+		if err := s.Signal(syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		out := awaitSpool(t, s)
+		w := out.WaitResult
+		if w == nil || w.Signal == nil || *w.Signal != "killed" || w.ExitCode != nil || w.Error == nil || w.Succeeded() {
+			t.Fatalf("a killed child's wait result %+v, want signal killed and no exit code", w)
+		}
+		for _, st := range out.Streams {
+			if !st.EOF || !st.Flushed || len(st.Errors) != 0 {
+				t.Errorf("%s of a killed child: eof %t flushed %t errors %+v", st.Stream, st.EOF, st.Flushed, st.Errors)
+			}
+		}
+		if p := out.Problems(); len(p) > 0 {
+			t.Errorf("a killed child's whole output has problems %q", p)
+		}
+		if got, err := ReconstructStream(ctx, store, out.Streams[0]); err != nil || string(got) != "before" {
+			t.Errorf("rebuilt %q (%v), want before", got, err)
+		}
+		if err := s.Signal(syscall.SIGKILL); !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("a signal after Wait: %v, want os.ErrProcessDone", err)
+		}
+	})
+}

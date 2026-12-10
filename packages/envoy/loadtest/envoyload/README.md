@@ -116,7 +116,7 @@ This preserves NATS frame lengths and binary profile records.
 The spike cluster uses only public fixture identities, so those captures need no private-name substitution.
 The command's refusal is not a privacy pass; scan actual imported captures before committing them.
 
-Until `envoy-job` exists, `spike.sh` stages and renders `job.yaml.tmpl`:
+`spike.sh` stages and renders `spike/job.yaml.tmpl` for the initial capture spike (production runs render `job.yaml.tmpl` with `loadgen envoy-job render`):
 
 ```sh
 bash loadtest/envoyload/spike.sh stage -out "$TMPDIR/spike-inputs.tgz" \

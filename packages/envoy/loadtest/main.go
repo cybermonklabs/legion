@@ -97,6 +97,13 @@ commands:
                    with each private host, bucket, domain and identity the rules file declares
                    replaced by one placeholder everywhere and every credential removed; refuses,
                    writing nothing, a file it cannot clean (envoyload/capture_scrub.go)
+  envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
+                   -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, refusing
+                   an unset private input; prints the run id (envoyload/job.go)
+  envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
+                   harness Job's cluster and answer the driver's control requests (envoyload/node.go)
+  envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>: stage
+                   a git bundle of the harness commit as a run's input, written once (envoyload/stage.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -192,6 +199,12 @@ func main() {
 		err = runReplayPlan(os.Args[2:])
 	case "envoy-capture":
 		err = envoyload.Capture(os.Args[2:], os.Stdout)
+	case "envoy-job":
+		err = envoyload.RunJobCommand(os.Args[2:])
+	case "envoy-node":
+		err = envoyload.RunNodeCommand(os.Args[2:])
+	case "envoy-stage":
+		err = envoyload.RunStageCommand(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":

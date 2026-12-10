@@ -1,53 +1,52 @@
-# Initial spike Job, before envoy-job exists. Render with `bash spike.sh render` (render -h lists
-# every required input). Its input is the exact WIP script archive `spike.sh stage` writes, not a
-# claim that a final harness head was built. The input object's generation and SHA-256 are checked
-# before extraction, and kept in started.json with the image's index digest. No registry, bucket,
-# label domain, project or account has a default in this public file.
+# The Envoy harness Job. `loadgen envoy-job render` (job.go) fills it and refuses an unset input;
+# no bucket, label domain, registry, project or account has a default in this public file, and the
+# render refuses one written here. README "Where a run runs" and "Running a run" say how the Job is
+# submitted, watched and judged. The spike's own Job is spike/job.yaml.tmpl.
 #
-# Submitter: server dry-run on the manager, check spec.managedBy, create, watch worker pod state
-# and driver logs, save the manager's active and complete/failed Job JSON before deletion. Read
-# the worker's node machine type and create-to-Ready time from outside while the pod exists; the
-# pod has no Kubernetes API credential. Download results from storage, not from an ended worker.
-# The durable spike-complete.json or spike-failed.json is the capture verdict; a missing end
-# object after the Job ends is failure, never success. `-mode fail-shape` supplies a failed Job.
+# One pod, no Kubernetes API credential. The driver checks out the harness commit (from the staged
+# git bundle, or from the repository), builds loadgen, writes /work/bin/ready, and runs the attempt;
+# each nats-<n> container starts `loadgen envoy-node` once that file exists and ends at the stop
+# file. Each deadline holds the run and its 300-second reserve, which holds the 120-second
+# finalization; the Job's holds two attempts.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: envoy-spike-${RUN}-
+  generateName: envoy-harness-{{.RunID}}-
   namespace: builds
   labels:
-    owner: "${OWNER}"
-    project: "${PROJECT}"
-    ${LABEL_DOMAIN}/omp-session: "${SESSION}"
+    owner: {{q .Owner}}
+    project: {{q .Project}}
+    {{.LabelDomain}}/omp-session: {{q .Session}}
+    {{.LabelDomain}}/kind: envoy-harness
+    {{.LabelDomain}}/cpu-qos: guaranteed
   annotations:
-    ${LABEL_DOMAIN}/omp-session-title: "${TITLE}"
+    {{.LabelDomain}}/omp-session-title: {{q .Title}}
 spec:
   backoffLimit: 1
   completions: 1
   parallelism: 1
   podReplacementPolicy: Failed
   ttlSecondsAfterFinished: 86400
-  # Two bounded attempts, each including its final upload reserve.
-  activeDeadlineSeconds: 7200
+  activeDeadlineSeconds: {{.JobDeadlineSeconds}}
   template:
     metadata:
       labels:
-        owner: "${OWNER}"
-        project: "${PROJECT}"
-        ${LABEL_DOMAIN}/omp-session: "${SESSION}"
-        ${LABEL_DOMAIN}/kind: envoy-harness
-        ${LABEL_DOMAIN}/cpu-qos: guaranteed
+        owner: {{q .Owner}}
+        project: {{q .Project}}
+        {{.LabelDomain}}/omp-session: {{q .Session}}
+        {{.LabelDomain}}/kind: envoy-harness
+        {{.LabelDomain}}/cpu-qos: guaranteed
       annotations:
-        ${LABEL_DOMAIN}/omp-session-title: "${TITLE}"
-        size.${LABEL_DOMAIN}/source: placeholder
-        size.${LABEL_DOMAIN}/driver: '{"source":"placeholder","purpose":"first shape probe; no measured envoy-harness size exists"}'
-        size.${LABEL_DOMAIN}/nats-0: '{"source":"placeholder","purpose":"first shape probe"}'
-        size.${LABEL_DOMAIN}/nats-1: '{"source":"placeholder","purpose":"first shape probe"}'
-        size.${LABEL_DOMAIN}/nats-2: '{"source":"placeholder","purpose":"first shape probe"}'
+        {{.LabelDomain}}/omp-session-title: {{q .Title}}
+        size.{{.LabelDomain}}/source: placeholder
+        size.{{.LabelDomain}}/driver: '{"source":"placeholder","purpose":"the spike sizing; no measured envoy-harness size exists"}'
+{{- range .Servers}}
+        size.{{$.LabelDomain}}/{{.}}: '{"source":"placeholder","purpose":"the spike sizing"}'
+{{- end}}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      activeDeadlineSeconds: 3600
+      activeDeadlineSeconds: {{.PodDeadlineSeconds}}
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: build-nosandbox-c4d
@@ -57,8 +56,7 @@ spec:
             sizeLimit: 16Gi
       containers:
         - name: driver
-          # Required index digest; placement is proved by the submitter's manager dry run.
-          image: "${IMAGE}"
+          image: {{q .Image}}
           resources:
             requests: {cpu: "4", memory: 6Gi, ephemeral-storage: 16Gi}
             limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 16Gi}
@@ -66,26 +64,29 @@ spec:
             - {name: work, mountPath: /work}
           env:
             - {name: HOME, value: /work/home}
-            - {name: TMPDIR, value: /work}
+            - {name: TMPDIR, value: /work/tmp}
             - {name: GOCACHE, value: /work/gocache}
             - {name: GOMODCACHE, value: /work/gomodcache}
             - {name: GOWORK, value: "off"}
             - {name: GOTOOLCHAIN, value: local}
             - {name: GOFLAGS, value: "-p=2"}
-            - {name: GOMAXPROCS, value: "2"}
-            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
-            - {name: BUCKET, value: "${BUCKET}"}
-            - {name: RESULTS_FOLDER, value: "${RESULTS_FOLDER}"}
-            - {name: RUN, value: "${RUN}"}
-            - {name: MODE, value: "${MODE}"}
-            - {name: IMAGE, value: "${IMAGE}"}
-            - {name: SESSION, value: "${SESSION}"}
-            - {name: TITLE, value: "${TITLE}"}
-            - {name: OWNER, value: "${OWNER}"}
-            - {name: PROJECT, value: "${PROJECT}"}
-            - {name: INPUT_OBJECT, value: "${INPUT_OBJECT}"}
-            - {name: INPUT_GENERATION, value: "${INPUT_GENERATION}"}
-            - {name: INPUT_SHA256, value: "${INPUT_SHA256}"}
+            - {name: BUCKET, value: {{q .Bucket}}}
+            - {name: RESULTS_FOLDER, value: {{q .ResultsFolder}}}
+            - {name: RUN_ID, value: {{q .RunID}}}
+            - {name: RUN_FILE, value: {{q .RunFile}}}
+            - {name: RUN_FILE_SHA256, value: {{q .RunFileSHA256}}}
+            - {name: RUN_FILE_B64, value: {{q .RunFileBase64}}}
+            - {name: EXECUTOR, value: {{q .Executor}}}
+            - {name: OBSERVERS, value: {{q .Observers}}}
+            - {name: HARNESS_COMMIT, value: {{q .HarnessCommit}}}
+            - {name: HARNESS_REPO, value: {{q .HarnessRepo}}}
+            - {name: BUNDLE_OBJECT, value: {{q .BundleObject}}}
+            - {name: BUNDLE_GENERATION, value: {{q .BundleGeneration}}}
+            - {name: BUNDLE_SHA256, value: {{q .BundleSHA256}}}
+            - {name: IMAGE, value: {{q .Image}}}
+            - {name: POD_DEADLINE_SECONDS, value: "{{.PodDeadlineSeconds}}"}
+            - {name: DEADLINE_RESERVE_SECONDS, value: "{{.ReserveSeconds}}"}
+            - {name: FINALIZATION_BOUND_SECONDS, value: "{{.FinalizationSeconds}}"}
             - name: POD_UID
               valueFrom: {fieldRef: {fieldPath: metadata.uid}}
             - name: POD_NAME
@@ -94,161 +95,68 @@ spec:
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            - name: JOB_UID
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/controller-uid']"}}
           command: [/bin/bash, -c]
           args:
             - |
               set +x
               set -Eeo pipefail
-              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/out /work/control /work/bin /work/src
-              export PREFIX="results/$RESULTS_FOLDER/envoy-harness/$RUN/$POD_UID"
-              started=$(date -u +%FT%T.%NZ)
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/bin /work/control /work/out /work/src /work/run
+              # However the driver ends, the stop file ends the nats containers.
+              trap 'touch /work/control/stop' EXIT
               auth_header() {
                 curl -sS --fail -m 20 -H 'Metadata-Flavor: Google' \
                   http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token |
                   jq -er 'if (.access_token | type) == "string" then "Authorization: Bearer " + .access_token else error("no metadata credential") end'
               }
               uri() { jq -rn --arg s "$1" '$s|@uri'; }
-              put() {
-                curl -sS --fail-with-body -m 300 -o /work/out/bootstrap-put.json -H @<(auth_header) \
-                  -H 'Content-Type: application/octet-stream' --data-binary @"$2" \
-                  "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(uri "$PREFIX/$1")"
-              }
-              # Separate heartbeat process ends with this container, including on an OOM kill.
-              (while :; do date -u +%s > /work/control/heartbeat.next; mv /work/control/heartbeat.next /work/control/heartbeat; sleep 10; done) &
-              heartbeat=$!
-              cleanup() {
-                rc=$?
-                trap - EXIT
-                set +e
-                printf 'bootstrap exit %s\n' "$rc" > /work/control/stop.next
-                mv /work/control/stop.next /work/control/stop
-                kill "$heartbeat" 2>/dev/null
-                wait "$heartbeat" 2>/dev/null
-                # Driver may fail before its own end object. Keep all bootstrap and input evidence.
-                if [ ! -e /work/out/end-object ]; then
-                  jq -n --arg started "$started" --arg ended "$(date -u +%FT%T.%NZ)" \
-                    --arg pod "$POD_UID" --arg run "$RUN" --arg reason "$reason" --argjson exit "$rc" \
-                    --arg image "$IMAGE" --arg object "$INPUT_OBJECT" --arg generation "$INPUT_GENERATION" --arg sha "$INPUT_SHA256" \
-                    '{schema:"envoy-spike/1",status:"failed",phase:"bootstrap",started_at:$started,ended_at:$ended,
-                      run_id:$run,pod_uid:$pod,image:$image,input:{object:$object,generation:$generation,sha256:$sha},
-                      critical_failures_by_category:{infrastructure:[$reason]},exit:$exit}' > /work/out/bootstrap-failed.json
-                  tar -C /work -czf "$TMPDIR/bootstrap-evidence.tgz" out src capture 2>/dev/null
-                  put bootstrap-evidence.tgz "$TMPDIR/bootstrap-evidence.tgz"
-                  put spike-failed.json /work/out/bootstrap-failed.json
-                  rc=2
-                fi
-                if [ -f /work/out/driver.log ]; then
-                  put driver.log /work/out/driver.log || rc=2
-                fi
-                echo "MARK bootstrap ended exit=$rc run=$RUN pod=$POD_UID"
-                exit "$rc"
-              }
-              reason='bootstrap did not finish'
-              trap cleanup EXIT
-              jq -n --arg at "$started" --arg run "$RUN" --arg mode "$MODE" --arg pod "$POD_UID" \
-                --arg pod_name "$POD_NAME" --arg node "$NODE_NAME" --arg image "$IMAGE" \
-                --arg object "$INPUT_OBJECT" --arg generation "$INPUT_GENERATION" --arg sha "$INPUT_SHA256" \
-                --arg session "$SESSION" --arg title "$TITLE" --arg owner "$OWNER" --arg project "$PROJECT" --arg job "$JOB_NAME" \
-                '{schema:"envoy-spike/1",started_at:$at,run_id:$run,mode:$mode,pod_uid:$pod,pod_name:$pod_name,
-                  node:$node,job_name:$job,session:$session,title:$title,owner:$owner,project:$project,
-                  image_index_digest:$image,input:{object:$object,generation:$generation,sha256:$sha,result_object:"source-inputs.tgz"},
-                  source_mode:"staged-wip-scripts",input_verification:"pending",final_own_head_proof:false}' > /work/out/started.json
-              reason='could not store started.json'
-              put started.json /work/out/started.json
-              object=$(uri "$INPUT_OBJECT")
-              reason='could not read the pinned staged-input metadata'
-              curl -sS --fail-with-body -m 60 -H @<(auth_header) \
-                "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$object?generation=$INPUT_GENERATION" > /work/out/input-metadata.json
-              reason='staged-input generation differs'
-              jq -e --arg g "$INPUT_GENERATION" '.generation == $g' /work/out/input-metadata.json > /dev/null
-              reason='could not download the pinned staged-input bytes'
-              curl -sS --fail-with-body -m 300 -H @<(auth_header) \
-                "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$object?generation=$INPUT_GENERATION&alt=media" > /work/out/input.tgz
-              reason='staged-input SHA-256 differs'
-              printf '%s  /work/out/input.tgz\n' "$INPUT_SHA256" | sha256sum -c -
-              jq -n --arg object "$INPUT_OBJECT" --arg generation "$INPUT_GENERATION" --arg sha "$INPUT_SHA256" \
-                '{object:$object,generation:$generation,sha256:$sha,verified:true}' > /work/out/input-verified.json
-              reason='could not retain the verified exact staged source archive'
-              put source-inputs.tgz /work/out/input.tgz
-              cp /work/out/bootstrap-put.json /work/out/input-store.json
-              reason='staged-input archive could not be extracted'
-              python3 -c 'import sys,tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2],filter="data")' /work/out/input.tgz /work/src
-              reason='staged-input required files are missing'
-              test -s /work/src/go.mod
-              test -s /work/src/go.sum
-              test -s /work/src/loadtest/envoyload/spike.sh
-              reason='spike driver exited without a durable end object'
+              printf '%s' "$RUN_FILE_B64" | base64 -d > /work/run.yaml
+              printf '%s  /work/run.yaml\n' "$RUN_FILE_SHA256" | sha256sum -c -
+              if [ -n "$BUNDLE_OBJECT" ]; then
+                curl -sS --fail-with-body -m 300 -H @<(auth_header) -o /work/harness.bundle \
+                  "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$(uri "$BUNDLE_OBJECT")?generation=$BUNDLE_GENERATION&alt=media"
+                printf '%s  /work/harness.bundle\n' "$BUNDLE_SHA256" | sha256sum -c -
+                git init --quiet /work/src/harness
+                git -C /work/src/harness fetch --quiet /work/harness.bundle '+refs/*:refs/staged/*'
+              else
+                git clone --quiet --no-checkout --filter=blob:none "$HARNESS_REPO" /work/src/harness
+              fi
+              git -C /work/src/harness -c advice.detachedHead=false checkout --quiet --detach "$HARNESS_COMMIT"
+              cd /work/src/harness/packages/envoy
+              go build -o /work/bin/loadgen ./loadtest
               set +e
-              # The 300-second reserve is for node shutdown, archive and final storage.
-              timeout --signal=TERM --kill-after=120 3000 bash /work/src/loadtest/envoyload/spike.sh driver 2>&1 | tee /work/out/driver.log
-              rc=${PIPESTATUS[0]}
+              /work/bin/loadgen envoy-run -run-file /work/run.yaml &
+              driver=$!
+              trap 'kill -TERM "$driver" 2>/dev/null' TERM
+              while :; do
+                wait "$driver"
+                rc=$?
+                kill -0 "$driver" 2>/dev/null || break
+              done
               exit "$rc"
-        - name: nats-0
-          image: "${IMAGE}"
+{{- range .Servers}}
+        - name: {{.}}
+          image: {{q $.Image}}
           resources:
             requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
             limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
           volumeMounts:
             - {name: work, mountPath: /work}
           env:
-            - {name: HOME, value: /work/home}
-            - {name: TMPDIR, value: /work}
-            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: HOME, value: /work/home-{{.}}}
+            - {name: TMPDIR, value: /work/tmp-{{.}}}
           command: [/bin/bash, -c]
           args:
             - |
               set +x
               set -eu
-              mkdir -p "$TMPDIR"
+              mkdir -p "$HOME" "$TMPDIR"
               until [ -e /work/bin/ready ]; do
                 [ ! -e /work/control/stop ] || exit 0
-                [ "$SECONDS" -lt 1500 ] || exit 1
+                [ "$SECONDS" -lt {{$.ReadyWaitSeconds}} ] || exit 1
                 sleep 1
               done
-              exec bash /work/src/loadtest/envoyload/spike.sh node 0
-        - name: nats-1
-          image: "${IMAGE}"
-          resources:
-            requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
-            limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
-          volumeMounts:
-            - {name: work, mountPath: /work}
-          env:
-            - {name: HOME, value: /work/home}
-            - {name: TMPDIR, value: /work}
-            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
-          command: [/bin/bash, -c]
-          args:
-            - |
-              set +x
-              set -eu
-              mkdir -p "$TMPDIR"
-              until [ -e /work/bin/ready ]; do
-                [ ! -e /work/control/stop ] || exit 0
-                [ "$SECONDS" -lt 1500 ] || exit 1
-                sleep 1
-              done
-              exec bash /work/src/loadtest/envoyload/spike.sh node 1
-        - name: nats-2
-          image: "${IMAGE}"
-          resources:
-            requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
-            limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
-          volumeMounts:
-            - {name: work, mountPath: /work}
-          env:
-            - {name: HOME, value: /work/home}
-            - {name: TMPDIR, value: /work}
-            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
-          command: [/bin/bash, -c]
-          args:
-            - |
-              set +x
-              set -eu
-              mkdir -p "$TMPDIR"
-              until [ -e /work/bin/ready ]; do
-                [ ! -e /work/control/stop ] || exit 0
-                [ "$SECONDS" -lt 1500 ] || exit 1
-                sleep 1
-              done
-              exec bash /work/src/loadtest/envoyload/spike.sh node 2
+              exec /work/bin/loadgen envoy-node -name {{.}} -config /work/nats/{{.}}.conf \
+                -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log
+{{- end}}
