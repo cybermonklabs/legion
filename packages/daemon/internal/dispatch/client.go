@@ -660,7 +660,7 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 // issue-message route has no idempotency-key field, so this method deliberately sends none.
 func (c *HTTPClient) PostMessage(ctx context.Context, key, body string) error {
 	return c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", daemonWrite{
-		Body:  body,
+		Body:  "",
 		Actor: c.actor(key),
 	}, nil)
 }
