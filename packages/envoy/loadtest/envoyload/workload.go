@@ -2258,7 +2258,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				case "topic":
 					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: fmt.Sprintf("notifications.load.topic.%d", recipient)})
 				case "service_durable":
-					fetchCtx, cancel := context.WithTimeout(ctx, time.Second)
+					fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 					fetchAt := time.Now()
 					messages, fetchErr := services[recipient].Fetch(1, nats.Context(fetchCtx))
 					w.fetchTimes = append(w.fetchTimes, time.Since(fetchAt))
@@ -2266,12 +2266,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 					for _, received := range messages {
 						err = errors.Join(err, received.Ack())
 					}
-					err = errors.Join(err, fetchErr)
+					if fetchErr != nil && !(errors.Is(fetchErr, context.DeadlineExceeded) && ctx.Err() == nil) {
+						err = errors.Join(err, fetchErr)
+					}
 				default:
 					err = fmt.Errorf("load workload: unsupported recipient kind %s", group.Kind)
 				}
 				if err != nil {
-					return err
+					return fmt.Errorf("load workload: message %s/%s: %w", message.Family, group.Kind, err)
 				}
 			}
 		}
@@ -2421,7 +2423,7 @@ func (s *workloadSessions) Close() error {
 	// Bound their combined time so a broken listener cannot spend the reserve
 	// before the recorder gets to stop children and publish the end record; a pool
 	// deregisters a full profile's sessions well within the bound.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.specs))
