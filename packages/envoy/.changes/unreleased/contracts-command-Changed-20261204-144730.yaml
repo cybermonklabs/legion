@@ -3,7 +3,9 @@ body: |-
   The listener image's web stage writes the generated contract files itself: its `bun run build:web`
   runs `bun run contracts` with the pinned Go before Vite, and Vite refuses missing or stale
   outputs. The image's Go stage builds from the committed generated Go, which no longer comes from
-  the web stage.
+  the web stage. The image's web stage and its Go build stage share one Go build cache, and the
+  four binaries are built with -trimpath, so a stack trace names import paths rather than /src
+  paths.
 time: 2026-12-04T14:47:30Z
 custom:
   Issue: contracts-command

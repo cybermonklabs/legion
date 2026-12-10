@@ -110,7 +110,15 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
 # every later stage copies out of it by absolute path (`COPY --from=web /repo/…`).
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+# The emitter steps compile ./cmd/dispatch into a Go build cache that the build stage's `go build`
+# of the four binaries mounts too (id=envoy-go-build), so that stage compiles again only what this
+# one did not. Go keys each compiled package on its build flags and its cgo setting, and without
+# -trimpath on its directory too: this stage compiles in the root workspace at
+# /repo/packages/envoy, the build stage in the module alone at /src. So both compile with
+# CGO_ENABLED=0 and -trimpath, the build stage's settings, and -trimpath changes no byte that
+# `bun run contracts` writes. The variables are this RUN's alone.
+RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
+    GOCACHE=/root/.cache/go-build CGO_ENABLED=0 GOFLAGS=-trimpath bun run build:web
 
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
@@ -166,18 +174,23 @@ RUN mkdir -p /out \
 # connection names a build; anything else must be a full commit sha, so no placeholder is ever
 # reported as a commit.
 ARG LEGION_COMMIT=
-RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+# The four builds compile in the web stage's Go build cache, with its CGO_ENABLED=0 and -trimpath
+# (that stage's last RUN says why both must match), after its emitter filled the cache: the COPY
+# of its notices above holds this stage until the web stage is done.
+RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
+    if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && export GOCACHE=/root/.cache/go-build \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
+    go build -trimpath -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
+    go build -trimpath -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
+    go build -trimpath -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
+    go build -trimpath -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.
