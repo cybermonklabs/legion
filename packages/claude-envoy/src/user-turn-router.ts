@@ -226,6 +226,38 @@ class ReplyNotRecordedError extends Error {
   }
 }
 
+/** Whether Dispatch holds the outcome of attempt `attempt` of message `messageId`, by its read of
+ *  the message's conversation as the session `actorId` (`DispatchClient.getMessageThread`): the
+ *  attempt is withdrawn there (`withdrawn_at`), which is how Dispatch records a Stop's answer that
+ *  names it, or settled by a reply (`reply_id`) or a host failure (`state` failed with no
+ *  `write_receipt_expired_at`), as Dispatch's own rule reads a settled attempt
+ *  (`messageDeliverySettled`, `packages/envoy/internal/dispatch/api/message_write_receipts.go`).
+ *  Nothing else answers the publish of a Stop's answer. A read that fails, or that holds no such
+ *  attempt, proves neither and rejects. */
+async function attemptSettledAtDispatch(
+  dispatch: DispatchClient,
+  messageId: string,
+  attempt: number,
+  actorId: string,
+): Promise<boolean> {
+  const thread = await dispatch.getMessageThread(messageId, actorId)
+  const message =
+    thread.message.id === messageId
+      ? thread.message
+      : thread.replies?.find((reply) => reply.id === messageId)
+  const delivery = message?.deliveries.find((each) => each.attempt === attempt)
+  if (delivery === undefined) {
+    throw new Error(`Dispatch's read of message ${messageId} holds no attempt ${attempt}`)
+  }
+  const present = (value: string | null | undefined): boolean =>
+    value !== undefined && value !== null
+  return (
+    present(delivery.withdrawn_at) ||
+    present(delivery.reply_id) ||
+    (delivery.state === "failed" && !present(delivery.write_receipt_expired_at))
+  )
+}
+
 /** Whether a post that ended in `error` may or may not have been posted: it ended with no
  *  definitive answer while an attempt of it may have reached Dispatch
  *  (`DispatchWriteUnsettledError`: an earlier attempt got a 5xx or a 408 or failed in transport,
@@ -353,7 +385,8 @@ export interface UserTurnRouterOptions {
   /** Where a failure that must not stop the session is written. */
   readonly warn: (text: string) => void
   /** Where the router says what it does that is no failure: a recovery step that waits behind
-   *  another action on its attempt, and that step's end (`recoveryQueuedLine`). */
+   *  another action on its attempt, and that step's end (`recoveryQueuedLine`), and an answer it
+   *  does not post because a Stop withdrew its attempt (`post`). */
   readonly log?: (text: string) => void
   readonly commandWaitingMs?: number
 }
@@ -761,15 +794,28 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * a waiting reply promised never reaches the person. Each answer is one action on the attempt
    * (`actOnAttempt`), and the ask is decided inside it (`postHeld`), so a waiting reply and the
    * output racing it cannot both be the first.
+   *
+   * The same action first reads this session's record of a Stop's withdrawal of the attempt
+   * (`UserTurnState.withdrawal`): a withdrawn attempt gets no answer here, a first one or a
+   * follow-up, and `log` says so. Dispatch stores no reply on an attempt a Stop withdrew, and
+   * moves a follow-up body that names a withdrawn attempt 1 to this session's later attempt of
+   * the message, where it would answer a Send the session may run. The Stop's own error reply on
+   * a withdrawn attempt (`STOP_WITHDREW_SEND`) goes through `postHeld` itself (`withdrawals`).
    */
   const post = (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
-  ): Promise<void> =>
-    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
-      postHeld(delivery, result, acceptingSessionId),
-    )
+  ): Promise<void> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    return actOnAttempt(key, async () => {
+      if (state.withdrawal(key) !== undefined) {
+        options.log?.(`a Stop withdrew attempt ${key}, so this session posts no answer to it`)
+        return
+      }
+      await postHeld(delivery, result, acceptingSessionId)
+    })
+  }
 
   /** Posts one answer to a delivery as an action on its attempt that the caller holds (`post`).
    *  A post that fails rejects with its own error; a posted answer whose record then cannot be
@@ -857,7 +903,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`writeStillRunning`); posted, where Dispatch made it and gave no copy of its answer
    *  (`DispatchWriteLandedError`), and the error's message says what was made; may or may not
    *  have been posted, where `mayHaveBeenPosted` says an attempt may have reached Dispatch; and
-   *  not posted otherwise, which Dispatch refused or never received. */
+   *  not posted otherwise, which Dispatch refused or never received. An attempt a Stop withdrew
+   *  gets no reply at all (`post`). */
   const answer = async (
     delivery: DispatchDelivery,
     body: string | undefined,
@@ -1017,9 +1064,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The handoff of a frame of an attempt a Stop withdrew (`UserTurnState.withdrawal`), in this
    *  process or before its restart, that hands the session nothing: the frame answers the
    *  withdrawal again, so the Send is never written after its Stop. A write the Stop held back
-   *  settles in silence, and a bridge's withdrawal posts its reason as the refusal
-   *  (`bridgeWithdrew`). A withdrawal whose answer was owed got its error reply from the accept
-   *  step (`withdrawals`). Undefined for an attempt no Stop withdrew. */
+   *  settles in silence, and a bridge's withdrawal this process recorded posts its reason as the
+   *  refusal, while one the restore read back waits for the recovery's answer (`bridgeWithdrew`).
+   *  A withdrawal whose answer was owed got its error reply from the accept step
+   *  (`withdrawals`). Undefined for an attempt no Stop withdrew. */
   const withdrawnHandoff = (
     key: string,
     startHandoff: () => void,
@@ -1114,6 +1162,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               )
             })
           }
+          // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
+          // until that time is saved they are owed nothing, so the pass saves it first.
+          const saving = state.saveRestoredTimes()
+          if (saving !== undefined) {
+            await saving.catch((error: unknown) => {
+              warn(
+                `could not save the time this restore gave the Stop withdrawals an earlier release recorded (${messageFor(error)}); their answers wait for a later save`,
+              )
+            })
+          }
           if (options.sessionId() !== actorId) return
           const began = state.now()
           const owed = new Set(
@@ -1124,7 +1182,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // A Stop can withdraw a Send before prepare, leaving no reservation or accept to
           // recover. Refuse it under its owner once the answer is owed; never create a reservation
           // or try to accept it. Until the refusal is confirmed, the saved withdrawal keeps both
-          // frames and later passes from handing the Send over.
+          // frames and later passes from handing the Send over. The answer is owed once Dispatch
+          // can no longer record the Stop's answer (`stopAnswerDue`), and the error reply posts
+          // only where Dispatch holds no outcome of the attempt: a read of the message, inside the
+          // step, that shows it withdrawn or settled settles the refusal with no post, and a read
+          // that fails leaves the withdrawal for a later pass (`attemptSettledAtDispatch`).
           for (const key of state.withdrawnAttempts()) {
             if (
               state.handled(key) ||
@@ -1149,22 +1211,37 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   if (!stopReplies.has(key)) {
                     const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
                     if (dispatch === undefined || options.sessionId() !== actorId) return
-                    try {
-                      await dispatch.deliveryReply("message", parsed.messageId, {
-                        actor: { kind: "session", id: actorId },
-                        attempt: parsed.attempt,
-                        error: STOP_WITHDREW_SEND,
-                      })
-                    } catch (error) {
-                      if (!(error instanceof DispatchWriteLandedError)) throw error
-                      warn(replyWarning(parsed.messageId, error))
+                    const settledThere = await attemptSettledAtDispatch(
+                      dispatch,
+                      parsed.messageId,
+                      parsed.attempt,
+                      actorId,
+                    )
+                    if (options.sessionId() !== actorId) return
+                    if (settledThere) {
+                      options.log?.(
+                        `Dispatch holds the outcome of attempt ${key}, which a Stop withdrew, so its error reply is not posted`,
+                      )
+                    } else {
+                      try {
+                        await dispatch.deliveryReply("message", parsed.messageId, {
+                          actor: { kind: "session", id: actorId },
+                          attempt: parsed.attempt,
+                          error: STOP_WITHDREW_SEND,
+                        })
+                      } catch (error) {
+                        if (!(error instanceof DispatchWriteLandedError)) throw error
+                        warn(replyWarning(parsed.messageId, error))
+                      }
+                      stopReplies.add(key)
                     }
-                    stopReplies.add(key)
                   }
                   try {
                     await state.confirmRefusal(key)
                   } catch (error) {
-                    throw new ReplyNotRecordedError(parsed.messageId, error)
+                    throw stopReplies.has(key)
+                      ? new ReplyNotRecordedError(parsed.messageId, error)
+                      : error
                   }
                   stopReplies.delete(key)
                 } catch (error) {

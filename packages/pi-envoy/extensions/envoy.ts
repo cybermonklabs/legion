@@ -2168,6 +2168,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     { readonly command: string; readonly finished: Promise<void>; stop: () => void }
   >();
 
+  // Whether a Stop withdrew the attempt of `delivery` that reached the session `session`
+  // (`NativeWriteReceipts.withdrawn`). Each body answer reads it as the action on the attempt that
+  // would post it, right before the post: a withdrawn attempt gets no body answer, a first one or
+  // a later one, and the log says so. Dispatch stores no reply on an attempt a Stop withdrew, and
+  // moves a follow-up body that names a withdrawn attempt 1 to the session's later attempt of the
+  // message. The Stop's own error reply on such an attempt goes out apart from these answers
+  // (`answerWithdrawnSend`, `answerOwedWithdrawal`).
+  const answersWithdrawn = (delivery: DeliveryReplyTarget, session: string): boolean => {
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    if (!nativeWrites.withdrawn(address)) return false;
+    logger.info("envoy: a Stop withdrew this attempt, so the session posts no answer to it", {
+      attempt: delivery.attempt,
+      messageID: delivery.id,
+      sessionID: session,
+    });
+    return true;
+  };
+
   // Posts the session's answer to a person's typed line, and falls back on Dispatch's own words
   // when Dispatch refuses it. Nothing cuts the reply here, so a reply Dispatch refuses - one
   // holding a block longer than it takes, or output it cannot store - would otherwise leave the
@@ -2175,13 +2193,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // enough to post in its place. Both the typed path and the `!command` path post through here,
   // so the fallback exists once. Both texts name the one session, so the fallback is signed as
   // the reply it replaces was. The answer is one action on the attempt's owner
-  // (`postAttemptReply`).
+  // (`postAttemptReply`), and neither text goes out once a Stop withdrew the attempt
+  // (`answersWithdrawn`), which a Stop records without that owner, so it is read before each.
   const postTypedInputReply = (
     delivery: DispatchDelivery,
     replySessionID: string,
     result: DeliveryReplyArgs
   ): Promise<void> =>
     actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+      if (answersWithdrawn(delivery, replySessionID)) return;
       try {
         await postDispatchReply(delivery, result, replySessionID);
       } catch (error) {
@@ -2193,6 +2213,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ) {
           throw error;
         }
+        if (answersWithdrawn(delivery, replySessionID)) return;
         await postDispatchReply(
           delivery,
           { ...result, body: `Dispatch refused the command report: ${error.message}` },
@@ -2203,17 +2224,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // Each refusal and reply posted on a person's Send or Aside attempt is one action on the
   // attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), as its accept and its
-  // handoff to Oh My Pi are, so no two paths of this process answer one attempt at once. The
-  // moved-Send reply (`replyToMovedSend`) goes out as a relay closes without taking the owner,
-  // so it does not hold up returned copies of its frame.
+  // handoff to Oh My Pi are, so no two paths of this process answer one attempt at once. A reply
+  // on an attempt a Stop withdrew is not posted (`answersWithdrawn`). The moved-Send reply
+  // (`replyToMovedSend`) goes out as a relay closes without taking the owner, so it does not hold
+  // up returned copies of its frame.
   const postAttemptReply = (
     delivery: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     session: string
   ): Promise<void> =>
-    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
-      postDispatchReply(delivery, result, session)
-    );
+    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+      if (answersWithdrawn(delivery, session)) return;
+      await postDispatchReply(delivery, result, session);
+    });
 
   // The Stop's error reply of a Send whose Stop answer is owed, where Dispatch answers its attempt
   // accepted and unsettled (`NativeWriteReceipts.withdrawals`), posted as the attempt's
@@ -5035,17 +5058,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // Writes the session's private Stop entry (`STOP_WITHDRAWN_ENTRY`) naming the messages a Stop
-  // withdrew, which every automatic reference list leaves out. A failed write is logged with
-  // `warning`, and the Stop goes on.
+  // withdrew and the attempt of each, which every automatic reference list leaves out while no
+  // other attempt of the message reached the session (`withdrawnMessages`). A failed write is
+  // logged with `warning`, and the Stop goes on.
   const appendStopWithdrawn = (
     turn: AgentStreamTurn,
-    messageIds: readonly string[],
+    withdrawals: readonly Pick<DeliveryReplyTarget, "id" | "attempt">[],
     warning: string
   ): void => {
     try {
       pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
         turnId: turn.id,
-        messageIds,
+        messageIds: withdrawals.map(({ id }) => id),
+        attempts: withdrawals.map(({ attempt }) => attempt),
         at: Date.now(),
       } satisfies StopWithdrawn);
     } catch (error) {
@@ -5066,9 +5091,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`answerWithdrawnSend`). A Send whose record could not be written is not withdrawn, and
   // goes on as if the Stop came after it. A Send whose accept is open holds no more than a
   // reservation of its pending input, which `withdrawForStop` leaves alone, so no Send is
-  // withdrawn both here and there. With its record, the Stop writes its id to the session's private
-  // Stop entry (`STOP_WITHDRAWN_ENTRY`), whatever the abort does next, so every automatic reference
-  // list leaves the Send out as it leaves out the inputs `withdrawForStop` withdrew.
+  // withdrawn both here and there. With its record, the Stop writes its id and attempt to the
+  // session's private Stop entry (`STOP_WITHDRAWN_ENTRY`), whatever the abort does next, so every
+  // automatic reference list leaves the Send out as it leaves out the inputs `withdrawForStop`
+  // withdrew, while no other attempt of the message reached the session.
   const withdrawHeldSends = (turn: AgentStreamTurn): DeliveryReplyTarget[] => {
     const withdrawn: DeliveryReplyTarget[] = [];
     const candidates = new Map<
@@ -5083,15 +5109,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         delivery: messageReplyTarget({ id: address.message_id, attempt: address.attempt }),
       });
     }
-    // The ids no earlier Stop withdrew: a repeated Stop finds an accept still open again.
-    const fresh: string[] = [];
+    // The attempts no earlier Stop withdrew: a repeated Stop finds an accept still open again.
+    const fresh: DeliveryReplyTarget[] = [];
     for (const { address, delivery } of candidates.values()) {
       if (address.session_id !== turn.session) continue;
       try {
         const known = nativeWrites.withdrawn(address);
         if (!nativeWrites.withdraw(address)) continue;
         withdrawn.push(delivery);
-        if (!known) fresh.push(address.message_id);
+        if (!known) fresh.push(delivery);
       } catch (error) {
         logger.warn("envoy: could not record that a Stop withdrew a person's Send", {
           attempt: address.attempt,
@@ -5385,7 +5411,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!aborted || removed.size === 0) return;
     appendStopWithdrawn(
       turn,
-      [...removed.keys()],
+      [...removed.values()].map(({ delivery }) => delivery),
       "envoy: could not record queued Dispatch inputs withdrawn by Stop"
     );
   };

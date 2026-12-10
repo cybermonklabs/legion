@@ -6,7 +6,7 @@
 import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
@@ -1419,6 +1419,63 @@ test("an answer ready while an earlier answer to its attempt is on its way waits
   }
 })
 
+// A Stop withdrew the attempt between a command's waiting reply and its output, where Dispatch
+// posted that waiting reply or refused it. Dispatch stores nothing on a withdrawn attempt, and it
+// moves a follow-up body that names a withdrawn attempt 1 to the session's later attempt of the
+// message, so the output, a body answer, is not posted at all: its action on the attempt reads the
+// withdrawal first (`post`). No Stop of today withdraws a command that started (`canWithdraw` in
+// `../src/envoy-channel-server.ts`), so the row records the withdrawal itself, with the call every
+// Stop path of this server makes (`UserTurnState.withdraw`).
+for (const first of ["posted", "refused"] as const) {
+  test(`a command's output after a waiting reply Dispatch ${first} posts nothing once a Stop withdrew the attempt`, async () => {
+    const key = `${MESSAGE}#1`
+    const held = Promise.withResolvers<void>()
+    let ran = false
+    const mod = fakeMod({
+      "command.run": async () => {
+        await held.promise
+        ran = true
+        return { text: "done at the terminal" }
+      },
+    })
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      accept: () => accepted("/clear"),
+      commandWaitingMs: 10,
+      replying: async (index) => {
+        if (first === "refused" && index === 0) {
+          throw new DispatchServiceError("REPLY_REFUSED", 422, "Dispatch refused the reply")
+        }
+      },
+    })
+    try {
+      await session.router.route(frame(personSends("/clear")))
+      await until("the waiting reply", () => session.replies.length === 1)
+      // The waiting reply's action on the attempt has ended: it posted, or Dispatch refused it.
+      await actOnAttempt(key, () => undefined)
+      if (first === "refused") {
+        expect(session.warnings).toEqual([
+          expect.stringContaining(`a reply to message ${MESSAGE} was not posted`),
+        ])
+      }
+      await session.state.withdraw(key, "")
+      held.resolve()
+      await until("the command's output", () => ran)
+      // The answer's action is queued once the settings refresh that comes before it has run.
+      await until("the refresh before the command's answer", () =>
+        session.order.includes("refresh"),
+      )
+      await actOnAttempt(key, () => undefined)
+      expect(session.replies).toHaveLength(1)
+      expect(session.replies[0]?.body).toContain("/clear is still running")
+      expect(session.replies[0]?.followUp).toBe(false)
+    } finally {
+      held.resolve()
+    }
+  })
+}
+
 test("a disconnected Claude Code session refuses the slash Send without running it", async () => {
   const mod = fakeMod()
   const session = await harness({
@@ -2557,7 +2614,10 @@ test("a withdrawn bridge delivery never claims a later row containing the same w
 // `answered`; until then the answer says nothing of the withdrawal. No event after the
 // withdrawal writes the Send again: a recovery pass hands no turn to the host, and a frame of the
 // same attempt redelivered to this process, or to the next one after a restart, settles without
-// a write. Where Dispatch holds no outcome yet, that frame posts the withdrawal again.
+// a write. Where Dispatch holds no outcome yet, that frame posts the withdrawal again in this
+// process. The next process cannot know whether a stopped answer of this one named the
+// withdrawal, so inside the Stop's answer window from the saved withdrawal its frame posts
+// nothing, and once that window has passed the Stop's error reply is owed.
 const WITHDRAWN_BY_STOP = "withdrawn by a stop of turn t1"
 const WITHDRAWAL_REFUSAL = `Claude Code did not run this message: the Legion bridge withdrew it (${WITHDRAWN_BY_STOP}). Send it again to run it.`
 for (const [dispatchHolds, recovered] of [
@@ -2565,6 +2625,7 @@ for (const [dispatchHolds, recovered] of [
   ["no outcome yet", { write_receipt: "pending" }],
 ] as const) {
   test(`a Send a Stop withdrew is never written again by a recovery pass or a redelivered frame, before or after a restart, while Dispatch holds ${dispatchHolds}`, async () => {
+    let clock = 1_000_000
     const requests: string[] = []
     const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
     const refusals: (string | undefined)[] = []
@@ -2592,6 +2653,7 @@ for (const [dispatchHolds, recovered] of [
       link: fakeMod({}).link,
       dispatch: async () => client,
       inbox,
+      now: () => clock,
       // No outcome is reachable only when these posts fail: a successful reply settles the
       // attempt at Dispatch, so it could not keep answering pending after a restart.
       ...(dispatchHolds === "no outcome yet" ? { repliesFail: new Error("post lost") } : {}),
@@ -2633,8 +2695,17 @@ for (const [dispatchHolds, recovered] of [
     else expect(await send(channel)).toBe(settledAgain)
     expect(lines).toHaveLength(1)
     // A frame of the same attempt redelivered after a restart, to a router whose state is read
-    // back from the file.
+    // back from the file, inside the Stop's answer window from when the file says the withdrawal
+    // was recorded: it posts nothing and hands the bridge nothing.
     const resumed = await harness(input)
+    expect(await send(channelOf(resumed))).toBe(
+      dispatchHolds === "the withdrawal" ? true : "withdrawn",
+    )
+    expect(lines).toHaveLength(1)
+    expect(refusals).toHaveLength(dispatchHolds === "the withdrawal" ? 1 : 2)
+    expect(resumed.replies).toEqual([])
+    // Once that window has passed, the Stop's error reply is owed.
+    clock += STOP_ANSWER_WINDOW_MS
     if (dispatchHolds === "no outcome yet")
       await expect(send(channelOf(resumed))).rejects.toBeInstanceOf(
         UserTurnAcceptanceUnresolvedError,
@@ -2650,7 +2721,9 @@ for (const [dispatchHolds, recovered] of [
       expect(resumed.replies).toEqual([expect.objectContaining({ error: STOP_WITHDREW_SEND })])
     }
     expect(requests).toEqual(
-      dispatchHolds === "the withdrawal" ? ["accept"] : ["accept", "recover", "recover", "recover"],
+      dispatchHolds === "the withdrawal"
+        ? ["accept"]
+        : ["accept", "recover", "recover", "recover", "recover"],
     )
     expect(resumed.state.nativeWritten(key)).toBe(false)
     expect(resumed.state.receiptAttempts()).toEqual(dispatchHolds === "the withdrawal" ? [] : [key])
@@ -3172,6 +3245,50 @@ for (const answer of ["200", "a lost answer"] as const) {
 /** An earlier Send, which a Send of MESSAGE waits behind in the rows below. */
 const EARLIER_SEND = "44444444-4444-4444-8444-444444444444"
 
+/** Dispatch's read of a person's direct message to this session (`GET /api/v1/messages/{id}`), as
+ *  `DispatchClient.getMessageThread` answers it: the message with its one delivery attempt, whose
+ *  `withdrawn_at` is set once Dispatch recorded a Stop's answer that names that attempt. */
+function threadRead(
+  messageId: string,
+  withdrawnAt: string | null,
+  delivery: Readonly<Record<string, unknown>> = {},
+) {
+  return {
+    message: {
+      id: messageId,
+      issue_key: null,
+      author: { id: "alice", kind: "user" },
+      body: `words of ${messageId}`,
+      target: `session:${SESSION}`,
+      in_reply_to: null,
+      deliveries: [
+        {
+          message_id: messageId,
+          attempt: 1,
+          delivery: "steer",
+          session_id: SESSION,
+          envelope_id: null,
+          duplicate: false,
+          state: "sent",
+          error: null,
+          reply_id: null,
+          created_at: "2026-09-30T00:00:00Z",
+          requested_by: { id: "alice", kind: "user" },
+          accepted_at: null,
+          accepted_as: null,
+          withdrawn_at: withdrawnAt,
+          ...delivery,
+        },
+      ],
+      created_at: "2026-09-30T00:00:00Z",
+      edited_at: null,
+      deleted_at: null,
+      deleted_by: null,
+    },
+    replies: [],
+  }
+}
+
 /** A Dispatch whose accept and recovery answer each attempt accepted and unwritten, with the
  *  stored body `body(id)`: `requests` hears each call, and `posted` each reply posted through it.
  *  `accept` runs inside each accept, where a throw is Dispatch's refusal; `recovered` is what each
@@ -3213,6 +3330,8 @@ function turnDispatch(input: {
       await input.replying?.()
       return {}
     },
+    // Dispatch recorded no Stop's answer of any attempt this Dispatch serves.
+    getMessageThread: async (id: string) => threadRead(id, null),
   } as unknown as DispatchClient
 }
 
@@ -3270,6 +3389,7 @@ for (const [stopAnswer, dispatchHolds] of [
 ] as const) {
   for (const after of ["a redelivered frame", "a recovery pass alone"] as const) {
     test(`a Send a Stop withdrew whose answer ${stopAnswer} gets ${dispatchHolds ? "no reply" : "the Stop's error reply once"} from ${after} after a restart, and is never written`, async () => {
+      let clock = 1_000_000
       const key = `${MESSAGE}#1`
       const requests: string[] = []
       const posted: string[] = []
@@ -3297,6 +3417,7 @@ for (const [stopAnswer, dispatchHolds] of [
           return "taken"
         },
         posting: (result) => posted.push(result.error ?? result.body ?? ""),
+        now: () => clock,
       }
 
       const first = await harness(input)
@@ -3320,6 +3441,9 @@ for (const [stopAnswer, dispatchHolds] of [
 
       // The process dies here: a resumed router reads its turn state back from the file.
       const resumed = await harness(input)
+      // The file keeps when the withdrawal was recorded, so the resumed router waits out the
+      // Stop's answer window from then before it owes the answer.
+      clock += STOP_ANSWER_WINDOW_MS
       const again = paneChannel(resumed, cards, posted)
       if (after === "a redelivered frame") await sendOf(again)
       else await resumed.recover()
@@ -3338,8 +3462,9 @@ for (const [stopAnswer, dispatchHolds] of [
 
 // A Stop withdrew a Send whose accept was still open: the withdrawal's record is on disk, and the
 // Stop's answer named the Send but never reached Dispatch. Then the process died with that accept
-// still on its way. After a restart the withdrawal's answer is owed at once, and the recovery of
-// the attempt, by a frame of it that comes back or by a recovery pass alone, finds no acceptance of
+// still on its way. After a restart the withdrawal's answer is owed once the Stop's answer window,
+// timed from the record the file keeps, has passed, and the recovery of the attempt, by a frame of
+// it that comes back or by a recovery pass alone, finds no acceptance of
 // it (`409 RECOVER_NO_ACCEPTANCE`): the dead process's accept has not committed yet. It commits
 // only after that recovery has ended, and Dispatch then holds the attempt accepted. The recovery
 // takes the unaccepted path's ordinary accept, which is this session's own and so idempotent with
@@ -3354,6 +3479,7 @@ async function openAcceptWithdrawalAfterRestart(
   dispatchWill: "accepts" | "refuses" | "refuses as stale",
   after: "a redelivered frame" | "a recovery pass alone",
 ): Promise<void> {
+  let clock = 1_000_000
   const key = `${MESSAGE}#1`
   const accepting = Promise.withResolvers<void>()
   const died = Promise.withResolvers<void>()
@@ -3420,6 +3546,7 @@ async function openAcceptWithdrawalAfterRestart(
       return "taken"
     },
     posting: (result) => posted.push(result.error ?? result.body ?? ""),
+    now: () => clock,
   }
 
   const first = await harness(input)
@@ -3444,6 +3571,9 @@ async function openAcceptWithdrawalAfterRestart(
 
   // The process dies here: a resumed router reads its turn state back from the file.
   const resumed = await harness(input)
+  // The file keeps when the withdrawal was recorded, so the resumed router waits out the Stop's
+  // answer window from then before it owes the answer.
+  clock += STOP_ANSWER_WINDOW_MS
   const again = paneChannel(resumed, cards, posted)
   if (after === "a redelivered frame") await sendOf(again)
   else await resumed.recover()
@@ -3585,6 +3715,7 @@ for (const [name, dispatchHolds] of [
   ],
 ] as const) {
   test(name, async () => {
+    let clock = 1_000_000
     const key = `${MESSAGE}#1`
     const requests: string[] = []
     const posted: string[] = []
@@ -3613,6 +3744,7 @@ for (const [name, dispatchHolds] of [
         return "taken"
       },
       posting: (result) => posted.push(result.error ?? result.body ?? ""),
+      now: () => clock,
     }
 
     const first = await harness(input)
@@ -3633,6 +3765,9 @@ for (const [name, dispatchHolds] of [
 
     // The process dies here: a resumed router reads its turn state back from the file.
     const resumed = await harness(input)
+    // The file keeps when the withdrawal was recorded, so the resumed router waits out the Stop's
+    // answer window from then before it owes the answer.
+    clock += STOP_ANSWER_WINDOW_MS
     await resumed.recover()
     expect(posted).toEqual(dispatchHolds ? [] : [STOP_WITHDREW_SEND])
     // A later pass posts nothing more.
@@ -3762,19 +3897,84 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
   expect(cards).toEqual(["the queue has drained"])
 })
 
+// A Send's first reply, the body saying the session dropped its prompt, was refused by Dispatch,
+// so the attempt stays reserved and unsettled, and a Stop then withdraws it as a reservation no
+// frame holds. The Stop's answer named it but never reached Dispatch. Once the Stop's answer
+// window has passed, a recovery pass owes the Stop's error reply, which goes through the router's
+// own post (`postHeld`) and not the body path that a withdrawal stops (`post`): it is posted once,
+// as the follow-up it is after the refused first reply.
+test("the Stop's error reply owed on a Send whose first reply Dispatch refused is still posted once, as a follow-up", async () => {
+  let clock = 1_000_000
+  const key = `${MESSAGE}#1`
+  const requests: string[] = []
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
+  })
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () => turnDispatch({ requests, posted: [], body: () => "ship it" }),
+    replying: async (index) => {
+      if (index === 0) {
+        throw new DispatchServiceError("REPLY_REFUSED", 422, "Dispatch refused the reply")
+      }
+    },
+    now: () => clock,
+  })
+  expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
+  await until("the dropped prompt's reply", () => session.replies.length === 1)
+  await actOnAttempt(key, () => undefined)
+  expect(session.warnings).toEqual([
+    expect.stringContaining(`a reply to message ${MESSAGE} was not posted`),
+  ])
+  expect(session.state.receiptAttempts()).toEqual([key])
+  const stop = paneChannel(session, [], []).markWaitingPersonMessages()
+  expect(await stop.ids?.()).toEqual([MESSAGE])
+  expect(await stop.finish([])).toEqual([{ id: MESSAGE, attempt: 1 }])
+  expect(session.state.withdrawal(key)).toBe("")
+
+  clock += STOP_ANSWER_WINDOW_MS
+  await session.recover()
+  await session.recover()
+  const reply = { delivery: expect.objectContaining({ id: MESSAGE, attempt: 1 }) }
+  expect(session.replies).toEqual([
+    {
+      ...reply,
+      body: "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
+      followUp: false,
+    },
+    { ...reply, error: STOP_WITHDREW_SEND, followUp: true },
+  ])
+  expect(session.state.receiptAttempts()).toEqual([])
+  expect(requests).toEqual([`accept ${MESSAGE}`, `recover ${MESSAGE}`])
+  expect(mod.madeOf("session.message")).toHaveLength(1)
+})
+
 /**
  * A Stop withdrew a Send whose frame still waited for its prepare behind an earlier Send's open
  * accept: the Send was never handled, so this session holds no reservation of it, only the
- * withdrawal on disk, and the Stop's answer that named it never reached Dispatch. Dispatch holds
- * no acceptance of the attempt, and shows it delivered until someone tells it otherwise; it
- * refuses an accept of it as stale (`ACCEPT_STALE`) once a minute has passed on the session's
- * clock since the person asked for it (`acceptFresh`), and `accepted` says whether it ever took
- * one. `advance` moves the session's clock; `stopReplies` counts the Stop's error replies posted,
- * and `stopRepliesOn` those on one message. `replying` is awaited inside each reply the router
- * posts, with the delivery it answers and the session's turn file: a throw is the post failing.
+ * withdrawal on disk, and the Stop's answer named it. Unless `recorded`, that answer never reached
+ * Dispatch: Dispatch's read of the message shows the attempt with no `withdrawn_at`, and its
+ * recovery of the earlier Send answers it accepted and unsettled. With `recorded`, Dispatch
+ * recorded the answer: the read shows the attempt withdrawn, and the earlier Send's recovery
+ * answers it settled. Dispatch holds no acceptance of the attempt, and shows it delivered until
+ * someone tells it otherwise; it refuses an accept of it as stale (`ACCEPT_STALE`) once a minute
+ * has passed on the session's clock since the person asked for it (`acceptFresh`), and `accepted`
+ * says whether it ever took one. `advance` moves the session's clock; `stopReplies` counts the
+ * Stop's error replies posted, and `stopRepliesOn` those on one message; `threadReads` counts the
+ * reads of the Send's message. `replying` is awaited inside each reply the router posts, with the
+ * delivery it answers and the session's turn file: a throw is the post failing. `reading` is
+ * awaited inside each read of the Send's message: a throw is the read failing. `restart` starts
+ * the next process on the same turn file, Dispatch and clock, as a restart does.
  */
 async function unreservedWithdrawal(
-  options: { readonly replying?: (messageId: string, stateFile: string) => Promise<void> } = {},
+  options: {
+    readonly replying?: (messageId: string, stateFile: string) => Promise<void>
+    readonly reading?: () => Promise<void>
+    readonly recorded?: () => boolean
+    /** What else Dispatch's read shows of the Send's attempt: a reply or a failure that settles it. */
+    readonly delivery?: () => Readonly<Record<string, unknown>>
+  } = {},
 ) {
   let clock = 1_000_000
   const requestedAt = clock
@@ -3785,9 +3985,11 @@ async function unreservedWithdrawal(
   const directory = receiptDirectories()
   const stateFile = userTurnStateFile(directory, SESSION)
   const replyAttempts: string[] = []
+  const threadReads: string[] = []
   const accepting = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
   let acceptedMessage = false
+  const recorded = (): boolean => options.recorded?.() === true
   const client = {
     ...turnDispatch({
       requests,
@@ -3817,7 +4019,14 @@ async function unreservedWithdrawal(
           409,
           "this session has no acceptance of this attempt to recover",
         )
-      return { message_id: id, body: `stored ${id}`, delivery: "steer", write_receipt: "pending" }
+      return {
+        message_id: id,
+        body: `stored ${id}`,
+        delivery: "steer",
+        write_receipt: "pending",
+        // A Stop's answer Dispatch recorded settles every attempt it names.
+        ...(recorded() ? { answered: true, withdrawn_at: "2026-12-10T00:00:01Z" } : {}),
+      }
     },
     deliveryReply: async (
       _resource: string,
@@ -3829,22 +4038,39 @@ async function unreservedWithdrawal(
       posted.push(result.error ?? result.body ?? "")
       return {}
     },
+    getMessageThread: async (id: string) => {
+      if (id === MESSAGE) {
+        threadReads.push(id)
+        await options.reading?.()
+      }
+      return threadRead(
+        id,
+        recorded() ? "2026-12-10T00:00:01Z" : null,
+        id === MESSAGE ? options.delivery?.() : undefined,
+      )
+    },
   } as unknown as DispatchClient
-  const session: Harness = await harness({
-    directory,
-    link: fakeMod({}).link,
-    dispatch: async () => client,
-    inbox: async (line) => {
-      lines.push(line)
-      return "taken"
-    },
-    posting: (result) => posted.push(result.error ?? result.body ?? ""),
-    replying: async (index) => {
-      const reply = session.replies[index]
-      if (reply !== undefined) await options.replying?.(reply.delivery.id, session.stateFile)
-    },
-    now: () => clock,
-  })
+  const harnesses: Harness[] = []
+  const start = async (): Promise<Harness> => {
+    const started: Harness = await harness({
+      directory,
+      link: fakeMod({}).link,
+      dispatch: async () => client,
+      inbox: async (line) => {
+        lines.push(line)
+        return "taken"
+      },
+      posting: (result) => posted.push(result.error ?? result.body ?? ""),
+      replying: async (index) => {
+        const reply = started.replies[index]
+        if (reply !== undefined) await options.replying?.(reply.delivery.id, started.stateFile)
+      },
+      now: () => clock,
+    })
+    harnesses.push(started)
+    return started
+  }
+  const session = await start()
   const channel = paneChannel(session, cards, posted)
   const earlier = sendOf(channel, EARLIER_SEND)
   const withdrawn = sendOf(channel)
@@ -3875,17 +4101,243 @@ async function unreservedWithdrawal(
     requests,
     cards,
     lines,
+    stateFile,
+    restart: start,
     advance: (ms: number) => {
       clock += ms
     },
     accepted: (): boolean => acceptedMessage,
+    threadReads: (): number => threadReads.length,
     stopReplies: (): number => posted.filter((text) => text === STOP_WITHDREW_SEND).length,
     stopRepliesOn: (messageId: string): number =>
       replyAttempts.filter((id) => id === messageId).length +
-      session.replies.filter(
-        (reply) => reply.delivery.id === messageId && reply.error === STOP_WITHDREW_SEND,
-      ).length,
+      harnesses
+        .flatMap((each) => each.replies)
+        .filter((reply) => reply.delivery.id === messageId && reply.error === STOP_WITHDREW_SEND)
+        .length,
   }
+}
+
+// The Stop's answer that named the Send reached Dispatch, which recorded it: the attempt reads
+// withdrawn there. The process dies before any pass, and the next one restarts on the turn file.
+// Once the answer's window has passed, timed from the withdrawal's record the file keeps, the
+// withdrawal is owed, and the step reads the message first: Dispatch's record settles the refusal
+// with no error reply, for a recovery pass and for a frame of the Send that comes back alike, and
+// neither hands the Send to Claude Code or shows a card.
+for (const after of ["a recovery pass", "a redelivered frame"] as const) {
+  test(`a Send a Stop withdrew before its prepare whose Stop answer Dispatch recorded gets no error reply from ${after} after a restart`, async () => {
+    const key = `${MESSAGE}#1`
+    const rig = await unreservedWithdrawal({ recorded: () => true })
+    const resumed = await rig.restart()
+    rig.advance(STOP_ANSWER_WINDOW_MS)
+    if (after === "a redelivered frame") {
+      expect(await sendOf(paneChannel(resumed, rig.cards, []))).toBe("withdrawn")
+      expect(rig.threadReads()).toBe(0)
+    }
+    await resumed.recover()
+    expect(rig.threadReads()).toBe(1)
+    expect(resumed.state.receiptConfirmed(key)).toBe(true)
+    expect(resumed.logs).toContain(
+      `Dispatch holds the outcome of attempt ${key}, which a Stop withdrew, so its error reply is not posted`,
+    )
+    // A later pass and a later frame of the Send post nothing, and hand it to nobody.
+    await resumed.recover()
+    expect(await sendOf(paneChannel(resumed, rig.cards, []))).toBe(true)
+    expect(rig.threadReads()).toBe(1)
+    expect(rig.stopReplies()).toBe(0)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
+    expect(rig.accepted()).toBe(false)
+    expect(rig.lines).toEqual([])
+    expect(rig.cards).toEqual(["the queue has drained"])
+  })
+}
+
+// The Stop's answer that named the Send may still reach Dispatch while its window lasts: a
+// restart inside that window finds the withdrawal's time in the turn file and owes no answer yet,
+// so neither a recovery pass nor a frame of the Send reads the message or posts. Once the window
+// has passed, Dispatch can no longer record that answer and its read shows the attempt with no
+// withdrawal: the next pass posts the Stop's error reply, once.
+test("a Send a Stop withdrew before its prepare gets no error reply while its Stop answer may still reach Dispatch across a restart, and one once that answer's window has passed unrecorded", async () => {
+  const key = `${MESSAGE}#1`
+  const rig = await unreservedWithdrawal()
+  expect((await readUserTurnState(rig.stateFile)).withdrawn_recorded_at).toContainEqual([
+    key,
+    1_000_000,
+  ])
+  rig.advance(1_000)
+  const resumed = await rig.restart()
+  await resumed.recover()
+  expect(await sendOf(paneChannel(resumed, rig.cards, []))).toBe("withdrawn")
+  expect(rig.threadReads()).toBe(0)
+  expect(rig.stopReplies()).toBe(0)
+  expect(stopAnswerOwed(resumed.state.stopAnswerDue(key), resumed.state.now())).toBe(false)
+  rig.advance(STOP_ANSWER_WINDOW_MS - 1_000)
+  await resumed.recover()
+  expect(rig.threadReads()).toBe(1)
+  expect(rig.stopRepliesOn(MESSAGE)).toBe(1)
+  expect(resumed.state.receiptConfirmed(key)).toBe(true)
+  await resumed.recover()
+  expect(rig.stopRepliesOn(MESSAGE)).toBe(1)
+  expect(rig.accepted()).toBe(false)
+  expect(rig.lines).toEqual([])
+})
+
+// The read of the Send's message fails at the answer window: it proves neither that Dispatch
+// recorded the Stop's answer nor that it did not. The pass posts nothing and keeps the withdrawal
+// owed, and the next pass reads again: where Dispatch shows no record it posts the error reply
+// once, and where it shows the record it settles the refusal with none.
+for (const later of ["shows no record", "shows the Stop's answer recorded"] as const) {
+  test(`a Send a Stop withdrew before its prepare gets no error reply from a pass whose read of the message fails, and the next pass's read that ${later} settles it`, async () => {
+    const key = `${MESSAGE}#1`
+    let failing = true
+    const rig = await unreservedWithdrawal({
+      reading: async () => {
+        if (failing) throw new Error("Dispatch could not be reached")
+      },
+      recorded: () => !failing && later === "shows the Stop's answer recorded",
+    })
+    rig.advance(STOP_ANSWER_WINDOW_MS)
+    await rig.session.recover()
+    expect(rig.threadReads()).toBe(1)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
+    expect(rig.session.state.withdrawal(key)).toBe("")
+    expect(rig.session.state.receiptConfirmed(key)).toBe(false)
+    expect(stopAnswerOwed(rig.session.state.stopAnswerDue(key), rig.session.state.now())).toBe(
+      true,
+    )
+    expect(rig.session.warnings).toContainEqual(
+      expect.stringContaining(`could not recover Claude message ${key}`),
+    )
+    failing = false
+    await rig.session.recover()
+    expect(rig.threadReads()).toBe(2)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(later === "shows no record" ? 1 : 0)
+    expect(rig.session.state.receiptConfirmed(key)).toBe(true)
+    await rig.session.recover()
+    expect(rig.threadReads()).toBe(2)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(later === "shows no record" ? 1 : 0)
+    expect(rig.accepted()).toBe(false)
+  })
+}
+
+// No answer of the Stop names the Send (`withdrawalUnnamed`, the call the Stop's `finish` makes
+// for a recorded withdrawal its answer leaves out), so Dispatch never records one for it: its
+// error reply is owed at once, in this process and after a restart, since the turn file then
+// keeps no time for it. Dispatch's read shows the attempt with no withdrawal, and one pass posts
+// the reply, once.
+for (const where of ["in the same process", "after a restart"] as const) {
+  test(`a Send a Stop withdrew before its prepare that no answer of the Stop names gets the Stop's error reply at once, ${where}`, async () => {
+    const key = `${MESSAGE}#1`
+    const rig = await unreservedWithdrawal()
+    rig.session.state.withdrawalUnnamed(key)
+    await rig.session.state.idle()
+    const saved = await readUserTurnState(rig.stateFile)
+    expect(saved.withdrawn).toContainEqual([key, ""])
+    expect(saved.withdrawn_recorded_at ?? []).not.toContainEqual([key, expect.any(Number)])
+    const owner = where === "after a restart" ? await rig.restart() : rig.session
+    await owner.recover()
+    expect(rig.threadReads()).toBe(1)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(1)
+    expect(owner.state.receiptConfirmed(key)).toBe(true)
+    await owner.recover()
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(1)
+    expect(rig.accepted()).toBe(false)
+  })
+}
+
+/** Rewrites the session's turn file as a release before this one writes it: the withdrawal
+ *  pairs, with no times. */
+async function asEarlierRelease(stateFile: string): Promise<void> {
+  const saved = await readUserTurnState(stateFile)
+  await writeFile(stateFile, `${JSON.stringify({ ...saved, withdrawn_recorded_at: undefined })}\n`)
+}
+
+// A release before this one saved a withdrawal as its pair alone, with no time, and its named
+// Stop answer may still have been on its way when it stopped. The restart that reads that file
+// gives the withdrawal its own time and saves it, so no error reply posts inside a Stop answer's
+// window from that restart, from a recovery pass or a frame of the Send. Once the window has
+// passed, the pass reads the message: where Dispatch recorded the answer meanwhile it posts
+// nothing, and where it never did, it posts the Stop's error reply, once.
+for (const dispatchWill of [
+  "never records the Stop's answer",
+  "records the Stop's answer inside the window",
+] as const) {
+  const posts = dispatchWill === "never records the Stop's answer" ? 1 : 0
+  test(`a Send whose withdrawal an earlier release saved with no time gets no error reply inside a window from the restart that reads it, and ${posts === 1 ? "one" : "none"} after it where Dispatch ${dispatchWill}`, async () => {
+    const key = `${MESSAGE}#1`
+    let committed = false
+    const rig = await unreservedWithdrawal({ recorded: () => committed })
+    await asEarlierRelease(rig.stateFile)
+    rig.advance(1_000)
+    const resumed = await rig.restart()
+    await resumed.recover()
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
+    expect(rig.threadReads()).toBe(0)
+    expect((await readUserTurnState(rig.stateFile)).withdrawn_recorded_at).toContainEqual([
+      key,
+      1_001_000,
+    ])
+    expect(await sendOf(paneChannel(resumed, rig.cards, []))).toBe("withdrawn")
+    if (posts === 0) committed = true
+    rig.advance(STOP_ANSWER_WINDOW_MS - 1)
+    await resumed.recover()
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
+    rig.advance(1)
+    await resumed.recover()
+    expect(rig.threadReads()).toBe(1)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(posts)
+    expect(resumed.state.receiptConfirmed(key)).toBe(true)
+    await resumed.recover()
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(posts)
+    expect(rig.accepted()).toBe(false)
+    expect(rig.lines).toEqual([])
+  })
+}
+
+// The time a restore gave an earlier release's withdrawal is in the turn file, so a second restart
+// inside its window keeps it: the window runs from the first restart, not from the second.
+test("a second restart inside the window a restore gave an earlier release's withdrawal keeps that saved time", async () => {
+  const key = `${MESSAGE}#1`
+  const rig = await unreservedWithdrawal()
+  await asEarlierRelease(rig.stateFile)
+  rig.advance(1_000)
+  const first = await rig.restart()
+  await first.recover()
+  rig.advance(30_000)
+  const second = await rig.restart()
+  expect(second.state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 1_001_000 })
+  await second.recover()
+  expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
+  rig.advance(STOP_ANSWER_WINDOW_MS - 30_000)
+  await second.recover()
+  expect(rig.threadReads()).toBe(1)
+  expect(rig.stopRepliesOn(MESSAGE)).toBe(1)
+})
+
+// Dispatch's read shows the attempt settled though not withdrawn: a reply, or a host failure,
+// already answered it, so an error reply would be a request after a settled attempt. The pass
+// confirms the refusal and posts nothing. A failure Dispatch made itself, for a session gone with
+// no write receipt (`write_receipt_expired_at`), settles nothing, and the error reply posts.
+for (const [settledBy, delivery, posts] of [
+  ["a reply", { reply_id: "66666666-6666-4666-8666-666666666666", state: "sent" }, 0],
+  ["a host failure", { state: "failed", error: "the session refused the message" }, 0],
+  [
+    "the expiry of its write receipt, which settles nothing",
+    { state: "failed", write_receipt_expired_at: "2026-12-10T00:00:02Z" },
+    1,
+  ],
+] as const) {
+  test(`a Send a Stop withdrew before its prepare gets ${posts === 1 ? "the Stop's error reply" : "no error reply"} where Dispatch's read shows the attempt failed or answered by ${settledBy}`, async () => {
+    const key = `${MESSAGE}#1`
+    const rig = await unreservedWithdrawal({ delivery: () => delivery })
+    rig.advance(STOP_ANSWER_WINDOW_MS)
+    await rig.session.recover()
+    expect(rig.threadReads()).toBe(1)
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(posts)
+    expect(rig.session.state.receiptConfirmed(key)).toBe(true)
+    await rig.session.recover()
+    expect(rig.stopRepliesOn(MESSAGE)).toBe(posts)
+  })
 }
 
 // Once the Stop's answer window has passed, a recovery pass posts and confirms this attempt's

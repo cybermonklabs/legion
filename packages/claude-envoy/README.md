@@ -1003,18 +1003,28 @@ No recovery pass hands it to Claude Code.
 The record holds across a restart, and stays while the attempt's reservation is held.
 A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
 A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
-Where the bridge withdrew the Send, that frame posts the bridge's reason as the refusal.
+Where the bridge withdrew the Send and no Stop's answer of this server named it, that frame posts the bridge's reason as the refusal.
+A server cannot know whether a stopped answer of the process before its restart named a bridge withdrawal it reads back from the turn file, or whether that answer reached Dispatch: a frame of such an attempt posts nothing and hands the bridge nothing.
+Once that answer is owed (below), the frame's accept or the recovery pass posts the Stop's error reply, only where Dispatch holds the attempt accepted and unsettled; a frame whose accept asked before the answer was owed and that finds it owed afterwards starts that pass.
 One Stop's answer names at most 100 entries (`AGENT_STREAM_LIMITS.withdrawnMessages`), counting attempts rather than distinct messages: first the withdrawals the bridge or the terminal's mod made, then the Sends waiting in this server's queue, then the restored reservations.
 Restored reservations count against no admission bound, so one Stop can withdraw more than that.
 Each withdrawal past the bound stays withdrawn and on disk, is left out of the answer, and is owed its answer at once rather than after the window below: a waiting Send's frame posts the error reply, a bridge withdrawal's frame posts the bridge's reason, and the recovery pass the Stop starts posts the error reply for a restored reservation where Dispatch holds it accepted and unsettled.
 A later Stop names none of them again.
-A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it.
+A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window), in the process that made it and after a restart alike.
+The turn file keeps when each withdrawal was recorded in `withdrawn_recorded_at`, a list of `[attempt key, milliseconds]` beside the `withdrawn` pairs rather than a third element in them: a release before this one parses each pair as exactly two strings, and would refuse a file whose pairs held more and build no router for the session.
+Such a release reads the file and ignores the times, and a file it writes holds none.
+This release writes `withdrawn_recorded_at` wherever it writes `withdrawn`, an empty list included: a withdrawal it gives no time is one no answer of the Stop names, which is owed at once, also after a restart.
+A file with `withdrawn` and no `withdrawn_recorded_at` is an earlier release's, whose Stop answer may still have been on its way when it stopped: the restore that reads it gives each of its withdrawals the restore's time and saves it before any answer of them is owed, so the error reply comes at most 65 seconds after that restart, and a later restart keeps the saved time.
+Where that save fails, those withdrawals are owed nothing, and each recovery pass saves them again first, with the same time.
+Where the save that drops an unnamed withdrawal's time fails, a restart owes it once its window from the saved time has passed.
 The first frame or recovery pass whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
 For a saved reservation, recovery that finds no acceptance makes the ordinary accept and reads that answer by the same rule.
 This still covers an earlier process's accept committing after `RECOVER_NO_ACCEPTANCE`: Dispatch serializes the accepts on the message's lock.
 If the unaccepted path's accept returns `ACCEPT_STALE`, no session holds the attempt accepted and no later accept can commit.
 Recovery keeps that withdrawn attempt's reservation until its owed Stop error reply posts and confirms; a stale refusal before the answer is owed keeps it waiting.
-For a Send this process never handled and holds no reservation of, recovery posts and confirms the refusal under the attempt's owner without accepting it or creating a reservation.
+For a Send this process never handled and holds no reservation of, recovery reads the message from Dispatch (`GET /api/v1/messages/{id}`) under the attempt's owner once the answer is owed: where the attempt shows `withdrawn_at`, Dispatch recorded the Stop's answer, and where it shows a reply (`reply_id`) or a host failure (`state` failed with no `write_receipt_expired_at`), Dispatch already holds its outcome; either way recovery confirms the refusal and posts nothing.
+Where it shows none of these, recovery posts and confirms the refusal, without accepting it or creating a reservation.
+A read that fails proves neither, posts nothing and leaves the withdrawal for the next pass.
 A refusal whose post or confirmation save fails remains recoverable on the next pass.
 A request that started before the answer was owed posts nothing.
 Overlapping Claude Code recovery calls share one pass unless a withdrawal becomes owed during it.

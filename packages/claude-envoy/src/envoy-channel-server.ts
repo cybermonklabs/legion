@@ -96,7 +96,11 @@ import {
   roleHeldBy,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
-import { actOnAttempt, isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import {
+  actOnAttempt,
+  isUserTurnCandidate,
+  stopAnswerOwed,
+} from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
   MOVED_ACCEPTED_SEND_REPLY,
@@ -974,13 +978,21 @@ export function createChannelDelivery(input: {
 
   /**
    * Settles a person's message the Legion bridge answered withdrawn. Dispatch marks a message Not
-   * run only from a `stopped` answer this server returned to the live view, so a message such an
-   * answer named (`namedByStops`) is settled in silence. Any other withdrawal, from a stop line
-   * another client of the inbox socket wrote, from a stop whose answer came after this server
-   * stopped waiting for it, or from one whose answer left it out because its record could not be
-   * written or the answer named as many as it can, is answered on Dispatch with the bridge's
-   * reason, as the queue bound is, as one action on the attempt's owner (`actOnAttempt`). A stop of
-   * this server's still waiting for its answer is waited out first; each is bounded (`stopTurn`).
+   * run only from a `stopped` answer a server returned to the live view, so a message such an
+   * answer of this process named (`namedByStops`) is settled in silence. So is one whose
+   * withdrawal the restore read back from the turn file (`UserTurnState.withdrawalRestored`): a
+   * stopped answer of the process before may name it and may still be on its way to Dispatch, and
+   * this process knows that only from when the withdrawal's answer is owed (`stopAnswerDue`) and
+   * from Dispatch's outcome of the attempt. The router's recovery reads both under the attempt's
+   * owner and posts the Stop's error reply only where Dispatch holds no outcome once the answer is
+   * owed, so where it is owed already a recovery pass starts once this action on the attempt has
+   * ended, and otherwise a later pass answers it. Any other withdrawal, which this process
+   * recorded from a stop line another client of the inbox socket wrote, from a stop whose answer
+   * came after this server stopped waiting for it, or from one whose answer left it out because
+   * its record could not be written or the answer named as many as it can, is answered on
+   * Dispatch with the bridge's reason, as the queue bound is, as one action on the attempt's owner
+   * (`actOnAttempt`). A stop of this server's still waiting for its answer is waited out first;
+   * each is bounded (`stopTurn`).
    */
   const bridgeWithdrew = async (
     delivery: DispatchDelivery,
@@ -989,18 +1001,32 @@ export function createChannelDelivery(input: {
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    return await actOnAttempt(key, async () => {
-      const state = input.routing?.()?.state
-      if (namedByStops.has(key) || state?.receiptConfirmed(key)) return "withdrawn"
-      await refuse(
-        delivery,
-        recipient,
-        "bridge's withdrawal",
-        `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
-      )
-      await state?.confirmRefusal(key)
-      return "refused"
-    })
+    // How the frame settles, or the router whose recovery owes a restored withdrawal's answer now.
+    const outcome = await actOnAttempt(
+      key,
+      async (): Promise<"withdrawn" | "refused" | UserTurnRouter> => {
+        const routing = input.routing?.()
+        const state = routing?.state
+        if (namedByStops.has(key) || state?.receiptConfirmed(key)) return "withdrawn"
+        if (routing !== undefined && routing.state.withdrawalRestored(key)) {
+          const owed = stopAnswerOwed(routing.state.stopAnswerDue(key), routing.state.now())
+          return owed ? routing.router : "withdrawn"
+        }
+        await refuse(
+          delivery,
+          recipient,
+          "bridge's withdrawal",
+          `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+        )
+        await state?.confirmRefusal(key)
+        return "refused"
+      },
+    )
+    if (typeof outcome === "string") return outcome
+    // Started once this action has ended, and not awaited: each step of the pass takes the
+    // attempt's owner, and this frame has not settled yet.
+    void outcome.recover()
+    return "withdrawn"
   }
 
   const admitTerminal = async (
@@ -2143,6 +2169,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     if (identity.id !== sessionId) return
     const state = userTurnState(file, restored, undefined, nativeRows)
+    // A file an earlier release wrote holds no time of its withdrawals: this restore gives each
+    // its own time, which is saved before the router can owe any of their answers, so a restart
+    // after this one keeps that time. A save that fails leaves them owed nothing, and every
+    // recovery pass saves them again first (`UserTurnState.saveRestoredTimes`).
+    const saving = state.saveRestoredTimes()
+    if (saving !== undefined) {
+      await saving.catch((error: unknown) => {
+        sessionStderr(
+          `envoy-channel: could not save the time this restore gave the Stop withdrawals an earlier release recorded (${messageFor(error)}); their answers wait for a later save\n`,
+        )
+      })
+      if (identity.id !== sessionId) return
+    }
     routing = { router: options.router(state, reply), state }
     void routing.router.recover()
   }

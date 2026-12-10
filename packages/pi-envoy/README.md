@@ -416,7 +416,8 @@ The stopped answer names each withdrawn message once, and Dispatch shows it as *
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
 so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
+with the turn id, the message ids, the attempt of each and the time. That entry reaches neither
+the model nor a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A slash input withdrawn this way never runs, and no heartbeat or restart posts a recovered
@@ -426,8 +427,13 @@ the initial five-second deadline plus sixty seconds. Past that cutoff the reply 
 warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
 Replies without these withdrawals expire at the initial deadline, including one that names only
 Sends the plugin held (below). Neither path waits on the promise returned by abort.
-Automatic reference context also excludes those message ids, including fresh reads, cached lists
-and lists rebuilt after a restart.
+Automatic reference context also excludes those messages, including fresh reads, cached lists
+and lists rebuilt after a restart, while no other attempt of a message reached the session.
+A message stays in that context where another attempt of it did: the session's branch holds its
+tagged user row, before the stop or after it, or another attempt's saved write receipt says the
+session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host.
+An entry an earlier build wrote names no attempt, and keeps its message out until a later tagged
+delivery of it.
 A subagent's inherited list uses its parent's withdrawal records.
 Other messages, answers and comments remain available.
 The filter changes no Dispatch history or stored message, and a later tagged delivery can run.
@@ -459,12 +465,13 @@ answer names the Sends of both. Where no `stopped` answer names the Send, becaus
 failed, the stop's wait for the turn's end ran out (at the initial deadline, or at the late cutoff
 when the answer also names inputs withdrawn above), or the plugin shut down first, the Send is
 answered instead with an error saying a stop withdrew it and to send it again. Unlike those
-inputs, it stays withdrawn when the abort fails. With its record, the plugin writes its id to an
-`envoy-stop-withdrawn` entry of its own at once, whatever the abort does, so automatic reference
-context leaves it out as it leaves out those inputs. A Send whose record could not be
-written is not withdrawn, and reaches Oh My Pi as if the stop came after it. Only a Send's first
-accept counts: a frame that recovers an attempt this session already handled is not withdrawn
-here, and the Send it recovers is withdrawn from the host's queue as above when it waits there.
+inputs, it stays withdrawn when the abort fails. With its record, the plugin writes its id and
+attempt to an `envoy-stop-withdrawn` entry of its own at once, whatever the abort does, so
+automatic reference context leaves it out as it leaves out those inputs. A Send whose record
+could not be written is not withdrawn, and reaches Oh My Pi as if the stop came after it. Only a
+Send's first accept counts: a frame that recovers an attempt this session already handled is not
+withdrawn here, and the Send it recovers is withdrawn from the host's queue as above when it
+waits there.
 
 ## The live view after a restart
 

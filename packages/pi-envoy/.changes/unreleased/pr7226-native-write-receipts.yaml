@@ -40,6 +40,8 @@ body: |-
   Pi shows a fallback card only after private state or the session's open transcript records its reservation's retirement. If neither store accepts that record, the frame returns without a card and keeps its recoverable reservation, including after a final recovery refusal. A typed input that submitted nothing (a command that ran, or an input Pi refused or failed to take) still cancels its reservation after its reply, as an action of its own on the attempt owner, and retries failed record writes.
   A queue-bound refusal rechecks withdrawal, native write, confirmation, command state and the live host hold under the attempt owner. It posts nothing when a saved fact already accounts for the Send.
   A person's `!` launch checks saved withdrawal and command state under the attempt owner, then releases it after spawning. Execution waits outside that owner, and the reply acquires the owner separately.
+  Pi posts no typed-input or command reply, nor its fallback, on an attempt a Stop withdrew: each reads the saved withdrawal under the attempt's owner right before it posts. The Stop's own error reply is still posted where it is owed.
+  The private Stop record names the attempt of each message it withdrew beside the message ids. Automatic reference lists leave a message out only while no other attempt of it reached the session: a tagged user row of it anywhere in the branch, or another attempt's saved receipt that reads written, confirmed or accepted, keeps it listed. A record an earlier release wrote names no attempt and keeps its old meaning, and an earlier release reads a new record by its message ids alone.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

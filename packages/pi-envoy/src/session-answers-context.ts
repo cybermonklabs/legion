@@ -12,6 +12,7 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { leadingText, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
+import { NATIVE_WRITE_RECEIPT_ENTRY } from "./native-write-receipts";
 import { withdrawnMessages } from "./stop-withdrawn";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
@@ -466,6 +467,38 @@ function isAnswersSent(data: unknown): data is AnswersSent {
   );
 }
 
+/** The messages a Stop withdrew among the session's `entries` that every automatic reference list
+ *  leaves out (`withdrawnMessages`). A message stays listed where the latest saved native write
+ *  receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) of an attempt of it the Stop did not withdraw says the
+ *  session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host. */
+function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
+  const held = new Map<string, Map<number, boolean>>();
+  for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      !("message_id" in data) ||
+      typeof data.message_id !== "string" ||
+      !("attempt" in data) ||
+      typeof data.attempt !== "number" ||
+      !("state" in data)
+    ) {
+      continue;
+    }
+    const attempts = held.get(data.message_id) ?? new Map<number, boolean>();
+    const state = data.state;
+    const taken = state === "written" || state === "confirmed" || state === "accepted";
+    attempts.set(data.attempt, taken);
+    held.set(data.message_id, attempts);
+  }
+  return withdrawnMessages(entries, (messageId, withdrawn) => {
+    for (const [attempt, reached] of held.get(messageId) ?? []) {
+      if (reached && !withdrawn.has(attempt)) return true;
+    }
+    return false;
+  });
+}
+
 /** A structured list with only Stop-withdrawn message items removed. All other kinds and ids,
  *  including a person's identical words on another item, retain their normal rendering. */
 function withoutWithdrawn(
@@ -769,7 +802,7 @@ function decide(
   omittedLegacy = false
 ): unknown[] | undefined {
   const branch = entries();
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? branch);
+  const withdrawn = stopWithdrawn(request.withdrawals?.() ?? branch);
   let current = carried;
   if (
     withdrawn.size > 0 &&
@@ -1044,7 +1077,7 @@ function placedLegacy(
   if (text === undefined || !added) return undefined;
   // An older copy's rendered list has no structured source. Read through this copy rather than
   // accept it as a read when a local Stop could have withdrawn one of its messages.
-  if (withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []).size > 0) {
+  if (stopWithdrawn(request.withdrawals?.() ?? request.branch() ?? []).size > 0) {
     const clean = messages.slice(0, -1);
     return withAnswersContext(clean, request, unsafeLegacy || isList(text)).then(
       (result) => result ?? clean

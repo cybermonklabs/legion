@@ -108,26 +108,28 @@ export type AcceptedUserTurnDelivery = {
 );
 
 /** How long after a Stop recorded a withdrawal Dispatch may still record that Stop's answer: its
- *  wait for the answer and its window for a late one. A withdrawal this process recorded is owed
- *  its answer only once this has passed (`stopAnswerOwed`). */
+ *  wait for the answer and its window for a late one. A withdrawal whose time the host holds is
+ *  owed its answer only once this has passed (`stopAnswerOwed`). */
 export const STOP_ANSWER_WINDOW_MS =
   AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS;
 
 /** What a host saved of when the answer of the Stop that withdrew an attempt is owed to Dispatch.
  *  The host reports the facts, and `stopAnswerOwed` applies the rule to them. */
 export type StopAnswerDue =
-  /** Owed at once: a process before this one recorded the withdrawal, or no answer of the Stop
-   *  names the Send, so Dispatch never records that Stop's answer for it. */
+  /** Owed at once: the host holds no time of the withdrawal, which a process before this one
+   *  recorded and saved no time of, or no answer of the Stop names the Send, so Dispatch never
+   *  records that Stop's answer for it. */
   | { readonly owed: "at-once" }
-  /** This process recorded the withdrawal at `recordedAt`, on the host's clock
-   *  (`UserTurnWithdrawals.now`), and the Stop's answer may name the Send. */
+  /** The withdrawal was recorded at `recordedAt`, on the host's clock
+   *  (`UserTurnWithdrawals.now`), by this process or by one before it that saved the time, and
+   *  the Stop's answer may name the Send. */
   | { readonly owed: "after-window"; readonly recordedAt: number };
 
 /** Whether the answer of a Stop's withdrawal whose saved due is `due` is owed at `at`, on the
- *  host's clock: at once, or once `STOP_ANSWER_WINDOW_MS` has passed since this process recorded
- *  it, after which Dispatch records no answer of that Stop. An answer to a request that started
- *  at `at`, before then, may predate the Stop's own answer, so it finishes nothing. No answer is
- *  owed where the host saved no due (`due` undefined). */
+ *  host's clock: at once, or once `STOP_ANSWER_WINDOW_MS` has passed since the withdrawal was
+ *  recorded, after which Dispatch records no answer of that Stop. An answer to a request that
+ *  started at `at`, before then, may predate the Stop's own answer, so it finishes nothing. No
+ *  answer is owed where the host saved no due (`due` undefined). */
 export function stopAnswerOwed(due: StopAnswerDue | undefined, at: number): boolean {
   if (due === undefined) return false;
   return due.owed === "at-once" || due.recordedAt + STOP_ANSWER_WINDOW_MS <= at;

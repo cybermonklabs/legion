@@ -141,12 +141,13 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import {
   COMMAND_RECEIPT_ENTRY,
+  type CommandAddress,
   commandReceipts,
   readLateCommandReceipt,
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
-import { NATIVE_WRITE_RECEIPT_ENTRY } from "../src/native-write-receipts";
+import { NATIVE_WRITE_RECEIPT_ENTRY, NativeWriteReceipts } from "../src/native-write-receipts";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
@@ -164,6 +165,7 @@ import {
   NATS_DEFAULT_PORT,
   onTestClock,
   type PiFixture,
+  rowShutdown,
   sessionContext,
   sessionRoleLines,
   settle,
@@ -932,7 +934,12 @@ describe("the live view's stop", () => {
       {
         type: "custom",
         customType: STOP_WITHDRAWN_ENTRY,
-        data: { turnId, messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID], at: expect.any(Number) },
+        data: {
+          turnId,
+          messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID],
+          attempts: [1, 1],
+          at: expect.any(Number),
+        },
       },
     ]);
     expect(relayAnswers("stop-steer-claim")).toEqual(["received", "done"]);
@@ -1025,7 +1032,7 @@ describe("the live view's stop", () => {
         {
           type: "custom",
           customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], attempts: [1], at: expect.any(Number) },
         },
       ]);
       expect(fixture.entries).toContainEqual({
@@ -1640,7 +1647,12 @@ describe("the live view's stop", () => {
     expect(answers("written-and-taken-stop")).toEqual([stoppedWith([ids[2]])]);
     expect(stopEntries(fixture)).toEqual([
       expect.objectContaining({
-        data: { turnId: expect.any(String), messageIds: [ids[2]], at: expect.any(Number) },
+        data: {
+          turnId: expect.any(String),
+          messageIds: [ids[2]],
+          attempts: [1],
+          at: expect.any(Number),
+        },
       }),
     ]);
   });
@@ -1779,7 +1791,7 @@ describe("the live view's stop", () => {
         {
           type: "custom",
           customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId, messageIds: ids, at: expect.any(Number) },
+          data: { turnId, messageIds: ids, attempts: ids.map(() => 1), at: expect.any(Number) },
         },
       ]);
       expect(host.queued).toEqual([]);
@@ -1847,6 +1859,141 @@ describe("the live view's stop", () => {
       expect(host.queued).toEqual([]);
     }
   );
+
+  // A restarted session holds attempt 1 of a message restored and reserved, and the person's
+  // retry, attempt 2, reached Oh My Pi, which wrote it. A Stop then withdraws attempt 1 alone, and
+  // its private entry names that attempt. The session has the message, so a later request's
+  // automatic reference list still shows it.
+  test("a Stop that withdraws a restored attempt 1 while Oh My Pi wrote attempt 2 keeps the message in later automatic reference context", async () => {
+    const body = "Retry this reference Send.";
+    const keep = unrelatedAnswer("unrelated-retry-reference");
+    const retried = { ...keep, id: DIRECT_MESSAGE_ID, text: body };
+    const host = createQueuedInputHost();
+    const row = await bootStop("retry-reference-context", {
+      ...host,
+      idle: () => false,
+      accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+      entries: [
+        {
+          type: "custom",
+          customType: HANDLED_ATTEMPT_ENTRY,
+          data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+        },
+        {
+          type: "custom",
+          customType: WRITE_RESERVATION_ENTRY,
+          data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+        },
+      ],
+      dispatch: (url) =>
+        url.pathname === "/api/v1/agents/ses_delivery/answers"
+          ? Response.json({ session_id: session, total: 2, items: [retried, keep] })
+          : undefined,
+    });
+    await watch();
+    await row.emit("agent_start");
+    const turnId = running();
+    row.agent.push(directDispatchEnvelope("steer", "retry-reference", { attempt: 2, body }));
+    await row.delivered(1);
+    await row.emit("message_end", {
+      message: { role: "user", tag: DIRECT_MESSAGE_ID, content: body, timestamp: 10 },
+    });
+    host.write(DIRECT_MESSAGE_ID);
+    await interrupt(turnId, "retry-reference-stop");
+    await row.emit("agent_end");
+    expect(answers("retry-reference-stop")).toEqual([stoppedWith([DIRECT_MESSAGE_ID], [1])]);
+    const result = JSON.stringify(
+      await row.emit("context", {
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "Answer an unrelated question." }],
+            timestamp: Date.now(),
+          },
+        ],
+      })
+    );
+    expect(result).toContain(body);
+    expect(result).toContain(keep.text);
+    expect(stopEntries(row.fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], attempts: [1], at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  // A Send's first reply was refused by Dispatch: Oh My Pi refused the typed input, and Dispatch
+  // refused both the reply saying so and its fallback, so the attempt stays accepted and unsettled.
+  // The process dies, and a Stop in the restored session withdraws the restored Send. The abort
+  // fails, so no stopped answer names it and its answer is owed at once. The Stop's error reply
+  // goes out apart from the body answers a withdrawal stops (`answersWithdrawn`): it is posted
+  // once, and no heartbeat posts it again.
+  test("the Stop's error reply owed on a restored Send whose first reply Dispatch refused is posted once", async () => {
+    const slug = "error-after-refused-reply";
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const first = await bootStop(slug, {
+      ...createQueuedInputHost(async () => {
+        throw new Error("the host refused the input");
+      }),
+      idle: () => false,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      replyRefusal: () =>
+        Response.json({ code: "INVALID_REPLY", error: "the reply was not stored" }, { status: 400 }),
+    });
+    await watch();
+    await first.emit("agent_start");
+    first.agent.push(directDispatchEnvelope("steer", slug), `_INBOX.${slug}`);
+    await settled("the refused reply and its refused fallback", first.replied(2));
+    await actOnAttempt(key, () => undefined);
+    const path = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+    const actor = { kind: "session", id: session };
+    expect(first.replies).toEqual([
+      {
+        path,
+        body: { actor, attempt: 1, body: expect.stringContaining("the host refused the input") },
+      },
+      {
+        path,
+        body: {
+          actor,
+          attempt: 1,
+          body: expect.stringContaining("Dispatch refused the command report"),
+        },
+      },
+    ]);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("accepted");
+
+    // The process dies here: a restored session reads its entries and its records back.
+    const restored = await bootStop(`${slug}-restored`, {
+      ...createQueuedInputHost(),
+      entries: first.context.sessionManager.getEntries(),
+      idle: () => false,
+      abort: () => {
+        throw new Error("the host refused the abort");
+      },
+    });
+    await watch();
+    await restored.emit("agent_start");
+    await interrupt(running(), `${slug}-stop`);
+    await restored.emit("agent_end");
+    expect(answers(`${slug}-stop`)).toEqual([
+      {
+        outcome: "cannot_stop",
+        reason: "Oh My Pi's abort failed: the host refused the abort",
+        v: protocol,
+      },
+    ]);
+    await settled("the Stop's error reply", restored.replied(1));
+    await actOnAttempt(key, () => undefined);
+    await restored.heartbeat();
+    await actOnAttempt(key, () => undefined);
+    expect(restored.replies).toEqual([stopWithdrewReply]);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8"))).toMatchObject({
+      state: "withdrawn",
+      answered: true,
+    });
+    expect(restored.sends).toEqual([]);
+  });
 
   // A restarted session restores every reserved Send its file names, and those count against no
   // admission bound, so a Stop can withdraw more Sends than the most one answer names
@@ -1925,6 +2072,253 @@ describe("the live view's stop", () => {
     expect(replies).toHaveLength(2);
     expect(recoveries).toEqual([unnamed]);
     expect(host.queued).toEqual([]);
+  });
+
+  /**
+   * The session's own native write receipts, for a row that records a withdrawal on them with the
+   * same `withdraw` a Stop calls. The extension builds them and hands them to no caller, so the
+   * row watches `NativeWriteReceipts.prototype.reserve`, which the accept of `address` calls on
+   * them: every call still runs the real method on its own receiver, one from a session whose row
+   * has ended is not counted (`fromEndedRow`), and the row's end puts the method back, at its
+   * guard too (`rowShutdown`). `get` answers the one instance that accept reserved `address` on.
+   */
+  function sessionReceipts(address: CommandAddress) {
+    const found = new Set<NativeWriteReceipts>();
+    const reserve = NativeWriteReceipts.prototype.reserve;
+    const watched = spyOn(NativeWriteReceipts.prototype, "reserve").mockImplementation(function (
+      this: NativeWriteReceipts,
+      reserved: CommandAddress
+    ) {
+      if (
+        !fromEndedRow() &&
+        reserved.session_id === address.session_id &&
+        reserved.message_id === address.message_id &&
+        reserved.attempt === address.attempt
+      ) {
+        found.add(this);
+      }
+      reserve.call(this, reserved);
+    });
+    rowShutdown(() => watched.mockRestore());
+    return {
+      get: (): NativeWriteReceipts => {
+        const first = found.values().next();
+        if (first.done === true || found.size > 1) {
+          throw new Error(`${found.size} receipt stores took the row's reservation, not one`);
+        }
+        return first.value;
+      },
+    };
+  }
+
+  // A Stop records its withdrawal of a Send without the attempt's owner, so an answer already
+  // queued on the attempt reads that record when its turn comes (`answersWithdrawn`). Here a typed
+  // command ran, and the reply of the output saved for it waits behind another action on the
+  // attempt when the withdrawal is recorded with the session's own receipts' `withdraw`: no reply
+  // of that output reaches Dispatch, and the record stays withdrawn. The Stop's own error reply
+  // goes out apart from the body answers: where no stopped answer names the Send, its answer is
+  // owed at once (`withdrawalUnnamed`), and the next heartbeat posts it, once.
+  test("a typed command's reply that waits behind another action on its attempt is not posted once a Stop withdrew the attempt, and the Stop's owed error reply still posts once", async () => {
+    const slug = "withdrawn-command-reply-waiting";
+    const body = "/example";
+    const output = "Example output.";
+    const address = { session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const receipts = sessionReceipts(address);
+    const answer = Promise.withResolvers<UserInputResult>();
+    const released = Promise.withResolvers<void>();
+    let recoveries = 0;
+    const row = await bootStop(slug, {
+      accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+      sendUserInput: () => answer.promise,
+      dispatch: (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        recoveries += 1;
+        // Dispatch stored no reply on the attempt, so it holds the attempt accepted and unsettled.
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body,
+              write_receipt: "pending",
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    try {
+      row.agent.push(directDispatchEnvelope("steer", slug, { body }));
+      await settled("the command to reach the host", row.delivered(1));
+      // The handoff has ended, so the action this row queues is the next one on the attempt.
+      await actOnAttempt(key, () => undefined);
+      const holding = actOnAttempt(key, () => released.promise);
+      answer.resolve({ handled: "command", output });
+      // The step that saves the output queues its reply on the attempt.
+      await until(
+        "the command's output saved for its reply",
+        () => readLateCommandReceipt(process.env, address)?.state === "reply-pending"
+      );
+      expect(readLateCommandReceipt(process.env, address)).toEqual({
+        ...address,
+        state: "reply-pending",
+        body: output,
+        command_outcome: "ran",
+      });
+      expect(row.replies).toEqual([]);
+      expect(receipts.get().withdraw(address)).toBe(true);
+      released.resolve();
+      await holding;
+    } finally {
+      answer.resolve({ handled: "command", output });
+      released.resolve();
+    }
+    await until(
+      "the command's answer saved",
+      () => readLateCommandReceipt(process.env, address)?.state === "answered"
+    );
+    await actOnAttempt(key, () => undefined);
+    await settle();
+    expect(row.replies).toEqual([]);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8"))).toEqual({
+      ...address,
+      state: "withdrawn",
+    });
+
+    receipts.get().withdrawalUnnamed(address);
+    await row.heartbeat();
+    await until("the Stop's error reply", () => row.replies.length > 0);
+    await actOnAttempt(key, () => undefined);
+    expect(row.replies).toEqual([stopWithdrewReply]);
+    expect(recoveries).toBe(1);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8"))).toEqual({
+      ...address,
+      state: "withdrawn",
+      answered: true,
+    });
+    await row.heartbeat();
+    await actOnAttempt(key, () => undefined);
+    expect(row.replies).toEqual([stopWithdrewReply]);
+    expect(recoveries).toBe(1);
+  });
+
+  // A typed command's reply that Dispatch refuses falls back on Dispatch's own words, but not on an
+  // attempt a Stop withdrew: the fallback reads the withdrawal before it posts
+  // (`answersWithdrawn`). Here the withdrawal is recorded with the session's own receipts'
+  // `withdraw` while the reply's first post is at Dispatch, which then refuses that post: the row
+  // sees that one post, and no fallback.
+  test("a typed command's reply whose first post Dispatch refuses gets no fallback once a Stop withdrew the attempt during that post", async () => {
+    const slug = "withdrawn-command-reply-refused";
+    const body = "/example";
+    const output = "Example output.";
+    const address = { session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const receipts = sessionReceipts(address);
+    // What the withdrawal answered, or the error it threw, kept for the row to read.
+    let withdrew: unknown;
+    const row = await bootStop(slug, {
+      accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+      sendUserInput: async () => ({ handled: "command", output }),
+      // The withdrawal is recorded while the first post is at Dispatch, which then refuses that
+      // post and stores nothing of it.
+      replyRefusal: (count) => {
+        if (count !== 1) return undefined;
+        try {
+          withdrew = receipts.get().withdraw(address);
+        } catch (error) {
+          withdrew = error;
+        }
+        return Response.json(
+          { code: "INVALID_REPLY", error: "the reply was not stored" },
+          { status: 400 }
+        );
+      },
+    });
+    row.agent.push(directDispatchEnvelope("steer", slug, { body }));
+    await until(
+      "the command's answer saved",
+      () => readLateCommandReceipt(process.env, address)?.state === "answered"
+    );
+    await actOnAttempt(key, () => undefined);
+    await settle();
+    expect(withdrew).toBe(true);
+    expect(row.replies).toEqual([
+      {
+        path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+        body: {
+          actor: { id: session, kind: "session" },
+          attempt: 1,
+          body: output,
+          command_outcome: "ran",
+        },
+      },
+    ]);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8"))).toEqual({
+      ...address,
+      state: "withdrawn",
+    });
+  });
+
+  // A host without typed input gets a slash command refused, and the refusal is one action on the
+  // attempt (`postAttemptReply`) that reads a Stop's withdrawal before it posts
+  // (`answersWithdrawn`). Here the handoff marks the command spent and queues the refusal behind
+  // an action this row holds, and the withdrawal is recorded with the session's own receipts'
+  // `withdraw` before the refusal's turn comes: no refusal reaches Dispatch, and the record stays
+  // withdrawn.
+  test("a slash command's refusal on a host without typed input is not posted once a Stop withdrew the attempt after the handoff spent the command", async () => {
+    const slug = "withdrawn-command-refusal";
+    const body = "/compact";
+    const address = { session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const receipts = sessionReceipts(address);
+    const released = Promise.withResolvers<void>();
+    const spent = Promise.withResolvers<void>();
+    let holding: Promise<void> | undefined;
+    const row = await bootStop(slug, {
+      accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+    });
+    // appendEntry writes through this fixture's entries array. The handoff marks the command
+    // spent as its action on the attempt, before it queues the refusal, so an action queued as
+    // the mark is written waits right behind the handoff, ahead of the refusal.
+    const push = row.fixture.entries.push;
+    const append = spyOn(row.fixture.entries, "push").mockImplementation((...entries) => {
+      const length = push.apply(row.fixture.entries, entries);
+      const spends = entries.some(
+        ({ customType, data }) =>
+          customType === COMMAND_RECEIPT_ENTRY &&
+          typeof data === "object" &&
+          data !== null &&
+          "state" in data &&
+          data.state === "spent"
+      );
+      if (spends && holding === undefined && !fromEndedRow()) {
+        holding = actOnAttempt(key, () => released.promise);
+        spent.resolve();
+      }
+      return length;
+    });
+    try {
+      row.agent.push(directDispatchEnvelope("steer", slug, { body }));
+      await settled("the handoff to mark the command spent", spent.promise);
+      expect(row.replies).toEqual([]);
+      expect(receipts.get().withdraw(address)).toBe(true);
+      released.resolve();
+      await holding;
+    } finally {
+      released.resolve();
+      append.mockRestore();
+    }
+    await until(
+      "the command's answer saved",
+      () => readLateCommandReceipt(process.env, address)?.state === "answered"
+    );
+    await actOnAttempt(key, () => undefined);
+    await settle();
+    expect(row.replies).toEqual([]);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8"))).toEqual({
+      ...address,
+      state: "withdrawn",
+    });
   });
 
   // Every Stop of a turn withdraws the accepts it finds open, and the turn's one answer names the
@@ -2086,7 +2480,7 @@ describe("the live view's stop", () => {
         {
           type: "custom",
           customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId, messageIds: ids, at: expect.any(Number) },
+          data: { turnId, messageIds: ids, attempts: ids.map(() => 1), at: expect.any(Number) },
         },
       ]);
     } finally {
@@ -2298,7 +2692,7 @@ describe("the live view's stop", () => {
     expect(host.queued).toEqual([]);
     expect(stopEntries(fixture)).toEqual([
       expect.objectContaining({
-        data: { turnId, messageIds: ids, at: expect.any(Number) },
+        data: { turnId, messageIds: ids, attempts: ids.map(() => 1), at: expect.any(Number) },
       }),
     ]);
   });
@@ -2527,7 +2921,7 @@ describe("the live view's stop", () => {
       await interrupt(turnId, "held-reference-stop");
       expect(stopEntries(fixture)).toEqual([
         expect.objectContaining({
-          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], attempts: [1], at: expect.any(Number) },
         }),
       ]);
       await emit("agent_end");
@@ -2723,7 +3117,12 @@ describe("the live view's stop", () => {
       expect(host.queued).toEqual([]);
       expect(stopEntries(fixture)).toEqual([
         expect.objectContaining({
-          data: { turnId: turn, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+          data: {
+            turnId: turn,
+            messageIds: [DIRECT_MESSAGE_ID],
+            attempts: [1],
+            at: expect.any(Number),
+          },
         }),
       ]);
       expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("withdrawn");
@@ -4167,14 +4566,14 @@ describe("the live view's stop", () => {
       );
       expect(sends).toHaveLength(1);
       const heldEntry = expect.objectContaining({
-        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], attempts: [1], at: expect.any(Number) },
       });
       if (outcome === "returns") {
         expect(relayAnswers(`${slug}-queued-claim`)).toEqual(["received", "done"]);
         expect(stopEntries(fixture)).toEqual([
           heldEntry,
           expect.objectContaining({
-            data: { turnId, messageIds: [NEXT_MESSAGE_ID], at: expect.any(Number) },
+            data: { turnId, messageIds: [NEXT_MESSAGE_ID], attempts: [1], at: expect.any(Number) },
           }),
         ]);
         expect(replies).toEqual([]);

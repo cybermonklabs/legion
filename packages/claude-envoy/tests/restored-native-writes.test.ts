@@ -433,6 +433,8 @@ test("a failed transcript read at restore leaves a working router: only the rest
         [WITHDRAWN_KEY, "reserved"],
       ],
       withdrawn: [[WITHDRAWN_KEY, ""]],
+      // Recorded long before this restart: Dispatch can no longer record that Stop's answer.
+      withdrawn_recorded_at: [[WITHDRAWN_KEY, 0]],
     },
   })
   try {

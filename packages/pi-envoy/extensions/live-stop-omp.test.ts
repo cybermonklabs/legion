@@ -484,6 +484,7 @@ test.skipIf(skip)(
     expect(withdrawals[0]?.data).toEqual({
       turnId,
       messageIds: [withdrawnID],
+      attempts: [1],
       at: expect.any(Number),
     });
     const stoppedUsers = afterStop.flatMap((entry) => {

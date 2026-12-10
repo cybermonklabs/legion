@@ -8,6 +8,7 @@ import {
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -58,9 +59,10 @@ interface Request {
 /** The bridge rig. `withdrawing`, where given, holds each withdrawal's record back from the
  *  session's turn state until `written` settles, saying `entered` as each one comes. With
  *  `receipts`, Dispatch answers each accept and each recovery with a pending write receipt, so the
- *  session holds a reservation of every Send it accepted. `restored` is the turn state the server
- *  starts from, in `stateFile` where given, as a restarted server reads a file a server before it
- *  wrote. */
+ *  session holds a reservation of every Send it accepted. `recovered`, asked as each recovery
+ *  comes, gives what Dispatch's recovery answer says beside that. `restored` is the turn state the
+ *  server starts from, in `stateFile` where given, as a restarted server reads a file a server
+ *  before it wrote. `now` is the clock the turn state times its withdrawals by. */
 async function bridge(
   beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>,
   withdrawing?: { readonly entered: () => void; readonly written: Promise<void> },
@@ -68,6 +70,8 @@ async function bridge(
     readonly receipts?: boolean
     readonly restored?: UserTurnStateFile
     readonly stateFile?: string
+    readonly now?: () => number
+    readonly recovered?: (id: string) => Readonly<Record<string, unknown>>
   } = {},
 ) {
   const socketPath = join(scratch(), "inbox.sock")
@@ -122,6 +126,7 @@ async function bridge(
   const recorded = userTurnState(
     stateFile,
     options.restored ?? { handled: [], commands: [], rows: [] },
+    options.now,
   )
   const state: typeof recorded =
     withdrawing === undefined
@@ -161,7 +166,7 @@ async function bridge(
         },
         recoverMessageDelivery: async (id: string) => {
           recoveries.push(id)
-          return stored(id, `Dispatch stored ${id}`)
+          return { ...stored(id, `Dispatch stored ${id}`), ...options.recovered?.(id) }
         },
         confirmMessageDeliveryWritten: async () => undefined,
       } as unknown as DispatchClient
@@ -855,15 +860,17 @@ test("a closed relay's reservations neither refuse nor enter the next relay's St
 // The Legion bridge keeps no record of a Send it withdrew, so the Stop's answer names such a Send
 // only once this server's own record of its withdrawal is on disk: Dispatch marks Not run every
 // message the answer names. Where that answer never reaches Dispatch, and the Send's own line from
-// the bridge is lost with this server, the server that starts next reads the withdrawal, owes its
-// answer at once, and hands the bridge nothing when a frame of the Send comes back.
-test("a Send the bridge withdrew is named by the Stop only once its withdrawal is on disk, and after a lost answer and a restart is answered at once and never handed over again", async () => {
+// the bridge is lost with this server, the server that starts next reads the withdrawal and when it
+// was recorded, owes its answer once the Stop answer's window has passed, and hands the bridge
+// nothing when a frame of the Send comes back.
+test("a Send the bridge withdrew is named by the Stop only once its withdrawal is on disk, and after a lost answer and a restart is answered once the answer's window has passed and never handed over again", async () => {
+  let clock = 1_000_000
   const written = Promise.withResolvers<void>()
   const id = messageId(301)
   const rig = await bridge(
     undefined,
     { entered: () => undefined, written: written.promise },
-    { receipts: true },
+    { receipts: true, now: () => clock },
   )
   let sent: Promise<unknown> = Promise.resolve()
   try {
@@ -897,11 +904,119 @@ test("a Send the bridge withdrew is named by the Stop only once its withdrawal i
     receipts: true,
     restored: await readUserTurnState(rig.stateFile),
     stateFile: rig.stateFile,
+    now: () => clock,
   })
+  // The file keeps when the withdrawal was recorded: the resumed server waits out the Stop's
+  // answer window from then before it owes the answer.
+  clock += STOP_ANSWER_WINDOW_MS
   try {
     expect(await resumed.delivery.enqueue(send(301), openDelivery)).toBe("withdrawn")
     expect(resumed.recoveries).toEqual([id])
     expect(resumed.replies).toEqual([expect.objectContaining({ id, error: STOP_WITHDREW_SEND })])
+    expect(resumed.requests).toEqual([])
+  } finally {
+    resumed.close()
+  }
+})
+
+/** Runs a bridge server whose Send `sequence` the bridge withdrew from its line, with the bridge's
+ *  reason, and whose Stop's answer then named it: the Send settles as withdrawn with no reply, and
+ *  the turn file holds the withdrawal with that reason, recorded on `now`'s clock. The server is
+ *  then gone; this resolves its turn file. */
+async function namedBridgeWithdrawal(sequence: number, now: () => number): Promise<string> {
+  const id = messageId(sequence)
+  const reason = `withdrawn by a stop of turn ${TURN}`
+  const rig = await bridge(undefined, undefined, { receipts: true, now })
+  try {
+    const sent = rig.delivery.enqueue(send(sequence), openDelivery)
+    const line = await rig.next(0)
+    expect(line.line.message).toBe(id)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    line.answer({ ok: false, code: "withdrawn", error: reason })
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
+    expect(await sent).toBe("withdrawn")
+    expect(rig.replies).toEqual([])
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[`${id}#1`, reason]])
+  } finally {
+    rig.close()
+  }
+  return rig.stateFile
+}
+
+// A Send the bridge withdrew from its line, which the Stop's answer then named, settles in
+// silence. The server that starts next reads the withdrawal back with the bridge's reason, and
+// cannot know whether that answer reached Dispatch or is still on its way: a frame of the Send that
+// comes back inside the Stop answer's window from the saved withdrawal posts nothing, neither the
+// bridge's reason nor the Stop's error reply, and hands the bridge nothing. Once the window has
+// passed, the frame's accept reads Dispatch's outcome: where Dispatch recorded the Stop's answer
+// nothing is posted, and where it never did the Stop's error reply is posted once.
+for (const dispatch of ["never records the Stop's answer", "records the Stop's answer"] as const) {
+  const recorded = dispatch === "records the Stop's answer"
+  test(`a restored bridge withdrawal the Stop named gets no reply from a frame inside the Stop answer's window, and ${recorded ? "none" : "the Stop's error reply once"} after it, where Dispatch ${dispatch}`, async () => {
+    let clock = 1_000_000
+    const sequence = recorded ? 321 : 320
+    const id = messageId(sequence)
+    const stateFile = await namedBridgeWithdrawal(sequence, () => clock)
+    const resumed = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: await readUserTurnState(stateFile),
+      stateFile,
+      now: () => clock,
+      ...(recorded ? { recovered: () => ({ answered: true }) } : {}),
+    })
+    try {
+      // Inside the window of the Stop's answer, which may still be on its way to Dispatch.
+      clock += STOP_ANSWER_WINDOW_MS - 1
+      const outcome = recorded ? true : "withdrawn"
+      expect(await resumed.delivery.enqueue(send(sequence), openDelivery)).toBe(outcome)
+      expect(resumed.recoveries).toEqual([id])
+      expect(resumed.replies).toEqual([])
+      expect(resumed.requests).toEqual([])
+      // The window has passed.
+      clock += 1
+      expect(await resumed.delivery.enqueue(send(sequence), openDelivery)).toBe(outcome)
+      expect(resumed.replies).toEqual(
+        recorded ? [] : [expect.objectContaining({ id, error: STOP_WITHDREW_SEND })],
+      )
+      expect(resumed.requests).toEqual([])
+    } finally {
+      resumed.close()
+    }
+  })
+}
+
+// The window of the Stop's answer can pass while a frame's accept waits on Dispatch. The accept
+// asked before the answer was owed, so it posts nothing; the frame then reads the restored
+// withdrawal owed and, rather than post the bridge's reason, starts a recovery pass of the router.
+// That pass reads Dispatch's outcome under the attempt's owner and posts the Stop's error reply
+// once.
+test("a frame of a restored bridge withdrawal whose Stop answer's window passes during its accept posts no bridge refusal, and a recovery pass posts the Stop's error reply once", async () => {
+  let clock = 1_000_000
+  const sequence = 322
+  const id = messageId(sequence)
+  const key = `${id}#1`
+  const stateFile = await namedBridgeWithdrawal(sequence, () => clock)
+  const resumed = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: await readUserTurnState(stateFile),
+    stateFile,
+    now: () => clock,
+    // Dispatch answers each recovery once the window of the Stop's answer has passed.
+    recovered: () => {
+      clock = Math.max(clock, 1_000_000 + STOP_ANSWER_WINDOW_MS)
+      return {}
+    },
+  })
+  try {
+    expect(await resumed.delivery.enqueue(send(sequence), openDelivery)).toBe("withdrawn")
+    await waitFor(
+      async () => resumed.state.receiptConfirmed(key),
+      "the recovery pass's Stop error reply",
+    )
+    expect(resumed.replies).toEqual([expect.objectContaining({ id, error: STOP_WITHDREW_SEND })])
+    expect(resumed.recoveries).toEqual([id, id])
     expect(resumed.requests).toEqual([])
   } finally {
     resumed.close()
