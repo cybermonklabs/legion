@@ -118,6 +118,10 @@ commands:
   envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>,
                    or corpus -dir <dir> -bucket <bucket> -results-folder <folder> -name <name>:
                    verify and stage a run input, written once (envoyload/stage.go)
+  envoy-judge      -check <check id> (-record <results.json> | -bucket <bucket> -results-folder <folder>
+                   -run <run id> -job-record <job.json>) [-copy <kind>] [-json]: judge each clause of a
+                   check from a run's end record, read once the saved manager Job record shows the Job
+                   ended; exit 1 unless the check passed (envoyload/judge.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -227,6 +231,8 @@ func main() {
 		err = envoyload.RunCorpusCommand(os.Args[2:])
 	case "envoy-stage":
 		err = envoyload.RunStageCommand(os.Args[2:])
+	case "envoy-judge":
+		err = envoyload.RunJudgeCommand(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
