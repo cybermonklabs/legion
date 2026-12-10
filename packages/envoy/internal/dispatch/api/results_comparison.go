@@ -197,9 +197,10 @@ type comparisonReader struct {
 	// (delivery.BranchCarry). It is dropped with the read.
 	carried delivery.BranchCarry
 	// askedPulls is each repository-and-commit pair already attempted at application time,
-	// including a refused claim, with whether its discovery failed. Both credentials use it so
-	// two issues sharing a pair cannot spend the same fetched answer twice or fetch it again
-	// after the first application, and the second issue's discovery fails where the first's did.
+	// including a refused claim, with whether its discovery failed, by commitPullsKey. Both
+	// credentials use it so two issues sharing a pair cannot spend the same fetched answer twice
+	// or fetch it again after the first application, and the second issue's discovery fails where
+	// the first's did, whichever case each issue's rows spell the repository in.
 	askedPulls map[[2]string]bool
 	// messages is this read's memo of the commit-message reads its attributions make, shared by
 	// its speculative reads, its walk and its merge-time refreshes (fills), so the read pages one
@@ -421,7 +422,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check mode
 	}
 	repo := *own.repo
 	basis := compared.bases[0]
-	if named := c.defaults[repo]; named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
+	if named := c.defaults[foldedRepo(repo)]; named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
 		return
 	}
 	var keys [][3]string
@@ -741,12 +742,34 @@ func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock)
 
 // readThroughKey is learn's memo key of a result, which prefetchCommitPulls plans by too: the
 // result's issue, the repository its commit is taken to be of as commitRepositoryName names it
-// without reading GitHub ("" for the issue's own), and the commit. A result of the issue's own
-// repository and one of a linked repository at one commit have two keys, since each is read
+// without reading GitHub, lowercased (foldedRepo; "" for the issue's own), and the commit. The
+// repository is compared without case, as GitHub compares it, so two results of one issue at one
+// commit whose rows spell one repository in two cases are read through once, and what that
+// read-through finds answers both, since the bases, failedDiscoveries and the read of the
+// repository (defaultBranchIn) compare the repository without case too. A result of the issue's
+// own repository and one of a linked repository at one commit have two keys, since each is read
 // through its own repository and each repository's discovery can fail apart. GitHub's own keys
-// are the repository and the commit, so each is still fetched once (askedPulls, planned).
+// are the repository and the commit, so each is still fetched once (commitPullsKey).
 func (c *comparisonReader) readThroughKey(ctx context.Context, result model.CheckResult) [3]string {
-	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
+	repo := c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo)
+	return [3]string{result.CheckIssueKey, foldedRepo(repo), result.CommitSHA}
+}
+
+// commitPullsKey is the key this read holds the discovery of a commit's pull requests in a
+// repository by, in its speculative reads (prefetchCommitPulls' plan and the answers it returns)
+// and in its walk (askedPulls, readThroughHead's read of those answers): the repository,
+// lowercased (foldedRepo), and the commit. GitHub, the claims and the stored heads are each asked
+// under the name readThroughRepository gives the repository, in the case it gives it.
+func commitPullsKey(repo, sha string) [2]string {
+	return [2]string{foldedRepo(repo), sha}
+}
+
+// foldedRepo is repo as this read's memos key a repository (readThroughKey, commitPullsKey,
+// defaultBranchIn): lowercased, since GitHub compares repository names without case and two
+// results' rows can spell one repository in two cases. GitHub, delivery, the claims and the
+// stored heads are each asked about the repository under the name its caller gave, in its case.
+func foldedRepo(repo string) string {
+	return strings.ToLower(repo)
 }
 
 // commitPullRead is a pure fetch's outcome. Only learn's walk may apply it.
@@ -765,7 +788,8 @@ type commitPullRead struct {
 // where that row is unattributed for the result's issue (delivery.HeadStoredAt), as the walk reads
 // it through.
 // Two requests planning before either claims can both fetch a pair; only apply takes the claim.
-// A result is planned once, by learn's memo key (readThroughKey).
+// A result is planned once, by learn's memo key (readThroughKey), and a repository and commit
+// once, by the key the walk reads its answer by (commitPullsKey).
 func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []model.CheckBlock) map[[2]string]commitPullRead {
 	if c.server.deps.GitHub == nil {
 		return nil
@@ -788,7 +812,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 			}
 			walked[walk] = true
 			repo, read := c.readThroughRepository(ctx, result)
-			key := [2]string{repo, result.CommitSHA}
+			key := commitPullsKey(repo, result.CommitSHA)
 			if read != delivery.RepositoryReadable || planned[key] {
 				continue
 			}
@@ -815,7 +839,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 	fetched := make(map[[2]string]commitPullRead, len(reads))
 	for _, read := range reads {
 		if read.fetched {
-			fetched[[2]string{read.repo, read.sha}] = read
+			fetched[commitPullsKey(read.repo, read.sha)] = read
 		}
 	}
 	return fetched
@@ -1171,7 +1195,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result model.Che
 		// read may have stored it after this read took its bases, so the bases are read again.
 		return true
 	}
-	pair := [2]string{repo, sha}
+	pair := commitPullsKey(repo, sha)
 	if failed, asked := c.askedPulls[pair]; asked {
 		// Another issue's read-through of the pair applied what came of it already, and the
 		// stored-heads read above reads what it applied.
@@ -1434,15 +1458,17 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 // access to it (delivery.Branches.DefaultBranchOf), read once per repository per read of the
 // results: nothingReason and readThroughRepository name the repository the check's issue resolves
 // to, once its resolve has answered, and commitRepositoryOf and onNamedBranch name the repository
-// a result's row takes its commit to be of. The memo is the same for all of them, so a repository
-// that is both is read once, and a read of it that failed holds no later read of the repository
-// off GitHub: delivery asks the repository again at the next read. A writer's read puts what
-// GitHub answered in the process's cache (delivery.Branches.DefaultBranchOf); a read-only
-// caller's read carries it for the rest of its own request instead (carried,
-// delivery.Branches.ReadDefaultBranchOf), where its branch reads read it as a writer's read their
-// cache entry.
+// a result's row takes its commit to be of. The memo is the same for all of them, and it compares
+// the repository without case, as GitHub compares it (foldedRepo), so a repository that is both,
+// or that two results' rows spell in two cases, is read once, under the name its first caller
+// gave. A read of it that failed holds no later read of the repository off GitHub: delivery asks
+// the repository again at the next read. A writer's read puts what GitHub answered in the
+// process's cache (delivery.Branches.DefaultBranchOf); a read-only caller's read carries it for
+// the rest of its own request instead (carried, delivery.Branches.ReadDefaultBranchOf), where its
+// branch reads read it as a writer's read their cache entry.
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
-	if answer, memoized := c.defaults[repo]; memoized {
+	key := foldedRepo(repo)
+	if answer, memoized := c.defaults[key]; memoized {
 		return answer.branch, answer.read
 	}
 	var branch string
@@ -1452,7 +1478,7 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	} else {
 		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.GitHub, repo, c.server.resultsNow())
 	}
-	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	c.defaults[key] = defaultBranchAnswer{branch: branch, read: read}
 	return branch, read
 }
 

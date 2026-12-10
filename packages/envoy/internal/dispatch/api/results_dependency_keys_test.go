@@ -66,9 +66,10 @@ const pageAttempts = 3
 // TestEveryGitHubRouteOfTheResultsReadHasAKeyRow, and its row is added here, with the place that
 // keys it.
 var dependencyKeys = []dependencyRow{
-	// Keyed by the canonical repository and the commit: delivery.commitPullKey, and the reader's
-	// askedPulls. The reader's walk memo, readThroughs, adds the result's issue to that pair, the
-	// repository named as the one the result's commit is of, "" for the issue's own
+	// Keyed by the repository and the commit: the reader's askedPulls and speculative reads by the
+	// repository lowercased (commitPullsKey), and delivery.commitPullKey by the canonical name as
+	// given. The reader's walk memo, readThroughs, adds the result's issue to that pair, the
+	// repository named as the one the result's commit is of, lowercased, "" for the issue's own
 	// (readThroughKey).
 	{
 		name: commitPullsRow, route: parityPulls,
@@ -114,8 +115,8 @@ var dependencyKeys = []dependencyRow{
 			return holdsKey(standInRepo(r), commit, merge)
 		},
 	},
-	// Keyed by the repository: the reader's defaults memo (defaultBranchIn) and delivery.Branches'
-	// cache.
+	// Keyed by the repository: the reader's defaults memo (defaultBranchIn) by the repository
+	// lowercased (foldedRepo), and delivery.Branches' cache by the name as given.
 	{
 		name: defaultBranchRow, route: parityRepository,
 		pages: 1, attempts: 1,
