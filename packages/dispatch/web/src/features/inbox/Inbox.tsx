@@ -263,6 +263,10 @@ import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
+/** CONTROL ONLY: text far longer than any cap a control puts on a row. */
+const CONTROL_LONG = "Long words that run past the cap of this row ".repeat(30);
+const CONTROL_CHIPS = Array.from({ length: 10 }, (_, n) => `Chip ${n + 1} with words enough to be wide`);
+
 /** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
  *  filter fields, or the assignee control beside them. */
 type InboxFilterPanel = InboxFilterField | "assignee";
@@ -366,14 +370,18 @@ function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
   const agentText = useAgentText();
   if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
     return (
-      <span className={`${pillClassName("label")} min-w-0 max-w-[40%]`} data-inbox-reply-chip="">
+      <span
+        className={`${pillClassName("label")} min-w-0 max-w-[40%]`}
+        data-inbox-reply-chip=""
+        data-testid="positive-reply-chip"
+      >
         <TruncatedText title={`${agentText.label(ask.last_reply.author)} replied`}>
           <AgentName
             actor={ask.last_reply.author}
             inline
             unnamedAs={ASK_CARD_WORDS.unnamed_agent}
           />{" "}
-          replied
+          replied {CONTROL_LONG}
         </TruncatedText>
       </span>
     );
@@ -549,11 +557,19 @@ function ShortRowFrame({
             </span>
             <RowStatusMark status={status} />
             {keyPart}
+            <span className="min-w-0 truncate">{CONTROL_LONG}</span>
             {title === null ? (
               <span className="min-w-0 flex-1" />
             ) : (
               <ShortensAway line="one">{title}</ShortensAway>
             )}
+            <span
+              className={`${pillClassName("label")} min-w-0 max-w-[40%]`}
+              data-inbox-reply-chip=""
+              data-testid="positive-reply-chip"
+            >
+              <TruncatedText title="A long reply chip">{CONTROL_LONG} replied</TruncatedText>
+            </span>
             <RowPriorityTag compact priority={rowPriority(row)} />
             <RowUrgencyColumn urgency={rowUrgency(row)} />
           </div>
@@ -588,6 +604,34 @@ function ShortRowFrame({
             </time>
             {actions}
           </div>
+        </div>
+      </div>
+      <div className="flex flex-col gap-1 px-3" data-testid="positive-cases">
+        <div className="flex gap-5" data-testid="positive-two-columns">
+          <div className="min-w-0 flex-1 truncate" data-testid="positive-column">
+            {CONTROL_LONG}
+          </div>
+          <div className="min-w-0 flex-1 truncate" data-testid="positive-column">
+            {CONTROL_LONG}
+          </div>
+        </div>
+        <div className="flex justify-between" data-testid="positive-justified">
+          <span className="block" data-testid="positive-part">
+            Part on the left, as wide as its own words here
+          </span>
+          <span className="block" data-testid="positive-part">
+            Part on the right, as wide as its own words
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2" data-testid="positive-chips">
+          {CONTROL_CHIPS.map((chip) => (
+            <span className="rounded border px-2 whitespace-nowrap" data-testid="positive-chip" key={chip}>
+              {chip}
+            </span>
+          ))}
+        </div>
+        <div className="max-w-full truncate" data-testid="positive-max-w-full">
+          {CONTROL_LONG}
         </div>
       </div>
       {children}

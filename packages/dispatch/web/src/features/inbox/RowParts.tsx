@@ -16,6 +16,9 @@ import { textSourceOf } from "../refs/text-references";
 import type { AnsweredAsk } from "./list-row";
 import { threadWordsTone } from "./ThreadTitle";
 
+/** CONTROL ONLY: text far longer than any cap a control puts on a row. */
+const CONTROL_LONG = "Long words that run past the cap of this row ".repeat(30);
+
 /** Where a row's item is, as the row's key names it: an issue's key, or a project document's
  *  name in its place (spec R9, R15); the owner its hover card reads; and where the key links. */
 export interface RowPlace {
@@ -169,7 +172,7 @@ export function ThreadWriterLine({ thread }: { thread: MyReplyRow }): ReactNode 
   const row = inboxThreadRow(thread);
   return (
     <span className="flex min-w-0 grow basis-10 items-center" data-inbox-row-text="">
-      <span className="flex min-w-0 max-w-[50%] shrink-0">
+      <span className="flex min-w-0 max-w-[50%] shrink-0" data-testid="positive-writer-name">
         <AgentName
           actor={thread.reply.author}
           className="min-w-0 truncate"
@@ -183,6 +186,7 @@ export function ThreadWriterLine({ thread }: { thread: MyReplyRow }): ReactNode 
               : ASK_CARD_WORDS.unnamed_agent
           }
         />
+        <span className="min-w-0 shrink-[1000] truncate">{CONTROL_LONG}</span>
       </span>
       <span className="shrink-0 whitespace-pre">: </span>
       <ThreadReplyLine className="min-w-0 flex-1 truncate" thread={thread} />
