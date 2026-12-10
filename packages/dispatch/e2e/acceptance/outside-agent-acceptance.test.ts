@@ -27,6 +27,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runBounded as runBoundedFor } from "@legion/test-fixtures/bounded-run";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -600,6 +601,79 @@ while IFS= read -r value; do whole_seconds "$value" 900; done <"$values"
       });
     },
     // The row's bash child, a bounded child under the short bound.
+    rowGuard("short")
+  );
+});
+
+/* Each `env -i` start of a kept driver passes on DISPATCH_E2E_BOUNDED_TOKENS, the token a bounded
+ * run marks its children with, so a run that its bound stops leaves nothing running. peer_start
+ * starts the Oh My Pi peer with `env -i` in a detached tmux session, which leaves the process tree,
+ * so only that token leads the stop to the tmux server and the peer. The row stops peer_start at a
+ * 5 s bound while it waits for the pane, with the host's tmux and a stand-in omp whose leaf is a
+ * `sleep` of a number no other process runs, and then finds neither that sleep nor a tmux server
+ * on the row's socket. Whatever it finds, it stops by its pid and by that socket. */
+describe.skipIf(skipWithout("bash", "tmux", "sleep", "pgrep"))("a leg that its bound stops", () => {
+  test(
+    "the stop at the bound reaches the detached tmux session that peer_start started with env -i",
+    async () => {
+      const leaf = `9${Math.floor(Math.random() * 1e6)
+        .toString()
+        .padStart(6, "0")}8`;
+      const sleep = hostTool("sleep") as string;
+      const tmux = hostTool("tmux") as string;
+      const pgrep = hostTool("pgrep") as string;
+      const bin = textToolPath(scratch);
+      const work = scratch("peer-bound");
+      const socket = join(work, "peer-tmux.sock");
+      script(join(bin, "tmux"), `#!/bin/sh\nexec '${tmux}' "$@"\n`);
+      script(join(bin, "omp"), `#!/bin/sh\nexec '${sleep}' ${leaf}\n`);
+      const failure = await runBoundedFor({
+        argv: [
+          "bash",
+          "-c",
+          `. "$here/outside-agent-lib.sh"
+. "$here/outside-agent-peer.sh"
+work=$PWD nonce=example project=EXAMPLE peer_kind=omp peer_problem='' background=''
+peer_tmux="$work/peer-tmux.sock" peer_sessions="$work/sessions" peer_plugin="$work"
+peer_vars=("PATH=$PATH") probe_env=("PATH=$PATH")
+say() { :; }
+omp_clear_screens() { :; }
+peer_watch() { :; }
+peer_start
+`,
+        ],
+        bound: { name: "peerStartOnPurpose", ms: 5_000 },
+        cwd: work,
+        env: {
+          ...noInput(),
+          PATH: bin,
+          here: acceptance,
+          OUTSIDE_LISTENER_URL: "http://127.0.0.1:1",
+        },
+        from: import.meta.url,
+      }).then(
+        ({ code }) => `the start ended by itself, with exit ${code}`,
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      const peer = Bun.spawnSync([pgrep, "-f", `^${sleep} ${leaf}$`])
+        .stdout.toString()
+        .split("\n")
+        .filter((pid) => pid !== "");
+      const server =
+        Bun.spawnSync([tmux, "-S", socket, "list-sessions"], { stderr: "ignore", stdout: "ignore" })
+          .exitCode === 0;
+      for (const pid of peer) {
+        try {
+          process.kill(Number(pid), "SIGKILL");
+        } catch {
+          // It ended between the read and the kill.
+        }
+      }
+      if (server) Bun.spawnSync([tmux, "-S", socket, "kill-server"]);
+      expect(failure).toStartWith("the bounded child ");
+      expect({ peer, server }).toEqual({ peer: [], server: false });
+    },
+    // The row's bash child, a bounded child under its own 5 s bound, and the short bound's margin.
     rowGuard("short")
   );
 });
