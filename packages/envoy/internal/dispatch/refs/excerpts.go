@@ -954,7 +954,9 @@ const markStaleDocumentStatement = `
 	),
 	owed as (
 		update refs r set excerpt_version = null
-		where r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_version < (select latest from stale)
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_version < ` +
+	// PLANTED FAULT R24: owes only the rows stamped below the freshness the document had, not below its latest version, so a freshness-behind row stamped at that freshness stays served.
+	`(select coalesce(d.freshness, 0) from document d, stale)
 		returning 1
 	),
 	checked as (
