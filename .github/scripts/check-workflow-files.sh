@@ -900,9 +900,10 @@ if census.jobs:
 
 # Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
-# documents only when every workflow parsed and constructed cleanly, with no refused keys. The
-# files rules 3 and 4 refused go with them, so that a read of one stops them without a second
-# refusal; a read of any other file that fails adds its own.
+# documents only when every workflow parsed and constructed cleanly, with no refused keys.
+# check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
+# refused: where its read of one of them fails, it adds no second refusal, and a failed read of
+# any other file adds its own.
 preloaded = (
     {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml
