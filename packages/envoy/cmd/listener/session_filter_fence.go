@@ -262,7 +262,7 @@ func filterLeftUnconfirmed(err error) bool {
 // listener that answers the session, wherever it runs, to the full path through the revision it
 // compares.
 func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
-	m.registrations.mark(sessionID, causeFilterUnconfirmed)
+	m.registrations.mark(sessionID)
 	m.rewrites.ask(sessionID)
 }
 
@@ -447,7 +447,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			// The fence turns a settled pass into nil, so the rewrite is asked for here, where
 			// the missing consumer is met: the listener that answers the session creates it.
-			m.registrations.mark(sessionID, causeConsumerMissingOffRelay)
+			m.registrations.mark(sessionID)
 			m.rewrites.ask(sessionID)
 			return 0, filterWriteSettled, nil
 		}
@@ -456,7 +456,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		if consumerCallAnswered(err) {
 			return 0, filterWriteNotMade, err
 		}
-		m.registrations.mark(sessionID, causeFilterUnconfirmed)
+		m.registrations.mark(sessionID)
 		return revision, filterWriteLanded, err
 	}
 	return revision, filterWriteLanded, nil

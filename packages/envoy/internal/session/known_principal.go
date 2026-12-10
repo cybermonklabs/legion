@@ -151,7 +151,7 @@ type Admission struct {
 	// a bucket that is not open.
 	notOpen bool
 	// clearTried says the admission cleared another principal from the record (clearPrincipal),
-	// and so called the store's beforeClear hook before the clear's first write.
+	// and so called its caller's beforeClear before the clear's first write.
 	clearTried bool
 }
 
@@ -162,7 +162,7 @@ type Admission struct {
 func (a Admission) Holds() bool { return a.holds }
 
 // ClearTried reports whether the admission cleared another principal from the record, and so
-// called the store's beforeClear hook before the clear's first write. An admission whose clear
+// called its caller's beforeClear before the clear's first write. An admission whose clear
 // failed answers its error with the zero Admission instead.
 func (a Admission) ClearTried() bool { return a.clearTried }
 
@@ -226,11 +226,11 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 // record's write: the record another registration wrote since this one was admitted then stands
 // beside this one's entry, until its client registers again.
 //
-// A clear calls the store's beforeClear hook (WithKnownSessionBeforeClear) before it sends its
-// first bucket write. An optional per-call beforeClear replaces that hook, so a caller can count
-// attempts without changing the shared store. sent counts each clear's bucket write as it is
-// sent, whether or not it lands (clearPrincipal); nil counts nothing.
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear ...func()) (Admission, error) {
+// A clear calls beforeClear, nil for nothing, before it sends its first bucket write, whether or
+// not that write lands, so what a caller counts there is the clear's attempt. sent counts each
+// clear's bucket write as it is sent, whether or not it lands (clearPrincipal); nil counts
+// nothing.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -247,10 +247,8 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if !recorded || held == principal {
 		return Admission{revision: stored.Revision, holds: recorded}, nil
 	}
-	if len(beforeClear) != 0 && beforeClear[0] != nil {
-		beforeClear[0]()
-	} else if s.beforeClear != nil {
-		s.beforeClear()
+	if beforeClear != nil {
+		beforeClear()
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {

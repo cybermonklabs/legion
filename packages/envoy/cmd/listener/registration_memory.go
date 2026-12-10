@@ -92,13 +92,13 @@ var registrationCauses = []registrationCauseEntry{
 	{cause: causeConsumerRecreated, what: "the consumer created again at a new start: RestartAtFloor in the relay, or a repair's create after a registration",
 		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop or consumer sweep",
-		arises: "the repairing listener (deleteConsumer, repairRegistered)", reaches: reachLocal | reachRevision},
+		arises: "the repairing listener (deleteConsumer, repairRegistered), whose rewrite of the entry follows the create (rewriteAfterDelete, sessionRewrites)", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, or its read found no record or a row below the one written",
 		arises: "the registering listener, in its own full registration (confirmRegistered)", reaches: reachLocal | reachRevision},
 	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
-		arises: "any listener's session reaper, clean stop or consumer sweep (deleteConsumer)", reaches: reachRevision},
+		arises: "any listener's session reaper, clean stop or consumer sweep (deleteConsumer), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
 	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed, or found no record on a replica that lags",
-		arises: "any listener's session reaper, clean stop or consumer sweep (registeredTarget)", reaches: reachRevision},
+		arises: "any listener's session reaper, clean stop or consumer sweep (registeredTarget), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
 	{cause: causeFormerHolderUnnarrowed, what: "a former holder's consumer filter left unnarrowed by a takeover",
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
 	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
@@ -208,8 +208,9 @@ func (m *registrationMemory) get(sessionID string) (*keptRegistration, uint64) {
 	return state.kept, state.generation
 }
 
-// mark drops the retained registration and invalidates a full registration still in flight.
-func (m *registrationMemory) mark(sessionID string, _ registrationCause) {
+// mark drops the retained registration and invalidates a full registration still in flight, for a
+// session a cause of registrationCauses has met.
+func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Lock()
 	delete(m.sessions, sessionID)
 	m.mu.Unlock()

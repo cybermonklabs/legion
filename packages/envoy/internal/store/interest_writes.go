@@ -182,17 +182,21 @@ func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 // reason an unsubscribe's is: it stores over the one revision it read, so it cannot undo a write
 // that landed after it.
 //
-// A heartbeat re-sends the same topics every 90 seconds, so UpsertWithin returns the current row
-// without writing when the encoding of merged equals that of the row it read, apart from
-// UpdatedAt, and the row is younger than InterestRefreshAge. The row judged is the row the write
-// would be fenced on, so the decision not to write is made against what the bucket holds. An
-// unchanged row is thus rewritten once per InterestRefreshAge, its UpdatedAt lags the session's
-// last heartbeat by less than that, and Reap adds InterestRefreshAge to its grace window
-// (InterestReapAllowance), so that lag never shortens a paused session's grace. A changed row is
+// A full registration usually re-sends the topics its session's row holds, so UpsertWithin, like
+// UpsertPlanned (interestRow), returns the current row without writing when the encoding of merged
+// equals that of the row it read, apart from UpdatedAt, and the row is younger than
+// InterestRefreshAge. The row judged is the row the write would be fenced on, so the decision not
+// to write is made against what the bucket holds. An unchanged row is thus rewritten at most once
+// per InterestRefreshAge by these writes, and by no heartbeat that changes nothing: such a
+// heartbeat takes the listener's unchanged path, which writes no row, so a live row's UpdatedAt
+// lags the session's last heartbeat with no bound while the session changes nothing. Reap counts a
+// row's age from the later of its UpdatedAt and the session's last heartbeat, so that lag never
+// shortens a paused session's grace where the listener knows the heartbeat, and where it knows
+// none Reap stops a row with subscriptions to keep rather than delete it. A changed row is
 // written, and so is a record it cannot decode; any other failed read refuses the write
-// (mergeForUpsert). The session row (session.SessionRegistry.Put) is written on every heartbeat:
-// its bucket's MaxAge is the liveness clock, and NATS connect notices ($SYS) are not available to
-// replace it.
+// (mergeForUpsert). The session row is written on every heartbeat, by either path
+// (session.SessionRegistry.PutWithin, PutAt): its bucket's MaxAge is the liveness clock, and NATS
+// connect notices ($SYS) are not available to replace it.
 //
 // It reads the claim of each controller notice lane's role itself (controllerLaneRoles), and a
 // read that did not answer refuses the write. A caller that already read those claims to decide

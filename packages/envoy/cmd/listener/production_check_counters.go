@@ -46,7 +46,7 @@ func newProductionCheckCounters(met *metrics.Registry) productionCheckCounters {
 		KnownSessionRefreshes:       met.NewCounter("envoy_known_session_refreshes_total", "Bucket writes sent to touch known-session records."),
 		KnownSessionChunksCollected: met.NewCounter("envoy_known_session_chunks_collected_total", "Chunk deletes sent by the known-session collection."),
 
-		Registrations:                 met.NewCounter("envoy_listener_registrations_total", "Registrations by the path they took (path): full, or unchanged, which writes the session entry alone."),
+		Registrations:                 met.NewCounter("envoy_listener_registrations_total", "Registrations by the path that wrote the session entry (path): unchanged, the one entry write of a heartbeat that changed nothing, counted as it is sent, or full; a heartbeat whose unchanged write is followed by a full-path fallback counts once on each series."),
 		FullRegistrationWrites:        met.NewCounter("envoy_listener_full_registration_writes_total", "Bucket writes a full registration sent, by bucket: sessions, interests or known_sessions."),
 		RecordWrites:                  met.NewCounter("envoy_listener_record_writes_total", "Interest and known-session bucket writes sent by a clean stop, an unsubscribe, an interest admin delete, a role claim or an edge prune, by term."),
 		EdgeSessionWrites:             met.NewCounter("envoy_edge_session_writes_total", "Session entry writes an edge listener sent, by kind: renewal, gap_mark_set or gap_mark_clear."),

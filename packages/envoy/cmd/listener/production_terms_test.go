@@ -103,7 +103,7 @@ type bucketWriterTerm struct {
 
 // bucketWriterTerms maps each bucket-writing member and its production call sites to one term.
 var bucketWriterTerms = []bucketWriterTerm{
-	{member: "session.SessionRegistry.PutAt", term: termUnchangedRegistration},
+	{member: "session.SessionRegistry.PutAt", term: termUnchangedRegistration, series: `Registrations{path="unchanged"}`},
 	{member: "session.SessionRegistry.PutWithin", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.Put", caller: writerOnlyMembersCall, term: termFullRegistrationWrites},
 	{member: "session.KnownSessions.AdmitRegistration", caller: "main.subscribeHandler", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
@@ -1434,10 +1434,8 @@ type termWeightRig struct {
 
 func newTermWeightRig(t *testing.T, owns bool) *termWeightRig {
 	t.Helper()
-	r := &termWeightRig{productionCounterRig: newProductionCounterRig(t)}
+	r := &termWeightRig{productionCounterRig: newProductionCounterRig(t, nil)}
 	r.deps = r.registrationDeps(t)
-	r.deps.checkCounters = r.counters
-	r.deps.consumers.checkCounters = r.counters
 	r.routes = http.NewServeMux()
 	registerV1Routes(r.routes, r.deps, "test-machine", logging.NewWithWriter("test", io.Discard))
 	if owns {

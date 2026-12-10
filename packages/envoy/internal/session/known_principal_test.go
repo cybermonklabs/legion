@@ -36,7 +36,7 @@ func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) strin
 // (RecordRegistrationWithin). An admission that fails ends the test; the answer is the write's.
 func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	t.Helper()
-	admission, err := known.AdmitRegistration(t.Context(), record.SessionID, record.Principal, nil)
+	admission, err := known.AdmitRegistration(t.Context(), record.SessionID, record.Principal, nil, nil)
 	if err != nil {
 		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
 	}
@@ -372,7 +372,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		const sessionID = "ses_confirm_registration_moved"
 		topics := []string{"notifications.team.confirm"}
 		behindCopy(t, known, sessionID, topics, clock.UnixMilli(), person, person)
-		admission, err := known.AdmitRegistration(t.Context(), sessionID, person, nil)
+		admission, err := known.AdmitRegistration(t.Context(), sessionID, person, nil, nil)
 		if err != nil || !admission.holds {
 			t.Fatalf("the admission answered %+v, %v; the case needs it admitted on the record naming %q", admission, err, person)
 		}
@@ -394,7 +394,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		const sessionID = "ses_confirm_registration_silent"
 		topics := []string{"notifications.team.confirm"}
 		behindCopy(t, known, sessionID, topics, clock.UnixMilli(), service, person)
-		_, err := known.AdmitRegistration(t.Context(), sessionID, person, nil)
+		_, err := known.AdmitRegistration(t.Context(), sessionID, person, nil, nil)
 		if !errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the registration's admission answered %v while the leader was silent; want ErrPrincipalUnrecorded", err)
 		}
@@ -458,7 +458,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: service}); err != nil {
 				t.Fatalf("record the first registration: %v", err)
 			}
-			admission, err := known.AdmitRegistration(t.Context(), sessionID, row.admits, nil)
+			admission, err := known.AdmitRegistration(t.Context(), sessionID, row.admits, nil, nil)
 			if err != nil {
 				t.Fatalf("admit the registration as %q: %v", row.admits, err)
 			}
@@ -537,7 +537,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		t.Fatal("the store the case registers through has its bucket open; the case needs it not open")
 	}
 
-	notOpenAdmission, err := notOpen.AdmitRegistration(t.Context(), sessionID, person, nil)
+	notOpenAdmission, err := notOpen.AdmitRegistration(t.Context(), sessionID, person, nil, nil)
 	t.Run("case: the admission of a registration through the store whose bucket is not open", func(t *testing.T) {
 		if !errors.Is(err, ErrKnownSessionsUnavailable) || errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Errorf("the admission answered %v; want %v, not %v", err, ErrKnownSessionsUnavailable, ErrPrincipalUnrecorded)
@@ -571,7 +571,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 	})
 	t.Run("control: a registration through a nil store", func(t *testing.T) {
 		var none *KnownSessions
-		admission, err := none.AdmitRegistration(t.Context(), sessionID, person, nil)
+		admission, err := none.AdmitRegistration(t.Context(), sessionID, person, nil, nil)
 		if err != nil {
 			t.Errorf("the admission answered %v; want nil", err)
 		}
@@ -580,7 +580,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		}
 	})
 	t.Run("control: the same registration through the open store", func(t *testing.T) {
-		admission, err := open.AdmitRegistration(t.Context(), sessionID, person, nil)
+		admission, err := open.AdmitRegistration(t.Context(), sessionID, person, nil, nil)
 		if err != nil {
 			t.Errorf("the admission answered %v; want nil", err)
 		}
@@ -652,7 +652,7 @@ func TestKnownSessionsAdmitARegistrationOnlyOnceNoRecordNamesAnotherPrincipal(t 
 			if row.silent {
 				useKnownKV(t, known, leaderSilent{known.watch().KV().Legacy()})
 			}
-			admission, err := known.AdmitRegistration(t.Context(), sessionID, person, nil)
+			admission, err := known.AdmitRegistration(t.Context(), sessionID, person, nil, nil)
 			if got := errors.Is(err, ErrPrincipalUnrecorded); got != row.refused || (!row.refused && err != nil) {
 				t.Fatalf("the admission answered %v; want ErrPrincipalUnrecorded %t", err, row.refused)
 			}
@@ -752,7 +752,7 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 			// The session stopped: nothing writes its record for an hour, and then a registration
 			// of it as another principal is admitted, and refused after its admission.
 			clock.set(clock.Now().Add(time.Hour))
-			admission, err := known.AdmitRegistration(t.Context(), row.sessionID, person, nil)
+			admission, err := known.AdmitRegistration(t.Context(), row.sessionID, person, nil, nil)
 			if err != nil {
 				t.Fatalf("admit the registration as %s: %v", person, err)
 			}
@@ -828,14 +828,14 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the service's first registration", Principal: service}); err != nil {
 				t.Fatalf("the service's first registration answered %v; want nil", err)
 			}
-			delayed, err := known.AdmitRegistration(t.Context(), sessionID, service, nil)
+			delayed, err := known.AdmitRegistration(t.Context(), sessionID, service, nil, nil)
 			if err != nil {
 				t.Fatalf("the service's admission answered %v; want nil", err)
 			}
 			var personal Admission
 			switch row.between {
 			case "admitted", "registered":
-				if personal, err = known.AdmitRegistration(t.Context(), sessionID, person, nil); err != nil {
+				if personal, err = known.AdmitRegistration(t.Context(), sessionID, person, nil, nil); err != nil {
 					t.Fatalf("the person's admission answered %v; want nil", err)
 				}
 				if row.between == "registered" {

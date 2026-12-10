@@ -877,7 +877,7 @@ func plantAdmissionMoved(t *testing.T) {
 	c.keep(t, s)
 	ctx := testwait.Context(t)
 
-	if _, err := c.a.known.AdmitRegistration(ctx, s.id, "service:causes-other", nil); err != nil {
+	if _, err := c.a.known.AdmitRegistration(ctx, s.id, "service:causes-other", nil, nil); err != nil {
 		t.Fatalf("admit another principal's registration of %s: %v", s.id, err)
 	}
 	requireCausePrincipalCleared(t, c.a.known, s)

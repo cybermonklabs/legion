@@ -1229,19 +1229,16 @@ func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoc
 // it. written is the revision it lands at, and lost reports a write another writer landed first,
 // which leaves the entry as that writer wrote it and is no error: the caller registers the session
 // in full. Any other failure is the error, a write whose answer did not come among them, which may
-// still land: it is fenced on revision, so it replaces only the entry the caller kept.
-// The optional counter counts each sent attempt, including refusals and lost answers.
-func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, counters ...bus.Sent) (written uint64, lost bool, err error) {
+// still land: it is fenced on revision, so it replaces only the entry the caller kept. sent is the
+// series the caller counts the attempt on, nil for none: it is counted as it is sent, a refused one
+// and one whose answer is lost included (writeEntryAt).
+func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	entry.SessionID = sessionID
 	if entry.MachineID == "" {
 		return 0, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
 	entry.UpdatedAt = r.now().UnixMilli()
 	kv, epoch := r.watcher.Handle()
-	var sent bus.Sent
-	if len(counters) != 0 {
-		sent = counters[0]
-	}
 	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, sent)
 	if err != nil {
 		return 0, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)

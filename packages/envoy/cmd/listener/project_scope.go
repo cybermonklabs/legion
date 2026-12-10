@@ -589,7 +589,10 @@ type edgeTopicHold struct {
 	read     bool
 	// checkCounters holds this listener's production-check series for an outage renewal.
 	checkCounters productionCheckCounters
-	scanCause     error
+	// scanCause is the role claim copy's refusal that sent releaseRefusedRoles to a scan of the
+	// role bucket (store.RefusedRoleRelease.ScanCause), nil where it made none, which the
+	// registration route logs at the level of the path it took.
+	scanCause error
 }
 
 // newEdgeTopicHold is the hold of r's registration of sessionID, nil for a request no edge

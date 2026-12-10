@@ -24,8 +24,9 @@ import (
 )
 
 // KnownSessionRetention is how long a session stays known after the last write of its record: a
-// registration, an interest change, a clean stop, or the sweep's touch of the record of a session
-// of the listener's machine that is not gone (knownSessionTouchAge). It is the
+// full registration, an interest change, a clean stop, the session reaper's write of a gone
+// session's last heartbeat, or the sweep's touch of the record of a session of the listener's
+// machine that is not gone (knownSessionTouchAge). It is the
 // envoy_known_sessions bucket's TTL, and the window a record's own last_seen is read against
 // (KnownSessions.Get). It is well past the 72 hours Envoy keeps a session's messages, so a
 // suspended Legion session that resumes under the same id is still known when its queued messages
@@ -34,14 +35,17 @@ import (
 const KnownSessionRetention = store.StoppedInterestRetention
 
 // KnownSessionRefreshAge is how young a stored record must be for a write of the same content to
-// be skipped (KnownSessions.RecordWithin): a session heartbeats every 90 seconds, so an unchanged
-// record is rewritten at most once per this, whatever the number of heartbeats and however many
-// listeners serve the session. A record's last_seen therefore lags the session's last heartbeat by
-// less than this, which nothing reads as liveness: the session entry (SessionBucket) is the store
-// that answers that. The sweep's touch writes the record too, once no write has moved its
-// last_seen for knownSessionTouchAge, with the session's last heartbeat as last_seen where that is
-// later, so a session that is not gone stays known whether or not its heartbeat rewrites its
-// record.
+// be skipped (KnownSessions.RecordWithin, RecordRegistrationWithin): a full registration rewrites
+// an unchanged record once it is this old, whatever the number of registrations and however many
+// listeners serve the session. A heartbeat that changes nothing writes no record at all (the
+// listener's unchanged path), so a record's last_seen is not the session's last heartbeat, and
+// nothing reads it as liveness: the session entry (SessionBucket) is the store that answers that.
+// While the session changes nothing, last_seen lags its heartbeat until the sweep's touch, which
+// writes the record once no write has moved its last_seen for knownSessionTouchAge, with the
+// session's last heartbeat as last_seen where that is later, so a session that is not gone stays
+// known whether or not its heartbeat rewrites its record; and the session reaper writes a gone
+// session's last heartbeat into the record before it deletes the entry
+// (SessionRegistry.ReapSessions).
 const KnownSessionRefreshAge = 10 * time.Minute
 
 // knownSessionSweepInterval is how often the store's sweep makes its pass (sweepUntilStopped): it
@@ -183,9 +187,6 @@ type knownSessionsOpts struct {
 	// bucketWrap wraps the bucket's legacy handle (WithKnownSessionBucketWrap), nil unless a test
 	// sets it.
 	bucketWrap func(nats.KeyValue) nats.KeyValue
-	// beforeClear runs before an admission clears another principal from a record
-	// (WithKnownSessionBeforeClear), nil unless the listener or a test sets it.
-	beforeClear func()
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -279,14 +280,6 @@ func WithKnownSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) KnownSes
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
 }
 
-// WithKnownSessionBeforeClear sets a function an admission calls when it begins to clear another
-// principal from a session's record, before the clear sends its first bucket write
-// (AdmitRegistration, clearPrincipal), whether or not that write lands, so what it counts is the
-// clear's attempt. A store opened without it calls nothing.
-func WithKnownSessionBeforeClear(before func()) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.beforeClear = before }
-}
-
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
 // (openKnownBucket), knownBucketOpenWait unless a test or a test build sets another: a test whose
 // user may not open the bucket shortens it to read the store that did not open without waiting out
@@ -363,13 +356,11 @@ type KnownSessions struct {
 	// touches are the sessions whose records the sweep touches (touchDue), none unless the
 	// listener passed them (WithKnownSessionTouches).
 	touches KnownSessionTouches
-	// counters count the sweep's bucket writes (WithKnownSessionCounters), bucketWrap wraps the
-	// handle each attempt opens (WithKnownSessionBucketWrap), and beforeClear runs before an
-	// admission's clear (WithKnownSessionBeforeClear); none is set unless the listener or a test
-	// passed it.
-	counters    KnownSessionCounters
-	bucketWrap  func(nats.KeyValue) nats.KeyValue
-	beforeClear func()
+	// counters count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps
+	// the handle each attempt opens (WithKnownSessionBucketWrap); neither is set unless the
+	// listener or a test passed it.
+	counters   KnownSessionCounters
+	bucketWrap func(nats.KeyValue) nats.KeyValue
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -466,7 +457,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
-		beforeClear:  opts.beforeClear,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -990,9 +980,9 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // RecordWithin writes record, stamped with the store's clock, its bucket write waiting no longer
 // than ctx, nor past the loss of the connection it goes out on (bus.BoundedOn): an HTTP route
 // passes its request's own context. A record whose content equals the one the store holds is not
-// written while that one is younger than
-// KnownSessionRefreshAge, so a session's 90-second heartbeat costs one write per refresh age
-// rather than one per heartbeat. What that skip compares is this listener's own copy of the record
+// written while that one is younger than KnownSessionRefreshAge, so writes that repeat the same
+// content, a full registration's among them (RecordRegistrationWithin), cost one write per refresh
+// age. What that skip compares is this listener's own copy of the record
 // (cachedKeeping), never the bucket: the record as this listener's watcher last delivered it, or
 // as this listener's own write left it (store.Registry.UpsertWithin, by contrast, reads the stored
 // row). A record another listener wrote is therefore compared as this listener's watcher last
@@ -1042,7 +1032,7 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, s
 // be behind a registration of the session as another principal through another listener, made
 // before the admission or after it, and skipping on it alone would answer the registration as
 // recorded while that principal stands as the one the session last registered as. That costs each
-// heartbeat the copy throttles one leader read. A skip the leader does not confirm, or does not
+// registration the copy throttles one leader read. A skip the leader does not confirm, or does not
 // answer for, is the registration's compare-and-swap write instead.
 //
 // A registration's write is one compare-and-swap at its admission's revision: a write another one
@@ -1189,12 +1179,11 @@ const knownKeepAttempts = 3
 // followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session the
 // store holds no record of writes nothing, since a stop carries no topics of its own to record.
 //
-// The write is made whatever the refresh-age throttle would say. A live session rewrites its
-// record at least once per KnownSessionRefreshAge, so at a clean stop the stored record is almost
-// always younger than that and an unchanged-content write would be skipped, leaving last_seen up
-// to a refresh age before the stop - which a send to the stopped session answers and both tools
-// print. A stop is one write per session lifetime, so the throttle buys nothing here. sent is the
-// series the caller counts this call's bucket writes on, nil for none (writeWithin).
+// The write is made whatever the refresh-age throttle would say: a record a full registration
+// wrote less than KnownSessionRefreshAge before the stop would be skipped as unchanged, leaving
+// last_seen before the stop - which a send to the stopped session answers and both tools print. A
+// stop is one write per session lifetime, so the throttle buys nothing here. sent is the series
+// the caller counts this call's bucket writes on, nil for none (writeWithin).
 func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
 	if s == nil {
 		return nil

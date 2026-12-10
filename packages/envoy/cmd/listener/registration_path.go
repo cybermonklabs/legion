@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -23,7 +22,7 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 		d.sessions.OnChange(func(sessionID string) {
 			entry, err := d.sessions.Get(sessionID)
 			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(sessionID, causeEntryWrittenByAnother)
+				d.consumers.registrations.mark(sessionID)
 			}
 		})
 	})
@@ -69,9 +68,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||
-		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, func(a, b filterLeftOut) bool {
-		return a.topic == b.topic && a.merged == b.merged && slices.Equal(a.mates, b.mates)
-	}) {
+		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, filterLeftOut.equal) {
 		return registeredSession{}, nil
 	}
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
@@ -90,7 +87,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	written, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {
-		m.registrations.mark(body.SessionID, causeEntryWrittenByAnother)
+		m.registrations.mark(body.SessionID)
 		if err != nil {
 			return registered, &sessionEntryWriteError{cause: err}
 		}
@@ -105,7 +102,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, plan store.InterestPlan) map[string]struct{} {
 	var uncaptured map[string]struct{}
 	for _, topic := range requested {
-		if bus.ReachesPrivateStreamSubject(sessionID, topic, plan.Roles) || slices.Contains(plan.LeftOut, topic) {
+		if plannedOut(sessionID, topic, plan) {
 			continue
 		}
 		if m.stream.ReachesNoSession(topic) && !m.stream.DeployedStreamCaptures(topic) {
@@ -134,7 +131,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 		registered.delivery.answer = &answer
 	}
 	for topic := range uncaptured {
-		if bus.ReachesPrivateStreamSubject(body.SessionID, topic, registered.plan.Roles) || slices.Contains(registered.plan.LeftOut, topic) {
+		if plannedOut(body.SessionID, topic, registered.plan) {
 			delete(uncaptured, topic)
 		}
 	}
@@ -154,19 +151,15 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	})
 }
 
-func logRegistration(logger *logging.Logger, body listenerwire.SubscribeRequest, unchanged bool) {
-	level := slog.LevelInfo
+// registrationLogLevel is the level of the lines a registration writes of its own: Info on the
+// full path, and Debug on the unchanged path, which writes no Info line.
+func registrationLogLevel(unchanged bool) slog.Level {
 	if unchanged {
-		level = slog.LevelDebug
+		return slog.LevelDebug
 	}
-	logger.LogEvent(level, "listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion))
+	return slog.LevelInfo
 }
 
-// stoppedLastSeen takes an entry's heartbeat while it stands, and otherwise the later of the
-// remembered heartbeat and known record, whose time can be a later clean stop.
-func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, known session.KnownSession) int64 {
-	if entry.UpdatedAt != 0 {
-		return entry.UpdatedAt
-	}
-	return max(sessions.LastSeen(sessionID), known.LastSeen)
+func logRegistration(logger *logging.Logger, body listenerwire.SubscribeRequest, unchanged bool) {
+	logger.LogEvent(registrationLogLevel(unchanged), "listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion))
 }

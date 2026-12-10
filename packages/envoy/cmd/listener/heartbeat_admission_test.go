@@ -229,7 +229,7 @@ func newAdmissionCase(t *testing.T, name string) *admissionCase {
 // which clears the principal the session's record names and so moves the record's revision. It
 // runs inside a bucket call of rig A where the row plants it, so it reports a failure and returns.
 func (a *admissionCase) admitOther(t *testing.T) {
-	if _, err := a.other.known.AdmitRegistration(testwait.Context(t), a.s.id, admissionOther, nil); err != nil {
+	if _, err := a.other.known.AdmitRegistration(testwait.Context(t), a.s.id, admissionOther, nil, nil); err != nil {
 		t.Errorf("admit another principal's registration of %s: %v", a.s.id, err)
 	}
 }

@@ -18,12 +18,16 @@ const (
 	// the later of the row's last write and the session's last heartbeat, before the reaper
 	// stops or deletes it.
 	InterestReapGrace = 10 * time.Minute
-	// InterestRefreshAge is the most an interest row's UpdatedAt may lag its session's last
-	// heartbeat: a writer may skip rewriting an unchanged row younger than this, and must
-	// rewrite it once it reaches this age. Reap adds it to the grace window, so where the
-	// listener knows no heartbeat of the session and the grace counts from the row's last write
-	// alone, a skipped rewrite never shortens the grace a paused session gets after its last
-	// heartbeat.
+	// InterestRefreshAge is how young an unchanged interest row must be for a write that merges
+	// into it to leave it alone (interestRow): a full registration rewrites an unchanged row once
+	// it reaches this age. A heartbeat that changes nothing writes no row at all (the listener's
+	// unchanged path), so nothing bounds how far a live row's UpdatedAt lags its session's last
+	// heartbeat while the session changes nothing. Reap therefore counts a row's age from the
+	// later of its UpdatedAt and the session's last heartbeat, which the listener answers from its
+	// session copy, and adds this age to the grace window (InterestReapAllowance). Where the
+	// listener knows no heartbeat of the session, the grace counts from the row's last write
+	// alone, which can be older than that heartbeat by any span, and Reap stops such a row with
+	// subscriptions to keep however old that write is, rather than delete it.
 	InterestRefreshAge = 5 * time.Minute
 	// StoppedInterestRetention is the session's life as Envoy counts it. Reap stops a dead
 	// session's row, keeping its subscriptions, while the later of the row's last write and the
@@ -41,9 +45,10 @@ const (
 // InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest
 // row that is not stopped, counted from the later of the row's last write and the session's last
 // heartbeat: grace, the window the session is given after its last heartbeat, plus
-// InterestRefreshAge, the most the row's last write may lag that heartbeat. A row exactly that
-// old is left as it is. The session copy keeps a departed session's last heartbeat for
-// session.LastSeenMemory (2 hours) unless the listener sets another retention
+// InterestRefreshAge. The row's last write can lag that heartbeat by any span while the session
+// changes nothing, so the allowance counts from the heartbeat wherever the listener knows it. A
+// row exactly that old is left as it is. The session copy keeps a departed session's last
+// heartbeat for session.LastSeenMemory (2 hours) unless the listener sets another retention
 // (session.WithLastSeenRetention), which outlasts this allowance, so the reaper knows the last
 // heartbeat of a session that left while the listener ran. A listener that started after the
 // session's entry left the session bucket knows none, and Reap then counts from the row's last

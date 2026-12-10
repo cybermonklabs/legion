@@ -14,16 +14,14 @@ import (
 // consumer for it, consumer delivery, the plugin's epoch and the sequence that consumer starts
 // at. The entry's Port is left 0: a registration naming one is refused before it reaches here
 // (subscribeHandler).
-// An optional retained entry supplies only the unknown JSON keys and repository gap mark; all
-// registration fields are built from the current body and delivery.
-func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID string, delivery sessionDeliveryOutcome, projects []string, retained ...session.SessionEntry) session.SessionEntry {
+// retained, the zero entry for none, supplies only the unknown JSON keys and the repository gap
+// mark of the entry a registration wrote before; every registration field is built from the
+// current body and delivery.
+func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID string, delivery sessionDeliveryOutcome, projects []string, retained session.SessionEntry) session.SessionEntry {
 	if projects == nil {
 		projects = []string{}
 	}
-	var entry session.SessionEntry
-	if len(retained) != 0 {
-		entry = retained[0]
-	}
+	entry := retained
 	entry.Port, entry.MachineID = 0, machineID
 	entry.Dir, entry.Title = body.Dir, body.Title
 	if entry.Capabilities == nil || !slices.Equal(entry.Capabilities, body.Capabilities) {

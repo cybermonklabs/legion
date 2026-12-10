@@ -571,7 +571,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		// that build no target leaves the fence something different (registeredFinding).
 		switch found {
 		case registeredRecordGone:
-			m.registrations.mark(sessionID, causeDeleteRepairReadFailed)
+			m.registrations.mark(sessionID)
 			askAfterDelete()
 			// The session is gone: the bucket holds no record of it, so no heartbeat of it
 			// registers again and nothing sets a filter this repair leaves. Whether a pass of
@@ -584,7 +584,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			// is a window in.
 			return 0, filterWriteSettled
 		case registeredReadFailed:
-			m.registrations.mark(sessionID, causeDeleteRepairReadFailed)
+			m.registrations.mark(sessionID)
 			askAfterDelete()
 			// What the bucket holds went unread, so this pass plans nothing and puts no filter
 			// anywhere; what stands is what the pass before it left (registeredTarget).
@@ -598,7 +598,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		result.created = result.created || start.Created
 		switch {
 		case err != nil:
-			m.registrations.mark(sessionID, causeConsumerUnconfirmed)
+			m.registrations.mark(sessionID)
 			askAfterDelete()
 			m.logger.Warn("listener could not repair the consumer of a session the bucket holds a record for",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
@@ -610,7 +610,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 				return 0, filterWriteNotMade
 			}
 		case start.Created:
-			m.registrations.mark(sessionID, causeConsumerRecreated)
+			m.registrations.mark(sessionID)
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
@@ -630,7 +630,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 	case !filterLeftUnconfirmed(result.err):
 	case after == repairAfterDelete && result.created:
 		// The delete's own rewrite carries this end to the listener that answers the session.
-		m.registrations.mark(sessionID, causeFilterUnconfirmed)
+		m.registrations.mark(sessionID)
 	default:
 		m.filterUnconfirmed(sessionID)
 	}
@@ -958,10 +958,7 @@ func versionPart(version string, i int) (int, bool) {
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
 func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
-	var delivery listenerwire.SubscribeDelivery
-	if body.Delivery != nil {
-		delivery = *body.Delivery
-	}
+	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
 		// A registration that asks for no consumer, from a client that reads no relay frame it did
 		// not ask for, asks for nothing this listener delivers. It is told so rather than left
@@ -1592,6 +1589,12 @@ func (l filterLeftOut) kind() string {
 		return "no_notifications_prefix"
 	}
 	return "merges_into_private"
+}
+
+// equal reports whether l and other leave out the same topic for the same reason, the same mates
+// included.
+func (l filterLeftOut) equal(other filterLeftOut) bool {
+	return l.topic == other.topic && l.merged == other.merged && slices.Equal(l.mates, other.mates)
 }
 
 // warning is the sentence a registration's answer names l's topic in (subscribeHandler): that it

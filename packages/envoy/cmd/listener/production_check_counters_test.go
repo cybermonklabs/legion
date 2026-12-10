@@ -220,15 +220,16 @@ type productionCounterRig struct {
 	interests, knownRows, sessions             nats.KeyValue
 }
 
-func newProductionCounterRig(t *testing.T, clients ...*bus.Client) *productionCounterRig {
+// newProductionCounterRig opens the counter rig on client, or on a client of its own where client
+// is nil.
+func newProductionCounterRig(t *testing.T, client *bus.Client) *productionCounterRig {
 	t.Helper()
 	start := time.Now().Truncate(time.Millisecond)
 	r := &productionCounterRig{start: start, met: metrics.New(), stamp: clocktest.New(start), interestTimers: clocktest.New(start), knownTimers: clocktest.New(start), interestWrites: &bucketWriteProbe{}, knownWrites: &bucketWriteProbe{}, sessionWrites: &bucketWriteProbe{}}
 	r.counters = newProductionCheckCounters(r.met)
-	if len(clients) == 0 {
+	r.client = client
+	if r.client == nil {
 		r.client = setupPublishTestClient(t)
-	} else {
-		r.client = clients[0]
 	}
 	r.harness = newListenerDeliveryHarnessWith(t, r.client, []store.OpenOption{
 		store.WithClock(r.stamp.Now), store.WithTimerClock(r.interestTimers),
@@ -363,7 +364,7 @@ func (r *productionCounterRig) seedInterest(t *testing.T, chunked bool) {
 func (r *productionCounterRig) seedKnown(t *testing.T, chunked bool) {
 	t.Helper()
 	record := session.KnownSession{SessionID: "ses_counter", Title: "known counter", Topics: counterTopics(chunked), Principal: "counter@example.com"}
-	admission, err := r.known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil)
+	admission, err := r.known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +470,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			covered[row.path] = true
 		}
 		t.Run(row.name, func(t *testing.T) {
-			r := newProductionCounterRig(t)
+			r := newProductionCounterRig(t, nil)
 			productionCounterSamples(t, r.met, true)
 			var orphan string
 			switch row.path {
@@ -629,7 +630,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		})
 	}
 	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
-		r := newProductionCounterRig(t)
+		r := newProductionCounterRig(t, nil)
 		productionCounterSamples(t, r.met, true)
 		if r.interestWrites.KeyValue == nil {
 			t.Fatal("the interest bucket wrapper was not installed, so refused deletes cannot be observed")
@@ -729,7 +730,7 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"InterestReaperStopped", "InterestReaperDeleted", "InterestChunksCollected", "KnownSessionRefreshes", "KnownSessionChunksCollected"} {
 		t.Run(path, func(t *testing.T) {
-			r := newProductionCounterRig(t)
+			r := newProductionCounterRig(t, nil)
 			var orphan string
 			switch path {
 			case "InterestReaperStopped", "InterestReaperDeleted":
@@ -831,7 +832,10 @@ type counterWindow struct {
 	outside   [3]int64
 }
 
-func newCounterTermRig(t *testing.T, owns ...bool) *termWeightRig {
+// newCounterTermRig is the term rig on a NATS server of its own whose max payload is 64 KiB
+// (recordSizeBus), so a grown record is stored in chunks, its relays started and given the
+// machine's durable binding where owns is true.
+func newCounterTermRig(t *testing.T, owns bool) *termWeightRig {
 	t.Helper()
 	client, _ := recordSizeBus(t, 0)
 	r := &termWeightRig{productionCounterRig: newProductionCounterRig(t, client)}
@@ -844,7 +848,7 @@ func newCounterTermRig(t *testing.T, owns ...bool) *termWeightRig {
 	})
 	r.routes = http.NewServeMux()
 	registerV1Routes(r.routes, r.deps, "test-machine", logging.NewWithWriter("test", io.Discard))
-	if len(owns) > 0 && owns[0] {
+	if owns {
 		ownTermWeightRig(t, r)
 	}
 	return r
@@ -859,7 +863,6 @@ func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 		t.Fatal(err)
 	}
 	relays.clock = clocktest.New(r.start)
-	relays.checkCounters = r.counters
 	t.Cleanup(func() {
 		testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
 	})
@@ -1043,7 +1046,7 @@ func counterOtherPrincipal(t *testing.T, r *termWeightRig, id string) {
 		t.Fatal("the known store's copy has no full record before the principal change")
 	}
 	record.Principal = "earlier@example.com"
-	admission, err := r.known.AdmitRegistration(testwait.Context(t), id, record.Principal, nil)
+	admission, err := r.known.AdmitRegistration(testwait.Context(t), id, record.Principal, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1200,7 +1203,7 @@ func runRecordCounterRows(t *testing.T) {
 		{name: "rollback empties claimant row", term: "role_claim"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newCounterTermRig(t)
+			r := newCounterTermRig(t, false)
 			const id, role = "ses_counter", "legion-counter-controller"
 			topics := growCounterRecords(t, r, id)
 			if strings.HasPrefix(row.name, "edge prune") {
@@ -1373,7 +1376,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		for _, state := range []string{"absent", "marker"} {
 			for _, old := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s old=%t", term, state, old), func(t *testing.T) {
-					r := newCounterTermRig(t)
+					r := newCounterTermRig(t, false)
 					const id = "ses_counter"
 					r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter"))
 					if _, err := r.harness.registry.Remove(testwait.Context(t), id, nil, store.RoleReleaseAuthority{}, nil); err != nil {
@@ -1416,7 +1419,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		}
 	}
 	t.Run("administrative delete retries a server-written replacement", func(t *testing.T) {
-		r := newCounterTermRig(t)
+		r := newCounterTermRig(t, false)
 		const id = "ses_counter"
 		r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", "notifications.team.counter"))
 		if _, err := r.interests.Put("ses_counter_source", []byte(`{"session_id":"ses_counter_source","machine_id":"test-machine","topics":[]}`)); err != nil {
@@ -1458,7 +1461,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 func runEdgeCounterRows(t *testing.T) {
 	for _, kind := range []string{"renewal", "gap_mark_set", "gap_mark_clear", "gap_mark_set loses first compare-and-swap"} {
 		t.Run(kind, func(t *testing.T) {
-			r := newCounterTermRig(t)
+			r := newCounterTermRig(t, false)
 			const id = "ses_counter"
 			if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"COUNTER"}}); err != nil {
 				t.Fatal(err)
@@ -1540,7 +1543,7 @@ func runReapCounterRows(t *testing.T) {
 		{name: "answer lost after commit", lost: true}, {name: "entry delete loses", deleteLoses: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newCounterTermRig(t)
+			r := newCounterTermRig(t, false)
 			const id = "ses_counter"
 			if row.chunked {
 				growCounterRecords(t, r, id)
@@ -1627,7 +1630,7 @@ func runRepairCounterRows(t *testing.T) {
 
 func runRepairCounterSite(t *testing.T, site string) {
 	t.Helper()
-	r := newCounterTermRig(t)
+	r := newCounterTermRig(t, false)
 	const id = "ses_counter"
 	ctx := testwait.Context(t)
 	r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", "notifications.team.counter"))

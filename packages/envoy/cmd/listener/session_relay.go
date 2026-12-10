@@ -231,8 +231,9 @@ const (
 // each relay runs on a goroutine of its own.
 type sessionRelays struct {
 	delivery *sessionDelivery
-	// checkCounters holds this listener's production-check series for edge entry writes. No
-	// edge entry write counts on it yet.
+	// checkCounters holds this listener's production-check series for the edge entry writes the
+	// relays send, the gap marks they set and clear (noteRepositoryGap, repositoryGapSent):
+	// startSessionRelays takes the delivery's.
 	checkCounters productionCheckCounters
 	// cfg is the delivery configuration a role message whose role another session holds is
 	// copied through (takeOverFrame): the role's claim read, the copy to its kept lane and the
@@ -1124,7 +1125,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		switch outcome {
 		case relayEnded:
 			if ctx.Err() == nil {
-				m.delivery.registrations.mark(run.sessionID, causeConsumerMissing)
+				m.delivery.registrations.mark(run.sessionID)
 			}
 			return
 		case relayReconnected:
@@ -1273,7 +1274,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	start, err := m.delivery.consumers.RestartAtFloor(callCtx, sessionID, filter)
 	if start.Created || err != nil && !consumerCallAnswered(err) {
-		m.delivery.registrations.mark(sessionID, causeConsumerRecreated)
+		m.delivery.registrations.mark(sessionID)
 	}
 	// A restart the server answered with a refusal left no filter of this row on the consumer; a
 	// restart whose answer did not come back may have created it on that filter, so it is settled
@@ -1370,14 +1371,14 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
-		m.delivery.registrations.mark(sessionID, causeConsumerMissing)
+		m.delivery.registrations.mark(sessionID)
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrRequestLostWithConnection):
 		m.logger.Info("session relay restart lost a call with its connection; restarting at the ack floor at once", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayReconnected
 	case consumerGrantRefused(err):
-		m.delivery.registrations.mark(sessionID, causeConsumerMissing)
+		m.delivery.registrations.mark(sessionID)
 		m.delivery.refused(sessionID, err)
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	default:
@@ -1417,7 +1418,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// starts the relay again (apply).
 	if m.repositories != nil {
 		if _, admitted := m.delivery.admissions.of(sessionID); !admitted {
-			m.delivery.registrations.mark(sessionID, causeConsumerMissing)
+			m.delivery.registrations.mark(sessionID)
 			m.logger.Info("edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener",
 				slog.String("session_id", sessionID))
 			return relayEnded

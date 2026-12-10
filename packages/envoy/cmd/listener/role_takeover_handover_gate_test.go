@@ -511,7 +511,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	t.Run("case: a registration as another principal cleared the replaced session's record", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_g")
 		registerAs(t, known, "service:example-fleet", "ses_gate_unit_cleared")
-		if _, err := known.AdmitRegistration(testwait.Context(t), "ses_gate_unit_cleared", "service:another-fleet", nil); err != nil {
+		if _, err := known.AdmitRegistration(testwait.Context(t), "ses_gate_unit_cleared", "service:another-fleet", nil, nil); err != nil {
 			t.Fatalf("admit ses_gate_unit_cleared's registration as another principal: %v", err)
 		}
 		refused(t, known, "ses_gate_unit_cleared", "ses_gate_unit_claimant_g", unrecorded("ses_gate_unit_cleared"))
