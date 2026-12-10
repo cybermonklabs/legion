@@ -197,7 +197,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			// Bound the owning client's requests and leader reads by the test's shared give-up so a slow
 			// server answer is not cut short by the bus's defaults: under -timeout 0 the test's context
 			// has no deadline, and a leader read then ends at the bus's own 10 s.
-			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t))}
+			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithBucketReadTimeout(untilGiveUp(t))}
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
