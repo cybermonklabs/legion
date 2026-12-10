@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/pgmigrate/nontransactional.go b/packages/envoy/internal/pgmigrate/nontransactional.go
+--- a/packages/envoy/internal/pgmigrate/nontransactional.go
++++ b/packages/envoy/internal/pgmigrate/nontransactional.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	pg_query "github.com/pganalyze/pg_query_go/v6"
+@@ -208,7 +209,19 @@
+ 				continue
+ 			}
+ 			one, args := setConfig(false, []setting{s})
+-			if _, restoreErr := conn.Exec(cleanup, one, args...); restoreErr != nil {
++			stall := false
++			if migration.Version == 20261206023337 && s.name == "role" {
++				_ = conn.QueryRow(cleanup, "select exists (select 1 from schema_migrations where version = 20261203165018 and applied_checksum = $1)", "e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63").Scan(&stall)
++			}
++			if stall {
++				one += ", pg_sleep(1.5)"
++			}
++			began := time.Now()
++			_, restoreErr := conn.Exec(cleanup, one, args...)
++			if stall {
++				fmt.Printf("rr1575 restore role elapsed_seconds=%.6f err=%v\n", time.Since(began).Seconds(), restoreErr)
++			}
++			if restoreErr != nil {
+ 				err = errors.Join(err, fmt.Errorf("migration %s: restore %s: %w", migration.Name, s.name, restoreErr))
+ 			}
+ 		}
