@@ -346,6 +346,47 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 	}
 }
 
+// A settlement of a pull request whose row the record keeps under the other name of a configured
+// rename pair moves that row to the name its issue's record keeps (putPullRequest, issueSpelling)
+// and, while the tree waits on a person, marks the row it moved as holding the settlement
+// (markHeldChecks): the mark is written under the name the row now has, so the settlement applies
+// and the implementer, which pushes, is woken by nothing. The control, with no question open,
+// moves the row the same way and marks nothing.
+//
+// The fault it catches is a mark written under the name the settlement carried (its control:
+// markHeldChecks keyed by the caller's copy of the pull request, which keeps the old name after
+// the move, under which the mark matches no row and the settlement's whole transaction fails).
+func TestAHeldSettlementOfAMovedRowMarksTheRowUnderItsNewName(t *testing.T) {
+	t.Parallel()
+	for _, waits := range []bool{true, false} {
+		name := "control: no question open"
+		if waits {
+			name = "with the question open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedRenamedTree(t, pool, "cybermonklabs/legion")
+			if waits {
+				waitsOnThePerson(t, pool)
+			}
+			applyFacts(t, pool, renamedEngine(renamedLegion))("settled", intake.PullRequestChecks{Repo: "cybermonklabs/legion", Number: 42,
+				HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 7}}, Generation: 9, Snapshot: "red-head",
+				Failing: []string{"ci"}, Cancelled: []string{}})
+			pr := storedPullRequest(t, pool, "sjawhar/legion", 42)
+			if pr == nil || pr.Repo != "sjawhar/legion" || pr.CheckedHead != headOne {
+				t.Fatalf("LEGION-209's pull request = %+v, want the row moved to sjawhar/legion with the settlement of %s", pr, headOne)
+			}
+			if waits && (pr.HeldChecks == nil || pr.HeldChecks.Head != headOne) {
+				t.Fatalf("the moved row holds the mark %+v, want one of %s", pr.HeldChecks, headOne)
+			}
+			if !waits && pr.HeldChecks != nil {
+				t.Fatalf("the moved row holds the mark %+v with no question open, want none", *pr.HeldChecks)
+			}
+		})
+	}
+}
+
 // snapshotPhaseRow is role's row among rows, which a snapshot already read; handoff_test.go's
 // phaseRowOf reads the record itself.
 func snapshotPhaseRow(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {

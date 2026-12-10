@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    The `legion-worker`, `legion-architect` and `legion-retro` skills tell each role that pushes to
+    push nothing while its tree waits on a person, except the push an update message or a
+    phase-ended message asks for. A tree waits on a person while its root holds an open question on
+    the person's turn, or its spec's approval request waiting on the person. During the wait the
+    daemon sends a role that pushes no merge-forward message, conflict notice or CI message, save the
+    hold of a merge asked for before the wait began, and once the person answers it sends what it
+    held. The architect's acceptance reference moves its last round's steps into
+    `acceptance-steps.md`.
+time: 2026-12-10T22:43:55.632490833Z
+custom:
+    Issue: pr8661

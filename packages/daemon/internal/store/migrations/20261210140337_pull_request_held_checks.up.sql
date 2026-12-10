@@ -12,8 +12,10 @@
 -- There is no down file and no way back: migrations here are forward-only. The release before
 -- names each column of pull_requests it reads and writes (the record store's pullRequestColumns
 -- and PutPullRequest), so it neither reads nor writes this one, and its update of a row leaves the
--- column as it stands. A rollback leaves the column standing, and a mark left on it is told once at
--- the end of a later wait on the same head, after the roll forward. Before rolling back, end each
--- tree's wait on a person or clear its merge-forward ask: an ask recorded during a wait
--- (pull_requests.merge_forward's unsent true) is sent by no release before this one.
+-- column as it stands. A rollback leaves the column standing and ends the hold: the release before
+-- reads no unsent in pull_requests.merge_forward, so it sends an ask recorded during a wait at its
+-- asked role's next ready, and its rewrites of the jsonb drop unsent and holdTold. It starts a new
+-- generation without clearing held_checks, so a mark can outlive its run; after the roll forward, a
+-- mark left on a row is told once where the tree no longer waits, at the pull request's next
+-- settlement or a pushing worker's next ready (workflow's tellMissedWaitEnd).
 alter table pull_requests add column if not exists held_checks jsonb;

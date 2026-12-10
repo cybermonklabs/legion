@@ -4,7 +4,7 @@ package workflow
 // only the one the issue merges: each task's own pull request of a plan of several (seedTasks,
 // seedTaskPRs), and a pull request the issue links in another repository (linkDeploy). Its end
 // walks each of them (resumePushes, over record.Store.PullRequestSetsOf). The tests also hold the
-// two upstream cases of one claim on two roles' steps and of an ask a wait on children drops.
+// two cases of one claim on two roles' steps and of an ask a wait on children drops.
 
 import (
 	"reflect"

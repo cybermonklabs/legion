@@ -1,7 +1,7 @@
 package workflow
 
 // A landed merge forward reaches every pushing worker the daemon told the hold of its ask, and no
-// pushing worker that neither the ask nor the hold reached (mergeForwardLanded, Design 9). The
+// pushing worker that neither the ask nor the hold reached (mergeForwardLanded). The
 // wait's end can hold a worker while the ask itself reaches no launch (askAtWaitEnd: the asked role
 // has no live launch), which leaves the ask marked never sent (record.MergeForward.Unsent); the hold
 // it sent is recorded on the ask by the role it reached (record.MergeForward.HoldTold).
@@ -27,7 +27,7 @@ import (
 // holdStartedWorker) even where the asked role has no live launch, so no row of the ask is queued
 // and the ask stays marked never sent (record.MergeForward.Unsent). The hold tells the worker to
 // wait for the landed message. A merge that lands after the wait's end must then reach that
-// worker: it was told the hold, which is the case Design 9 keeps the landed message for. Here the
+// worker: it was told the hold, which has it wait for the landed message. Here the
 // implementer's ask, carried from reviewing into merging, was recorded during the wait, the
 // implementer has no claim, and the merger is held at the wait's end; a person's forward merge
 // then lands.

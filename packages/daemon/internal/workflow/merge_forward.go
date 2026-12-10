@@ -226,9 +226,10 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 // ask is made is held by the ask itself (mergeForward), so it is the one rule of which worker a
 // hold has told to wait, which the completion fence reads too (mergedForwardRefusal), and a worker
 // it holds is one the owed route tells it owes no completion. One case reads held with no hold
-// sent: while the tree waits on a person a worker that pushes is sent none (PushHold), and the rule
-// reads no Unsent, so the owed route answers it nothing owed and the backstop arms it none until
-// the wait's end sends the hold (resumePushes).
+// sent: while the tree waits on a person a worker that pushes is sent none of an ask the wait kept
+// from ever being sent (record.MergeForward.Unsent; PushHold), and the rule reads no Unsent, so the
+// owed route answers it nothing owed and the backstop arms it none until the wait's end sends the
+// hold (resumePushes). An ask sent before the wait holds its worker as ever.
 func heldWorker(issue record.Issue, pr record.PullRequest) (claim.Role, bool) {
 	at := record.StandsAt(issue)
 	worker, _ := record.MergeForwardWorker(record.MergeForwardHold, issue, at)
@@ -719,9 +720,11 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // agent on both steps, nobody is held (holdStartedWorker), and the clause says the merge is that
 // agent's own to make. The pull request is that of the task whose running step role's own agent
 // holds (agentTask, on the plan of s, the scope the failure is read on), not that of the task that
-// merges. While the tree waits on a person (treeWait), a worker that pushes was sent no hold
-// (holdStartedWorker), though the record's rule reads it as held (heldWorker), so the clause says
-// it is held once the wait ends, which is when resumePushes sends the hold.
+// merges. While the tree waits on a person (treeWait), a worker that pushes was sent no hold of an
+// ask the wait kept from ever being sent (record.MergeForward.Unsent; holdStartedWorker), though the
+// record's rule reads it as held (heldWorker), so the clause says it is held once the wait ends,
+// which is when resumePushes sends the hold. A worker held for an ask sent before the wait is held
+// for it, and the clause says so with no condition.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (string, error) {
 	issue := s.issue
 	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, "", nil)
@@ -746,7 +749,7 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		clause += fmt.Sprintf("; the %s's step is that agent's too, so the merge is its own to make and no worker is held for it", hold.worker)
 	case hold.holds():
 		clause += fmt.Sprintf("; the %s is held for it", hold.worker)
-		if !pushesTo(hold.worker) {
+		if !asked.Unsent || !pushesTo(hold.worker) {
 			return clause, nil
 		}
 		_, waits, err := treeWait(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
@@ -856,9 +859,11 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // (oneAgent): the ask covers the hold, which would tell that agent to wait for a merge that is
 // its own to make, as mergeForward names that claim once, with the ask (addressRoles), and the
 // ready of each launch of that claim asks it again (askAgainAtLaunch). Nor does a tree that waits
-// on a person (PushHold) tell a worker that pushes (pushesTo): the ask is not sent while it waits,
-// so the hold would name a merge nobody is doing, and the end of the wait sends the ask and the
-// hold together (resumePushes). A worker that pushes nothing, the reviewer, is held as ever, as
+// on a person (PushHold) tell a worker that pushes (pushesTo) the hold of an ask the wait kept
+// from ever being sent (record.MergeForward.Unsent): no role is merging, so the hold would name a
+// merge nobody is doing, and the end of the wait sends the ask and the hold together
+// (resumePushes). An ask sent before the wait is held for as ever: its role may be merging in the
+// workspace the worker shares. A worker that pushes nothing, the reviewer, is held as ever, as
 // mergeForward holds it. workers is the issue's phases rows where the caller read them, nil for
 // none, which the hold then reads only where it would hold a worker (holdOf), and addresses the
 // worker from.
@@ -878,7 +883,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 		return err
 	}
 	worker := hold.worker
-	if pushesTo(worker) {
+	if asked.Unsent && pushesTo(worker) {
 		if waits, err := e.pushHold().holds(ctx, e.store, tx, issue, "merge-forward hold", "role", worker, "pullRequest", pr.Number,
 			"head", asked.Head); err != nil || waits {
 			return err

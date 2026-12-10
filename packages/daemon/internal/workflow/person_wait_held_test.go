@@ -245,25 +245,51 @@ func TestThePersonsWaitEndSendsTheConflictNoticeItHeld(t *testing.T) {
 	}
 }
 
-// At the end of the wait the worker the owed ask keeps waiting is held with the ask it sends
-// (resumePushes, holdStartedWorker). On the default steps the implementer was asked in testing and
-// the tester held, both delivered; with the implementer's launch 2 up when the question closes, the
-// end of the wait asks the implementer once, at launch 2, and holds the tester once.
-func TestThePersonsWaitEndHoldsTheWorkerWithTheAsk(t *testing.T) {
+// At the end of the wait the owed ask goes again to a launch it never reached (resumePushes,
+// askAtWaitEnd), and the worker it keeps waiting is held with it only where the wait held that
+// hold: where the ask was never sent (record.MergeForward.Unsent; holdStartedWorker). On the
+// default steps the implementer was asked in testing and the tester held, both delivered; with the
+// implementer's launch 2 up when the question closes, the end of the wait asks the implementer once,
+// at launch 2. The tester, told the hold before the wait, gets no second one. Where the same ask is
+// marked never sent, the wait held the tester's hold, and its end sends it with the ask.
+//
+// The fault it catches is a wait's end that holds every worker the ask keeps waiting (its control:
+// askAtWaitEnd holding the worker whatever Unsent read, under which the tester, held before the
+// wait, is held a second time).
+func TestThePersonsWaitEndHoldsOnlyAWorkerTheWaitHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
-	pool := testerHeldWhileTheImplementerMerges(t)
-	asksDelivered(t, pool, 1)
-	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = $1 and issue = 'LEGION-208' and payload->>'step' = $2`,
-		string(record.OutboxKindMergeForward), string(record.MergeForwardHold)); err != nil {
-		t.Fatalf("deliver the tester's hold: %v", err)
-	}
-	seedLaunch(t, pool, 2)
-	waitsOnThePerson(t, pool)
-	closesTheQuestion(t, pool, readsAfter(3*time.Minute))
-	want := []record.MergeForwardMessage{sentAgain(implementerAsked(phase.Testing, why), 2), heldIn(claim.RoleTester, phase.Testing, why)}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("merge-forward messages %+v once the question closed, want %+v", got, want)
+	for _, tc := range []struct {
+		name   string
+		unsent bool
+		want   []record.MergeForwardMessage
+	}{
+		{name: "the ask sent before the question opened",
+			want: []record.MergeForwardMessage{sentAgain(implementerAsked(phase.Testing, why), 2)}},
+		{name: "the ask marked never sent", unsent: true,
+			want: []record.MergeForwardMessage{sentAgain(implementerAsked(phase.Testing, why), 2), heldIn(claim.RoleTester, phase.Testing, why)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := testerHeldWhileTheImplementerMerges(t)
+			asksDelivered(t, pool, 1)
+			if _, err := pool.Exec(t.Context(), `delete from outbox where kind = $1 and issue = 'LEGION-208' and payload->>'step' = $2`,
+				string(record.OutboxKindMergeForward), string(record.MergeForwardHold)); err != nil {
+				t.Fatalf("deliver the tester's hold: %v", err)
+			}
+			if tc.unsent {
+				if _, err := pool.Exec(t.Context(), `update pull_requests set merge_forward = merge_forward || '{"unsent": true}'::jsonb
+					where issue = 'LEGION-208'`); err != nil {
+					t.Fatalf("mark the ask never sent: %v", err)
+				}
+			}
+			seedLaunch(t, pool, 2)
+			waitsOnThePerson(t, pool)
+			closesTheQuestion(t, pool, readsAfter(3*time.Minute))
+			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("merge-forward messages %+v once the question closed, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -541,24 +567,32 @@ func TestALandingDuringTheWaitTellsNoWorkerTheAskNeverReached(t *testing.T) {
 const landedUntoldLine = "workflow: a landed merge forward is told to no worker its ask never reached"
 
 // The worker-died notice of a role the merge is owed to names the worker held for it
-// (owedAskClause). While the tree waits on a person, a worker that pushes was sent no hold
-// (holdStartedWorker), so the notice says it is held once the wait ends, which is when
-// resumePushes sends the hold. The case is the implementer's ask carried from reviewing into
-// merging, recorded never sent as the wait leaves it, and the implementer's claim failing. The
-// control, with no question open, names the merger held.
+// (owedAskClause). While the tree waits on a person, a worker that pushes was sent no hold of an
+// ask the wait kept from ever being sent (record.MergeForward.Unsent; holdStartedWorker), so the
+// notice says it is held once the wait ends, which is when resumePushes sends the hold. The case is
+// the implementer's ask carried from reviewing into merging, and the implementer's claim failing.
+// An ask sent before the question opened held the merger as ever, so its notice names the merger
+// held with no condition, as the control, with no question open, does.
+//
+// The fault it catches is a clause that reads the wait alone (its control: owedAskClause adding the
+// condition whatever Unsent reads, under which the ask sent before the wait names a hold the merger
+// already has as one still to come).
 func TestTheWorkerDiedDuringTheWaitNamesTheWorkerHeldOnceItEnds(t *testing.T) {
 	t.Parallel()
-	for _, waits := range []bool{true, false} {
-		name := "control: no question open"
-		held := "; the merger is held for it"
-		if waits {
-			name = "with the question open"
-			held = "; the merger is held for it once the tree no longer waits on a person"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		waits, unsent bool
+		held          string
+	}{
+		{name: "with the question open", waits: true, unsent: true,
+			held: "; the merger is held for it once the tree no longer waits on a person"},
+		{name: "the ask sent before the question opened", waits: true, held: "; the merger is held for it"},
+		{name: "control: no question open", held: "; the merger is held for it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := seedConflictIssue(t, phase.Merging, PhaseStatus(phase.Merging), settledGreen("lint"))
-			if waits {
+			if tc.waits {
 				waitsOnThePerson(t, pool)
 			}
 			engine := readsAfter(time.Minute)
@@ -568,13 +602,13 @@ func TestTheWorkerDiedDuringTheWaitNamesTheWorkerHeldOnceItEnds(t *testing.T) {
 					return err
 				}
 				pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
-					Why: record.ConflictCheckNotGreen, AskedAt: firstConflictRead, Unsent: waits}
+					Why: record.ConflictCheckNotGreen, AskedAt: firstConflictRead, Unsent: tc.unsent}
 				return engine.store.PutPullRequest(ctx, tx, *pr)
 			})
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer})
 			died := noticesOfKind(t, pool, "LEGION-208", "worker-died")
 			want := "the implementer does not work LEGION-208's phase merging; nothing is held. The merge of main forward onto head " +
-				conflictHead + " is owed to the implementer, and its ask is sent again when the implementer starts again" + held
+				conflictHead + " is owed to the implementer, and its ask is sent again when the implementer starts again" + tc.held
 			if len(died) != 1 || died[0].Reason != want {
 				t.Fatalf("the worker-died notices are %+v, want one that reads %q", died, want)
 			}

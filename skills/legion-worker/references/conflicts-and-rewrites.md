@@ -12,7 +12,7 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 While the tree waits on a person, no role merges the base forward or pushes anything else to the pull request, whichever trigger above it reads, except the push an update message or a phase-ended message asks for, which keeps work the daemon would otherwise lose.
 The tree waits while its root has an open question on the person's turn, or its spec's approval request waiting on the person: `dispatch read --issue $LEGION_TREE` shows both.
 A push reruns CI while nothing the person will decide has changed.
-Until the person answers, the daemon sends a role that pushes no merge-forward message, conflict notice or CI message; the reviewer, which pushes nothing, is told as ever.
+Until the person answers, the daemon sends a role that pushes no merge-forward message, conflict notice or CI message, save the hold of a merge asked for before the wait began; the reviewer, which pushes nothing, is told as ever.
 Then it sends each held role what it held, and reads the pull request again where a conflict waited undecided.
 
 1. Merge the bookmark, never `@`, with the base in one new commit.

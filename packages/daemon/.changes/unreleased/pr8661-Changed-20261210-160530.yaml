@@ -7,7 +7,9 @@ body: |-
     admission reads. A merge-forward ask, a conflict notice, a merge-forward hold, a CI message and a
     CI settlement's wake of such a role are each held, and the daemon logs one line for each
     (`workflow: push held, tree waits on a person`), naming the send and the question or the
-    document and version. A merge-forward ask is still recorded on the pull request, told to no
+    document and version. A worker that starts while an ask sent before the wait is still owed is
+    held for it as ever, since the asked role may be merging in the workspace they share, and gets
+    no second hold at the wait's end. A merge-forward ask is still recorded on the pull request, told to no
     launch and marked never sent, so the architect's `checks-red`, the reviewer's hold and the
     review round read it as owed as before; a withdrawal of an ask that was never sent is recorded
     and sent to no one. A CI settlement held from a role is marked on the pull request by its head

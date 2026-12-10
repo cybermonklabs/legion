@@ -860,13 +860,14 @@ func (e *Engine) sendChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // from a role that pushes (PullRequest.HeldChecks), so the end of the wait tells each such role
 // the settlement then standing for that head (tellHeldChecks). The mark is kept on the pull
 // request's row (Store.PutHeldChecks, by its repository and number), so a restart of the daemon in
-// the middle of the wait keeps it.
+// the middle of the wait keeps it, and it is written under the name the record keeps the row by
+// (putHeldChecks).
 func (e *Engine) markHeldChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, head string) error {
 	held := &record.HeldChecks{Head: head}
 	if pr.HeldChecks != nil && *pr.HeldChecks == *held {
 		return nil
 	}
-	if err := e.store.PutHeldChecks(ctx, tx, pr.Repo, pr.Number, held); err != nil {
+	if err := e.putHeldChecks(ctx, tx, pr, held); err != nil {
 		return err
 	}
 	pr.HeldChecks = held
@@ -880,11 +881,32 @@ func (e *Engine) clearHeldChecks(ctx context.Context, tx pgx.Tx, pr *record.Pull
 	if mark == nil {
 		return nil, nil
 	}
-	if err := e.store.PutHeldChecks(ctx, tx, pr.Repo, pr.Number, nil); err != nil {
+	if err := e.putHeldChecks(ctx, tx, pr, nil); err != nil {
 		return nil, err
 	}
 	pr.HeldChecks = nil
 	return mark, nil
+}
+
+// putHeldChecks writes held as the wait's mark on pr's row (record.Store.PutHeldChecks) under the
+// name the record keeps that row by: pr's own, and then the other name of its configured rename
+// pair (ghrepo.Under). A write of the row through putPullRequest can move it to the name its
+// issue's record keeps (issueSpelling) while the caller's copy keeps the name the fact carried, so
+// the copy's name alone can match no row. The repository stays in the key: one issue can hold two
+// pull requests of one number in two repositories, a linked one beside its own. A name no pair
+// holds makes the one write it always made, with no read.
+func (e *Engine) putHeldChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, held *record.HeldChecks) error {
+	repo := pr.Repo
+	if _, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
+		stored, err := e.replacedPullRequest(ctx, tx, repo, pr.Number)
+		if err != nil {
+			return err
+		}
+		if stored != nil {
+			repo = stored.Repo
+		}
+	}
+	return e.store.PutHeldChecks(ctx, tx, repo, pr.Number, held)
 }
 
 // holdPushingRoles is roles less each role that pushes (pushesTo) where the tree of issue waits on

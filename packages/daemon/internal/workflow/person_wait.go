@@ -160,8 +160,10 @@ func (e *Engine) gateEndsWait(ctx context.Context, tx pgx.Tx, key string, before
 // queued to the claim of the worker on the asked role's step of that task (ScopeWorker) at that
 // claim's current launch, by the rule every later send of the ask follows (queueAsk): only to a
 // launch later than the one the ask was last told, and not beside a row of it still queued. The
-// hold of the phase's worker it keeps waiting goes with it where that worker pushes
-// (holdStartedWorker): the wait held that hold, and the reviewer's went when the ask was recorded.
+// hold of the phase's worker it keeps waiting goes with it where that worker pushes and the ask was
+// never sent (holdStartedWorker): the wait held only that hold. A worker an ask sent before the wait
+// keeps waiting was held for it as ever, at the ask or at its start, and gets no second hold; the
+// reviewer's went when the ask was recorded.
 // A conflict notice assigned and not yet delivered is sent to its owner's current launch
 // (tellConflictAgain). The wait held each of these, and no ready comes for a launch already up.
 // Each role whose CI message the wait held is told the settlement the wait held where it still
@@ -299,8 +301,9 @@ func (e *Engine) resumePushes(ctx context.Context, tx pgx.Tx, root record.Issue,
 // the asked role's step of that task (ScopeWorker over workers, the member's phases rows), at that
 // claim's current launch (tokenLaunch), by queueAsk's rule. A claim that failed or retired, or one
 // the daemon holds none of, reads as launch 0 and is told nothing: the ready of its next launch
-// asks (askAgainAtLaunch). The worker the ask keeps waiting is held with it where it pushes
-// (holdStartedWorker), since the wait held that hold too.
+// asks (askAgainAtLaunch). The worker the ask keeps waiting is held with it where it pushes and asked
+// was never sent (holdStartedWorker), since the wait held only that hold; asked is the record's ask
+// as the wait left it, read before queueAsk clears its mark.
 func (e *Engine) askAtWaitEnd(ctx context.Context, tx pgx.Tx, hold PushHold, s TaskScope, pr *record.PullRequest, asked record.MergeForward,
 	workers *stepWorkers) error {
 	issue := s.issue
@@ -323,7 +326,7 @@ func (e *Engine) askAtWaitEnd(ctx context.Context, tx pgx.Tx, hold PushHold, s T
 				"head", asked.Head, "launch", launch)
 		}
 	}
-	if worker, holds := heldWorker(issue, *pr); holds && pushesTo(worker) {
+	if worker, holds := heldWorker(issue, *pr); holds && asked.Unsent && pushesTo(worker) {
 		return e.holdStartedWorker(ctx, tx, issue, pr, workers)
 	}
 	return nil

@@ -109,3 +109,19 @@ func TestEveryPushRuleOfThePersonsWaitKeepsTheWorkPreservingPush(t *testing.T) {
 		roleRow("merger.md", "While your tree waits on a person, merge nothing forward and push nothing"),
 	}, personWaitWords, workPreservingPushWords)
 }
+
+// sentBeforeTheWaitWords is the exception every statement that the wait sends a pushing role no
+// merge-forward message carries: a worker held for a merge whose ask reached its role before the
+// wait began is held as ever (workflow's holdStartedWorker reads record.MergeForward.Unsent), since
+// that role may be merging in the workspace the worker shares.
+const sentBeforeTheWaitWords = "save the hold of a merge asked for before the wait began"
+
+// Each statement a pushing role reads that the wait sends it no merge-forward message names the
+// one it still sends: the hold of a merge asked for before the wait began. internal/textcheck holds
+// the worker skill's statement to the same words.
+func TestEveryNoMergeForwardStatementOfTheWaitKeepsTheHoldOfAnEarlierAsk(t *testing.T) {
+	assertParagraphsHold(t, []promptRow{
+		goRow("worker-common.md", "when the daemon wakes and tells no role that pushes and sends no merge-forward message either"),
+		roleRow("merger.md", "While the wait lasts the daemon sends you no merge-forward message"),
+	}, personWaitWords, sentBeforeTheWaitWords)
+}
