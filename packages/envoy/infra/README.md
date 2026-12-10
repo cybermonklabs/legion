@@ -306,9 +306,9 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
-| `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
-| `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
-| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the operator with a stream create or update: `true` renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the session listener, whose start then reads its streams and makes none, and `envoy-infra streams update` makes them ([`envoy-infra streams`](#envoy-infra-streams)); and beside `authCallout` it renders every static user but the auth service's without a stream create, update, delete or restore ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders nothing, and every static user with the rules it holds, callout or not: the render it always had. The deployment sets it together with `authCallout`. |
+| `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): the legacy `ENVOY_NATS_REPLICAS` setting, from 1 to 3. The listener logs it as retired and ignores it. The provisioning step takes each store's copies from the topology table, not this input: three on a clustered hub and one on a standalone server. |
+| `streamMaxBytes` | unset | At least 1 when set. It still sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)) and renders the session listener's legacy `ENVOY_STREAM_MAX_BYTES`. The listener logs that setting as retired and ignores it. The topology table, applied by the provisioning step, sets the notification stream's byte limit. |
+| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the held operator with a stream create or update. `true` renders the session listener's legacy `ENVOY_STREAMS_OPERATOR_MADE=1`; the listener reads existing stores in every mode and makes none. After the cut, held `envoy-infra streams update` makes and raises stores, and `streams lower` lowers byte and count limits ([`envoy-infra streams`](#envoy-infra-streams)). Beside `authCallout`, this input also removes stream create, update, delete and restore from every static user but the auth service's ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders no listener setting and leaves the static users' configured rules unchanged. The deployment sets it together with `authCallout`. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
@@ -3860,7 +3860,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `platformVersion` | unset | The service's Fargate platform version, set only when given. |
 | `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group, which the filters read and the alarms' descriptions name. `logGroupName`, given or `/ecs/<N>`, is at most 100 characters, since each alarm's description names it and CloudWatch takes at most 1,024 characters for one; the component refuses a longer one. |
 | `listenHost` | `0.0.0.0` | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it, so a blank one is refused. |
-| `natsReplicas` | `1` | `ENVOY_NATS_REPLICAS`, from 1 to 5. The deployer's `envoy-infra topology apply` makes the `ENVOY_NOTIFICATIONS` stream and every bucket before the listener starts, at one copy, the most `aws:NatsService`'s one server keeps ([The AWS components](#the-aws-components)); the listener makes no bucket it copies, and opens the stream and the other buckets as the apply made them. It raises a store it finds with fewer copies than this count, at start and every 30 seconds after, so leave it `1`: a server in no cluster refuses more, and the start then stops naming `ENVOY_NATS_REPLICAS`. Every Envoy program of the deployment carries the same value. |
+| `natsReplicas` | `1` | The legacy `ENVOY_NATS_REPLICAS` setting, from 1 to 5. The listener logs it as retired and ignores it. Before the listener starts, the deployer runs `envoy-infra topology apply`, which makes every declared store at one copy on `aws:NatsService`'s standalone server ([The AWS components](#the-aws-components)). The listener opens those stores and never creates or changes them. |
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
@@ -4665,7 +4665,7 @@ digest, and a serving process reports it `stale`.
 
 `apply` prints one line per item it creates and per field it changes.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
-It refuses to lower a byte limit, message limit, bucket history, age or replica count.
+It refuses a byte limit below the stored bytes, and refuses to lower a message limit, bucket history, age or replica count.
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change or a change the server cannot make in place.
 `check` sends no create, update or delete and prints one line per difference.
@@ -5539,8 +5539,8 @@ It publishes to:
   durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
   No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
   dispatch://INFRA-6344 will, and the grant is shaped to its calls:
-  - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
-    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its reads of the provisioned
+    bucket, including the leader wait;
   - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.<u>` and
     `$KV.envoy_listener.lease.<u>`: the lease's reads (`Get`) and its create, renewal and release
     (`Create`, `Update`);
@@ -5573,8 +5573,8 @@ It publishes to:
   the same for every machine, and no create or update of its stream.
   No listener of this release opens this bucket yet either; the same listener of
   dispatch://INFRA-557 and dispatch://INFRA-6344 will:
-  - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
-    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its reads of the provisioned
+    bucket, including the leader wait;
   - `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and
     `$KV.envoy_last_seen.seen.*`: every session's last-seen record, which that listener will
     write when a session registers (`Put`) and read for a lapsed session (`Get`), one token after

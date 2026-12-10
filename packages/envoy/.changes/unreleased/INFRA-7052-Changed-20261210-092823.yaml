@@ -12,10 +12,11 @@ body: |-
   topology apply`), and once the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is true the auth
   service answers the `topology` kind without its stream creates, updates and restores, so the held
   operator alone changes a stream. Apply the topology to a hub before its programs start under this
-  release: a listener or Dispatch that finds its stream or a bucket missing, or a bucket with fewer
-  copies than `ENVOY_NATS_REPLICAS`, is refused the create or the raise its start sends. Every hub
-  with a `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user renders those
-  users anew: a VM hub replaces its VM once, and a clustered hub reloads its users.
+  release: serving programs open existing stores and send no create or raise. A listener waits for
+  a missing required bucket, while the known-session bucket remains optional and is reported on
+  health and metrics. Every hub with a `listener`, `machineId`, `listenerMachineId` or
+  `dispatchMachineId` user renders those users anew: a VM hub replaces its VM once, and a
+  clustered hub reloads its users.
 time: 2026-12-10T09:28:23Z
 custom:
     Issue: INFRA-7052

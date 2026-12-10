@@ -201,11 +201,10 @@ It can create, change or delete nothing. `SessionPermissions` does not hold it, 
 reads the stream's stored messages itself; each takes its own from the consumer its listener
 relays. The same sets hold, for each key-value bucket they open, the bucket's stream's info and
 no create or update of it, nor of the notification stream: the topology makes each of them, so
-apply it (`envoy-infra topology apply`) before a program on this hub starts. A start, or the
-program's keeper every 30 seconds after, that finds a bucket with fewer copies than
-`ENVOY_NATS_REPLICAS` sends a raise, which the hub refuses. This hub is one server, which refuses
-a replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1
-(the hub's own listener sets none), and at 1 neither sends a raise.
+apply it (`envoy-infra topology apply`) before a program on this hub starts.
+This hub is one standalone server, so the apply makes every store at one copy.
+The programs read existing stores and never create them or raise their copies.
+They log `ENVOY_NATS_REPLICAS` as retired and ignore it.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
@@ -947,9 +946,9 @@ bucket's) changes the rendered users of every hub with a `listener`, a `machineI
 `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM
 once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)). Apply the
-topology to the hub (`envoy-infra topology apply`) before the upgrade: a program then finds its
-stream and buckets and makes none, and one that finds one missing, or holding fewer copies than
-`ENVOY_NATS_REPLICAS`, is refused the create or the raise its start sends.
+topology to the hub (`envoy-infra topology apply`) before the upgrade.
+Each program then opens the stores the apply made.
+A required store missing at the start prevents serving; the program sends no create or raise.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1996,11 +1995,12 @@ count by (stream_name) (
 ```
 
 A stream matches when a server holding a copy is down, when a copy is behind, or when the stream
-keeps fewer than three copies. With `natsReplicas: 3` the stream the listener creates keeps three,
-and so does every bucket `envoy-infra buckets` creates at `ENVOY_NATS_REPLICAS=3`; a stream
-another client creates with fewer always matches, so scope the query with a
-`stream_name` matcher, such as `{stream_name=~"ENVOY_NOTIFICATIONS|KV_.+"}` on both selectors,
-when the hub holds any. Each exporter scrapes its own server at its own moment, so under steady
+keeps fewer than three copies.
+On a clustered hub, the topology table declares three copies for every store, and the provisioning
+step makes them at that count.
+A stream outside that table can keep fewer, so scope the query with a `stream_name` matcher, such
+as `{stream_name=~"ENVOY_NOTIFICATIONS|KV_.+"}` on both selectors, when the hub holds any.
+Each exporter scrapes its own server at its own moment, so under steady
 writes one copy can trail another by a few messages in a single scrape: give the alert a `for`
 duration longer than a few scrapes. A stream whose every server is down has no series at all,
 which the pod-down alert covers.
