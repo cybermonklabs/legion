@@ -1,0 +1,643 @@
+--- a/dist/src/cliReporting.js
++++ b/dist/src/cliReporting.js
+@@ -18,6 +18,7 @@
+ exports.outputJson = outputJson;
+ exports.writeOutputToJson = writeOutputToJson;
+ exports.jsonStringOfOutputStage = jsonStringOfOutputStage;
++exports.writeJsonToFd = writeJsonToFd;
+ exports.writeToJson = writeToJson;
+ exports.cliErr = cliErr;
+ exports.findMainModule = findMainModule;
+@@ -32,6 +33,7 @@
+ const verbosity_1 = require("./verbosity");
+ const trace_1 = require("./runtime/trace");
+ const json_bigint_1 = __importDefault(require("json-bigint"));
++const bignumber_js_1 = __importDefault(require("bignumber.js"));
+ const evaluator_1 = require("./runtime/impl/evaluator");
+ const rng_1 = require("./rng");
+ const fs_1 = require("fs");
+@@ -43,6 +45,8 @@
+ const jsonHelper_1 = require("./jsonHelper");
+ const invariantsReporter_1 = require("./rust/invariantsReporter");
+ const errorReporter_1 = require("./errorReporter");
++const stream_1 = require("stream");
++const promises_1 = require("stream/promises");
+ const prettierimp_1 = require("./prettierimp");
+ /**
+  * Print a counterexample if the appropriate verbosity is set.
+@@ -275,15 +279,126 @@
+         console.warn(chalk_1.default.yellow(`Warning: could not determine violated invariants: ${result.value.message}`));
+     }
+ }
+-function outputJson(stage) {
+-    return jsonStringOfOutputStage(pickOutputStage(stage));
++function outputJson(stage, destination) {
++    const json = pickOutputStage(stage);
++    if (destination === undefined)
++        return jsonStringOfOutputStage(json);
++    if (typeof destination === 'number')
++        return writeJsonToFd(destination, json);
++    // A Writable supplies backpressure for pipes; writeSync on a nonblocking stdout can fail with EAGAIN.
++    return (0, promises_1.pipeline)(stream_1.Readable.from(bufferedJsonChunks(json), { objectMode: false }), destination, { end: false });
+ }
+ function writeOutputToJson(filename, stage) {
+-    const path = (0, path_1.resolve)((0, process_1.cwd)(), filename);
+-    (0, fs_1.writeFileSync)(path, outputJson(stage));
++    const fd = (0, fs_1.openSync)((0, path_1.resolve)((0, process_1.cwd)(), filename), 'w');
++    try {
++        outputJson(stage, fd);
++    }
++    finally {
++        (0, fs_1.closeSync)(fd);
++    }
+ }
+ function jsonStringOfOutputStage(json) {
++    // String transport is still required for servers that cannot read local files.
+     return json_bigint_1.default.stringify(json, jsonHelper_1.replacer);
++}
++/** Write the same compact JSON as JSONbig.stringify(json, replacer), with bounded output buffering. */
++function writeJsonToFd(fd, json) {
++    for (const buffer of bufferedJsonChunks(json)) {
++        let offset = 0;
++        while (offset < buffer.length) {
++            offset += (0, fs_1.writeSync)(fd, buffer, offset, buffer.length - offset);
++        }
++    }
++}
++function* bufferedJsonChunks(json) {
++    let chunks = [];
++    let length = 0;
++    for (const chunk of serializeJson(json)) {
++        chunks.push(chunk);
++        length += chunk.length;
++        if (length >= 65536) {
++            yield Buffer.from(chunks.join(''), 'utf8');
++            chunks = [];
++            length = 0;
++        }
++    }
++    if (length > 0)
++        yield Buffer.from(chunks.join(''), 'utf8');
++}
++/**
++ * Follow json-bigint's toJSON/replacer order, number handling and key order.
++ * Delegate quoting to json-bigint too: its Unicode escapes differ from native JSON.stringify.
++ * Shared definitions must be visited at every reference, not deduplicated.
++ */
++function* serializeJson(json) {
++    function* quote(value) {
++        yield '"';
++        for (let start = 0; start < value.length;) {
++            let end = Math.min(start + 16384, value.length);
++            // Do not split a UTF-16 surrogate pair across UTF-8 writes.
++            const last = value.charCodeAt(end - 1);
++            if (end < value.length && last >= 0xd800 && last <= 0xdbff)
++                end--;
++            yield json_bigint_1.default.stringify(value.slice(start, end)).slice(1, -1);
++            start = end;
++        }
++        yield '"';
++    }
++    const prepare = (holder, key) => {
++        let value = Reflect.get(holder, String(key));
++        const bigNumber = value != null && (value instanceof bignumber_js_1.default || bignumber_js_1.default.isBigNumber(value));
++        if (value && typeof value === 'object' && 'toJSON' in value && typeof value.toJSON === 'function') {
++            value = value.toJSON(key);
++        }
++        return { value: (0, jsonHelper_1.replacer)(String(key), value), bigNumber };
++    };
++    const present = (value) => value !== undefined && typeof value !== 'function' && typeof value !== 'symbol';
++    function* visit(value, bigNumber) {
++        if (typeof value === 'string') {
++            if (bigNumber)
++                yield value;
++            else
++                yield* quote(value);
++        }
++        else if (value === null || typeof value !== 'object') {
++            yield json_bigint_1.default.stringify(value);
++        }
++        else if (Object.prototype.toString.call(value) === '[object Array]') {
++            // json-bigint recognizes arrays by their object tag, rather than instanceof.
++            const array = value;
++            yield '[';
++            const length = array.length;
++            for (let i = 0; i < length; i++) {
++                if (i > 0)
++                    yield ',';
++                const entry = prepare(array, i);
++                if (present(entry.value))
++                    yield* visit(entry.value, entry.bigNumber);
++                else
++                    yield 'null';
++            }
++            yield ']';
++        }
++        else {
++            yield '{';
++            let first = true;
++            for (const key of Object.keys(value)) {
++                const entry = prepare(value, key);
++                if (!present(entry.value))
++                    continue;
++                if (!first)
++                    yield ',';
++                first = false;
++                yield* quote(key);
++                yield ':';
++                yield* visit(entry.value, entry.bigNumber);
++            }
++            yield '}';
++        }
++    }
++    const root = prepare({ '': json }, '');
++    if (present(root.value))
++        yield* visit(root.value, root.bigNumber);
+ }
+ /**
+  * Write json to a file.
+@@ -292,8 +407,13 @@
+  * @param json is an object tree to write
+  */
+ function writeToJson(filename, json) {
+-    const path = (0, path_1.resolve)((0, process_1.cwd)(), filename);
+-    (0, fs_1.writeFileSync)(path, jsonStringOfOutputStage(json));
++    const fd = (0, fs_1.openSync)((0, path_1.resolve)((0, process_1.cwd)(), filename), 'w');
++    try {
++        writeJsonToFd(fd, json);
++    }
++    finally {
++        (0, fs_1.closeSync)(fd);
++    }
+ }
+ // Keep this list explicit: a ProcedureStage also carries compiler internals and CLI arguments.
+ const pickOutputStage = (stage) => (0, lodash_1.pick)(stage, [
+@@ -464,4 +584,3 @@
+         }
+     }
+ }
+-//# sourceMappingURL=cliReporting.js.map
+\ No newline at end of file
+--- a/dist/src/cliReporting.d.ts
++++ b/dist/src/cliReporting.d.ts
+@@ -8,6 +8,7 @@
+ import { TlcError } from './tlc';
+ import { LookupTable } from './names/base';
+ import { TestResult } from './runtime/testing';
++import { Writable } from 'stream';
+ export type TraceHook = (index: number, status: string, vars: string[], states: QuintEx[], name?: string) => void;
+ /**
+  * Print a counterexample if the appropriate verbosity is set.
+@@ -83,15 +84,19 @@
+  */
+ export declare function processApalacheResult(res: ApalacheResult<void>, startMs: number, verbosityLevel: number, stage: TracingStage, invariantsList: string[], invariantExprs?: QuintEx[], table?: LookupTable, bounded?: boolean): Promise<CLIProcedure<TracingStage>>;
+ export declare function outputJson(stage: ProcedureStage): string;
++export declare function outputJson(stage: ProcedureStage, fd: number): void;
++export declare function outputJson(stage: ProcedureStage, stream: Writable): Promise<void>;
+ export declare function writeOutputToJson(filename: string, stage: ProcedureStage): void;
+-export declare function jsonStringOfOutputStage(json: any): string;
++export declare function jsonStringOfOutputStage(json: unknown): string;
++/** Write the same compact JSON as JSONbig.stringify(json, replacer), with bounded output buffering. */
++export declare function writeJsonToFd(fd: number, json: unknown): void;
+ /**
+  * Write json to a file.
+  *
+  * @param filename name of the file to write to
+  * @param json is an object tree to write
+  */
+-export declare function writeToJson(filename: string, json: any): void;
++export declare function writeToJson(filename: string, json: unknown): void;
+ export declare function cliErr<Stage>(msg: string, stage: ErrorData): Either<ErrResult, Stage>;
+ /**
+  * Find the main module by name.
+--- a/dist/src/cliCommands.js
++++ b/dist/src/cliCommands.js
+@@ -618,7 +618,7 @@
+     }
+     return (0, verify_1.verifyWithApalacheBackend)(prev, verifying, verbosityLevel);
+ }
+-/** output a compiled spec in the format specified in the `compiled.args.target` to stdout
++/** Output a compiled spec in the requested format to --out or stdout.
+  *
+  * @param compiled The result of a preceding compile stage
+  */
+@@ -627,6 +627,11 @@
+     const args = compiled.args;
+     const verbosityLevel = (0, cliHelpers_1.deriveVerbosity)(args);
+     const target = compiled.args.target.toLowerCase();
++    const targetFile = target === 'tlaplus' ? args.out : undefined;
++    if (target === 'tlaplus' && args.out !== undefined) {
++        // Reserve the target before conversion or backend execution; error stages must never write JSON there.
++        compiled = { ...compiled, args: { ...args, out: undefined } };
++    }
+     const removeRuns = (module) => {
+         return { ...module, declarations: module.declarations.filter(d => d.kind !== 'def' || d.qualifier !== 'run') };
+     };
+@@ -639,16 +644,23 @@
+             errors: main.value.map((0, cliHelpers_1.mkErrorMessage)(compiled.sourceMap)),
+         });
+     }
+-    const parsedSpecJson = (0, cliReporting_1.outputJson)({ ...compiled, modules: [main.value], table: compiled.table });
++    const outputStage = { ...compiled, modules: [main.value], table: compiled.table };
+     switch (target) {
+         case 'json':
+-            process.stdout.write(parsedSpecJson);
+-            return (0, either_1.right)(compiled);
++            if (args.out)
++                (0, cliReporting_1.writeOutputToJson)(args.out, outputStage);
++            else
++                await (0, cliReporting_1.outputJson)(outputStage, process.stdout);
++            // The target has already been written; outputResult must not overwrite it.
++            return (0, either_1.right)({ ...compiled, args: { ...args, out: undefined } });
+         case 'tlaplus': {
+-            const toTlaResult = await (0, compileToTlaplus_1.compileToTlaplus)(args.serverEndpoint, args.apalacheVersion, parsedSpecJson, verbosityLevel);
++            const toTlaResult = await (0, compileToTlaplus_1.compileToTlaplus)(args.serverEndpoint, args.apalacheVersion, outputStage, verbosityLevel);
+             return toTlaResult
+                 .mapRight(tla => {
+-                process.stdout.write(tla); // Write out, since all went right
++                if (targetFile)
++                    (0, fs_1.writeFileSync)(targetFile, tla);
++                else
++                    process.stdout.write(tla);
+                 return compiled;
+             })
+                 .mapLeft(err => {
+@@ -663,14 +675,14 @@
+             (0, assert_1.fail)(`Invalid option for --target`);
+     }
+ }
+-/** Write the OutputStage of the procedureStage as JSON, if --out is set
+- * Otherwise, report any stage errors to STDOUT
++/** Write stage JSON to --out for non-TLA commands. A TLA destination is reserved for generated code.
++ * Otherwise, report stage errors to stderr.
+  */
+ function outputResult(result) {
+     result
+         .map(stage => {
+         const verbosityLevel = (0, cliHelpers_1.deriveVerbosity)(stage.args);
+-        if (stage.args.out) {
++        if (stage.args.out && String(stage.args.target ?? '').toLowerCase() !== 'tlaplus') {
+             (0, cliReporting_1.writeOutputToJson)(stage.args.out, stage);
+         }
+         else if (!stage.args.outItf && stage.seed && verbosity_1.verbosity.hasResults(verbosityLevel)) {
+@@ -682,7 +694,7 @@
+         .mapLeft(({ msg, stage }) => {
+         const { args, errors, sourceCode } = stage;
+         const verbosityLevel = (0, cliHelpers_1.deriveVerbosity)(args);
+-        if (args.out) {
++        if (args.out && String(args.target ?? '').toLowerCase() !== 'tlaplus') {
+             (0, cliReporting_1.writeOutputToJson)(args.out, { ...stage, message: msg });
+         }
+         else {
+@@ -741,4 +753,3 @@
+         });
+     });
+ }
+-//# sourceMappingURL=cliCommands.js.map
+\ No newline at end of file
+--- a/dist/src/cliCommands.d.ts
++++ b/dist/src/cliCommands.d.ts
+@@ -180,13 +180,13 @@
+  * @param prev the procedure stage produced by `typecheck`
+  */
+ export declare function verifySpec(prev: CompiledStage): Promise<CLIProcedure<TracingStage>>;
+-/** output a compiled spec in the format specified in the `compiled.args.target` to stdout
++/** Output a compiled spec in the requested format to --out or stdout.
+  *
+  * @param compiled The result of a preceding compile stage
+  */
+ export declare function outputCompilationTarget(compiled: CompiledStage): Promise<CLIProcedure<CompiledStage>>;
+-/** Write the OutputStage of the procedureStage as JSON, if --out is set
+- * Otherwise, report any stage errors to STDOUT
++/** Write stage JSON to --out for non-TLA commands. A TLA destination is reserved for generated code.
++ * Otherwise, report stage errors to stderr.
+  */
+ export declare function outputResult(result: CLIProcedure<ProcedureStage>): void;
+ /**
+--- a/dist/src/compileToTlaplus.js
++++ b/dist/src/compileToTlaplus.js
+@@ -5,6 +5,9 @@
+  * See LICENSE in the project root for license information.
+  * --------------------------------------------------------------------------------- */
+ Object.defineProperty(exports, "__esModule", { value: true });
++exports.collectModuleIrIds = collectModuleIrIds;
++exports.projectStageForApalache = projectStageForApalache;
++exports.apalacheSpecJson = apalacheSpecJson;
+ exports.compileToTlaplus = compileToTlaplus;
+ /**
+  * Use apalache to convert quint parse data into TLA+
+@@ -15,7 +18,93 @@
+  * @module
+  */
+ const apalache_1 = require("./apalache");
++const cliReporting_1 = require("./cliReporting");
++const IRVisitor_1 = require("./ir/IRVisitor");
+ const tlaplusPostprocessing_1 = require("./tlaplusPostprocessing");
++/**
++ * Collect every IR node ID occurring in the final emitted module tree, including nested definitions,
++ * expressions, lambdas, formal parameters, instance override parameters, and optional type IDs.
++ *
++ * Literal values (e.g. `QuintInt.value`) are not IR IDs and are never collected.
++ */
++function collectModuleIrIds(modules) {
++    const ids = new Set();
++    const visitor = {
++        enterModule(mod) {
++            ids.add(mod.id);
++        },
++        enterDecl(decl) {
++            ids.add(decl.id);
++        },
++        enterDef(def) {
++            ids.add(def.id);
++        },
++        enterExpr(expr) {
++            ids.add(expr.id);
++        },
++        enterLambda(expr) {
++            // `IRVisitor` walks parameter type annotations but has no callback for parameter IDs themselves.
++            for (const param of expr.params) {
++                ids.add(param.id);
++            }
++        },
++        enterInstance(decl) {
++            for (const [param] of decl.overrides) {
++                ids.add(param.id);
++            }
++        },
++        enterType(type) {
++            if (type.id !== undefined) {
++                ids.add(type.id);
++            }
++        },
++    };
++    for (const mod of modules) {
++        (0, IRVisitor_1.walkModule)(visitor, mod);
++    }
++    return ids;
++}
++/**
++ * Build a post-preparation transport view containing only the metadata Apalache v0.62.4 reads:
++ * - `table`: entries keyed by module IR IDs `S`, projected to `{ kind, id, name }`;
++ * - `types`: complete existing `TypeScheme`s keyed by `S` union every retained table target's `.id`;
++ * - omits `effects` and other stage fields unread by `QuintOutput`.
++ *
++ * Does not mutate `stage` or synthesize entries that were absent from `stage.table` / `stage.types`.
++ * Must run after `convertInit`, which reads full lookup bodies and modes from the compiler stage.
++ */
++function projectStageForApalache(stage) {
++    const modules = stage.modules ?? [];
++    const moduleIds = collectModuleIrIds(modules);
++    const table = new Map();
++    const typeIds = new Set(moduleIds);
++    if (stage.table) {
++        for (const [id, def] of stage.table) {
++            if (moduleIds.has(id)) {
++                table.set(id, { kind: def.kind, id: def.id, name: def.name });
++                typeIds.add(def.id);
++            }
++        }
++    }
++    const types = new Map();
++    if (stage.types) {
++        for (const [id, scheme] of stage.types) {
++            if (typeIds.has(id)) {
++                types.set(id, scheme);
++            }
++        }
++    }
++    return {
++        stage: stage.stage,
++        modules,
++        types,
++        table,
++    };
++}
++/** Serialize the projected Apalache transport payload for a post-preparation stage. */
++function apalacheSpecJson(stage) {
++    return (0, cliReporting_1.jsonStringOfOutputStage)(projectStageForApalache(stage));
++}
+ /**
+  * Get apalache to convert quint parse data into TLA+
+  *
+@@ -25,20 +114,19 @@
+  * @param apalacheVersion
+  *  the version of Apalache to use if there is no active server connection
+  *
+- * @param parseDataJson the flattened, analyzed, parse data, in as a json string
++ * @param stage the flattened, analyzed, TLA-prepared stage (post `removeRuns` and `convertInit`)
+  *
+  * @returns right(tlaString) if parsing succeeds, or left(err) explaining the failure
+  */
+-async function compileToTlaplus(serverEndpoint, apalacheVersion, parseDataJson, verbosityLevel) {
++async function compileToTlaplus(serverEndpoint, apalacheVersion, stage, verbosityLevel) {
+     const config = {
+         source: {
+             kind: 'string',
+             format: 'qnt',
+-            content: parseDataJson,
++            content: apalacheSpecJson(stage),
+         },
+     };
+     const connectionResult = await (0, apalache_1.connect)(serverEndpoint, apalacheVersion, verbosityLevel);
+     const tlaResult = await connectionResult.asyncChain(conn => conn.tla(config));
+     return tlaResult.map(tlaplusPostprocessing_1.postprocessTlaplus);
+ }
+-//# sourceMappingURL=compileToTlaplus.js.map
+\ No newline at end of file
+--- a/dist/src/compileToTlaplus.d.ts
++++ b/dist/src/compileToTlaplus.d.ts
+@@ -7,6 +7,48 @@
+  * @module
+  */
+ import { ApalacheResult, ServerEndpoint } from './apalache';
++import { ProcedureStage, stage } from './cliCommands';
++import { QuintModule } from './ir/quintIr';
++import { LookupDefinition } from './names/base';
++import { TypeScheme } from './types/base';
++/**
++ * Subset of `LookupDefinition` read by Apalache v0.62.4's `QuintLookupTableEntry`
++ * (`QuintIR.scala:96-100`). Apalache does not deserialize definition bodies, annotations, or provenance.
++ */
++export interface ApalacheLookupEntry {
++    kind: LookupDefinition['kind'];
++    id: bigint;
++    name: string;
++}
++/**
++ * Minimal stage view consumed by Apalache v0.62.4's `QuintOutput` decoder
++ * (`QuintIR.scala:105-113`), which reads only `stage`, `modules`, `types`, and `table`.
++ */
++export interface ApalacheOutputStage {
++    stage: stage;
++    modules: QuintModule[];
++    types: Map<bigint, TypeScheme>;
++    table: Map<bigint, ApalacheLookupEntry>;
++}
++/**
++ * Collect every IR node ID occurring in the final emitted module tree, including nested definitions,
++ * expressions, lambdas, formal parameters, instance override parameters, and optional type IDs.
++ *
++ * Literal values (e.g. `QuintInt.value`) are not IR IDs and are never collected.
++ */
++export declare function collectModuleIrIds(modules: readonly QuintModule[]): Set<bigint>;
++/**
++ * Build a post-preparation transport view containing only the metadata Apalache v0.62.4 reads:
++ * - `table`: entries keyed by module IR IDs `S`, projected to `{ kind, id, name }`;
++ * - `types`: complete existing `TypeScheme`s keyed by `S` union every retained table target's `.id`;
++ * - omits `effects` and other stage fields unread by `QuintOutput`.
++ *
++ * Does not mutate `stage` or synthesize entries that were absent from `stage.table` / `stage.types`.
++ * Must run after `convertInit`, which reads full lookup bodies and modes from the compiler stage.
++ */
++export declare function projectStageForApalache(stage: ProcedureStage): ApalacheOutputStage;
++/** Serialize the projected Apalache transport payload for a post-preparation stage. */
++export declare function apalacheSpecJson(stage: ProcedureStage): string;
+ /**
+  * Get apalache to convert quint parse data into TLA+
+  *
+@@ -16,8 +58,8 @@
+  * @param apalacheVersion
+  *  the version of Apalache to use if there is no active server connection
+  *
+- * @param parseDataJson the flattened, analyzed, parse data, in as a json string
++ * @param stage the flattened, analyzed, TLA-prepared stage (post `removeRuns` and `convertInit`)
+  *
+  * @returns right(tlaString) if parsing succeeds, or left(err) explaining the failure
+  */
+-export declare function compileToTlaplus(serverEndpoint: ServerEndpoint, apalacheVersion: string, parseDataJson: string, verbosityLevel: number): Promise<ApalacheResult<string>>;
++export declare function compileToTlaplus(serverEndpoint: ServerEndpoint, apalacheVersion: string, stage: ProcedureStage, verbosityLevel: number): Promise<ApalacheResult<string>>;
+--- a/dist/src/verify.js
++++ b/dist/src/verify.js
+@@ -48,13 +48,12 @@
+         });
+     }
+     const verifyingFlat = { ...prev, modules: [mainModule.value] };
+-    const parsedSpec = (0, cliReporting_1.outputJson)(verifyingFlat);
+     if (verbosity_1.verbosity.hasProgress(verbosityLevel)) {
+         console.log(chalk_1.default.green('[TLC]') + ' Compiling to TLA+ (via Apalache)...');
+     }
+-    const tlaResult = await (0, compileToTlaplus_1.compileToTlaplus)(args.serverEndpoint, args.apalacheVersion, parsedSpec, verbosityLevel);
++    const tlaResult = await (0, compileToTlaplus_1.compileToTlaplus)(args.serverEndpoint, args.apalacheVersion, verifyingFlat, verbosityLevel);
+     if (tlaResult.isLeft()) {
+-        return (0, cliReporting_1.cliErr)('error', { ...verifying, errors: tlaResult.value.errors });
++        return (0, cliReporting_1.cliErr)(tlaResult.value.explanation, { ...verifying, errors: tlaResult.value.errors });
+     }
+     const tlcRuntimeConfig = (0, tlc_1.loadTlcConfig)(args.tlcConfig);
+     // Ensure the Apalache distribution is available locally (TLC needs the JAR)
+@@ -185,7 +184,7 @@
+     }
+     const loadedConfig = (0, cliHelpers_1.loadApalacheConfig)(prev, args.apalacheConfig);
+     const verifyingFlat = { ...prev, modules: [prev.mainModule] };
+-    const parsedSpec = (0, cliReporting_1.outputJson)(verifyingFlat);
++    const parsedSpec = (0, compileToTlaplus_1.apalacheSpecJson)(verifyingFlat);
+     const invariantsList = prev.invariants;
+     const invariantsString = invariantsList.join(' and ');
+     const stopping = prev.stoppingObservations.map(i => prev.observations[i]);
+@@ -318,4 +317,3 @@
+     }
+     return { kind: 'reached', observations: [...reached] };
+ }
+-//# sourceMappingURL=verify.js.map
+\ No newline at end of file
+--- a/dist/src/parsing/ToIrListener.js
++++ b/dist/src/parsing/ToIrListener.js
+@@ -533,7 +533,6 @@
+             if (wrappedArgs.kind !== 'app' || wrappedArgs.opcode !== 'wrappedArgs') {
+                 // the wrapped arguments should be an application
+                 // see exitArgList()
+-                console.debug(`[DEBUG] unexpected arguments found in arg list from: ${ctx.text}`);
+                 return;
+             }
+             args = wrappedArgs.args;
+@@ -555,7 +554,6 @@
+                 if (wrappedArgs.kind !== 'app' || wrappedArgs.opcode !== 'wrappedArgs') {
+                     // the wrapped arguments should be an application
+                     // see exitArgList()
+-                    console.debug(`[DEBUG] unexpected arguments found in arg list from: ${ctx.text}`);
+                     return;
+                 }
+                 args = [callee].concat(wrappedArgs.args);
+@@ -1188,7 +1186,6 @@
+     }
+     undefinedExpr(ctx) {
+         return () => {
+-            console.debug(`[DEBUG] generating undefined expr to fill hole in: ${ctx.text}`);
+             const name = '__undefinedExprGenerated';
+             // This is our undefined expr:
+             // val __undefinedExprGenerated = true; __undefinedExprGenerated }
+@@ -1209,28 +1206,24 @@
+     }
+     undefinedDeclaration(ctx) {
+         return () => {
+-            console.debug(`[DEBUG] generating undefined declaration to fill hole in: ${ctx.text}`);
+             const id = this.getId(ctx);
+             return { id, kind: 'assume', name: `_undefinedDeclaration${id}`, assumption: this.undefinedExpr(ctx)() };
+         };
+     }
+     undefinedParam(ctx) {
+         return () => {
+-            console.debug(`[DEBUG] generating undefined parameter to fill hole in: ${ctx.text}`);
+             const id = this.getId(ctx);
+             return { id, name: `__undefinedParam${id}` };
+         };
+     }
+     undefinedType(ctx) {
+         return () => {
+-            console.debug(`[DEBUG] generating undefined type to fill hole in: ${ctx.text}`);
+             const id = this.getId(ctx);
+             return { id, kind: 'var', name: 'undefinedType' };
+         };
+     }
+     undefinedVariant(ctx) {
+         return () => {
+-            console.debug(`[DEBUG] generating undefined variant to fill hole in: ${ctx.text}`);
+             return { fieldName: `__undefinedField`, fieldType: this.undefinedType(ctx)() };
+         };
+     }
+@@ -1330,7 +1323,6 @@
+         const metadata = this.destructuringMetadata.get(def.name);
+         if (!metadata) {
+             // Shouldn't happen but handle gracefully
+-            console.debug(`[DEBUG] couldn't find metadata for destructured let def: ${def.name}`);
+             const id = this.getId(ctx);
+             const letExpr = { id, kind: 'let', opdef: def, expr };
+             this.exprStack.push(letExpr);
+@@ -1429,5 +1421,4 @@
+         (0, assert_1.fail)(`internal error: violated grammar guarantee ${msg}`);
+     }
+     return x;
+-}
+-//# sourceMappingURL=ToIrListener.js.map
+\ No newline at end of file
++}
+\ No newline at end of file
+--- a/dist/src/parsing/quintParserFrontend.js
++++ b/dist/src/parsing/quintParserFrontend.js
+@@ -103,7 +103,6 @@
+         if (errors.length === 0) {
+             throw e;
+         }
+-        console.debug(`[DEBUG] ignoring listener exception in favor of parse errors. Exception: ${e}`);
+         // ignore the exception, we already have errors to report.
+         //
+         // This happens in a situation where the first part of parsing (constructing
+@@ -405,5 +404,4 @@
+             this.result = { kind: 'none' };
+         }
+     }
+-}
+-//# sourceMappingURL=quintParserFrontend.js.map
+\ No newline at end of file
++}
+\ No newline at end of file
+--- a/package.json
++++ b/package.json
+@@ -58,6 +58,7 @@
+     "@types/seedrandom": "^3.0.4",
+     "adm-zip": "^0.6.1",
+     "antlr4ts": "^0.5.0-alpha.4",
++    "bignumber.js": "^9.0.0",
+     "chalk": "^4.1.2",
+     "cli-progress": "^3.12.0",
+     "cross-spawn": "^7.0.6",

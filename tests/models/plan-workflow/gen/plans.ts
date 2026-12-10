@@ -490,6 +490,48 @@ export function renderPlanValue(p: Plan): string {
 }
 
 /**
+ * A TLA+ module of plans as data, `module`: the definitions p0, p1, ... of `plans`, in their order, and `PlansData`,
+ * the sequence of them, each a value of the type `Plan` of plan_form.qnt in the encoding that Quint's TLA+ compile
+ * writes for it: a record for a plan, a task and a step, a map as Apalache's SetAsFun of its pairs, a set of integers
+ * as a set, and a role as Apalache's Variant of its constructor's name and the unit record. The deep run's TLC parts
+ * bind the constant FAMILY_PLANS of the compiled family_data.qnt to PlansData (README.md, "The deep run's parts"),
+ * so the values must be the ones a compile of the same plans writes; gen/families.test.ts holds them to a compiled
+ * module. `comment` holds the module's comment lines, each without its `\* `. A plan's name, a TLA+ string here, is
+ * refused unless it is letters, digits, `_` and `-`, which need no escape.
+ */
+export function renderPlansData(module: string, comment: string[], plans: Plan[]): string {
+  const bool = (b: boolean) => (b ? "TRUE" : "FALSE");
+  const ints = (xs: number[]) => `{${[...new Set(xs)].sort((a, b) => a - b).join(", ")}}`;
+  const task = (d: TaskDef) =>
+    `[parent |-> ${d.parent}, sub |-> ${bool(d.sub)}, subAgent |-> ${d.subAgent}, needs |-> ${ints(d.needs)}, ` +
+    `merges |-> ${bool(d.merges)}, attests |-> ${ints(d.attests)}, hasAttests |-> ${bool(d.hasAttests)}, ` +
+    `added |-> ${bool(d.added)}]`;
+  const step = (s: StepDef) =>
+    `[task |-> ${s.task}, role |-> Variant("${ROLE_NAMES[s.role]}", [tag |-> "UNIT"]), agent |-> ${s.agent}, ` +
+    `pos |-> ${s.pos}]`;
+  const map = <T>(xs: T[], render: (x: T) => string) =>
+    `SetAsFun({${xs.map((x, i) => `<<${i}, ${render(x)}>>`).join(",\n    ")}})`;
+  for (const p of plans) {
+    if (!/^[A-Za-z0-9_-]+$/.test(p.name)) {
+      throw new Error(`plan name ${JSON.stringify(p.name)} is not letters, digits, _ and - alone`);
+    }
+  }
+  return [
+    `---- MODULE ${module} ----`,
+    "EXTENDS Integers, Apalache, Variants",
+    ...comment.map((line) => `\\* ${line}`),
+    "",
+    ...plans.map(
+      (p, i) =>
+        `p${i} == [name |-> "${p.name}",\n  tasks |-> ${map(p.tasks, task)},\n  steps |-> ${map(p.steps, step)}]\n`
+    ),
+    `PlansData == <<${plans.map((_, i) => `p${i}`).join(", ")}>>`,
+    "====",
+    "",
+  ].join("\n");
+}
+
+/**
  * The Quint module of one plan: `pure val PLAN` of the type `Plan` of plan_form.qnt, and the test
  * `shapeTest` that its shape by plan_form.qnt `shape` is the script's, the Model column of the README.
  */

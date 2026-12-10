@@ -43,13 +43,14 @@ The Bun targets declare that filegroup, including their non-source reads of the 
 The steps target adds the tool installs, frozen Bun install inputs, report wrapper and upload, ci-ok reporting and shared model result reporting.
 The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all five jobs where it reaches a target of the unit.
 
-The deep run keeps 21 approved-only parts: the setups (`deep.qnt` and `family_1232_approved.qnt`), each of the 16 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, and the simulator (`sim_deep.qnt`).
+The deep run keeps 519 approved-only parts after one compile of `family_data.qnt`: the setups (`deep.qnt`, and INFRA-1232 normal at the family's bounds), each of the 512 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, the simulator (`sim_deep.qnt`), and two equality parts on shard 0 and INFRA-1232 normal.
+Each part on the family's bounds runs TLC on the compiled module with its own plans as data; the setups part still compiles `deep.qnt` itself, because `family_data.qnt` binds no setups, and the equality parts compile their own modules on purpose, so a deep run makes four compiles (tests/models/plan-workflow/README.md, "The deep run's parts").
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
 The approved-source deep procedures check all 33 properties on the setups, simulator, families, shards and standalone corpus modules.
 The latter three have no composition input, so no composition or disposition result rests on them; the independent role-defect notice property also applies outside compositions.
 The setups use TLC directly, and the simulator's one check runs in Quint's simulator alone.
-Only the exhaustive plan-workflow parts install Java and Apalache and start the shared server.
-All 21 parts have provisional 360-minute limits.
+Only the exhaustive plan-workflow parts install Java and Apalache; the compile, the setups part and the equality parts also install the patched compile and start the shared server.
+The parts have provisional 360-minute limits, and the compile one of 240.
 The new whole-module results, exhaustive timings and runner budgets remain unmeasured.
 The model README retains the measured pre-v40 46-state finding and states the approved scope correction, owner-7 recovery witness and separate one-credit resume fixture without claiming a new pass.
 Old variant measurements do not prove these lists or limits.

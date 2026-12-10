@@ -110,6 +110,7 @@ tests/models/plan-workflow/corpus_INFRA_*_normal_approved.qnt quality-class=gene
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/changelog-packages                         quality-class=config
+.github/actions/install-model-tools/patched-files.sha256 quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell

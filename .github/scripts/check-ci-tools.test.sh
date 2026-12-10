@@ -783,6 +783,23 @@ check "exits 1" "$(is "$status" 1)"
 check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
 check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 
+echo "case: the model tools installer needs node, npm and patch for the patched compile alone"
+root=$(installer_fixture patched-compile-prerequisites Linux)
+for command_name in curl python3 sha256sum tar; do
+  ln -s "$(command -v "$command_name")" "$root/bin/$command_name"
+done
+status=0
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" --patched-compile "$root/not-installed" 2>&1) || status=$?
+check "with --patched-compile it exits 1" "$(is "$status" 1)"
+check "and prints only the missing node, npm and patch diagnostic" \
+  "$(is "$out" 'install-model-tools: missing prerequisites: node npm patch')"
+check "and does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+status=0
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" --java "$root/not-installed" 2>&1) || status=$?
+# The fixture's uname answers -s alone, so a run past the prerequisites stops at `uname -m` with its exit 99.
+check "without it, the same tree passes the prerequisites" "$(is "$status" 99)"
+check "and names no missing prerequisite" "$(is "$(contains "$out" 'missing prerequisites')" false)"
+
 # Use the real pairing helper, but fail without reaching the network if the
 # installer attempts a fetch.
 quint_installer_fixture() {

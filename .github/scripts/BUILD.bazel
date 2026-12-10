@@ -380,6 +380,26 @@ harness_test(
     ],
 )
 
+# Job test: quint-check.sh's compile and tlc-data kinds and its patched compile, with a stand-in java and quint.
+harness_test(
+    name = "quint_check_test",
+    src = "quint-check.test.sh",
+    data = [
+        "quint-check.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the equality check of plan-workflow's deep run, on two saved TLC logs and with a stand-in quint-check.sh.
+harness_test(
+    name = "plan_workflow_equality_test",
+    src = "plan-workflow-equality.test.sh",
+    data = glob(["testdata/plan-workflow-equality/**"]) + [
+        "plan-workflow-equality.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the Postgres service settings and their read-back.
 harness_test(
     name = "postgres_service_settings_test",
@@ -1305,6 +1325,7 @@ exports_files(
         "model-outcomes.sh",
         "pg-connection-ceiling.sh",
         "plan-workflow-deep-part.sh",
+        "plan-workflow-equality.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",

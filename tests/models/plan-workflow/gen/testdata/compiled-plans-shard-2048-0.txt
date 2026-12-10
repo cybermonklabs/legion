@@ -1,0 +1,399 @@
+\* Lines of the TLA+ module that patched Quint 0.35.0 compiled, with Apalache 0.62.4, from the main module
+\* shards/approved_0.qnt that `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 2048 0` writes:
+\* `quint compile --target=tlaplus --main approved_0 --invariant true --apalache-version 0.62.4 --verbosity=0`.
+\* They are, as the compile wrote them, the module's first lines with the four role constructors, the definitions of
+\* the eight plans of the shard, and their sequence, which gen/families.test.ts holds the data module of the same
+\* plans to.
+
+------------------------------ MODULE approved_0 ------------------------------
+
+EXTENDS Integers, Sequences, FiniteSets, TLC, Apalache, Variants
+
+(*
+  @type: (() => Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }));
+*)
+shard_Impl == Variant("Impl", [tag |-> "UNIT"])
+
+(*
+  @type: (() => Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }));
+*)
+shard_Other == Variant("Other", [tag |-> "UNIT"])
+
+(*
+  @type: (() => Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }));
+*)
+shard_Tester == Variant("Tester", [tag |-> "UNIT"])
+
+(*
+  @type: (() => Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }));
+*)
+shard_Review == Variant("Review", [tag |-> "UNIT"])
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p0 ==
+  [name |-> "p0",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Impl, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 0, role |-> shard_Impl, agent |-> 2, pos |-> 1]>>,
+        <<2, [task |-> 0, role |-> shard_Impl, agent |-> 3, pos |-> 2]>>,
+        <<3, [task |-> 1, role |-> shard_Impl, agent |-> 4, pos |-> 0]>>,
+        <<4, [task |-> 2, role |-> shard_Impl, agent |-> 5, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p1 ==
+  [name |-> "p2048",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Impl, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 1, role |-> shard_Impl, agent |-> 2, pos |-> 0]>>,
+        <<2, [task |-> 1, role |-> shard_Other, agent |-> 3, pos |-> 1]>>,
+        <<3, [task |-> 1, role |-> shard_Tester, agent |-> 4, pos |-> 2]>>,
+        <<4, [task |-> 2, role |-> shard_Other, agent |-> 0, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p2 ==
+  [name |-> "p4096",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Tester, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 0, role |-> shard_Tester, agent |-> 2, pos |-> 0]>>,
+        <<2, [task |-> 1, role |-> shard_Tester, agent |-> 3, pos |-> 0]>>,
+        <<3, [task |-> 1, role |-> shard_Other, agent |-> 4, pos |-> 1]>>,
+        <<4, [task |-> 2, role |-> shard_Other, agent |-> 5, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p3 ==
+  [name |-> "p6144",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Tester, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 1, role |-> shard_Impl, agent |-> 2, pos |-> 0]>>,
+        <<2, [task |-> 1, role |-> shard_Review, agent |-> 2, pos |-> 1]>>,
+        <<3, [task |-> 1, role |-> shard_Other, agent |-> 3, pos |-> 1]>>,
+        <<4, [task |-> 2, role |-> shard_Other, agent |-> 4, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p4 ==
+  [name |-> "p8192",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Review, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 0, role |-> shard_Tester, agent |-> 2, pos |-> 0]>>,
+        <<2, [task |-> 0, role |-> shard_Review, agent |-> 3, pos |-> 0]>>,
+        <<3, [task |-> 1, role |-> shard_Tester, agent |-> 4, pos |-> 0]>>,
+        <<4, [task |-> 2, role |-> shard_Review, agent |-> 5, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p5 ==
+  [name |-> "p10240",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Review, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 1, role |-> shard_Impl, agent |-> 2, pos |-> 0]>>,
+        <<2, [task |-> 1, role |-> shard_Tester, agent |-> 2, pos |-> 1]>>,
+        <<3, [task |-> 1, role |-> shard_Impl, agent |-> 3, pos |-> 2]>>,
+        <<4, [task |-> 2, role |-> shard_Review, agent |-> 4, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p6 ==
+  [name |-> "p12288",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Other, agent |-> 0, pos |-> 0]
+        >>,
+        <<1, [task |-> 0, role |-> shard_Review, agent |-> 1, pos |-> 1]>>,
+        <<2, [task |-> 0, role |-> shard_Impl, agent |-> 2, pos |-> 2]>>,
+        <<3, [task |-> 1, role |-> shard_Tester, agent |-> 3, pos |-> 0]>>,
+        <<4, [task |-> 2, role |-> shard_Review, agent |-> 4, pos |-> 0]>> })]
+
+(*
+  @type: (() => { name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) });
+*)
+shard_p7 ==
+  [name |-> "p14336",
+    tasks |->
+      SetAsFun({ <<
+          0, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> { 1, 2 },
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          1, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >>,
+        <<
+          2, [parent |-> -1,
+            sub |-> FALSE,
+            subAgent |-> -1,
+            needs |-> {},
+            merges |-> FALSE,
+            attests |-> {},
+            hasAttests |-> FALSE,
+            added |-> FALSE]
+        >> }),
+    steps |->
+      SetAsFun({ <<
+          0, [task |-> 0, role |-> shard_Other, agent |-> 1, pos |-> 0]
+        >>,
+        <<1, [task |-> 0, role |-> shard_Other, agent |-> 2, pos |-> 1]>>,
+        <<2, [task |-> 0, role |-> shard_Tester, agent |-> 3, pos |-> 2]>>,
+        <<3, [task |-> 1, role |-> shard_Other, agent |-> 0, pos |-> 0]>>,
+        <<4, [task |-> 2, role |-> shard_Other, agent |-> 4, pos |-> 0]>> })]
+
+(*
+  @type: (() => Seq({ name: Str, steps: (Int -> { agent: Int, pos: Int, role: Impl({ tag: Str }) | Other({ tag: Str }) | Review({ tag: Str }) | Tester({ tag: Str }), task: Int }), tasks: (Int -> { added: Bool, attests: Set(Int), hasAttests: Bool, merges: Bool, needs: Set(Int), parent: Int, sub: Bool, subAgent: Int }) }));
+*)
+shard_PLANS ==
+  <<
+    (shard_p0), (shard_p1), (shard_p2), (shard_p3), (shard_p4), (shard_p5), (shard_p6),
+    (shard_p7)
+  >>

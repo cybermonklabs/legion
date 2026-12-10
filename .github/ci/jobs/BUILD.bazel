@@ -1044,6 +1044,7 @@ job_steps_test(
         ":model_results",
         "//.github/scripts:formal-models-deep-outcomes.sh",
         "//.github/scripts:plan-workflow-deep-part.sh",
+        "//.github/scripts:plan-workflow-equality.sh",
         "//.github/scripts:quint-check.sh",
         "//.github/scripts:start-apalache-server.sh",
         "//packages/envoy/internal/cipher/proxyrules:tree",

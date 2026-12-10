@@ -3774,19 +3774,20 @@ committed seeds of testdata/fuzz/FuzzAirlock and the corpus that part keeps, and
 
 ## What formal-models-deep runs
 
-formal-models-deep runs every model's deep parts, each a leg of the matrix of the job of the same
-id in .github/workflows/ci-job-models.yaml. The legs are the fixture's `fixture-simulate` and
-`fixture-tlc` (tests/models/fixture/README.md), the airlock's `airlock-fuzz`
-(packages/envoy/internal/cipher/proxyrules/lean/README.md), and the 21 approved-only plan-workflow parts
+formal-models-deep runs every model's deep parts, each a leg of a matrix in .github/workflows/ci-job-models.yaml.
+The legs of the job of the same id are the fixture's `fixture-simulate` and
+`fixture-tlc` (tests/models/fixture/README.md) and the airlock's `airlock-fuzz`
+(packages/envoy/internal/cipher/proxyrules/lean/README.md).
+The plan-workflow parts are the legs of the jobs plan-workflow-tlc, plan-workflow-shards-0 and plan-workflow-shards-256, after the job plan-workflow-compile
 (#what-model-plan-workflow-runs and tests/models/plan-workflow/README.md, "The deep run's parts").
 Each model's README names its parts and gives each checker step's commands line for line, at the deep bounds.
-The job carries no
-`name:`, so each leg's check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml runs
-it on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip),
+formal-models-deep carries no
+`name:`, so each of its legs' check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml runs
+these jobs on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip),
 and on a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
 (#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes
-the legs of every model it does not name, and an ID that is no model's runs no part. No pull
-request or merge group runs it, and no verdict, gate or merge waits for it
+the legs of every model it does not name, and skips a job none of whose models it names, so that no matrix is left with no leg; an ID that is no model's runs no part. No pull
+request or merge group runs them, and no verdict, gate or merge waits for them
 (#the-jobs-outside-ci-oks-accounting).
 
 - `fixture-simulate`: the hold properties in Quint's simulator, 200000 samples of 30 steps on one
@@ -3811,16 +3812,32 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   after a run that passed (ci-caches.md#the-fuzz-corpus-family). Go writes an input that fails to
   testdata/fuzz/FuzzAirlock under its hash, and the leg keeps it as the artifact
   `airlock-FuzzAirlock-<hash>`.
-- `plan-workflow-setups-approved`: two TLC checks.
-  The first holds all 33 properties in deep.qnt, from every setup, each of the fifteen disposition and composition fixtures among them at its own bounds, so it checks each of those fixtures exhaustively.
-  No check before the merge waits for it.
-  The second holds all 33 on INFRA-1232 normal alone at the family's bounds in family_1232_approved.qnt.
-- `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-15`: one TLC check per shard of all 16,377 plans.
-  Each part first writes its shard with gen/families.ts.
-- `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
-  `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC check per corpus plan alone.
-- `plan-workflow-simulator-approved`: one check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps, which holds all 33 properties.
-  The family, shards and standalone corpus plans have no later versions and no composition input, and hold the same 33 properties, so no composition or disposition result rests on them.
+- plan-workflow-compile: one compile of tests/models/plan-workflow/family_data.qnt, which binds `workflow` at the family's bounds with its plans the TLA+ constant FAMILY_PLANS, through the `compile` kind of .github/scripts/quint-check.sh.
+  Its install sets install-model-tools' `patched-compile`, since stock Quint 0.35.0 cannot compile the model (.github/actions/install-model-tools/install.sh says why), and no other model's job sets it.
+  It keeps the module and its SHA-256 as the run's artifact `plan-workflow-compiled`, whose name has no attempt in it, so that a re-run of a failed part reads what the first attempt compiled, and gives the SHA-256 as the job's output `sha256`.
+  The compile took 3,812 s in a build Job of 4 CPUs, and a compile with 1, 8 or 1,024 plans in the module as long or longer, so the deep run compiles once and each TLC part reads its plans as data.
+  Its limit of 240 minutes is provisional, until a deep dispatch measures the compile on GitHub's runner.
+- Each TLC part needs that job and runs where it failed too (`!cancelled()`), so that it is never skipped: it downloads the artifact, writes its data module with gen/families.ts, and runs the `tlc-data` kind on the downloaded module with the SHA-256 the compile job gave.
+  That kind refuses a missing module and one of another SHA-256, so a part whose download or check fails fails and never passes.
+  It writes the wrapper and its config with `CONSTANT FAMILY_PLANS <- PlansData`, and runs the tlc kind's TLC command with no Quint, no transpile and no Apalache server.
+- plan-workflow-tlc's legs, each a part named in its matrix, 360 minutes each:
+  - `plan-workflow-setups-approved`: two TLC checks.
+    The first holds all 33 properties in deep.qnt, from every setup, each of the fifteen disposition and composition fixtures among them at its own bounds, so it checks each of those fixtures exhaustively; family_data.qnt binds no setup, so this check compiles deep.qnt itself, with the patched compile.
+    No check before the merge waits for it.
+    The second holds all 33 on INFRA-1232 normal alone at the family's bounds, on the compiled module with the corpus plan as data, which a compile of family_1232_approved.qnt would check.
+  - `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
+    `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC check per corpus plan alone, on the compiled module with the plan as data.
+  - `plan-workflow-simulator-approved`: one check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps, which holds all 33 properties; it installs no Java and reads no compiled module.
+  - `plan-workflow-equal-shard-approved-0` and `plan-workflow-equal-corpus-INFRA-1232-normal-approved`: .github/scripts/plan-workflow-equality.sh holds all 33 on shard 0 of the 512, and on INFRA-1232 normal, twice: on the compile of the module that holds the plans (shards/approved_0.qnt, family_1232_approved.qnt), with the patched compile, and on the compiled module with the same plans as data.
+    It fails unless both runs pass and agree in their states generated, distinct states and depth, so that the data route is shown to check what a compile of each part's plans checks.
+    INFRA-1232 normal is the corpus plan whose exhaustive run is the smallest the READMEs measured, 13,082 states in 27 s (tests/models/plan-workflow/corpus/README.md), against 137,504 states in 95 s for INFRA-4681 normal, the next; it is a plan of the family too, and its module at the family's bounds, family_1232_approved.qnt, exists already.
+- `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511`: one TLC check per shard of the family's 16,377 plans, 32 plans to shard 504 and 31 from 505.
+  Each part first writes its shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 512 <shard>`, then holds every property family_data.qnt declares.
+  GitHub runs at most 256 legs of one matrix, so the shards are two jobs, plan-workflow-shards-0 and plan-workflow-shards-256, both named plan-workflow-shards; a leg is (first, x, y), the shard first + x + y.
+  Each job's max-parallel is 16, 32 in all, which leaves pull-request CI the runners it holds at busy hours.
+  The values that differ between runner routes are each in one place in the file: the runner label, the anchor `tlc-runner` at plan-workflow-compile; the shard jobs' matrix layout; and their max-parallel, the anchor `shard-parallel`.
+  A part that passes 4 hours is a finding that splits the family further.
+- The family, shards and standalone corpus plans have no later versions and no composition input, and hold the same 33 properties, so no composition or disposition result rests on them.
   The jobs' per-scope classification changes no generator catalogue or export.
   New whole-module results and timings remain unmeasured.
 
@@ -3841,16 +3858,16 @@ A plan-workflow part runs one or more checker steps with the prefix `check-plan-
 Its check ids add the part's text, shard or plan as a suffix (tests/models/plan-workflow/README.md).
 A fixture or airlock part declares its check in .dispatch/spec/models.yaml, with the part's name as its id.
 Plan-workflow declares its checks in .dispatch/spec/plan-workflow.yaml.
-Each declaration's test.job is the job's check-run name with no leg, `formal-models-deep / formal-models-deep`.
+Each declaration's test.job is its job's check-run name with no leg: `formal-models-deep / formal-models-deep` for the fixture and the airlock, `formal-models-deep / plan-workflow-tlc` for plan-workflow's parts but the shards, and `formal-models-deep / plan-workflow-shards` for each shard.
 Each leg ends with the outcomes step and the results step
 (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 The outcomes step runs .github/scripts/formal-models-deep-outcomes.sh, which runs model-outcomes.sh with the part's model id and selects a fixture or airlock part's one check step through `--leg <part>`.
-It selects a plan-workflow part's checker steps through OUTCOMES_LEG and OUTCOMES_SUFFIX, passed as `--leg` and `--suffix`.
+It selects a plan-workflow part's checker steps through OUTCOMES_LEG and OUTCOMES_SUFFIX, passed as `--leg` and `--suffix`, and its declarations through OUTCOMES_JOB, the check-run name of the part's job.
 The script holds what the step's expression held, the model id of each fixture and airlock part among it, so that ci-job-models.yaml stays within 64,000 bytes.
 Every leg installs the Go that packages/envoy/go.mod
 names, since both steps build commands of it.
-A plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its name.
-It writes them to the job's environment with OUTCOMES_MODEL, OUTCOMES_LEG and OUTCOMES_SUFFIX, HOLDS, the fast run's HOLDS anchor, and, for a part that is no shard, the keep lists of its text.
+A plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its leg's matrix.
+It writes them to the job's environment with PART, OUTCOMES_MODEL, OUTCOMES_JOB, OUTCOMES_LEG and OUTCOMES_SUFFIX, HOLDS, the fast run's HOLDS anchor, the paths of the compiled module and the data module and the generator's arguments for a part on the compiled module, and, for a part that is no shard, the keep lists of its text.
 The script holds the keep lists DEEP_KEEPS, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS, which the step's env held.
 Each is a JSON object of the formerly violate properties a text keeps, by text.
 Keeping the lists in the script leaves ci-job-models.yaml within 64,000 bytes.
@@ -3862,7 +3879,7 @@ took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixt
 after the installs of the JRE and Apalache and the server's start, which model-fixture's 10
 minutes hold; and 60 for `airlock-fuzz`, its 30 minutes of fuzzing after the restores and the
 builds of the model and of the comparison, which model-airlock's 10 minutes hold.
-Plan-workflow's 21 parts have provisional limits of 360 minutes.
+Plan-workflow's parts have provisional limits of 360 minutes, and the compile one of 240.
 These limits need new measurements in the approved model (#what-model-plan-workflow-runs).
 A leg that reaches its limit is cancelled and gives no pass.
 Each limit is within the 360 minutes a part may take.

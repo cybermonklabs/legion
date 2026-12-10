@@ -20,9 +20,11 @@ import {
   PLANS_DIR,
   type PlanShape,
   parseArgs,
+  parseCorpusArgs,
   patternAssignments,
   permuteBasePlan,
   planShape,
+  renderCorpusData,
   renderFamilyPlan,
   renderShard,
   SHAPES_FILE,
@@ -32,6 +34,7 @@ import {
   shardPlans,
   TEXTS,
   writeCommand,
+  writeCorpusData,
   writeFamily,
   writeFamilyPlan,
   writeShard,
@@ -412,7 +415,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
     renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 16, 3, plans, writeCommand(args))
   );
   const files = (await readdir(out)).sort();
-  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt"]);
+  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "plans_data_3.tla"]);
   expect(() => parseArgs(["shards", "ci_shape", "16", "3"])).toThrow('unknown family "ci_shape"');
   for (const count of ["0", "-1", "1.5", "x"]) {
     expect(() => parseArgs(["shards", "ci_shape_1232", count, "0"])).toThrow(
@@ -431,6 +434,176 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
     "refusing to write shard 0 of 8 of ci_shape_1232: 2,048 plans exceeds limit of 2,000"
   );
   expect(await readdir(refused)).toEqual([]);
+});
+
+/** The name each definition `p<n>` of a shard's file gives its plan, by the pattern of the definition's first line. */
+function planNames(text: string, definition: RegExp): Map<string, string> {
+  return new Map([...text.matchAll(definition)].map((m) => [at(m, 1), at(m, 2)]));
+}
+
+test("the deep run's 512 shards of ci_shape_1232 hold 32 plans each to shard 504 and 31 from 505, and each shard's data module holds the plans of plans_<shard>.qnt in their order", () => {
+  const plans = ciShape1232Plans();
+  const sizes = Array.from({ length: 512 }, (_, k) => shardPlans(plans, 512, k).length);
+  expect(sizes).toEqual([...Array(505).fill(32), ...Array(7).fill(31)]);
+  expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
+  for (let k = 0; k < 512; k++) {
+    const args = ["shards", "ci_shape_1232", "512", `${k}`];
+    const files = renderShard(
+      "ci_shape_1232",
+      FAMILIES.ci_shape_1232,
+      512,
+      k,
+      plans,
+      writeCommand(args)
+    );
+    expect([...files.keys()].sort()).toEqual([
+      `approved_${k}.qnt`,
+      `plans_${k}.qnt`,
+      `plans_data_${k}.tla`,
+    ]);
+    const quint = files.get(`plans_${k}.qnt`) ?? "";
+    const data = files.get(`plans_data_${k}.tla`) ?? "";
+    // The shard's plan list: PLANS of plans_<k>.qnt, which the shard's main module checks, each by its name.
+    const quintList =
+      quint.slice(quint.indexOf("  pure val PLANS: List[Plan] = ")).match(/\bp\d+\b/g) ?? [];
+    const quintNames = planNames(quint, /^ {2}pure val (p\d+): Plan = \{\n {4}name: "([^"]+)",$/gm);
+    const dataList = (/^PlansData == <<(.*)>>$/m.exec(data)?.[1] ?? "").split(", ");
+    const dataNames = planNames(data, /^(p\d+) == \[name \|-> "([^"]+)",$/gm);
+    expect(dataList).toEqual(quintList);
+    expect(dataList.map((p) => dataNames.get(p))).toEqual(quintList.map((p) => quintNames.get(p)));
+    expect(dataList.map((p) => dataNames.get(p))).toEqual(
+      shardPlans(plans, 512, k).map((p) => p.name)
+    );
+    expect(data.startsWith(`---- MODULE plans_data_${k} ----\n`)).toBe(true);
+  }
+});
+
+/**
+ * The definitions of a TLA+ text by name, each body with no whitespace: its comments, its module's first and last
+ * lines and its EXTENDS left out, and a definition being what one blank line ends.
+ */
+function tlaDefinitions(text: string): Map<string, string> {
+  const chunks = text
+    .replace(/\(\*[\s\S]*?\*\)/g, "")
+    .replace(/^(?:\\\*.*|-+ MODULE .*|EXTENDS .*|====)$/gm, "")
+    .split(/\n\s*\n/);
+  const definitions = new Map<string, string>();
+  for (const chunk of chunks) {
+    const m = /^\s*(\w+) ==([\s\S]*)$/.exec(chunk);
+    if (m) definitions.set(at(m, 1), at(m, 2).replace(/\s+/g, ""));
+  }
+  return definitions;
+}
+
+test("the data module of shard 0 of 2048 writes each plan and the sequence of them as Quint's compile of the shard's own main module does", async () => {
+  const compiled = tlaDefinitions(
+    await readFile(join(import.meta.dir, "testdata", "compiled-plans-shard-2048-0.txt"), "utf8")
+  );
+  // The compiled module names each role constructor's value and each plan with the prefix of its import, `shard_`.
+  const roles = ["Impl", "Tester", "Review", "Other"];
+  for (const role of roles)
+    expect(compiled.get(`shard_${role}`)).toBe(`Variant("${role}",[tag|->"UNIT"])`);
+  const inline = (body: string) =>
+    body
+      .replace(
+        /\bshard_(Impl|Tester|Review|Other)\b/g,
+        (_, role: string) => `Variant("${role}",[tag|->"UNIT"])`
+      )
+      .replace(/\(shard_(p\d+)\)|\bshard_(p\d+)\b/g, (_, a?: string, b?: string) => a ?? b ?? "");
+  const plans = shardPlans(ciShape1232Plans(), 2048, 0);
+  expect(plans.map((p) => p.name)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((i) => `p${i * 2048}`));
+  const data = tlaDefinitions(
+    renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 2048, 0, ciShape1232Plans(), "test").get(
+      "plans_data_0.tla"
+    ) ?? ""
+  );
+  expect([...data.keys()]).toEqual([...plans.map((_, i) => `p${i}`), "PlansData"]);
+  for (const [i] of plans.entries()) {
+    expect(data.get(`p${i}`)).toBe(inline(compiled.get(`shard_p${i}`) ?? ""));
+  }
+  expect(data.get("PlansData")).toBe(inline(compiled.get("shard_PLANS") ?? ""));
+  // The kinds these eight plans hold, each in the compiled module's own notation: a record, a map as SetAsFun, a
+  // negative integer, FALSE, an empty and a nonempty set of integers, and every role.
+  const all = [...data.values()].join("");
+  for (const kind of [
+    "[name|->",
+    "SetAsFun({<<",
+    "parent|->-1",
+    "sub|->FALSE",
+    "attests|->{}",
+    "needs|->{1,2}",
+  ]) {
+    expect(all).toContain(kind);
+  }
+  for (const role of roles) expect(all).toContain(`role|->Variant("${role}",[tag|->"UNIT"])`);
+});
+
+test("corpus writes a corpus plan alone as a data module that holds each field of its committed Quint value in the compiled encoding, and refuses what names no corpus plan", async () => {
+  expect(parseCorpusArgs(["corpus", "INFRA-1232-normal"])).toEqual({
+    planName: "INFRA-1232-normal",
+    outDir: SHARDS_DIR,
+  });
+  expect(parseCorpusArgs(["corpus", "INFRA-1232-normal", "--out", "elsewhere"]).outDir).toBe(
+    "elsewhere"
+  );
+  expect(() => parseCorpusArgs(["corpus"])).toThrow(
+    "usage: families.ts corpus <plan> [--out <dir>]"
+  );
+  expect(() => parseCorpusArgs(["corpus", "INFRA-1232-normal", "--shapes", "x"])).toThrow(
+    'unknown option "--shapes"'
+  );
+  const refused = scratch();
+  await expect(writeCorpusData("INFRA-1-normal", refused, "test")).rejects.toThrow(
+    `no corpus plan "INFRA-1-normal" in ${CORPUS_DIR} (known: INFRA-1042-normal, INFRA-1042-speed, INFRA-1232-normal,`
+  );
+  expect(await readdir(refused)).toEqual([]);
+
+  // Each field of the committed corpus/<plan>.qnt, which corpus_<plan>_approved.qnt compiles, in the notation of
+  // testdata/compiled-plans-shard-2048-0.txt: a bool TRUE or FALSE, a set of integers in braces, a role a Variant.
+  const bool = (quint: string) => quint.toUpperCase();
+  const set = (quint: string) => `{${quint}}`;
+  const task =
+    /^ {6}(\d+) -> \{ parent: (-?\d+), sub: (\w+), subAgent: (-?\d+), needs: Set\(([^)]*)\), merges: (\w+), attests: Set\(([^)]*)\), hasAttests: (\w+), added: (\w+) \}/gm;
+  const step = /^ {6}(\d+) -> \{ task: (\d+), role: (\w+), agent: (\d+), pos: (\d+) \}/gm;
+  const names = (await readdir(CORPUS_DIR))
+    .filter((f) => /^INFRA-.*\.md$/.test(f))
+    .map((f) => f.slice(0, -3));
+  expect(names.length).toBe(14);
+  let trues = 0;
+  for (const name of names) {
+    const out = scratch();
+    const command = writeCommand(["corpus", name]);
+    const path = await writeCorpusData(name, out, command);
+    const module = `plans_data_${name.replaceAll("-", "_")}`;
+    expect(path).toBe(join(out, `${module}.tla`));
+    const text = await readFile(path, "utf8");
+    expect(text).toBe(
+      renderCorpusData(
+        planOf(name, await readFile(join(CORPUS_DIR, `${name}.md`), "utf8")),
+        command
+      )[1]
+    );
+    expect(text.startsWith(`---- MODULE ${module} ----\n`)).toBe(true);
+    const quint = await readFile(join(CORPUS_DIR, `${name}.qnt`), "utf8");
+    const tasks = [...quint.matchAll(task)].map(
+      (m) =>
+        `<<${at(m, 1)},[parent|->${at(m, 2)},sub|->${bool(at(m, 3))},subAgent|->${at(m, 4)},needs|->${set(at(m, 5))},` +
+        `merges|->${bool(at(m, 6))},attests|->${set(at(m, 7))},hasAttests|->${bool(at(m, 8))},added|->${bool(at(m, 9))}]>>`
+    );
+    const steps = [...quint.matchAll(step)].map(
+      (m) =>
+        `<<${at(m, 1)},[task|->${at(m, 2)},role|->Variant("${at(m, 3)}",[tag|->"UNIT"]),agent|->${at(m, 4)},pos|->${at(m, 5)}]>>`
+    );
+    expect(tasks.length).toBeGreaterThan(0);
+    expect(steps.length).toBeGreaterThan(0);
+    const want = `[name|->"${name}",tasks|->SetAsFun({${tasks.join(",")}}),steps|->SetAsFun({${steps.join(",")}})]`;
+    const definitions = tlaDefinitions(text);
+    expect(definitions.get("p0")).toBe(want.replace(/\s+/g, ""));
+    expect(definitions.get("PlansData")).toBe("<<p0>>");
+    trues += (want.match(/TRUE/g) ?? []).length;
+  }
+  // The corpus holds TRUE, which no plan of the family holds.
+  expect(trues).toBeGreaterThan(0);
 });
 
 /** The plan `id` of the shape `s`, with a blank id for each task and a blank label for each step. */

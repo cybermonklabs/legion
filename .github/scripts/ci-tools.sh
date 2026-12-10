@@ -444,6 +444,8 @@ for quint, evaluator in (("quint", "quint-evaluator"), ("quint-aarch64", "quint-
             check(name, expected, pin)
     if evaluator != "quint-evaluator":
         compare_arm64(evaluator, "quint-evaluator")
+if "quint-npm" in rows:
+    compare_arm64("quint-npm", "quint")
 PY
 }
 
@@ -988,12 +990,14 @@ ci_tools__fetch_ghcr() {
   return 0
 }
 
-# ci_tools__fetch_npm <row> <side> <max_time> <file>: the row's binary out of the npm package
-# upstream publishes it in. npm needs no copy of ours: it is a service every job already
-# reaches, and it holds the same binary upstream puts in the GitHub zip.
+# ci_tools__fetch_npm <row> <side> <max_time> <file>: the row's bytes from the npm package upstream
+# publishes them in: the package's tarball whole where the row's `npm_member` is empty, as for the
+# Quint package that .github/actions/install-model-tools patches, and else that member of it. npm
+# needs no copy of ours: it is a service every job already reaches, and it holds the same binary
+# upstream puts in the GitHub zip.
 # The side goes unread here for the reason it goes unread above: `npm` is a second source and
 # no row's primary.
-# The member is taken out with ci_tools_extract below, which the tarball's own `.tgz` address
+# A member is taken out with ci_tools_extract below, which the tarball's own `.tgz` address
 # sends to `tar -xzO`: one extractor for every archive this file reads, so a tarball that does
 # not give that member up is refused in the sentence that names the member and the address it
 # came from.
@@ -1006,12 +1010,21 @@ ci_tools__fetch_npm() {
   ci_tools__read package "$row" npm_package || return 1
   ci_tools__read version "$row" version || return 1
   ci_tools__read member "$row" npm_member || return 1
+  # npm serves a scoped package's tarball under the package name without its scope.
+  url="$base/$package/-/${package##*/}-$version.tgz"
+  if [ -z "$member" ]; then
+    ci_tools_curl "$file" "$max_time" "$url" || status=$?
+    if [ "$status" -ne 0 ]; then
+      ci_tools__curl_report "$status" "$file" \
+        "the package tarball request failed (curl exit $status)"
+      return
+    fi
+    return 0
+  fi
   tarball=$(ci_tools__tempfile "$row-npm") || {
     printf 'this run could not make a temporary file for the package tarball\n'
     return 1
   }
-  # npm serves a scoped package's tarball under the package name without its scope.
-  url="$base/$package/-/${package##*/}-$version.tgz"
   ci_tools_curl "$tarball" "$max_time" "$url" || status=$?
   if [ "$status" -ne 0 ]; then
     rm -f -- "$tarball"

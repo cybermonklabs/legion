@@ -27,9 +27,10 @@
 # `ghcr/token` and `ghcr/v2/…/blobs/sha256:…` for the package copy, `npm/@scope/…tgz` for the npm
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
-# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
+# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of eleven rows:
 # a ghcr-mirror row with a primary, a ghcr-mirror row without one (jj's shape, where mise fetches
-# the primary bytes), an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
+# the primary bytes), an npm row (Bun's shape), an npm row that keeps the package's tarball whole
+# (the patched Quint compile's shape), a row whose `primary:` the manifest leaves null,
 # a row whose `second_source` is a word this repository does not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
@@ -184,6 +185,7 @@ cp "$work/payloads/packaged.changed" "$work/npm-build/package/bin/packaged"
 tar -czf "$work/payloads/packaged.changed.tgz" -C "$work/npm-build" package/bin/packaged
 printf 'the package readme, which is no binary\n' > "$work/npm-build/package/doc/README"
 tar -czf "$work/payloads/packaged.no-member.tgz" -C "$work/npm-build" package/doc/README
+PACKAGED_TGZ=$(digest_of "$work/payloads/packaged.tgz")
 
 # The uv-shaped payload: one binary, in a release tarball under one member and in a wheel under
 # another. The row's own `digest` is of that binary, so the archive the primary serves has a
@@ -370,6 +372,20 @@ tools:
     max_time: 7
     npm_package: "@fixture/packaged"
     npm_member: package/bin/packaged
+  # An npm row with no member: the package's tarball is the pinned bytes, whole.
+  - name: packagedwhole
+    version: 3.0.0
+    digest: $PACKAGED_TGZ
+    digest_of: the package's tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 7
+    npm_package: "@fixture/packaged"
+    npm_member: ""
   # A row whose primary: the manifest leaves null, which is how a reader finds Python's own
   # None where an empty string belongs. Its bytes are the tarred row's, so the copy the origin
   # already holds serves it.
@@ -1100,6 +1116,29 @@ check "and names no release asset it never had" "$(is "$(contains "$out" 'github
 check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
+echo "case: npm — a row with no member keeps the package's tarball whole"
+origin npm-whole
+dest="$work/dest/npm-whole"
+run ci_tools_fetch packagedwhole "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "the destination holds the tarball's bytes" "$(is "$(digest_of "$dest")" "$PACKAGED_TGZ")"
+check "names the source that served them" \
+  "$(contains "$out" "^ci-tools: packagedwhole: npm served the bytes, sha256 $PACKAGED_TGZ$")"
+check "read the package tarball" \
+  "$(is "$(asked_for "$log" "/npm/@fixture/packaged/-/packaged-3.0.0.tgz")" true)"
+check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: npm — the registry refuses a row with no member"
+origin npm-whole-refuses
+rm -- "$root/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
+dest="$work/dest/npm-whole-refuses"
+run ci_tools_fetch packagedwhole "$dest"
+check "fails" "$(is "$status" 1)"
+check "names the source and what it did" \
+  "$(contains "$out" '^::error::ci-tools: packagedwhole: no source served the bytes; npm: the package tarball request failed (curl exit 22)$')"
+check "nothing is at the destination" "$(nothing_at "$dest")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
 echo "case: ci_tools_digest and ci_tools_field"
 # These cases read the manifest and no source. The base they are run with points at a port
 # nothing listens on, which is the statement that no source is read here.
@@ -1116,7 +1155,7 @@ check "and prints nothing" "$(is "$out" "")"
 run ci_tools_digest crane
 check "an unknown row fails" "$(is "$status" 1)"
 check "naming the row and what the manifest holds" \
-  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled)$")"
+  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, jjlike, nullprimary, oddprimary, oddsource, packaged, packagedwhole, plugin, tarmembered, tarred, wheeled)$")"
 run ci_tools_field tarred npm_package
 check "a field this row does not carry fails" "$(is "$status" 1)"
 check "naming the row and the field" \

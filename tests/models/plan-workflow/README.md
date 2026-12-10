@@ -144,16 +144,27 @@ The former 35-fast/24-deep/59-total declaration counts are configuration history
 
 ### The deep run's parts
 
-The approved-only deep run retains all 21 parts in `formal-models-deep`.
+The approved-only deep run has 519 parts, in the jobs `plan-workflow-tlc`, `plan-workflow-shards-0` and `plan-workflow-shards-256` of `ci-job-models.yaml`, after the job `plan-workflow-compile`.
 It runs on the scheduled `main` job and the explicit deep dispatch, outside the merge path.
 
+- `plan-workflow-compile` compiles `family_data.qnt` once, with the patched compile of `.github/actions/install-model-tools` (its input `patched-compile`), and keeps the TLA+ module and its SHA-256 as the run's artifact `plan-workflow-compiled`.
+  `family_data.qnt` binds `workflow` as a shard's main module does, with its plans the constant `FAMILY_PLANS`, so the compiled module holds no plan.
+  Each TLC part on the family's bounds downloads that module, writes its own plans as a TLA+ data module with `gen/families.ts`, and runs TLC on the module with `CONSTANT FAMILY_PLANS <- PlansData` (`quint-check.sh tlc-data`).
+  A part fails where the module is missing or its SHA-256 is not the one the compile gave; it never passes and is never skipped.
+  A compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans in one build Job.
 - The setups procedure checks all 33 properties on `deep.qnt`, including each named fixture at its own bounds.
-  Its separate `family_1232_approved.qnt` call checks all 33 at the family's bounds.
-- `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-15` retain all sixteen shards of `ci_shape_1232`.
-  Each leg writes its shard first, then checks every declared property once.
-- The three corpus parts retain INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal as separate exhaustive inputs.
+  `family_data.qnt` binds no setup, so this check still compiles `deep.qnt` itself, with the patched compile.
+  Its second check holds all 33 on INFRA-1232 normal at the family's bounds, on the compiled module with the corpus plan as data, which a compile of `family_1232_approved.qnt` would check.
+- `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511` hold the family `ci_shape_1232` in 512 shards, 32 plans to shard 504 and 31 from 505.
+  Each leg writes its shard's data module first, then checks every property `family_data.qnt` declares once, on the compiled module.
+  The shards are two matrices of 256 legs, GitHub's bound on one matrix, at most 16 running at once in each, 32 in all.
+- The three corpus parts hold INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal as separate exhaustive inputs, each on the compiled module with the plan as data.
 - The simulator procedure checks all 33 on `sim_deep.qnt`, seed `0x6542`, 2,000 samples, 60 steps.
+- The two equality parts compile on purpose: each holds all 33 on the compile of a module that holds its plans, and on the compiled module with the same plans as data, and fails unless both pass with equal states generated, distinct states and depth (`.github/scripts/plan-workflow-equality.sh`).
+  One is shard 0 of the 512, `shards/approved_0.qnt`.
+  The other is INFRA-1232 normal, `family_1232_approved.qnt`, the corpus plan whose exhaustive run is the smallest measured (13,082 states in 27 s, [corpus/README.md](corpus/README.md)), a plan of the family too.
 
+So a deep run makes four compiles: `family_data.qnt` once, `deep.qnt` for the setups, and the two equality modules.
 The three superseded expected-loss steps and their declarations are removed.
 The decision is dispatch://INFRA-6542/comment/8d81493c-34a0-44cb-81e2-35804b7b965d.
 A deep setup includes the fixture's own budgets even when the facade's global versions/stops bound is zero.
@@ -162,18 +173,25 @@ A generated fast fixture facade instead uses `REDUCE_ALL`, which reduces each fi
 Those methods are not interchangeable evidence.
 
 ```text
-# From the model directory, after defining ALL_PROPERTIES above.
+# From the model directory, after defining ALL_PROPERTIES above. plan-workflow-compile, once:
+../../../.github/scripts/quint-check.sh compile family_data.qnt "$RUNNER_TEMP/compiled/family_data.tla"
+# COMPILED is that module, and SHA256 its SHA-256, which the compile writes beside it.
 ../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-approved.json" $ALL_PROPERTIES
-../../../.github/scripts/quint-check.sh tlc hold family_1232_approved.qnt "$RUNNER_TEMP/traces/family-hold-approved.json" $ALL_PROPERTIES
-# SHARD is 0 through 15. Each shard keeps its own bound/reduction inputs.
-bun gen/families.ts shards ci_shape_1232 16 "$SHARD"
-../../../.github/scripts/quint-check.sh tlc hold "shards/approved_${SHARD}.qnt" "$RUNNER_TEMP/traces/shard-approved-${SHARD}.json" $ALL_PROPERTIES
+bun gen/families.ts corpus INFRA-1232-normal
+../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" shards/plans_data_INFRA_1232_normal.tla FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/family-hold-approved.json" $ALL_PROPERTIES
+# SHARD is 0 through 511.
+bun gen/families.ts shards ci_shape_1232 512 "$SHARD"
+../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" "shards/plans_data_${SHARD}.tla" FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/shard-approved-${SHARD}.json" $ALL_PROPERTIES
 # PLAN is INFRA-4681-normal, INFRA-3193-normal or INFRA-3585-normal.
-../../../.github/scripts/quint-check.sh tlc hold "corpus_${PLAN//-/_}_approved.qnt" "$RUNNER_TEMP/traces/corpus-${PLAN}-approved.json" $ALL_PROPERTIES
+bun gen/families.ts corpus "$PLAN"
+../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" "shards/plans_data_${PLAN//-/_}.tla" FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/corpus-${PLAN}-approved.json" $ALL_PROPERTIES
 ../../../.github/scripts/quint-check.sh hold sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 $ALL_PROPERTIES
+# The equality parts, after the writes of shard 0 and of INFRA-1232 normal above.
+../../../.github/scripts/plan-workflow-equality.sh run shards/approved_0.qnt shards/plans_data_0.tla "$COMPILED" "$SHA256" "$RUNNER_TEMP/traces/equal-shard-approved-0"
+../../../.github/scripts/plan-workflow-equality.sh run family_1232_approved.qnt shards/plans_data_INFRA_1232_normal.tla "$COMPILED" "$SHA256" "$RUNNER_TEMP/traces/equal-corpus-INFRA-1232-normal-approved"
 ```
 
-The TLC wrapper compiles one main module through pinned Apalache, declares each named invariant separately, and uses `-deadlock` and `-dumpTrace json`.
+The TLC wrapper extends one compiled module, or the compiled module and a data module, declares each named invariant separately, and uses `-deadlock` and `-dumpTrace json`.
 A hold passes only on TLC exit 0 with at least one distinct state counted.
 The existing deep configuration uses a 12G heap and four workers in its build environment.
 Fast fallback's smaller settings remain distinct.
@@ -181,27 +199,28 @@ Counterexamples stay in the log and in `$RUNNER_TEMP/traces`.
 Deep artifacts use `trace-<part>-<attempt>`.
 The approved fast artifact uses `trace-plan-workflow-approved-<attempt>`.
 No completed TLC run or runner timing is recorded for the final approved candidate.
-The configured sixteen shards remain a configuration, not a sizing decision measured at the final approved candidate.
-Measure one or two at the final approved candidate first.
-Split any shard that cannot fit GitHub's six-hour limit, without dropping any family plan.
-Record the measurement that sets the final count.
-The deep run has 22 check declarations across 21 parts.
-The setups part has two checks, not three.
-Each part has a provisional 360-minute limit.
+Four shards of 64 plans of a 256-way split took TLC 1,366 to 14,129 s on GitHub's runner on the compiled module, with the same counts as a compile of each, so the family runs in 512 shards.
+A shard part that passes four hours is a finding that splits the family further, without dropping any family plan.
+The deep run has 520 check declarations across its 519 parts: two in the setups part, one in each other part.
+Each part has a provisional 360-minute limit, and the compile one of 240 minutes.
 The deep simulator installs no Java and has no TLC fallback.
 
 | Part | Result check IDs |
 | --- | --- |
 | Setups | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-family-hold-approved` |
-| Shard `<n>`, 0–15 | `plan-workflow-shard-approved-shard<n>` |
+| Shard `<n>`, 0–511 | `plan-workflow-shard-approved-shard<n>` |
 | Corpus INFRA-4681 normal | `plan-workflow-corpus-infra4681-normal-approved` |
 | Corpus INFRA-3193 normal | `plan-workflow-corpus-infra3193-normal-approved` |
 | Corpus INFRA-3585 normal | `plan-workflow-corpus-infra3585-normal-approved` |
 | Simulator | `plan-workflow-simulator-hold-approved` |
+| Equality, shard 0 | `plan-workflow-equal-shard-approved-shard0` |
+| Equality, INFRA-1232 normal | `plan-workflow-equal-corpus-infra1232-normal-approved` |
+
+Each declaration's job is `formal-models-deep / plan-workflow-shards` for a shard and `formal-models-deep / plan-workflow-tlc` for every other part.
 
 Each step ID is `check-<check id>` before its matrix suffix.
 Fixture reporting uses `--leg plan-workflow-fixtures --suffix '-<fixture>'`, `'-<fixture>-seed-0x6543'` in a leg at `0x6543`, and a leg of one part `--leg plan-workflow-fixtures-<part>` with the same suffix, so that it takes its part's check alone.
-Deep reporting scopes the leg to `plan-workflow-<kind>` before appending its text, shard or corpus suffix.
+Deep reporting scopes the leg to `plan-workflow-<kind>` before appending its text, shard or corpus suffix, and selects the declarations of the part's job.
 The main matrix scopes each result to `--leg plan-workflow-<leg>`, and the legs of the test jobs to the prefix of their one module's check.
 Each witness leg passes its group's check ids as `--checks`, since all witness ids share one prefix.
 No checker step from another leg becomes an expected result of that leg.
@@ -219,7 +238,7 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 | Fast witness calls | One negated witness per command on `plan_workflow.qnt`, with TLC fallback, at 30 steps, or 50 for `didOwnDefectRecovery`. | Each observed witness gives its own reachable case, not a whole-module hold result. |
 | Deep setups TLC, `deep.qnt` | Every fixture/witness Setup and INFRA-1232 normal. Fixture budgets override facade defaults. | Exhaustive only after a completed TLC run. |
 | Deep simulator, `sim_deep.qnt` | Every example, all fourteen corpus plans, twenty `sim12` plans, and named setups. Plans run all interleavings with every budget 1. | Inline parts have canonical child identities. Dedicated handover/claims require the named inputs. |
-| No-part family and sixteen shards | 16,377 plans of three tasks/five steps, one failed report per step, no versions/stops/other failures. | No part or composition. Exporting the properties establishes no composition case. |
+| No-part family and its 512 shards | 16,377 plans of three tasks/five steps, one failed report per step, no versions/stops/other failures. | No part or composition. Exporting the properties establishes no composition case. |
 | Three standalone corpus facades | Each original corpus plan alone, no extra Setup or composition input. | No new composition scenario. Unchanged corpus data is not expanded by new exports. |
 
 ## Files
@@ -235,6 +254,7 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 | `workflow_test.qnt`, `workflow_rules_test.qnt`, `faults_test.qnt`, `faults_deep_test.qnt` | Existing plan, behavior, witness, historical-v37, version and planted-fault tests. `workflow_rules_test.qnt` holds the later tests of the one module `workflow_test.qnt` was, in their order, so that each module's `quint test` call fits in a leg of its own. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | Fast sampler, exhaustive setups, and deep sampler facades. |
 | `family_1232_approved.qnt`, `corpus_INFRA_<n>_normal_approved.qnt` | Generated fixed-plan facades. No extra composition Setup. |
+| `family_data.qnt` | The deep run's one compile at the family's bounds: `workflow` on the constant `FAMILY_PLANS`, which each TLC part binds to its plans as data. |
 | `fixture_<name>_approved.qnt` | The matching CI completion's generated one-Setup fast facade, written by `gen/texts.ts`. |
 | `gen/faults.ts` | Executable TypeScript fault catalog with root citations, fixture, broken property or exact `why`. |
 | `gen/families.ts`, `gen/plans.ts`, `gen/texts.ts` | Existing family, corpus and facade writers. |
@@ -247,6 +267,8 @@ The writer commands remain:
 ```text
 bun tests/models/plan-workflow/gen/plans.ts write
 bun tests/models/plan-workflow/gen/families.ts write <family>
+bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 512 <shard>
+bun tests/models/plan-workflow/gen/families.ts corpus <plan>
 bun tests/models/plan-workflow/gen/texts.ts write
 MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
 ```
@@ -476,7 +498,7 @@ Local observations are listed under Results and apply only to their identified s
 | Own-defect scope and resume | Fixture fourteen's two actual role-report cases; fixture sixteen's exact-input and resume tests. | Both setups are in `FIXTURES`; fixture sixteen has its explicitly recorded one-credit input, never attributed to the measured no-credit fixture. | Same setups in deep and the sampler; source-level tests do not substitute for completed runs. |
 | Own-owner route recovery and Defect notice | Fixture fifteen's complete legal repair; independent `didOwnDefectRecovery` and `didDefectNotice` witnesses. | Fixed-action tests plus independent witness-negation calls with the existing same-invariant fallback. | Final candidate evidence remains pending. |
 
-The family, its sixteen shards and standalone corpus facades establish none of the composition cases in this table.
+The family, its 512 shards and standalone corpus facades establish none of the composition cases in this table.
 Their composition properties can hold vacuously.
 The `sim12` inline mapping is real canonicalization of its unchanged parts, not new foreign-reference/adoption inputs.
 
@@ -2271,7 +2293,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 93 fast and 22 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
+| Current CI configuration | 93 fast and 520 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 
@@ -2318,7 +2340,7 @@ Historical tables retain their measured sources and do not supply these results.
 | --- | --- |
 | Five fast job definitions, with fifteen generated fixture facades in nineteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 33 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
 | Deep setups and family | Final-head 33-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
-| Configured sixteen family shards | Measure at the final v47 candidate before changing the split. Keep every plan; no new cutoff or successful result is claimed. |
+| Configured 512 family shards | Measure at the final v47 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
 | Three standalone corpus parts | Final-head grouped 33-property results, states, elapsed times and measured limits. |
 | Other ten corpus plans | New approved-source sizing and samples. Historical bounds establish no new cutoff. |
 | sim_deep.qnt | Final-head grouped 33-property sampled hold, trace on failure, elapsed time and limit; no TLC expected-loss fallback. |
