@@ -2074,7 +2074,12 @@ test("Retry over a failed read of the Verification document's blocks reads them 
 /** Lays every element out `height` px tall until the answer is called, as
  *  `NodeRow.drawn.test.tsx` does: no DOM of a unit test lays anything out, and a row's cut reads
  *  its words' own boxes (`measureClamp`), so a case that shows a statement or a cell drawn whole
- *  lays its words out taller than a cut at six lines would leave them. */
+ *  lays its words out taller than a cut at six lines would leave them. The answer also puts the
+ *  page back where the layout found it: a row focused under this layout is placed below the
+ *  view's sticky column heads by a scroll of the page (`SpecFilterBody.tsx`), and the heads stand
+ *  `height` px tall here too, so each focus scrolls the page up by more than that. happy-dom keeps
+ *  whatever offset the page is asked for, where a browser holds a page no taller than its window
+ *  at 0, so the page would stand scrolled for every later file in the process. */
 function layOut(height: number): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
@@ -2087,10 +2092,12 @@ function layOut(height: number): () => void {
   ) {
     return this instanceof HTMLElement ? laid : new DOMRect();
   });
+  const pageTop = window.scrollY;
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
     box.mockRestore();
+    window.scrollTo({ top: pageTop });
   };
 }
 
