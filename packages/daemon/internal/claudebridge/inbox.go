@@ -71,6 +71,12 @@ const (
 	// records another attempt's row of the same message (superseded). It is never written, since
 	// that attempt's line writes the message, and the answer proves no write.
 	codeSuperseded = "superseded"
+	// codeTranscriptUnread answers a person's Send, a line that names its Dispatch message, that
+	// the bridge wrote to Claude Code and whose step ended without its echo, where every read of
+	// the native transcript failed for unreadBound (expireUnechoed), and each later delivery of
+	// its UUID until a read succeeds: whether Claude Code wrote it is unknown. It is not written
+	// again, and the answer proves no write.
+	codeTranscriptUnread = "transcript_unread"
 )
 
 // inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user

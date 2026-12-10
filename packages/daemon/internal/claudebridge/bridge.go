@@ -60,8 +60,8 @@ var (
 	errClaudeExited = errors.New("Claude Code has exited")
 	// errNotTaken answers a delivery sent as a step whose result came with no re-emission of it:
 	// Claude Code dropped the message. One with a native UUID gets it only once a read of the
-	// transcript that started after that result has ended with no user row of it in the loaded
-	// snapshot (answerUnechoed, takeWritten).
+	// transcript that started after that result has succeeded with no user row of it in the loaded
+	// snapshot (answerUnechoed, settleStop).
 	errNotTaken = errors.New("Claude Code ended the step without taking the delivery")
 )
 
@@ -82,16 +82,19 @@ type event struct {
 // (writeUser). seq is its place among the deliveries the loop queued, which is how a stop names
 // those it captured (turnStop). legacy is the legacy UUID an exact line names beside its own uuid
 // (InboxDelivery.LegacyUUID), and empty for every other line; the bridge never writes it to Claude
-// Code.
+// Code. readBound receives once reads of the native transcript that failed have held the delivery
+// in unechoed for unreadBound, and is nil until the first such read; the deliveries one failed
+// read bounds share it (answerUnechoed, expireUnechoed).
 type delivery struct {
-	id      string
-	uuid    string
-	legacy  string
-	message string // Dispatch message id; empty for agent and phase deliveries
-	content string
-	blocks  []json.RawMessage
-	answer  chan<- InboxAnswer
-	seq     uint64
+	id        string
+	uuid      string
+	legacy    string
+	message   string // Dispatch message id; empty for agent and phase deliveries
+	content   string
+	blocks    []json.RawMessage
+	answer    chan<- InboxAnswer
+	seq       uint64
+	readBound <-chan time.Time
 }
 
 // bridge is Run's state. Everything but the readers, the native transcript's read (readNative),
@@ -120,9 +123,11 @@ type bridge struct {
 	reading        <-chan nativeSnapshot
 	reads          uint64
 	// unechoed is the deliveries with a native UUID that a step ended without their echo, each
-	// waiting for a read of the transcript that starts after its step ended to say whether Claude
-	// Code wrote it, and each redelivery of one of their UUIDs, behind it (answeredNatively). The
-	// first covered of them are the ones the read under way answers (answerUnechoed).
+	// waiting for a read of the transcript that starts after its step ended and succeeds to say
+	// whether Claude Code wrote it, and each redelivery of one of their UUIDs, behind it
+	// (answeredNatively); one that failing reads hold for unreadBound is refused instead
+	// (expireUnechoed). The first covered of them are the ones the read under way answers
+	// (answerUnechoed).
 	unechoed []delivery
 	covered  int
 	// arrivals is how many deliveries the loop has queued, the next one's seq.
@@ -139,6 +144,15 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
+	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
+	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
+	// readFailure is why the newest read failed, nil once one succeeds, which a refusal for reads
+	// that failed names (refuseUnread). unread is the native UUIDs refused so since the last read
+	// that succeeded: a later delivery of one is refused the same way, never written
+	// (answeredNatively).
+	retryRead   <-chan time.Time
+	readFailure error
+	unread      map[string]struct{}
 
 	// Startup holds prompts and queues deliveries until the fresh session's `/rename` result
 	// or the resumed session's initialize answer (or timeout). Neither is a turn.
@@ -397,6 +411,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.reconciled(snapshot)
 		case <-b.settleBound():
 			b.expireSettling()
+		case <-b.unechoedBound():
+			b.expireUnechoed()
+		case <-b.retryRead:
+			b.readAgain()
 		case <-initialize:
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
@@ -586,13 +604,15 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 //
 // A delivery with a native UUID is reconciled first: one the session's transcript records, or one
 // of a UUID already waiting, is answered and never queued, and one of a UUID whose step ended
-// without its echo joins the read that answers that one (answeredNatively). An exact line, one
-// that names a legacy UUID, is checked against the lines of that UUID there too, and where it
-// claims the UUID, an unsent queued line of it is superseded (supersedeQueued). The transcript is
-// read apart from the loop at the first such delivery, again at the next one after a read that
-// failed, and after each step that ended without the echo of one (readNative). Until the first
-// read succeeds, each delivery with a UUID waits unread in its place in the queue, and each
-// delivery behind one waits behind it (sendable); reconciled answers them in order once it ends.
+// without its echo joins the read that answers that one (answeredNatively). So is one of a UUID
+// refused because the reads of the transcript failed, which is refused the same way until a read
+// succeeds (refuseUnread). An exact line, one that names a legacy UUID, is checked against the
+// lines of that UUID there too, and where it claims the UUID, an unsent queued line of it is
+// superseded (supersedeQueued). The transcript is read apart from the loop at the first such
+// delivery, again at the next one after a read that failed, and after each step that ended
+// without the echo of one (readNative). Until the first read succeeds, each delivery with a UUID
+// waits unread in its place in the queue, and each delivery behind one waits behind it
+// (sendable); reconciled answers them in order once it ends.
 // A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
 // legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
 // its own answers it taken, a line of its own queued ahead of the exact line has it refused as
@@ -998,8 +1018,9 @@ func answerAll(deliveries []delivery, err error) {
 // and the stop is settled once the read ends (reconciled). So is a stop whose step this result
 // ended without the echo of a delivery with a native UUID: that delivery is taken where the loaded
 // snapshot records it once a read of the transcript that starts after this result has ended, and
-// only otherwise the stop's to withdraw or answer not taken, so the stop waits for such a read
-// (readFrom), which starts here unless one is under way.
+// only otherwise the stop's to withdraw or answer not taken, once such a read has succeeded, so
+// the stop waits for such a read (readFrom), which starts here unless one is under way, and, where
+// reads fail, for one that succeeds or for its bound.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step

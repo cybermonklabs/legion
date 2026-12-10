@@ -32,8 +32,11 @@ export type InboxRows = "attempt" | "message"
 /** The bridge held the line back and wrote nothing: an earlier release's row or line of its
  *  message, written or still waiting, may be the same Send. A guarded bridge answers so with
  *  `legacy_unknown` for a line of an attempt's own id, and with `superseded` for a line under the
- *  message's tag that came after one of an attempt's own id. It proves no write, and whether
- *  Claude Code has the Send cannot be told (`UserTurnState.legacyConflict`). */
+ *  message's tag that came after one of an attempt's own id. A bridge also answers a Send it wrote
+ *  with `transcript_unread` where its step ended without the Send's echo and every read of Claude
+ *  Code's transcript failed for 30 s, and so answers each later line of that row id until a read
+ *  succeeds. Each proves no write, and whether Claude Code has the Send cannot be told
+ *  (`UserTurnState.legacyConflict`). */
 export class InboxLegacyConflictError extends Error {
   override readonly name = "InboxLegacyConflictError"
 
@@ -138,11 +141,12 @@ export interface InboxNotifier {
  * Delivery answers come in input order on a persistent socket, which is reopened on next use
  * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
  * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
- * message. A guarded bridge's hold of a line for an earlier release's row or line of its message
- * rejects with `InboxLegacyConflictError`. Missing and refused answers still reject so the relay
- * can send them again. `attemptRows` is the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge
- * takes an attempt's own row ids (`rows`, `InboxRows`) only where it names `socketPath` itself,
- * since a value inherited from an older bridge's parent advertises nothing.
+ * message. A bridge's answer that whether Claude Code has the Send cannot be told
+ * (`legacy_unknown`, `superseded`, `transcript_unread`) rejects with `InboxLegacyConflictError`.
+ * Missing and refused answers still reject so the relay can send them again. `attemptRows` is
+ * the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge takes an attempt's own row ids (`rows`,
+ * `InboxRows`) only where it names `socketPath` itself, since a value inherited from an older
+ * bridge's parent advertises nothing.
  */
 export function createInboxNotifier(
   socketPath: string,
@@ -181,7 +185,9 @@ export function createInboxNotifier(
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
           if (
             answer["ok"] === false &&
-            (answer["code"] === "legacy_unknown" || answer["code"] === "superseded")
+            (answer["code"] === "legacy_unknown" ||
+              answer["code"] === "superseded" ||
+              answer["code"] === "transcript_unread")
           ) {
             pending.settle.reject(new InboxLegacyConflictError(pending.id, answer["code"], reason))
           } else {

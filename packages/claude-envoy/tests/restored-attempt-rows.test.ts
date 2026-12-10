@@ -24,7 +24,12 @@ import {
   createChannelDelivery,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { createInboxNotifier, type InboxRows, inboxUserUUID } from "../src/legion-inbox"
+import {
+  createInboxNotifier,
+  InboxLegacyConflictError,
+  type InboxRows,
+  inboxUserUUID,
+} from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -84,6 +89,9 @@ interface BridgeLine {
   readonly message?: string
 }
 
+/** What the bridge stand-in does with a line that no row and no queued line answers first. */
+type StandInAnswer = "write" | "refuse" | "withhold" | "queue" | "supersede" | "unread"
+
 /**
  * A stand-in for the Legion bridge's inbox in front of Claude Code's `transcript`, as
  * `packages/daemon/internal/claudebridge` treats a line's id (`uuid`): opaquely. A line whose id a
@@ -91,9 +99,11 @@ interface BridgeLine {
  * (`answeredNatively`), and one whose id a queued line carries is refused as already waiting. Any
  * other is written as a user row under its id and answered taken, unless `answer` refuses it,
  * withholds the answer as a bridge does whose plugin process died first, queues it unwritten until
- * `release`, or answers it `superseded`. A `guarded` bridge (`INBOX_ATTEMPT_ROWS_VARIABLE`) also
- * holds back, unwritten and answered `legacy_unknown`, a line whose `legacy_uuid` a row of the
- * transcript or a queued line carries.
+ * `release`, or answers it `superseded`, or `transcript_unread` as a bridge does that cannot tell
+ * whether Claude Code wrote the line, since its reads of the transcript failed (the stand-in
+ * writes no row then). A `guarded` bridge (`INBOX_ATTEMPT_ROWS_VARIABLE`) also holds back,
+ * unwritten and answered `legacy_unknown`, a line whose `legacy_uuid` a row of the transcript or a
+ * queued line carries.
  */
 async function bridgeStandIn(transcript: string, guarded: boolean) {
   const socketPath = join(scratch(), "inbox.sock")
@@ -105,7 +115,7 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
   }
   const bridge = {
     lines,
-    answer: (_line: BridgeLine): "write" | "refuse" | "withhold" | "queue" | "supersede" => "write",
+    answer: (_line: BridgeLine): StandInAnswer => "write",
     notifier: (inboxRows: InboxRows) =>
       createInboxNotifier(socketPath, inboxRows === "attempt" ? socketPath : undefined),
     /** Writes each queued line, oldest first, and answers it taken where its socket is open. */
@@ -167,6 +177,14 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
             ok: false,
             code: "superseded",
             error: "a line of this attempt's own id came first",
+          })
+          continue
+        }
+        if (answer === "unread") {
+          answerLine(socket, line.id, {
+            ok: false,
+            code: "transcript_unread",
+            error: "no read of the native transcript has succeeded since the line's step ended",
           })
           continue
         }
@@ -1087,6 +1105,42 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
     expect(state.nativeUnknown(Z1)).toBe(true)
     await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     expect(bridge.lines).toHaveLength(1)
+    await router.recover()
+    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
+    expect(fake.writes()).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// A bridge answers `transcript_unread` for a Send it wrote whose step ended without the Send's
+// echo, where every read of Claude Code's transcript failed for 30 s: Claude Code may or may not
+// hold the Send. The server takes it as it takes a guarded bridge's hold: the write rejects with
+// `InboxLegacyConflictError`, the Send is unknown, its next frame hands nothing over, no Stop
+// withdraws it, and recovery answers it with an error and confirms no write.
+test("a transcript_unread answer to a Send's line holds the Send unknown: no second handoff, no Stop entry, and recovery's error reply", async () => {
+  const fake = dispatchFake({ threads: [[Z, [1]]] })
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (transcript) => bridgeStandIn(transcript, true),
+  })
+  try {
+    const { state, router } = pane.routing()
+    const bridge = pane.bridge
+    if (bridge === undefined) throw new Error("the pane has no bridge")
+    bridge.answer = () => "unread"
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toBeInstanceOf(
+      InboxLegacyConflictError,
+    )
+    expect(state.nativeWritten(Z1)).toBe(false)
+    expect(state.nativeUnknown(Z1)).toBe(true)
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
+    expect(bridge.lines).toHaveLength(1)
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(state.withdrawal(Z1)).toBeUndefined()
     await router.recover()
     expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
     expect(fake.writes()).toEqual([])

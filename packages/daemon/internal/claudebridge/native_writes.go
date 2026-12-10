@@ -16,6 +16,22 @@ import (
 	"github.com/google/uuid"
 )
 
+// rereadDelay is how long the bridge waits, on its clock, before it reads the native transcript
+// again after a read that failed, for the deliveries and the stops that read left waiting
+// (reconciled, readAgain): a transcript that cannot be read costs one read a second, not one read
+// straight after another.
+const rereadDelay = time.Second
+
+// unreadBound bounds how long reads of the native transcript that keep failing hold a delivery in
+// unechoed, counted from the first failed read that started after its step's end: at the bound
+// the bridge refuses it (expireUnechoed). claude-envoy sets no timer of its own on an inbox
+// answer, the relay holding the frame meanwhile with a progress reply every 20 s
+// (RELAY_PROGRESS_INTERVAL_MS in packages/envoy-client), and it runs a session's frames one after
+// another (queued in src/envoy-channel-server.ts), so a wait without this bound would hold every
+// later delivery to the session. Thirty seconds is thirty reads, which outlast a transcript that
+// cannot be read for a moment, such as one being replaced.
+const unreadBound = 30 * time.Second
+
 // nativeSnapshot is what one read of the native transcript found (nativeWrites): which read it
 // was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, where it ended in each
 // transcript file, how many bytes it read and how long it took, or why it could not be read.
@@ -43,7 +59,7 @@ type nativeFile struct {
 // length. Even its open can wait, so the loop waits on it no more than on any other input, and
 // Run ends without it: the read's goroutine is never waited for, and its one send cannot block.
 // The deliveries in unechoed when it starts are the ones it answers (covered), and the stops in
-// settling whose readFrom it reaches are the ones it settles.
+// settling whose readFrom it reaches are the ones it settles, wholly where it succeeds.
 func (b *bridge) readNative() {
 	read := make(chan nativeSnapshot, 1)
 	b.reading = read
@@ -59,20 +75,30 @@ func (b *bridge) readNative() {
 
 // reconciled takes the snapshot of the read readNative started. A read that succeeded adds its
 // user UUIDs to the loaded snapshot, or becomes it where none is loaded, and is where the next
-// read starts; one that failed proves nothing and leaves both as they were. The deliveries whose
-// steps ended unechoed before the read started are answered next (answerUnechoed). Then each
-// queued delivery with a native UUID is answered as deliver answers one once a snapshot is
-// loaded, in the order they came, or else keeps its place in the queue; once that pass has ended,
-// each unsent queued line whose UUID an exact line claimed is superseded (supersedeQueued). Those
-// queued before the first snapshot loaded waited for it: where that read failed, each of them is
-// refused, and the next delivery with a UUID reads the transcript again. The stops whose turns
-// ended while their withdrawals waited for a read are settled next, in order, each unless its
-// bound passed first: a stop whose step ended a delivery with a native UUID unechoed waits for a
-// read that started after that step's end (readFrom), and keeps waiting in settling, the next
-// read starting, until one has. Where this read reaches it, each such delivery the loaded
-// snapshot records was taken, so the stop neither withdraws it nor answers it not taken
-// (takeWritten), whether or not this read succeeded: one that failed proves nothing by itself,
-// but leaves the snapshot what the reads before it and the echoes proved. Then the queue goes on.
+// read starts, and no UUID stays refused for reads that failed (refuseUnread); one that failed
+// proves nothing and leaves all of them as they were. The deliveries whose steps ended unechoed
+// before the read started are answered next (answerUnechoed). Then each queued delivery with a
+// native UUID is answered as deliver answers one once a snapshot is loaded, in the order they
+// came, or else keeps its place in the queue; once that pass has ended, each unsent queued line
+// whose UUID an exact line claimed is superseded (supersedeQueued). Those queued before the first
+// snapshot loaded waited for it: where that read failed, each of them is refused, and the next
+// delivery with a UUID reads the transcript again.
+//
+// The stops whose turns ended while their withdrawals waited for a read are settled next, in
+// order, each unless its bound passed first (abandonStop). A stop whose step ended a delivery with
+// a native UUID unechoed waits for a read that started after that step's end (readFrom), and
+// keeps waiting in settling until one has. Where this read reaches it, each such delivery the
+// loaded snapshot records was taken, so the stop neither withdraws it nor answers it not taken
+// (takeWritten), whether or not this read succeeded: one that failed proves nothing by itself, but
+// leaves the snapshot what the reads before it and the echoes proved. Where this read succeeded,
+// or no such delivery is left, the stop is settled (settleStop). Where it failed and one is left,
+// whether Claude Code wrote that one is unknown: the stop withdraws at once the person's
+// deliveries it captured from the queue, none of which was written (withdrawCaptured), and keeps
+// waiting in settling with the rest, for a read that succeeds or for its bound.
+//
+// The next read then starts, where a delivery or a stop still waits for one and none is under way:
+// at once where this read succeeded or a stop waits that no read has reached, and rereadDelay later
+// on the bridge's clock where this read failed (readAgain). Then the queue goes on.
 func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	b.reading = nil
 	if snapshot.err == nil {
@@ -86,10 +112,13 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.indexFamily(uuid)
 		}
 		b.nativeFiles = snapshot.files
+		b.readFailure = nil
+		clear(b.unread)
 	} else {
 		b.log.Printf("the read of the native transcript failed after %v: %v", snapshot.took, snapshot.err)
+		b.readFailure = snapshot.err
 	}
-	b.answerUnechoed()
+	b.answerUnechoed(snapshot.err)
 	kept := b.queue[:0]
 	for _, d := range b.queue {
 		switch {
@@ -115,47 +144,145 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		select {
 		case <-p.bound:
 			b.abandonStop(p, "not_taken", nil)
+			continue
 		default:
-			if p.readFrom != 0 {
-				b.takeWritten(p)
-			}
-			b.settleStop(p)
 		}
+		if p.readFrom != 0 {
+			b.takeWritten(p)
+			if snapshot.err != nil && len(p.taking) > 0 {
+				b.log.Printf("stop %s waits for a read of the native transcript that succeeds: whether Claude Code wrote what its step ended unechoed is unknown", p.requests[0].id)
+				b.withdrawCaptured(p)
+				b.settling = append(b.settling, p)
+				continue
+			}
+		}
+		b.settleStop(p)
 	}
-	if len(b.settling) > 0 && b.reading == nil {
+	unreached := slices.ContainsFunc(b.settling, func(p *turnStop) bool { return p.readFrom > snapshot.read })
+	switch {
+	case b.reading != nil || len(b.unechoed) == 0 && len(b.settling) == 0:
+	case snapshot.err == nil || unreached:
 		b.readNative()
+	case b.retryRead == nil:
+		b.log.Printf("the native transcript is read again in %v", rereadDelay)
+		b.retryRead = b.cfg.clock().After(rereadDelay)
 	}
 	b.startQueued()
 }
 
 // answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
 // were there when it started and each redelivery that joined one of them: as taken where the
-// loaded snapshot records its UUID, since Claude Code wrote it, and errNotTaken where it does not.
-// A failed read, or one an error cut short, proves nothing by itself and adds nothing to the
-// snapshot, but the snapshot still holds what the reads before it and the echoes proved, so a
-// delivery it records is taken whatever this read found. Each delivery whose step ended once the
-// read was under way waits for the next read, which starts here.
-func (b *bridge) answerUnechoed() {
-	for _, d := range b.unechoed[:b.covered] {
-		if _, written := b.native[d.uuid]; written {
+// loaded snapshot records its UUID, since Claude Code wrote it, and, where this read succeeded,
+// errNotTaken where it does not, which has Envoy deliver it again once. A read that failed, or one
+// an error cut short (failed), proves nothing by itself and adds nothing to the snapshot, but the
+// snapshot still holds what the reads before it and the echoes proved, so a delivery it records
+// is taken whatever this read found. Every other delivery it covers keeps its place and waits for
+// a read that succeeds, no longer than unreadBound past the first failed read that left it so
+// (delivery.readBound, expireUnechoed). Each delivery whose step ended once the read was under way
+// waits for the next read.
+func (b *bridge) answerUnechoed(failed error) {
+	var bound <-chan time.Time
+	left := b.unechoed[:0]
+	for i, d := range b.unechoed {
+		_, written := b.native[d.uuid]
+		switch {
+		case i >= b.covered:
+		case written:
 			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
 			d.respond(nil)
-		} else {
+			continue
+		case failed == nil:
 			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
 			d.respond(errNotTaken)
+			continue
+		case d.readBound == nil:
+			if bound == nil {
+				bound = b.cfg.clock().After(unreadBound)
+			}
+			d.readBound = bound
+			b.log.Printf("Envoy delivery %s waits for a read of the native transcript that succeeds, for %v at most", d.id, unreadBound)
 		}
+		left = append(left, d)
 	}
-	b.unechoed = slices.Delete(b.unechoed, 0, b.covered)
+	clear(b.unechoed[len(left):])
+	b.unechoed = left
 	b.covered = 0
-	if len(b.unechoed) > 0 {
+}
+
+// readAgain starts the read that a failed one put off by rereadDelay (reconciled), where a
+// delivery or a stop still waits for one and none is under way.
+func (b *bridge) readAgain() {
+	b.retryRead = nil
+	if b.reading == nil && (len(b.unechoed) > 0 || len(b.settling) > 0) {
 		b.readNative()
 	}
 }
 
+// unechoedBound is the bound of the deliveries in unechoed that have waited longest for a read
+// that succeeds (answerUnechoed), and nil where none has a bound or Claude Code has exited, which
+// answers each of them errClaudeExited (Run). A failed read bounds the deliveries it covers, which
+// keep their places, and a redelivery that joins one takes its bound (answeredNatively), so the
+// first delivery that has a bound has the oldest.
+func (b *bridge) unechoedBound() <-chan time.Time {
+	if b.claudeExited {
+		return nil
+	}
+	for _, d := range b.unechoed {
+		if d.readBound != nil {
+			return d.readBound
+		}
+	}
+	return nil
+}
+
+// expireUnechoed refuses the deliveries in unechoed whose bound has passed (unechoedBound): every
+// read of the native transcript since the first failed one that covered them failed too, so
+// whether Claude Code wrote them is unknown (refuseUnread). Envoy's later deliveries to the session
+// no longer wait behind their answers.
+func (b *bridge) expireUnechoed() {
+	bound := b.unechoedBound()
+	if bound == nil {
+		return
+	}
+	left, covered := b.unechoed[:0], b.covered
+	for i, d := range b.unechoed {
+		if d.readBound != bound {
+			left = append(left, d)
+			continue
+		}
+		if i < b.covered {
+			covered--
+		}
+		b.log.Printf("Envoy delivery %s is refused: every read of the native transcript failed for %v", d.id, unreadBound)
+		b.refuseUnread(d)
+	}
+	clear(b.unechoed[len(left):])
+	b.unechoed, b.covered = left, covered
+}
+
+// refuseUnread answers d, a delivery of a UUID the bridge wrote to Claude Code whose write no read
+// of the native transcript has decided since, for the reads that failed (readFailure), and keeps
+// the UUID refused until a read succeeds (answeredNatively, reconciled): a person's Send
+// (delivery.message) with codeTranscriptUnread, which proves no write, and any other delivery with
+// the refusal a delivery that waited for a failed first read gets (reconciled), which has Envoy
+// deliver it again.
+func (b *bridge) refuseUnread(d delivery) {
+	if b.unread == nil {
+		b.unread = make(map[string]struct{})
+	}
+	b.unread[d.uuid] = struct{}{}
+	if d.message == "" {
+		d.respond(fmt.Errorf("cannot reconcile this delivery with the native transcript: %w", b.readFailure))
+		return
+	}
+	d.refuse(codeTranscriptUnread, fmt.Sprintf("whether Claude Code wrote this Send is unknown: the bridge wrote a line of its UUID to Claude Code, and no read of the native transcript has succeeded since (%v); it is not written again, and this answer proves no write", b.readFailure))
+}
+
 // awaitUnechoed takes d, a delivery whose step ended without its echo. One with a native UUID
-// waits for a read of the transcript that starts after the step's end (answerUnechoed): one it
-// starts now, or, where a read is under way, the next, since the one under way may have passed
-// the row Claude Code wrote. One with none has nothing to look for and is answered errNotTaken.
+// waits for a read of the transcript that starts after the step's end and succeeds
+// (answerUnechoed): one it starts now, or, where a read is under way, the next, since the one under
+// way may have passed the row Claude Code wrote. One with none has nothing to look for and is
+// answered errNotTaken.
 func (b *bridge) awaitUnechoed(d delivery) {
 	if d.uuid == "" {
 		d.respond(errNotTaken)
@@ -171,11 +298,14 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // answeredNatively answers d, a delivery with a native UUID, where the loaded snapshot already
 // settles it: the transcript, or an echo since, records its user row, or a delivery of that UUID
 // waits ahead of it in earlier or for its echo in taking. A delivery of a UUID in unechoed joins
-// that wait instead, right behind the last delivery of its UUID there, so the read that answers
-// that one answers d too and d is never written to Claude Code a second time. So does one of a
-// UUID a stop's ended step left unechoed (turnStop.taking) while that stop waits in settling: d
-// joins the stop's taking, and what the read and the stop decide for that delivery they decide
-// for d. It reports whether it answered d or made it wait so.
+// that wait instead, right behind the last delivery of its UUID there and with its bound, so the
+// read that answers that one answers d too and d is never written to Claude Code a second time.
+// So does one of a UUID a stop's ended step left unechoed (turnStop.taking) while that stop waits
+// in settling: d joins the stop's taking, and what the read and the stop decide for that delivery
+// they decide for d. A delivery of a UUID refused for reads that failed (refuseUnread) is refused
+// the same way, and never written, until a read succeeds; it starts a read where none is under
+// way, so a later delivery of the UUID finds it decided. It reports whether it answered d or made
+// it wait so.
 //
 // An exact line, one that names a legacy UUID (delivery.legacy), claims that UUID for its family
 // (claimLegacy) before any of those answers or waits, since its own UUID's row or line is the
@@ -194,6 +324,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	waiting := slices.ContainsFunc(earlier, same)
 	awaiting := slices.ContainsFunc(b.taking, same)
 	unechoed := slices.ContainsFunc(b.unechoed, same)
+	_, unread := b.unread[d.uuid]
 	var stop *turnStop
 	for _, p := range b.settling {
 		if slices.ContainsFunc(p.taking, same) {
@@ -201,7 +332,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 			break
 		}
 	}
-	held := written || waiting || awaiting || unechoed || stop != nil
+	held := written || waiting || awaiting || unechoed || stop != nil || unread
 	switch {
 	case d.legacy != "" && held:
 		b.claimLegacy(d)
@@ -222,6 +353,12 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	switch {
 	case written:
 		d.respond(nil)
+	case unread:
+		b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, for reads of the native transcript that failed, and none has succeeded since", d.id)
+		b.refuseUnread(d)
+		if b.reading == nil {
+			b.readNative()
+		}
 	case waiting:
 		d.respond(errors.New("this native turn is already waiting for Claude Code"))
 	case awaiting:
@@ -232,6 +369,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 			last--
 		}
 		b.log.Printf("Envoy delivery %s joins the read of the native transcript its UUID waits for", d.id)
+		d.readBound = b.unechoed[last].readBound
 		b.unechoed = slices.Insert(b.unechoed, last+1, d)
 		if last < b.covered {
 			b.covered++

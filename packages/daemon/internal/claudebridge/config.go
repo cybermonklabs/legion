@@ -49,13 +49,24 @@
 // Claude Code writes some user messages to its transcript without echoing them: those that hold
 // `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
 // with a UUID leaves it unanswered, and the bridge reads the transcript again, each file on from
-// where the last read of it ended, so the read costs what was written since. Once that read ends,
-// the delivery is taken where the loaded snapshot records its user row, which that read, a read
-// before it or an echo since put there, and not taken where it does not, which has Envoy deliver
-// it again; a read that fails adds nothing to the snapshot and takes nothing from it
-// (answerUnechoed). A redelivery of its UUID that comes meanwhile waits for the same answer and is
-// not written to Claude Code a second time. A step a stop ended is such a step too: the stop
-// settles once that read ends, and a delivery the snapshot then records is taken, never withdrawn.
+// where the last read of it ended, so the read costs what was written since. The first read that
+// starts after the step's end and succeeds decides the delivery: taken where the loaded snapshot
+// records its user row, which that read, a read before it or an echo since put there, and not
+// taken where it does not, which has Envoy deliver it again once. A read that fails adds nothing
+// to the snapshot and takes nothing from it: it answers taken a delivery the snapshot records and
+// leaves every other waiting, and the bridge reads again a second later on its clock
+// (rereadDelay). Where every read fails for 30 s from the first failed one (unreadBound), the
+// delivery is refused: a person's Send, a line that names its Dispatch message, with ok:false,
+// code:"transcript_unread" and the read's failure, which says whether Claude Code wrote it is
+// unknown and proves no write, and any other line with ok:false and the read's failure alone, as
+// a delivery a failed first read leaves is refused (answerUnechoed, expireUnechoed). Until a read
+// succeeds, a later delivery of its UUID is refused the same way and never written; after that,
+// the snapshot decides it as it decides any delivery. A redelivery of its UUID that comes while it
+// waits gets the same answer and is not written to Claude Code a second time. A step a stop ended
+// is such a step too: a delivery the snapshot records is taken, never withdrawn, and the stop
+// settles once a read that succeeds ends; where a read fails first, the stop withdraws at once the
+// person's deliveries it captured from the queue, which were never written, and keeps the step's
+// for a read that succeeds or its bound.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
@@ -69,8 +80,11 @@
 //     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
 //     A stale or idle request returns nothing. If the stop does not settle within three
 //     seconds, the bridge returns not_taken. A stop whose turn ends while a delivery it may
-//     withdraw still waits for the transcript's read settles once that read ends, or returns
-//     not_taken if the same three seconds pass first. A refusal returns ok:false and error.
+//     withdraw still waits for the transcript's read settles once that read ends, or, where
+//     its step ended a delivery with a uuid unechoed, once a read that succeeds ends; it
+//     returns not_taken if the same three seconds pass first, or stopped, naming the
+//     deliveries it withdrew, where a failed read had it withdraw what it captured. A refusal
+//     returns ok:false and error.
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
 //
