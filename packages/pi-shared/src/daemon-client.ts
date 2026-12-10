@@ -883,19 +883,28 @@ export function createLegionDaemonClient(
     );
   };
 
-  /** The route's success body, read through `schema` and held to `mismatch` where it is given
-   * (`parseBody`); `statusAlone` is `call`'s. */
+  /** The route's success body, read through `schema`. In `options`, `signal` aborts the request,
+   * its answer's body included; `mismatch` holds the body to the request where it is given
+   * (`parseBody`); and `statusAlone` is `call`'s. */
   const read = async <T>(
     method: "GET" | "POST",
     path: string,
     schema: z.ZodType<T>,
     body?: object,
-    signal?: AbortSignal,
-    mismatch?: (value: T) => string | undefined,
-    statusAlone = false
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly mismatch?: (value: T) => string | undefined;
+      readonly statusAlone?: boolean;
+    }
   ): Promise<T> => {
-    const { status, text, daemonContract } = await call(method, path, body, signal, statusAlone);
-    const parsed = parseBody(schema, text, mismatch);
+    const { status, text, daemonContract } = await call(
+      method,
+      path,
+      body,
+      options?.signal,
+      options?.statusAlone
+    );
+    const parsed = parseBody(schema, text, options?.mismatch);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
         method,
@@ -909,19 +918,19 @@ export function createLegionDaemonClient(
     return parsed.value;
   };
 
-  /** Parses the request before it leaves the pane, then reads the route's success body, held to
-   * `mismatch` where it is given (`read`). `signal` aborts the request, its answer's body
-   * included; `statusAlone` is `call`'s. */
+  /** Parses the request before it leaves the pane, then reads the route's success body with
+   * `read`'s `options`. */
   const post = <Input, Output>(
     path: string,
     request: z.ZodType<Input>,
     response: z.ZodType<Output>,
     body: Input,
-    signal?: AbortSignal,
-    mismatch?: (value: Output) => string | undefined,
-    statusAlone = false
-  ): Promise<Output> =>
-    read("POST", path, response, request.parse(body) as object, signal, mismatch, statusAlone);
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly mismatch?: (value: Output) => string | undefined;
+      readonly statusAlone?: boolean;
+    }
+  ): Promise<Output> => read("POST", path, response, request.parse(body) as object, options);
 
   /** The claim routes that answer 204 and nothing else. */
   const acknowledge = async (path: string, body: object, signal?: AbortSignal): Promise<void> => {
@@ -947,7 +956,7 @@ export function createLegionDaemonClient(
           `/legion/v1/issues/${encodeURIComponent(issue)}/record`,
           LegionIssueRecordResponse,
           undefined,
-          reading?.signal
+          { signal: reading?.signal }
         );
       } catch (error) {
         // The one refusal that is an answer: the daemon records nothing for this issue. Every
@@ -963,7 +972,8 @@ export function createLegionDaemonClient(
         throw error;
       }
     },
-    health: (reading) => read("GET", "/healthz", LegionHealthResponse, undefined, reading?.signal),
+    health: (reading) =>
+      read("GET", "/healthz", LegionHealthResponse, undefined, { signal: reading?.signal }),
     // The header alone, parsed from an answer whose body this build may be unable to read: a
     // reader that reports the two numbers side by side must reach the daemon's number whatever
     // its health body carries, so this parses no schema.
@@ -990,14 +1000,14 @@ export function createLegionDaemonClient(
         LegionModelRequestsRequest,
         LegionModelRequestsResponse,
         input,
-        options?.signal,
-        undefined,
-        true
+        { signal: options?.signal, statusAlone: true }
       ),
     activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
-      post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+      post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, {
+        signal: options?.signal,
+      }),
     releaseRecords: (input) =>
       post(
         "/legion/v1/claims/release-records",
@@ -1117,15 +1127,16 @@ export function createLegionDaemonClient(
         LegionForceStartRequest,
         LegionForceStartResponse,
         input,
-        undefined,
-        (answer) => {
-          const problems = [
-            ...(answer.request_id === input.request_id
-              ? []
-              : ["request_id: not the request this call sent"]),
-            ...(answer.issue === issue ? [] : ["issue: not the issue this call named"]),
-          ];
-          return problems.length === 0 ? undefined : problems.join("; ");
+        {
+          mismatch: (answer) => {
+            const problems = [
+              ...(answer.request_id === input.request_id
+                ? []
+                : ["request_id: not the request this call sent"]),
+              ...(answer.issue === issue ? [] : ["issue: not the issue this call named"]),
+            ];
+            return problems.length === 0 ? undefined : problems.join("; ");
+          },
         }
       ),
   };

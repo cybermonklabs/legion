@@ -1438,24 +1438,19 @@ const legionSlotsReading = z.object({
   line: nonEmptyString.optional(),
 });
 
-/** `api.PauseActorView` — who changed a pause or signal setting: the controller with its
- * session, or the operator. Store constraints require a controller's session. */
+/** `api.PauseActorView` — who paused the project or ended its pause (contract 178):
+ * the controller, with its session, or the operator, who acts from none.
+ * The store's project_pauses_by_session and project_pauses_ended_by_session constraints
+ * require the controller's session, which the read_state summary reads. */
 const legionPauseActor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("controller"), session: nonEmptyString }),
-  z.object({ kind: z.literal("operator") }),
-]);
-
-/** Unread signal-setting actor shape: `kind` remains the discriminator and unread `session`
- * stays optional because no plugin code reads a signal actor's fields. */
-const legionSignalActor = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("controller"), session: nonEmptyString.optional() }),
   z.object({ kind: z.literal("operator") }),
 ]);
 
 /** `store.SignalSet` — a setting's last change: who made it, when, and the person's cited
  * reason. */
 const legionSignalSet = z.object({
-  setBy: legionSignalActor.optional(),
+  setBy: legionPauseActor.optional(),
   at: timestamp.optional(),
   reason: nonEmptyString.optional(),
 });
@@ -1513,7 +1508,7 @@ const legionSignalChange = z.object({
   what: nonEmptyString.optional(),
   value: z.number().nullable().optional(),
   absent: nonEmptyString.nullable().optional(),
-  setBy: legionSignalActor.nullable().optional(),
+  setBy: legionPauseActor.nullable().optional(),
   reason: nonEmptyString.nullable().optional(),
 });
 
@@ -3737,6 +3732,18 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "lastPause.endedBy|0.kind",
     "lastPause.endedBy|1.kind",
     "lastPause.endedBy|0.session",
+    // No plugin code reads who set a signal setting. The setter is the pause actor's node, which
+    // the summary reads of the pauses above, so each path that reaches it names the actor's `kind`
+    // and a controller's `session`, required alike.
+    "admission.signals.switch.setBy|0.kind",
+    "admission.signals.switch.setBy|1.kind",
+    "admission.signals.switch.setBy|0.session",
+    "admission.signals.series[].limitSet.setBy|0.kind",
+    "admission.signals.series[].limitSet.setBy|1.kind",
+    "admission.signals.series[].limitSet.setBy|0.session",
+    "admission.signalChanges[].setBy|0.kind",
+    "admission.signalChanges[].setBy|1.kind",
+    "admission.signalChanges[].setBy|0.session",
     // The summary's lines on the intake's open give-ups (contract 228) print each consumer's
     // name, open count and newest sequence. `intakeGiveUps` stays optional: the daemon strips it
     // for a caller below 228. The lag view of the state's `consumers` has a `name` too, and the
@@ -3828,6 +3835,16 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "pause.endedBy|0.kind",
     "pause.endedBy|1.kind",
     "pause.endedBy|0.session",
+  ],
+  // No plugin code reads the signals answer either; its setters name the pause actor's fields as
+  // the state's do (above).
+  LegionProjectSignalsResponse: [
+    "settings.switch.setBy|0.kind",
+    "settings.switch.setBy|1.kind",
+    "settings.switch.setBy|0.session",
+    "settings.limits[].set.setBy|0.kind",
+    "settings.limits[].set.setBy|1.kind",
+    "settings.limits[].set.setBy|0.session",
   ],
   // `pi-legion/src/turn-outcome.ts` logs the run of refused turns and whether this report
   // failed the claim on every turn it reports.

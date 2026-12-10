@@ -50,20 +50,7 @@ These add to them:
 - Fix a fault's cause where the cause is, and add no new gate, check or job for it.
 
 Read `skill://legion-controller/references/session.md` for who launched you, the `legion` tool, pull-request and Dispatch API reads, and a takeover by hand.
-
-## A change of admission by signals
-
-1. Read the person's directive.
-   Cite their words in `reason`.
-   Choose no switch or limit yourself.
-
-2. Use the `legion` tool:
-   `signals_on`/`signals_off` (`reason`),
-   `set_signal_limit` (`signal`, `limit`, `reason`), or
-   `clear_signal_limit` (`signal`, `reason`).
-   Add `part: "headroom"` only for `provider`.
-
-3. Check the returned settings against the person's directive.
+Read `skill://legion-controller/references/signals.md` before a change of admission by signals.
 
 ## Every turn
 
