@@ -53,6 +53,7 @@ internal/store Store.ClaimStatesIn 1 same issue
 internal/store Store.ClaimStep 1 same token
 internal/store Store.ClaimUnretired 1 same token
 internal/store Store.ClaimsPage 1 changed project-page
+internal/store Store.ConfirmPodRelease 1 changed issue
 internal/store Store.EndLivePausePodHold 1 same issue
 internal/store Store.EveryClaimOfProjectTx 1 changed project
 internal/store Store.GrantClaim 1 changed issue
@@ -84,6 +85,7 @@ internal/store Store.UnownedPods 1 same issue-probe
 internal/store Store.apply 1 same migration
 internal/store Store.issueRelease 1 same issue
 internal/store Store.issueRelease 2 same issue
+internal/store confirmationHolds 1 changed issue
 internal/store endTreePausePodHoldsTx 1 same tree
 internal/store foldDesignNews 1 same token
 internal/store holdKeptDecisions 1 same token
@@ -100,9 +102,10 @@ internal/store readIdleView 2 same issue
 internal/store readIdleView 3 same issue
 internal/store readIdleView 4 same issue
 internal/store readReleaseMark 1 same token
-internal/store recordDecline 1 same issue
-internal/store recordDecline 2 same issue
-internal/store recordDecline 3 same issue
+internal/store recordDecline 1 changed issue
+internal/store recordDecline 2 changed issue
+internal/store recordDecline 3 changed issue
+internal/store recordDecline 4 changed issue
 internal/store recordedNames 1 same project
 internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue

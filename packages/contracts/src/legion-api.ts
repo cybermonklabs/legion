@@ -1038,6 +1038,73 @@ const legionClaimLeft = z.object({
   at: timestamp.optional(),
 });
 
+/** `api.NoReaderNoticeView` — the record of one notice of a pod that no path could read (the
+ * workspace-release-confirmation entry): its outbox row; whether that row, or a copy the notice
+ * executor queued again, is still queued, with its attempts, its last error and its next attempt;
+ * and how the row ended, `delivered` with the moment of the delivery, or the reason it ended
+ * undelivered. Each word is a string and not an enum, so a word a later daemon adds is read rather
+ * than refused, and the reader takes every member as optional, since no plugin code reads them
+ * (LEGION_ANSWER_READS). */
+const legionNoReaderNotice = z.object({
+  outboxId: z.number().int().positive().optional(),
+  queued: z.boolean().optional(),
+  attempts: z.number().int().nonnegative().optional(),
+  lastError: z.string().optional(),
+  nextAt: timestamp.optional(),
+  outcome: z.string().optional(),
+  deliveredAt: timestamp.optional(),
+});
+
+/** `api.PodReleaseRecordsView` — what the daemon holds of an issue's pods that no path could read
+ * (the workspace-release-confirmation entry): each observation, newest first, with the pod, the act
+ * that read it (`idle_release`, `left_pod_close` or `update_round`), the reader evidence, when the
+ * read began, the newest later read of the same pod that found no reader again (`lastReadAt` and
+ * `lastEvidence`, absent until a second read of the pod found no reader) and the record of the
+ * architect's notice and of the controller's; and each person's
+ * confirmation that the pod's workspace may go, newest first, with who recorded it (`caller`, the
+ * controller with its session or the operator), the person, the reference to that person's word,
+ * why, when the daemon took it, the fence it was taken at (the newest start row and turn start of
+ * the issue's claims) and the last act it let through (`usedAt`, `usedAct`), recorded at that act's
+ * decision: they do not say that the act took the pod. The records outlive the pod. Each
+ * word is a string and not an enum, and the reader takes every member as optional, since no plugin
+ * code reads them (LEGION_ANSWER_READS): the controller's confirm_pod_release and read_state hand
+ * them to the agent whole. */
+const legionPodReleaseRecords = z.object({
+  observations: z
+    .array(
+      z.object({
+        podUid: nonEmptyString.optional(),
+        operation: z.string().optional(),
+        evidence: z.array(z.string()).optional(),
+        observedAt: timestamp.optional(),
+        lastReadAt: timestamp.optional(),
+        lastEvidence: z.array(z.string()).optional(),
+        architectNotice: legionNoReaderNotice.optional(),
+        controllerNotice: legionNoReaderNotice.optional(),
+      })
+    )
+    .optional(),
+  confirmations: z
+    .array(
+      z.object({
+        id: z.number().int().positive().optional(),
+        podUid: nonEmptyString.optional(),
+        caller: z
+          .object({ kind: z.string().optional(), session: nonEmptyString.optional() })
+          .optional(),
+        confirmedBy: nonEmptyString.optional(),
+        source: nonEmptyString.optional(),
+        reason: nonEmptyString.optional(),
+        confirmedAt: timestamp.optional(),
+        startedRow: z.number().int().nonnegative().optional(),
+        turnStart: timestamp.optional(),
+        usedAt: timestamp.optional(),
+        usedAct: z.string().optional(),
+      })
+    )
+    .optional(),
+});
+
 /** `api.Issue` — `workers` is keyed by a plain string, not by the role names this build knows, so
  * a role a later daemon adds is read rather than refused; the key list is held by the golden test
  * in `legion-api.test.ts`, not by this schema. A phase that has not run has no entry, so the value
@@ -1328,6 +1395,12 @@ const legionIssue = z.object({
       z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
     )
     .optional(),
+  /** The records of the issue's pods that no path could read (`legionPodReleaseRecords`): absent
+   * for an issue that holds none. A daemon before entry 20261207043452
+   * (workspace-release-confirmation) writes none, and a caller whose contract is below that entry
+   * is served every issue without it (the daemon's `withoutPodReleaseRecords`), which is why a
+   * reader takes it as optional. */
+  podReleaseRecords: legionPodReleaseRecords.optional(),
 });
 
 /** `api.DaemonInfo` — the running daemon: its project, its store's schema, its boot history, and
@@ -2696,6 +2769,36 @@ export const LegionPodUpdateResponse = z.object({
   opened: z.boolean().optional(),
 });
 
+/** `api.PodReleaseConfirmationRequest`, the project's controller recording that a person confirmed
+ * that the workspace of an issue pod no path can read may go (`POST
+ * /legion/v1/issues/pod-release-confirmation`, the workspace-release-confirmation entry): its
+ * grant, the issue, the exact uid of the pod the daemon keeps (`podUid`), why, the person
+ * (`confirmedBy`) and the reference to that person's word, such as the answered Dispatch ask
+ * (`source`). It takes a controller grant alone (`CONTROLLER_REQUIRED`). The daemon refuses a
+ * blank field (`MISSING_FIELD`), an issue of another project (`ISSUE_OF_ANOTHER_PROJECT`), a pod
+ * that is not the issue's pod now or not the pod the decline on record names (`POD_UID_MISMATCH`),
+ * a runtime that cannot say which pod the issue has (`POD_UNREAD`), a pod it does not keep
+ * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
+ * read, keeps its pod whatever a person says, and so does work that an earlier read of the same pod
+ * found, until a role pushes it; and a request while a role of the issue is in a turn, whose work
+ * can write to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry
+ * answers the route 404 `no route`. The confirmation stops no role and ends no turn. */
+export const LegionPodReleaseConfirmationRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  podUid: nonEmptyString,
+  reason: nonEmptyString,
+  confirmedBy: nonEmptyString,
+  source: nonEmptyString,
+});
+
+/** `api.PodReleaseRecordsView`, what the controller's confirmation answers: the issue's records of
+ * its pods that no path could read, the confirmation among them (`legionPodReleaseRecords`). The
+ * same request for the same pod and fence answers the record on file, its first person and moment
+ * kept. The `legion` tool's confirm_pod_release hands the answer to its agent whole, which is no
+ * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`). */
+export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
+
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
  * /legion/v1/operator/claims`, `…/{token}/deliver|suspend|resume|stop|retry|forget-session|close`):
  * the claim as its supervisor holds it, but its hashes. `forgottenSession` and
@@ -3252,6 +3355,19 @@ export const LegionOperatorProjectP0BoundRequest = z.union([
 ]);
 export const LegionOperatorProjectP0BoundClearRequest = z.strictObject({
   reason: nonEmptyString,
+});
+
+/** `api.OperatorPodReleaseConfirmationRequest`, the operator's confirmation of the release of an
+ * issue pod that no path can read (`legion issue confirm-pod-release`, under the operator's bearer,
+ * the workspace-release-confirmation entry): the controller's request with no grant, whose person
+ * and reference the operator may leave out; with no person the record names `operator`. The CLI
+ * sends it; the plugin never does. */
+export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
+  issue: nonEmptyString,
+  podUid: nonEmptyString,
+  reason: nonEmptyString,
+  confirmedBy: nonEmptyString.optional(),
+  source: nonEmptyString.optional(),
 });
 
 /** `api.GateRegisterRequest`, the tree root's architect's current Dispatch document approval
