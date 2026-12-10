@@ -64,9 +64,6 @@ type CIHeadBackfill struct {
 	// (Attributor.DeleteCIHeadsTheResultsReadCannotRead).
 	attributor *Attributor
 	ask        CIHeadAsk
-	// interval is the loop's period: ciHeadBackfillInterval, or the shorter one a test process
-	// sets (Every).
-	interval time.Duration
 	// clock is what Run's ticks and the backfill's due moments come on, and what each pass reads
 	// its moment from: the moment it lists the heads to ask at, records its asks at, and runs the
 	// retention and counts the heads at, and the bound of its record of the asks
@@ -82,19 +79,7 @@ func NewCIHeadBackfill(pool *store.Pool, attributor *Attributor, ask CIHeadAsk, 
 	if c == nil {
 		c = clock.Real()
 	}
-	return &CIHeadBackfill{pool: pool, attributor: attributor, ask: ask, interval: ciHeadBackfillInterval, clock: c, logger: cmp.Or(logger, slog.Default())}
-}
-
-// Every makes the loop's period d rather than ciHeadBackfillInterval, for an end-to-end test that
-// waits for a pass in seconds rather than minutes (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL, under
-// the test hooks). A non-positive d leaves the period in place. A deployment never sets it. The
-// pass still runs after the pass of the loop it runs beside (Run), so a period shorter than that
-// loop's comes at each of its ticks.
-func (b *CIHeadBackfill) Every(d time.Duration) *CIHeadBackfill {
-	if d > 0 {
-		b.interval = d
-	}
-	return b
+	return &CIHeadBackfill{pool: pool, attributor: attributor, ask: ask, clock: c, logger: cmp.Or(logger, slog.Default())}
 }
 
 // LeasedPass is a pass of another loop, made under a lease of its own every Interval: the loop
@@ -102,8 +87,7 @@ func (b *CIHeadBackfill) Every(d time.Duration) *CIHeadBackfill {
 // unchanged, so that loop's pass does what it does on its own.
 type LeasedPass struct {
 	// Lease is the lease each pass runs under, and Interval the loop's period, which is the
-	// period of its lease (duty.Exclusive) and is no longer than ciHeadBackfillInterval, a
-	// deployment's period of the backfill.
+	// period of its lease (duty.Exclusive) and is no longer than ciHeadBackfillInterval.
 	Lease    string
 	Interval time.Duration
 	Pass     func(context.Context)
@@ -120,18 +104,17 @@ type LeasedPass struct {
 // beside's pass runs at each tick of a ticker of beside.Interval, the first one interval after
 // the start, under beside.Lease for that period, as duty.RunLeased runs a loop's pass; its lines
 // go to the default logger, as that loop's do. The backfill's pass falls due at the start and every
-// period of the backfill (ciHeadBackfillInterval, or Every's) after, and runs at the start and
-// after beside's pass at each tick that finds a due moment reached and its period not served: so
-// it comes at most beside.Interval after it falls due, after beside's pass, however that pass
-// ended, and a slow pass puts it off to that pass's end. Each try hands duty.Exclusive the latest
-// due moment reached, so a pass that comes late serves the period it fell due in, and two due
-// moments one period apart fall in two periods, so one process serves each period however many
-// run. A try whose lease another process holds leaves the moment owed, and the next tick tries it
-// again, until a pass of this process runs or the period's record says another process served it
-// (duty.PeriodServed). The first pass comes at the start, so a restart puts off no enrolled head's
-// ask by a period, and the record of the period keeps a second process that starts in the same
-// period from making a second pass. A backfill pass that fails costs beside's pass nothing: its
-// next tick comes as it would.
+// ciHeadBackfillInterval after, and runs at the start and after beside's pass at each tick that
+// finds a due moment reached and its period not served: so it comes at most beside.Interval after
+// it falls due, after beside's pass, however that pass ended, and a slow pass puts it off to that
+// pass's end. Each try hands duty.Exclusive the latest due moment reached, so a pass that comes
+// late serves the period it fell due in, and two due moments one period apart fall in two periods,
+// so one process serves each period however many run. A try whose lease another process holds
+// leaves the moment owed, and the next tick tries it again, until a pass of this process runs or
+// the period's record says another process served it (duty.PeriodServed). The first pass comes at
+// the start, so a restart puts off no enrolled head's ask by a period, and the record of the period
+// keeps a second process that starts in the same period from making a second pass. A backfill
+// pass that fails costs beside's pass nothing: its next tick comes as it would.
 func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside LeasedPass) {
 	ticks := clock.NewTicker(b.clock, beside.Interval, false)
 	defer ticks.Stop()
@@ -140,17 +123,17 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 	next := b.clock.Now()
 	var owed time.Time
 	backfill := func() {
-		for now := b.clock.Now(); !next.After(now); next = next.Add(b.interval) {
+		for now := b.clock.Now(); !next.After(now); next = next.Add(ciHeadBackfillInterval) {
 			owed = next
 		}
 		if owed.IsZero() || ctx.Err() != nil {
 			return
 		}
-		if duty.Exclusive(ctx, b.logger, leases, ciHeadBackfillLease, owed, b.interval, b.pass) {
+		if duty.Exclusive(ctx, b.logger, leases, ciHeadBackfillLease, owed, ciHeadBackfillInterval, b.pass) {
 			owed = time.Time{}
 			return
 		}
-		served, err := duty.PeriodServed(ctx, b.pool, ciHeadBackfillLease, owed, b.interval)
+		served, err := duty.PeriodServed(ctx, b.pool, ciHeadBackfillLease, owed, ciHeadBackfillInterval)
 		b.stepFailed(ctx, "read whether another process served the period", err)
 		if served {
 			owed = time.Time{}
