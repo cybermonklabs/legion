@@ -27,7 +27,7 @@ import (
 //
 //   - `<kind>/<id>`, the kind the read registry resolves and the id the store keys the node by:
 //     `issue/CORE-1`, `artifact/CORE-1/spec` (a document by its ref_key), `comment/<uuid>`,
-//     `ask/<uuid>`, `message/<uuid>`, `lens/<uuid>`, `risk/<uuid>`, `constraint/<uuid>`;
+//     `ask/<uuid>`, `message/<uuid>`, `lens/<uuid>`, `risk/<uuid>`, `constraint/<uuid>`, `result/<uuid>`;
 //   - a block's own node id, which names its owner before its `#`: `<ref_key>#<block id>` for a
 //     block of a document (`CORE-1/spec#r1`), and `<kind>/<uuid>#<block id>` for a block of an ask,
 //     a comment or a message, or a finding of a lens (`comment/<uuid>#b2`, `lens/<uuid>#<block
@@ -38,8 +38,9 @@ import (
 //
 // A node stands under key when the issue it is located by is key: the issue itself, a document
 // of the issue and each of its blocks, an ask, a comment or a message of the issue and each of
-// their blocks, and a lens, a finding, a risk or a constraint whose part_of walk ends at one of
-// those, as the registry's loaders answer IssueKey. An address that decodes to nothing, a node of
+// their blocks, a recorded result whose check belongs to the issue, and a lens, a finding, a risk
+// or a constraint whose part_of walk ends at one of those, as the registry's loaders answer IssueKey.
+// An address that decodes to nothing, a node of
 // another issue or of none, and a node who may not see (the kind's predicate, which refs.Node
 // binds) all answer one 404 NOT_FOUND (nodeNotFound), the same words for each, so the answer says
 // nothing of whether such a node exists.

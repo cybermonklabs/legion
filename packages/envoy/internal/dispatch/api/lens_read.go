@@ -1,10 +1,10 @@
 package api
 
-// lens_read.go serves GET /api/v1/lenses?on=<address>, the lens read of
-// spec requirements r-lens and r-lens-trigger: the lenses invoked on one node, in
-// the order they were invoked, each with its kind, its author, its time, its verdict, its state
-// and visibility, the lenses that triggered it and the lenses it triggered, its findings and its
-// risks; and each chain of triggered lenses those lenses stand in.
+// lens_read.go serves GET /api/v1/lenses?on=<address> and GET /api/v2/lenses with
+// on or chain: the lens read of spec requirements r-lens and r-lens-trigger. It answers the
+// lenses invoked on one node, in invocation order, each with its kind, its author, its time,
+// its verdict, its state and visibility, the lenses that triggered it and the lenses it triggered,
+// its findings and risks; and each chain of triggered lenses those lenses stand in.
 //
 // It is a named read of the graph and no traversal: it takes the node and nothing else, so no
 // caller chooses a kind, an edge, a direction or a depth. Every statement it issues binds the
@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,15 +38,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// lensChainDepth is the depth the lens read walks one chain of triggered lenses to, counted in
-// lenses: a chain lists at most this many, and names the first lens past them where the walk
-// reached one. R8 of the spec (requirement r-lens-trigger) cuts every chain at 50, and the
-// reason is the read's cost: a chain is a run of triggered_by tuples any writer may make as long
-// as it likes, and the bound holds one chain to fifty lenses listed and fifty-one loaded whatever
-// the store holds, so no chain anybody writes makes the read of its node slow. A cycle is no
-// reason for it: the store takes no triggered_by that closes one, and a lens two paths of a chain
-// reach - one that two lenses triggered by a third both triggered - is listed once, by the walk's
-// visited set, bound or none.
+// lensChainDepth cuts the chains in a node read (?on=, including v1) at this many lenses,
+// naming the first lens past the cut. The v2 ?chain= read instead loads the whole chain in
+// batches of lensReadBatch. R8 of the spec (requirement r-lens-trigger) sets the node read's
+// cut at 50 to bound the cost of each chain, however many triggered_by tuples a writer makes.
+// A cycle is no reason for the cut: the store takes no triggered_by that closes one, and a lens
+// two paths of a chain reach is listed once by the walk's visited set, bound or none.
 //
 // The depth counts lenses rather than steps away from the lens the walk began at, because a lens
 // may trigger as many lenses as anybody writes: a chain one step deep may hold any number of
@@ -53,11 +51,14 @@ import (
 // shape.
 const lensChainDepth = 50
 
+// lensReadBatch bounds whole-chain loads to the node read's cut plus one lookahead lens.
+const lensReadBatch = lensChainDepth + 1
+
 // lensStandsOnKinds are the kinds of node a lens may stand on, as decodeNodeAddress names them:
 // the kinds of a node under an issue, which is where P9 of the plan
 // lets a lens be invoked - the issue, a document and its blocks, an ask, a comment or a message
-// and its blocks, and the lenses, findings, risks and constraints under those, the kinds that
-// stand on a node by their part_of tuple alone (refs.StandingKinds) - as the arms of refs'
+// and its blocks, a recorded result, and the lenses, findings, risks and constraints under those,
+// the kinds that stand on a node by their part_of tuple alone (refs.StandingKinds) - as the arms of refs'
 // backlink counts that count a lens on a node (lensStandsOn) name them. A node of any other
 // kind holds no lens, and the read answers it the 404 a node nobody holds answers before it reads
 // the store: a person, a session, a role or a page is a node the store holds and every reader may
@@ -194,7 +195,7 @@ type lensRead struct {
 }
 
 // lensChain is one chain of triggered lenses: the lenses joined to one another by triggered_by
-// tuples the reader may see, in the order they were invoked, at most lensChainDepth of them.
+// tuples the reader may see, in invocation order, cut at lensChainDepth in a node read only.
 type lensChain struct {
 	Lenses []lensRead `json:"lenses"`
 	// StoppedAt is the lens where the walk stopped: the first lens it reached past the
@@ -203,7 +204,7 @@ type lensChain struct {
 	StoppedAt *string `json:"stopped_at"`
 }
 
-// nodeLenses is what GET /api/v1/lenses answers of one node.
+// nodeLenses is what GET /api/v1/lenses and GET /api/v2/lenses answer.
 type nodeLenses struct {
 	// On is the node read: its address, kind, state and visibility.
 	On reasoningEnd `json:"on"`
@@ -460,7 +461,9 @@ type lensWalk struct {
 	q      store.Queryer
 	viewer any
 	rows   map[string]*lensRow
-	whole  bool
+
+	// wholeChain lifts the node read's chain cut, keeping loads batched.
+	wholeChain bool
 }
 
 // load reads the rows of the lenses of ids the walk has not asked for yet, in one statement.
@@ -512,10 +515,10 @@ type walkedChain struct {
 // and a lens on the node that only a hidden lens joins to another is in none either, the lenses
 // list answering it all the same.
 //
-// A chain stops at lensChainDepth lenses and names the next lens it reached. A walk that does not
-// stop visits every lens joined to its root, so a later walk that reaches a lens an earlier one
-// visited stands past that earlier walk's cut: it answers no chain, and the lenses it visited are
-// visited, so none of them begins one. No seed that is no root begins a walk, so a lens past the
+// A node read stops a chain at lensChainDepth lenses and names the next lens it reached; a
+// whole-chain read has no cut. A walk that does not stop visits every lens joined to its root,
+// so a later walk that reaches a lens an earlier one visited stands past that earlier walk's cut:
+// it answers no chain, and keeps its visited marks. No seed that is no root begins a walk, so a lens past the
 // cut begins no chain of its own, and the read of a chain of 60 lenses on the node answers 50 of
 // them in all and names where the walk stopped. The chains come in the order the walks began. A
 // chain is answered only where it holds two lenses or more: a lens no tuple the reader may see
@@ -554,11 +557,11 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 		var next []string
 		for index, id := range level {
 			if _, asked := w.rows[id]; !asked {
-				// This lens and the ones after it at this depth, as many as the chain may still
-				// list and one more to tell whether it stops, in one statement.
-				batch := lensChainDepth - len(chain.ids) + 1
-				if w.whole {
-					batch = lensChainDepth + 1
+				// Load the rest of this depth up to the cut plus one lookahead lens;
+				// whole-chain reads load successive batches of lensReadBatch instead.
+				batch := lensReadBatch - len(chain.ids)
+				if w.wholeChain {
+					batch = lensReadBatch
 				}
 				if err := w.load(level[index:min(len(level), index+batch)]); err != nil {
 					return walkedChain{}, false, err
@@ -569,7 +572,7 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 				continue
 			}
 			visited[id] = true
-			if !w.whole && len(chain.ids) == lensChainDepth {
+			if !w.wholeChain && len(chain.ids) == lensChainDepth {
 				chain.stoppedAt = &row.read.Address
 				return chain, false, nil
 			}
@@ -593,25 +596,19 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 // lensChildren is the findings and the risks of the lenses whose ids are ids, by lens, each one
 // the reader bound at viewer may see, with the ids of the checks each risk's prevented_by tuples
 // point at, by risk address.
-func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
-	if len(ids) <= lensChainDepth+1 {
+func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string, batchSize int) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
+	if len(ids) <= batchSize {
 		return lensChildrenBatch(ctx, q, viewer, ids)
 	}
 	findings, risks, checks := map[string][]lensFindingRead{}, map[string][]riskRead{}, map[string][]string{}
-	for batch := range slices.Chunk(ids, lensChainDepth+1) {
+	for batch := range slices.Chunk(ids, batchSize) {
 		f, r, c, err := lensChildrenBatch(ctx, q, viewer, batch)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		for id, rows := range f {
-			findings[id] = rows
-		}
-		for id, rows := range r {
-			risks[id] = rows
-		}
-		for id, rows := range c {
-			checks[id] = rows
-		}
+		maps.Copy(findings, f)
+		maps.Copy(risks, r)
+		maps.Copy(checks, c)
 	}
 	return findings, risks, checks, nil
 }
@@ -677,17 +674,12 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 //
 // Its statements, beside the node's own: the address a lens names it by, where it is a document, a
 // block of one, a block of a comment or a part of an ask (pinnedKinds); the lenses on the node; the
-// lenses a chain reaches that stand elsewhere, one statement for each depth of a walk that meets
-// any; the findings and the risks of every lens answered, one statement each; and one call of the
-// registry (refs.Nodes) for the place of every lens answered that stands elsewhere than on the node
-// or on a lens the read holds, and every check a risk names.
-func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string) (nodeLenses, error) {
-	return readLensesSelected(ctx, q, who, address, false)
-}
-
-// readLensesSelected shares the node reader with the v2 whole-chain read. A whole read starts at
-// the named lens alone and loads no unrelated lenses placed on that lens.
-func readLensesSelected(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
+// lenses a chain reaches that stand elsewhere, in batches at each depth; the findings and the
+// risks of every lens answered; and registry reads (refs.Nodes) for the place of every lens
+// answered that stands elsewhere than on the node or on a lens the read holds, and every check
+// a risk names. Whole-chain reads batch the findings, risks and registry loads at lensReadBatch.
+// They start at the named lens alone and load no unrelated lenses placed on that lens.
+func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
 	ctx = refs.WithResultNodes(ctx)
 	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
@@ -712,7 +704,7 @@ func readLensesSelected(ctx context.Context, q store.Queryer, who model.Actor, a
 			named = pinned.Ref
 		}
 	}
-	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, whole: wholeChain}
+	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, wholeChain: wholeChain}
 	var placed []lensRow
 	if !wholeChain {
 		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.kind, on.id, graphstore.StateGone, walk.viewer))
@@ -750,7 +742,11 @@ func readLensesSelected(ctx context.Context, q store.Queryer, who model.Actor, a
 	}
 	slices.Sort(answered)
 	answered = slices.Compact(answered)
-	findings, risks, checks, err := lensChildren(ctx, q, walk.viewer, answered)
+	batchSize := len(answered)
+	if wholeChain {
+		batchSize = lensReadBatch
+	}
+	findings, risks, checks, err := lensChildren(ctx, q, walk.viewer, answered, batchSize)
 	if err != nil {
 		return nodeLenses{}, err
 	}
@@ -776,14 +772,19 @@ func readLensesSelected(ctx context.Context, q store.Queryer, who model.Actor, a
 			targets = append(targets, refs.Target{Kind: refs.BlockNodeKind, ID: check})
 		}
 	}
-	resolved := map[refs.Target]model.GraphNode{}
-	for batch := range slices.Chunk(targets, lensChainDepth+1) {
-		found, err := refs.Nodes(ctx, q, who, batch)
+	if !wholeChain {
+		batchSize = max(1, len(targets))
+	}
+	var resolved map[refs.Target]model.GraphNode
+	for batch := range slices.Chunk(targets, batchSize) {
+		held, err := refs.Nodes(ctx, q, who, batch)
 		if err != nil {
 			return nodeLenses{}, err
 		}
-		for target, node := range found {
-			resolved[target] = node
+		if resolved == nil {
+			resolved = held
+		} else {
+			maps.Copy(resolved, held)
 		}
 	}
 
@@ -856,9 +857,6 @@ var pinnedKinds = refs.PinnedKinds()
 // node there, as a version with no record of its blocks is, until an index pass records that
 // version.
 func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
-	if kind == refs.ResultNodeKind {
-		return refs.Node(refs.WithResultNodes(ctx), q, who, kind, id, true)
-	}
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
 	}
@@ -912,18 +910,36 @@ func addressOrNull(address string) *string {
 // listLenses is GET /api/v1/lenses?on=<address>: the lens read of one node (readLenses), as the
 // caller may see it. A query naming no node is 400 INVALID_QUERY.
 func (s *server) listLenses(w http.ResponseWriter, r *http.Request) {
+	s.answerLenses(w, r, strings.TrimSpace(r.URL.Query().Get("on")), false)
+}
+
+// listLensesV2 reads only the decoded query. Without chain it answers the same node read as v1.
+func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[lensesV2Query](r)
+	chain := strings.TrimSpace(query.Chain)
+	address := chain
+	if address == "" {
+		address = strings.TrimSpace(query.On)
+	}
+	s.answerLenses(w, r, address, chain != "")
+}
+
+// answerLenses authenticates, validates the selector, and answers either version's lens read.
+func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	on := strings.TrimSpace(r.URL.Query().Get("on"))
-	if on == "" {
-		writeError(w, r, apicode.InvalidQuery,
-			"on is required: the dispatch:// address of the node whose lenses are read")
+	if address == "" || (wholeChain && strings.TrimSpace(v2Query[lensesV2Query](r).On) != "") {
+		message := "on is required: the dispatch:// address of the node whose lenses are read"
+		if requestAPIVersion(r) == apiV2 {
+			message = "name exactly one of on (a node's address) and chain (a lens's address)"
+		}
+		writeError(w, r, apicode.InvalidQuery, message)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), on)
+	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -931,30 +947,6 @@ func (s *server) listLenses(w http.ResponseWriter, r *http.Request) {
 	// The lenses' texts are registered once the read is whole, and their trees are filled before
 	// the answer is written; what the table did not hold is stored on a goroutine of its own,
 	// beside the rest of the request (displayTreeReader).
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer.shape(reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
-}
-
-// listLensesV2 reads only the decoded query. Without chain it answers the same node read as v1.
-func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	query := v2Query[lensesV2Query](r)
-	on, chain := strings.TrimSpace(query.On), strings.TrimSpace(query.Chain)
-	if (on == "") == (chain == "") {
-		writeError(w, r, apicode.InvalidQuery, "name exactly one of on (a node's address) and chain (a lens's address)")
-		return
-	}
-	answer, err := readLensesSelected(r.Context(), s.deps.Store.Pool, actor.Recorded(), cmp.Or(chain, on), chain != "")
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer.shape(reader)
 	reader.resolve()

@@ -7,13 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const lensCatalogueReadV2 = "GET /api/v2/lens-kinds lists the catalogue's kinds"
-
 func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.invokeLensFrom(w, r, v2Body[lensInvocationInput](r), lensCatalogueReadV2)
+	s.invokeLensFrom(w, r, v2Body[lensInvocationInput](r))
 }
 
 type lensKindsQuery struct{ pageQuery }
@@ -29,7 +27,8 @@ func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer := lensKindsRead{pageOf(readLensKinds(catalogue, reader), query.pageQuery)}
+	paged := pageOf(catalogue, query.pageQuery)
+	answer := lensKindsRead{newPage(readLensKinds(paged.Items, reader), paged.Total, pageQuery{Limit: paged.Limit, Offset: paged.Offset})}
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }

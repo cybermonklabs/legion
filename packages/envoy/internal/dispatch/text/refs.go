@@ -35,10 +35,11 @@ var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 var versionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // The kinds of node a reference names by the node's own id in the store, with no issue key or
-// project in the address (graphstore.KindInteraction and the kinds beside it): where such a node
-// stands is a tuple, so a move changes no address. An interaction, a lens, a risk and a constraint
-// are `dispatch://<kind>/<uuid>`, the uuid as the store writes it (storeUUIDPattern), and a lens
-// kind is `dispatch://lens_kind/<slug>`, its slug as an artifact's is written. A finding of a lens
+// project in the address (graphstore.KindInteraction and the kinds beside it). An interaction,
+// a lens, a risk, a constraint and a recorded result are `dispatch://<kind>/<uuid>`, the uuid as
+// the store writes it (storeUUIDPattern). A standing node's location is a part_of tuple, so a move
+// changes no address; a result's location is recorded in check_results instead. A lens kind is
+// `dispatch://lens_kind/<slug>`, its slug as an artifact's is written. A finding of a lens
 // is a block of the lens, `dispatch://lens/<uuid>#b-<block id>` (parseBlock). The dashboard's
 // twin is storeAddressReference in `web/src/features/refs/store-address.ts`, which
 // text-references.ts and the composer read text through.
@@ -90,7 +91,7 @@ func IsSessionID(value string) bool {
 
 // Ref is a parsed Dispatch target. ID is the issue key for issue references,
 // an artifact slug for artifacts, the item identifier for asks and comments, the
-// component id for components, the uuid of an interaction, a lens, a risk or a constraint, the
+// component id for components, the uuid of an interaction, a lens, a risk, a constraint or a result, the
 // slug of a lens kind, and the party's own name - a session id, a role token or a login - for
 // the three parties (Kind "session", "role" and "person"), which name a reader rather than a
 // record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead
@@ -529,8 +530,8 @@ const MaxTargetBytes = 2048
 // ref_key>#<block id>`; an ask's, a comment's or a message's block's `<item kind>/<item id>#<block
 // id>` (`comment/<uuid>#b2`, a lowercase kind no issue key, project or `agent/` can be), and a
 // finding's `lens/<uuid>#<block id>` the same way; a component's `<project>/<id>` node address;
-// an ask's, a comment's or a message's id; and the uuid of an interaction, a lens, a risk or a
-// constraint and the slug of a lens kind, each the id the store keys that node by. A document's
+// an ask's, a comment's or a message's id; and the uuid of an interaction, a lens, a risk, a
+// constraint or a result and the slug of a lens kind, each the id the store keys that node by. A document's
 // version and a block's pin are not part of it: a pinned and an unpinned reference to one block
 // are one target. A party's id is its own name, and the graph stores no edge under it
 // (refs.TargetOf): it is read only to hold a party reference to the same bound as any other

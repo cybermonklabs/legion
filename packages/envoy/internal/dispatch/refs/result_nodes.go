@@ -40,7 +40,7 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       r.actor, r.created_at, `+storedColumns+`
 		from check_results r
-		join issues i on i.key = r.check_issue_key
+		left join lateral (select i.project_key from issues i where i.key = r.check_issue_key limit 1) i on true
 		`+storedJoin+`
 		where $3 and r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
@@ -58,10 +58,9 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		if err := rows.Scan(&id, &checkIssueKey, &project, &verdict, &observed, &commitSHA, &actor, &createdAt, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan result node: %w", err)
 		}
-		issueKey := checkIssueKey
 		node := model.GraphNode{
-			Kind: ResultNodeKind, ID: id, IssueKey: &issueKey, Project: project,
-			Ref: StoreRef(ResultNodeKind, id), Parent: issueParent(&issueKey),
+			Kind: ResultNodeKind, ID: id, IssueKey: new(checkIssueKey), Project: project,
+			Ref: StoreRef(ResultNodeKind, id), Parent: issueParent(&checkIssueKey),
 		}
 		if err := setMadeAndChanged(&node, actor, createdAt, nil, nil, storedActor); err != nil {
 			return err

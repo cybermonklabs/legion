@@ -406,10 +406,11 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "See https://dispatch.test/issues/CORE-1/asks/22222222-2222-4222-8222-222222222222#b-b3 here.",
     refs: ["dispatch://CORE-1/ask/22222222-2222-4222-8222-222222222222#b-b3"],
   },
-  // A node the store addresses by its own id, with no issue key in the address, since where it
-  // stands is a tuple: an interaction, a lens, a risk and a constraint by the uuid the store
-  // writes, a lens kind by its slug, and a finding of a lens as a block of the lens, which a lens
-  // records no revision of. The dashboard has no page for any of them, so no renderer links one.
+  // A node the store addresses by its own id, with no issue key in the address: an interaction,
+  // a lens, a risk, a constraint and a recorded result by the uuid the store writes, a lens kind
+  // by its slug, and a finding as a block of its lens, which records no revision of it. A result
+  // is a check_results row, not a part_of tuple. The dashboard has no page for any of these nodes.
+  // No renderer links one.
   {
     body: "Ran dispatch://interaction/7c1e0000-0000-4000-8000-000000000001 and dispatch://lens/7c1e0000-0000-4000-8000-000000000002.",
     refs: [
@@ -1004,7 +1005,7 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * `dispatch://CORE-1/`, `dispatch://CORE-1/plan` and `https://dispatch.test/issues/CORE-1/plan`
  * each cite `dispatch://CORE-1`; a document's page reads the same at `artifacts/<slug>` and at
  * `artifact/<slug>`. A node the store addresses by its own id carries no issue key:
- * `dispatch://<kind>/<uuid>` for an interaction, a lens, a risk and a constraint, the uuid in
+ * `dispatch://<kind>/<uuid>` for an interaction, a lens, a risk, a constraint and a result, the uuid in
  * lowercase as the store writes it, and `dispatch://lens_kind/<slug>` for a lens kind.
  *
  * A text also cites what it writes bare: an issue key (`CORE-12`) that names an existing issue,
