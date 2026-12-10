@@ -897,7 +897,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}()
 	// The check below and the version insert name schema_migrations without its schema.
 	// PinSession gives the session the values that RESET gives session_authorization, role and
-	// search_path, whatever session the pooled connection this one was hijacked from brings, and
+	// search_path, whatever session the pooled connection brings, and
 	// bounds the check and the insert by the store's Timeout, as Pin
 	// bounds the transactional runner's. No restore follows: freeKeyThenClose closes the connection
 	// once the migration is recorded, so no later caller meets the pinned session.

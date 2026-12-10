@@ -2583,12 +2583,12 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordDegraded)
 }
 
-// runKeywordBusy runs the keyword fallback when an interactive search cannot acquire a meaning slot.
 func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordBusy)
 }
 
-// runKeywordFallback marks the keyword-only answer when meaning could not run.
+// Released clients drop unknown degraded values, so busy searches and unavailable embeddings
+// share embedder_unavailable; keyword-busy distinguishes them in search records.
 func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
 	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
@@ -2662,13 +2662,10 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // row that says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and
 // meaningStatementForSeveral's for a search naming several projects; meaningProjectScope says
 // why the choice is made here, in Go, rather than written as one "$2 is empty, or it matches"
-// predicate the planner would have to serve all three ways. The arguments are the same seventeen
-// whichever it is, $2 among them: the keyword legs read it in all three. A search naming the date
-// window's end is filtered, and runs the joined shape's Until form with an eighteenth (searchWindow).
+// predicate the planner would have to serve all three ways.
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
-// each answer of searchParameters.ranksFirstAtACut and held to those same kinds, with the same
-// arguments.
+// each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
