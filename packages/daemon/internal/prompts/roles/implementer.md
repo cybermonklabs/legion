@@ -15,7 +15,7 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
    - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, why the change cannot affect it, and the earlier negative control.
    - A `ci_check` is CI's: no role runs or records it. A job that runs only under a label needs that label on the pull request while a check names the job. A name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
    - Copy each head's `Pull request line` into that head's own pull request body.
-8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, fix the cause that it names, and call again.
+8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, do what it names, and call again unless it says to stop.
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 

@@ -578,6 +578,9 @@ step_admission() {
         printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)'
       fi
       ;;
+    packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx)
+      [[ "$bare" != "answer(${quoted_word}, decisionsRead([]))" && "$bare" != "source: ${quoted_word}," ]] ||
+        printf 'test material: the Decisions read an issue outline observes' ;;
     packages/dispatch/web/src/features/issue-page/issue-tree.test.ts)
       [[ "$bare" != "role: ${quoted_word}," ]] ||
         printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)' ;;

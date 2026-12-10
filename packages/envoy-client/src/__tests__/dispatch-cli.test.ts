@@ -84,7 +84,7 @@ const LONG_THREAD = "11111111-1111-4111-8111-111111111111";
 const human = { kind: "human", id: "h" };
 /** The line the fake Dispatch answers a result's dry run with. */
 const RESULT_DRY_RUN_LINE =
-  "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. open-items v14 lists every row.";
+  "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. … open-items v14 lists every row.";
 
 /** How the Dispatch server refuses a body whose block `block`, a paragraph, is `units` UTF-16
  *  units long, past the bound it holds each block to, worded as `itemblocks.CapExceeded` words

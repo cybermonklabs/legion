@@ -183,6 +183,11 @@ export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: Artifact;
+  /** Set where Dispatch's answer of the document said its retirement record holds it at the
+   *  read's cut (`Dispatch-Document-Retired`, `DocumentRead.retired`); a read command finds such a
+   *  document by its slug or its whole id (`resolveArtifact`'s `retired`). Never set because a
+   *  list left the document out. */
+  readonly retired?: true;
 }
 export interface OwnerResolution {
   readonly args: ToolArguments;

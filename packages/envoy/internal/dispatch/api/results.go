@@ -1151,8 +1151,9 @@ func holdsLink(word string) bool {
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
 // (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. No line is stored: each is written when the record,
-// its dry run or the results read answers it, by the projects Dispatch holds then.
+// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
+// `…` in its place. No line is stored: each is written when the record, its dry run or the results
+// read answers it, by the projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
@@ -1286,25 +1287,36 @@ func (w lineWords) holdsHost(word string) bool {
 	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
 }
 
-// keep is text's words joined by single blanks, less every word the line drops.
+// lineMark marks a cut and a dropped run alike, so tests of a bare or trailing mark cover both.
+const lineMark = "…"
+
+// keep is text's words joined by single blanks, with each run of consecutive dropped words
+// replaced by one `…`. Re-keeping Dispatch's own mark words preserves them and collapses adjacent
+// marks, without treating `…` as a plain word.
 func (w lineWords) keep(text string) string {
 	return w.keepThrough(text, math.MaxInt)
 }
 
-// keepThrough is keep stopped once what it has kept is longer than budget runes. cut reads no more
-// of a text than that (text.HeadWords reads its first budget runes and whether there are more), so
-// a word past that point can change no line, and judging it would cost work that grows with the
-// text and changes nothing.
+// keepThrough is keep stopped once what it has kept is longer than budget runes. Each run of
+// consecutive dropped words leaves one `…`. cut reads no more of a text than that (text.HeadWords
+// reads its first budget runes and whether there are more), so a word past that point can change
+// no line, and judging it would cost work that grows with the text and changes nothing.
 func (w lineWords) keepThrough(text string, budget int) string {
 	var kept strings.Builder
 	runes := 0
+	lastDropped := false
 	for word := range strings.FieldsSeq(text) {
 		if runes > budget {
 			break
 		}
-		if w.drops(word) {
-			continue
+		dropped := w.drops(word)
+		if dropped {
+			if lastDropped {
+				continue
+			}
+			word = lineMark
 		}
+		lastDropped = dropped
 		if kept.Len() > 0 {
 			kept.WriteByte(' ')
 			runes++
@@ -1341,18 +1353,19 @@ func blockContent(node *pmdoc.Node) string {
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it
 // rather than each caller, so every writer writes one grammar. Its reading carries no word
 // holding `://` (holdsLink), no private or Dispatch host, no word that is not plain but for the
-// ellipsis that marks a cut, and no word holding an issue key of a project Dispatch holds as
-// lineWordsFor reads one (lineWords). A public host written as `www.` and a domain, which GitHub
-// renders as a link, is kept, and the check's block id and the role are printed as written.
+// `…` that marks each run of consecutive dropped words or a cut, and no word holding an issue
+// key of a project Dispatch holds as lineWordsFor reads one (lineWords). A public host written as
+// `www.` and a domain, which GitHub renders as a link, is kept, and the check's block id and the
+// role are printed as written.
 //
 // The tail is the reading the role recorded (Observed) and not the check's own words, which
 // every reader of the pull request can read on the issue and which a pass and a fail would
 // carry alike: the line's whole purpose is to say what was seen. What words keeps of a reading
-// is cut, when it is longer than the budget, and marked with an ellipsis, so a reader can tell a
-// cut line from a short one; the cut falls at a word boundary where the budget's first runes hold
-// one (cut). A result with no reading says so, since a line that simply stopped after the role
-// would read as a reading nobody recorded, and a reading of which nothing is left after the cut
-// says that, whether words kept nothing of it or the cut's second judging dropped what it kept.
+// is cut when it is longer than the budget, with `…` at the cut unless a dropped run already left
+// one there. The cut falls at a word boundary where the budget's first runes hold one (cut).
+// A result with no reading says so, since a line that simply stopped after the role would read
+// as a reading nobody recorded. A reading of which only marks or nothing remain after the cut
+// says that, whether the first judging or the cut's second judging dropped its words.
 //
 // A result stored with no role (Role "") reads "recorded with no role of the issue" in place of
 // "recorded by <role>", which is true for a session that holds no role, for a session whose
@@ -1376,22 +1389,33 @@ func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWo
 	return line + " " + tail
 }
 
-// cut is kept, the words w kept of a text, cut at a word boundary to checkResultReadingRunes with
-// an ellipsis where it was cut, so a reader can tell a cut line from a short one
-// (text.HeadWords). HeadWords cuts inside a word when the budget's first runes hold no blank, and
-// what it keeps of that word can hold a key the whole word did not (`ACME-12xyz` cut to
-// `ACME-12`), so a cut text is kept by w once more. cut is empty when nothing is left: when kept
-// is, or when w keeps nothing of the cut text, so a caller decides that nothing is left from what
-// cut answers and never prints a bare ellipsis.
+// cut is kept, the words w kept of a text with one `…` per run of consecutive dropped words, cut
+// at a word boundary to checkResultReadingRunes (text.HeadWords). A cut adds `…` unless the head
+// already ends in a mark. Where the only blank in the budget's first runes follows a leading mark,
+// the word boundary would lose the word after that mark, which w keeps, so the cut falls at the
+// limit itself (text.HeadRunes). A cut at the limit falls inside a word, there or where the
+// budget's first runes hold no blank, and what it keeps of that word can hold a key the whole word
+// did not (`ACME-12xyz` cut to `ACME-12`), so a cut text is kept by w once more. cut is empty when
+// only marks or nothing remain, so a caller never prints a bare ellipsis.
 func (w lineWords) cut(kept string) string {
 	head, cut := text.HeadWords(kept, checkResultReadingRunes)
 	if !cut {
+		if head == "" || head == lineMark {
+			return ""
+		}
 		return head
 	}
-	if head = w.keep(head); head == "" {
+	if head == lineMark {
+		head = text.HeadRunes(kept, checkResultReadingRunes)
+	}
+	head = w.keep(head)
+	if head == "" || head == lineMark {
 		return ""
 	}
-	return head + "…"
+	if !strings.HasSuffix(head, lineMark) {
+		return head + lineMark
+	}
+	return head
 }
 
 // sessionOf is the session a result was recorded by, empty for a person's.
