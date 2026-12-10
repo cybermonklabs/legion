@@ -34,7 +34,7 @@ import { closedPort } from "./outside-path-reach-fixtures";
  * start. */
 
 const memberRefusal = "403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member enrolls nothing";
-const fullLogin = "full@example.com";
+export const fullLogin = "full@example.com";
 export const proxyRepository = "example-owner/private-repo";
 const deployRepository = "example-owner/example-deploy";
 export const workflowRepository = "example-owner/example-workflows";
@@ -56,9 +56,35 @@ export const workflowInputs = [
 ];
 /** The full member's personal token the stand-in Dispatch takes (inputs/token). */
 const fullToken = "example-token";
-/** The grant of the stand-in full member's list that no person may end: a pod's, got without
- *  asking, with no approver and no operator; the probe grant the browser gate passes. */
+/** Represents the existing service-holder grant: no approver and no operator. It never appears on
+ *  the full member's person-facing list; only the holder self adapter can discover it. */
 export const serviceGrant = "5f0c3a9b-1d2e-4f3a-8b4c-6d7e8f9a0b1c";
+export const serviceEnrollment = "6a2d4f8b-1c3e-4a5d-9b7f-0e2c4a6d8b1f";
+
+/** The real selfResponse/requests.Grant shape, with explicit nulls and no list-only fields. */
+export function holderSelf(
+  self: Readonly<Record<string, unknown>> = {},
+  grant: Readonly<Record<string, unknown>> = {}
+): string {
+  return JSON.stringify({
+    enrollment_id: serviceEnrollment,
+    kind: "pod",
+    lease_expires_at: "2099-01-01T00:00:00Z",
+    operator: null,
+    slot: null,
+    projects: [],
+    grants: [
+      {
+        grant_id: serviceGrant,
+        request_id: "7c3e5a9d-2b4f-4c6e-8a0d-1f3b5c7e9a2d",
+        approver: null,
+        expires_at: null,
+        ...grant,
+      },
+    ],
+    ...self,
+  });
+}
 export const inviteUrl = "https://dispatch.edge.example/enroll#example-invite-token";
 /** The ids of the stand-in writer's comment and direct message, in Dispatch's lowercase
  *  8-4-4-4-12 form. */
@@ -67,37 +93,22 @@ const writeIds = {
   m1: "7a2b9c1d-3e4f-4a5b-8c6d-1e2f3a4b5c6d",
 } as const;
 
-/** The full member's credential-grants lists the stand-in Dispatch answers (`grants`), each a
- *  plant of the browser gate's grants control: `default`, the service grant beside the full
- *  member's own; `no-everyone`, their own alone, so no grant every signed-in person is listed;
- *  `judged-only`, their own, one the model judge approved for `anyone` on another person's session,
- *  and an automatic grant on the full member's own session, so no grant has no approver and no
- *  operator. */
-type FullGrants = "default" | "no-everyone" | "judged-only";
-
-function fullGrantsList(kind: FullGrants): string {
-  const grant = (id: string, granted: string, operator: string, approver: string | null) => ({
-    grant_id: id,
-    granted,
-    record_id: approver === null ? null : `record-${id.slice(0, 8)}`,
-    enrollment: { kind: "pod", runtime_id: `pod-${id.slice(0, 8)}`, operator, slot: null },
-    names: ["EXAMPLE_SECRET"],
-    approver,
-    decided_by: approver,
-    expires_at: null,
-    created_at: "2026-01-01T00:00:00Z",
-  });
-  const own = grant("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "approval", fullLogin, fullLogin);
-  const grants = {
-    default: [grant(serviceGrant, "automatic", "", null), own],
-    "no-everyone": [own],
-    "judged-only": [
-      own,
-      grant("1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "approval", "other@example.com", "anyone"),
-      grant("2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "automatic", fullLogin, null),
+function fullGrantsList(): string {
+  return JSON.stringify({
+    grants: [
+      {
+        grant_id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        granted: "approval",
+        record_id: "record-0a1b2c3d",
+        enrollment: { kind: "pod", runtime_id: "pod-0a1b2c3d", operator: fullLogin, slot: null },
+        names: ["EXAMPLE_SECRET"],
+        approver: fullLogin,
+        decided_by: fullLogin,
+        expires_at: null,
+        created_at: "2026-01-01T00:00:00Z",
+      },
     ],
-  }[kind];
-  return JSON.stringify({ grants });
+  });
 }
 
 export interface StandIns {
@@ -138,7 +149,14 @@ interface BrowserStandIns {
   readonly removeNothing?: boolean;
   readonly publicCommand?: boolean;
   readonly ownerByCookie?: boolean;
-  readonly fullGrants?: FullGrants;
+  /** The same existing holder is read on both sides of the workflow; each response can fail or
+   *  print arbitrary evidence. "absent" leaves OUTSIDE_GRANTS_SELF_COMMAND unset. */
+  readonly self?:
+    | "absent"
+    | {
+        readonly before?: { readonly stdout?: string; readonly exit?: number };
+        readonly after?: { readonly stdout?: string; readonly exit?: number };
+      };
   readonly grantRows?: readonly [string, string] | "none";
 }
 
@@ -281,6 +299,15 @@ case $operator in ${fullLogin}) code=FULL-0001 ;; *) code=TEST-0001 ;; esac
 granted=no
 case $operator in '' | ${fullLogin}) granted=yes ;; esac
 case $1 in
+  identity) echo 'key-dir:existing-service-pod' ;;
+  self)
+    phase=before
+    [ ! -f "$state/workflow-inputs.json" ] || phase=after
+    printf '%s\\tkey-dir:existing-service-pod\\n' "$phase" >>"$state/self-reads"
+    echo 'holder adapter private diagnostic' >&2
+    cat "$state/self-$phase.json"
+    exit "$(cat "$state/self-$phase.exit")"
+    ;;
   machine)
     if [ "$2" = login ]; then
       echo "machine login code: $code"
@@ -451,7 +478,20 @@ function browserStandIn(
   browser: BrowserStandIns
 ): { readonly run: string; readonly env: Record<string, string> } {
   writeFileSync(join(state, "browser"), "");
-  writeFileSync(join(state, "full-grants.json"), fullGrantsList(browser.fullGrants ?? "default"));
+  writeFileSync(join(state, "full-grants.json"), fullGrantsList());
+  for (const phase of ["before", "after"] as const) {
+    const read = browser.self === "absent" ? undefined : browser.self?.[phase];
+    writeFileSync(join(state, `self-${phase}.json`), read?.stdout ?? holderSelf());
+    writeFileSync(join(state, `self-${phase}.exit`), String(read?.exit ?? 0));
+  }
+  const self = script(
+    join(inputs, "holder-self.sh"),
+    `#!/usr/bin/env bash
+source=$(agent-secrets identity --source) || exit 2
+case $source in key-dir:*) ;; *) exit 2 ;; esac
+exec agent-secrets self --json
+`
+  );
   writeFileSync(
     join(state, "listed"),
     browser.unlistedListed === true ? `${unlistedPerson}\n` : ""
@@ -548,6 +588,7 @@ exit "$worst"
       OUTSIDE_WORKFLOW_REPO: workflowRepository,
       // A link here is left out: the browser gate's link is the owner invite's.
       OUTSIDE_WORKFLOW_INPUTS: `invite_url=${inviteUrl}`,
+      ...(browser.self === "absent" ? {} : { OUTSIDE_GRANTS_SELF_COMMAND: `bash ${self}` }),
       ...(browser.ownerByCookie === true
         ? {}
         : {
@@ -687,6 +728,7 @@ exit 0
         browserRun !== undefined
       ),
       ...legDirectories(scratch),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),
       OUTSIDE_PINS_REPO: deployRepository,
