@@ -394,10 +394,19 @@ export function useAskAnswerForm({
     fromKept: boolean
   ): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
-      // The question changed under the pick: the card reads the ask afresh, and the pick's trim
-      // to the options the re-read question offers decides what stays and whether the action
-      // holds (below).
-      if (isCurrent) setAskChanged(true);
+      // The question changed under the answer: the card reads the ask afresh, and the pick's trim
+      // to the options the re-read question offers decides what of a pick stays (below). Words in
+      // the box are the reader's answer, whatever the re-read question offers - an edit can give a
+      // question that offered none its first options - so they hold the action at Answer, refused,
+      // until the reader picks or writes again: the edit never sends their answer as a question
+      // back in one press.
+      if (isCurrent) {
+        setAskChanged(true);
+        setPick((current) => ({
+          ...current,
+          held: current.held || ownWords(answerText).trim() !== "",
+        }));
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
     }
     if (

@@ -1326,6 +1326,52 @@ test("clearing the box lets a held pick go, and Ask back over the empty box is r
   }
 });
 
+// An edit that gives a question with no options its first options refuses the answer the reader
+// wrote in words. Their words are an answer, never a question back, so the action holds at Answer,
+// refused, until they pick one of the new options or change their words: one press sends nothing.
+test("an answer in words refused because the question gained options holds the action, and sends nothing", async () => {
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  };
+  const answerAsk = answerAskAnswers().mockRejectedValueOnce(
+    new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+  );
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  const { view } = editedCard(open, edited, client);
+  try {
+    const user = userEvent.setup();
+    const card = within(view.container);
+    await user.click(await card.findByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.paste("Ship it today.");
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(await card.findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    await user.click(action);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(posted).not.toHaveBeenCalled();
+
+    answerAsk.mockImplementation(() => new Promise<never>(() => {}));
+    await user.click(card.getByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ selected: ["Ship"], text: "Ship it today." })
+    );
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
 // A refused edit that leaves no option and an empty box is no held answer: there are no words to
 // hold, so the card is as any ask with options and nothing picked, the same as a card drawn again
 // for that edit: Ask back, refused over the empty box, and nothing is sent.
