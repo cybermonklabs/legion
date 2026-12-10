@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -44,6 +45,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import {
@@ -256,7 +258,12 @@ export function useAskAnswerForm({
   // the ask reads that one write, through the read of the Inbox after an Inbox Send too
   // (`useInboxSendHold`).
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) reads who is signed in as the
+  // cache holds it, without following the read.
+  const viewer = useQuery({
+    ...whoAmIQuery(),
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data?.login;
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [keptRefusal, setKeptRefusal] = useState<{
