@@ -363,6 +363,31 @@ test("an input method's composition is one undo step however long it pauses", as
   expect(field.value).toBe("");
 });
 
+test("deleting a selected provisional word stays inside the input method's composition", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("abc");
+  setSystemTime(START + 600);
+  fireEvent.compositionStart(field);
+  compose(field, 3, "に");
+  setSystemTime(START + 1200);
+  field.setSelectionRange(3, 4);
+  const deletion = { inputType: "deleteCompositionText", isComposing: true };
+  fireEvent(field, new InputEvent("beforeinput", { bubbles: true, cancelable: true, ...deletion }));
+  fireEvent.input(field, { target: { value: "abc" }, ...deletion });
+  setSystemTime(START + 1800);
+  compose(field, 3, "日本");
+  fireEvent.compositionEnd(field);
+  expect(field.value).toBe("abc日本");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("abc");
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
 test("a write of the whole draft with no input starts the history afresh", async () => {
   const user = userEvent.setup();
   render(<Page />);

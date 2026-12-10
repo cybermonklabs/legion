@@ -354,13 +354,14 @@ class BoxHistory {
     // Firefox send it no `beforeinput`: its undo puts back where the reader left the caret.
     const before = native ? this.rest : (this.before ?? this.rest);
     this.before = undefined;
-    // A deletion of a selection is a step of its own, as every browser keeps it, so the text typed
-    // after it is a run of its own whose undo leaves the box as the deletion left it.
+    const composes = this.composes(event);
+    // Deleting a selection outside a composition ends the step, so subsequent typing undoes to
+    // the text the deletion left. An input method can delete its selected provisional word
+    // during a composition; that deletion must stay in the composition's one step.
     const ownStep =
       native ||
       OWN_STEP_INPUTS[type] === true ||
-      (type.startsWith("delete") && before.start !== before.end);
-    const composes = this.composes(event);
+      (!composes && type.startsWith("delete") && before.start !== before.end);
     if (composes) this.composition ??= ++compositions;
     else this.composition = undefined;
     if (ownStep) history.close();
