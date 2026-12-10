@@ -583,6 +583,18 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
+// fullThenUnchangedAfterRestart is fullThenUnchanged for a cause that leaves the session with no
+// consumer, so the full registration creates it again and that restarts A's relay, whose restart
+// reads the consumer on a goroutine of its own (sessionRelays.restart). The heartbeat is sent only
+// once the restart's pull, which follows that read, is on the wire, so the restart's read is not
+// counted as the heartbeat's. The restarted relay's first pull is not one holdBetweenPulls holds.
+func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession, cause string) {
+	t.Helper()
+	c.register(t, s, "the registration after "+cause, wantFullPath)
+	c.wire.awaitPull(t, s.consumer, c.lastFrom)
+	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
+}
+
 // holdBetweenPulls keeps A's relay from hearing B's consumer delete. The server ends the current
 // pull at its normal expiry; the hook then holds the next request until the row ends, or until the
 // row calls the release it answers. No message or reconnect is used to force the gap, since either
@@ -1273,7 +1285,7 @@ func plantConsumerMissingOffRelay(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", s.id)
 	}
-	c.fullThenUnchanged(t, s, "a second listener's repair whose Ensure the server refused")
+	c.fullThenUnchangedAfterRestart(t, s, "a second listener's repair whose Ensure the server refused")
 }
 
 // The consumer created again at a new start: the relay's restart at the ack floor, which a pause on
@@ -1475,7 +1487,7 @@ func plantDeleteRepairUnanswered(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no consumer create for %s", s.id)
 	}
-	c.fullThenUnchanged(t, s, "a second listener's repair whose consumer create did not answer")
+	c.fullThenUnchangedAfterRestart(t, s, "a second listener's repair whose consumer create did not answer")
 }
 
 // A repair after a delete whose read of its target fails, and one whose read finds no record, as a
@@ -1499,7 +1511,7 @@ func plantDeleteRepairReadFailed(t *testing.T) {
 		if sessions.takenCount() == taken {
 			t.Fatalf("the plant did not take: the second listener's repair read no record of %s", s.id)
 		}
-		c.fullThenUnchanged(t, s, plant.cause)
+		c.fullThenUnchangedAfterRestart(t, s, plant.cause)
 	}
 }
 
