@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -262,7 +263,13 @@ func (m *registrationMemory) written(sessionID string, generation, revision uint
 // sameRequest compares only fields whose changes need a full registration. The entry-only
 // fields and resume point ride the heartbeat; plugin identity also decides unasked delivery.
 func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
-	return false
+	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
+	return slices.Equal(k.body.Topics, body.Topics) &&
+		k.body.Dir == body.Dir && k.body.Title == body.Title &&
+		slices.Equal(k.body.Capabilities, body.Capabilities) &&
+		k.body.ClientInstanceID == body.ClientInstanceID &&
+		before.Consumer == now.Consumer && before.Epoch == now.Epoch &&
+		(now.Consumer || k.body.Plugin == body.Plugin && k.body.PluginVersion == body.PluginVersion)
 }
 
 func subscribeDelivery(body listenerwire.SubscribeRequest) listenerwire.SubscribeDelivery {
