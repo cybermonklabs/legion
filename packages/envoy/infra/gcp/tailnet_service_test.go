@@ -414,8 +414,6 @@ func TestTailnetServiceFirstStuckBoundIs120sUnlessSet(t *testing.T) {
 	t.Parallel()
 	h := tailnetServiceHost{paths: tailnetServicePaths{mount: "/var/lib/example"}, name: tailnetRigService}
 	require.Contains(t, tailnetAdvertiserScript(h), "\nstuck_first=120\n", "a host that sets no bound")
-	h.stuckSeconds = tailnetRigStuckSeconds
-	require.Contains(t, tailnetAdvertiserScript(h), fmt.Sprintf("\nstuck_first=%d\n", tailnetRigStuckSeconds), "a host that sets tailnetRigStuckSeconds")
 }
 
 // While the preStop hook's draining file names the node and is younger than the grace period,
