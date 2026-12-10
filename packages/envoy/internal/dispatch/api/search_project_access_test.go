@@ -75,11 +75,19 @@ type projectAccessFixture struct {
 // two differ in VAULT and its items and in nothing else, so what bob reads of the one has to be
 // what he reads of the other.
 func seedProjectAccess(t *testing.T, vault bool) projectAccessFixture {
+	return seedProjectAccessWithAnswerer(t, vault, nil)
+}
+
+func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) projectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
 	answerer := &scriptedAnswerer{searches: map[string][]string{projectAccessQuestion: {projectAccessWord}}}
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answerer})
+	var answering Answerer = answerer
+	if custom != nil {
+		answering = custom
+	}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
 	database.TextVersionsReachMargin = asOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
@@ -295,6 +303,121 @@ func suggestionItems(suggestions model.Suggestions) []string {
 // namesVault reports whether any of names holds the key of the private project.
 func namesVault(names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return strings.Contains(name, "VAULT") })
+}
+
+// setVaultVisibility changes VAULT's current visibility without changing its stored search text.
+func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string) {
+	t.Helper()
+	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+}
+
+// TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
+// A nonmember can read the private-at-the-cut project once it is public, and cannot read the
+// public-at-the-cut project after it becomes private. The owner is a positive control in both.
+func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	privateCut := f.cut
+	setVaultVisibility(t, f, model.ProjectPublic)
+
+	check := func(cut asof.Cut, reader string, want bool) {
+		t.Helper()
+		for _, suffix := range []string{"", "&keywords_only=true"} {
+			target := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(projectAccessWord)+"&project=VAULT"+suffix, cut)
+			got := f.search(t, target, reader)
+			if !want {
+				if len(got.hits) != 0 || got.total != 0 || got.reachable != 0 || namesVault(got.named) {
+					t.Errorf("%s reads VAULT at %s: hits %v, total %d, reachable %d, names %v", reader, target, got.hits, got.total, got.reachable, got.named)
+				}
+				continue
+			}
+			for _, item := range f.items["VAULT"] {
+				if !slices.Contains(got.hits, item) {
+					t.Errorf("%s reads %v at %s, want %s", reader, got.hits, target, item)
+				}
+			}
+		}
+	}
+	check(privateCut, "bob", true)
+	check(privateCut, "alice", true)
+
+	awaitBackgroundWrites(t, f.served)
+	safeHorizon(t, f.served)
+	publicCut := databaseCut(t, f.database)
+	fillTextVersionsPast(t, f.database, publicCut)
+	setVaultVisibility(t, f, model.ProjectPrivate)
+	check(publicCut, "bob", false)
+	check(publicCut, "alice", true)
+}
+
+type accessTransitionResult struct {
+	hits []going.Hit
+	err  error
+}
+
+// accessTransitionAnswerer makes two searches in one run, waiting between them for the test.
+type accessTransitionAnswerer struct {
+	first, second chan accessTransitionResult
+	resume        chan struct{}
+}
+
+func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	hits, err := request.Search(ctx, projectAccessWord)
+	a.first <- accessTransitionResult{hits: hits, err: err}
+	if err != nil {
+		return err
+	}
+	select {
+	case <-a.resume:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	hits, err = request.Search(ctx, projectAccessWord)
+	a.second <- accessTransitionResult{hits: hits, err: err}
+	if err != nil {
+		return err
+	}
+	return emit(going.End(0, 0))
+}
+
+// TestAnswererUsesCurrentProjectAccessBetweenSearches changes the asker's access while one
+// detached answer run is in progress. The first search is the positive control.
+func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
+	t.Parallel()
+	answerer := &accessTransitionAnswerer{
+		first: make(chan accessTransitionResult, 1), second: make(chan accessTransitionResult, 1), resume: make(chan struct{}, 1),
+	}
+	f := seedProjectAccessWithAnswerer(t, true, answerer)
+	setVaultVisibility(t, f, model.ProjectPublic)
+	defer close(answerer.resume)
+	response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": projectAccessQuestion}, "bob")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
+	}
+	first := testwait.Receive(t, "the first answerer search", answerer.first)
+	if first.err != nil {
+		t.Fatalf("first answerer search: %v", first.err)
+	}
+	for _, item := range f.items["VAULT"] {
+		if !slices.ContainsFunc(first.hits, func(hit going.Hit) bool { return hit.Kind+" "+hit.ID == item }) {
+			t.Errorf("first search returned %v, want %s while VAULT is public", first.hits, item)
+		}
+	}
+	setVaultVisibility(t, f, model.ProjectPrivate)
+	answerer.resume <- struct{}{}
+	second := testwait.Receive(t, "the second answerer search", answerer.second)
+	if second.err != nil {
+		t.Fatalf("second answerer search: %v", second.err)
+	}
+	for _, hit := range second.hits {
+		if slices.Contains(f.items["VAULT"], hit.Kind+" "+hit.ID) || strings.Contains(hit.Href, "VAULT") {
+			t.Errorf("second search returned %s %s at %s after VAULT became private", hit.Kind, hit.ID, hit.Href)
+		}
+	}
+	f.served.detached.wait()
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
