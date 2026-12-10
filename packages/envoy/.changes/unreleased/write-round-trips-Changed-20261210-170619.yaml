@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Answering an ask, answering an ask block in a document and posting a comment make fewer trips to
+  the database, with the same answers. A comment's id is made in the server, and the reads each
+  write makes after it takes its owner's lock go out together. An ask-block answer reads its
+  document's owner once, takes the document's lock and reads its head once, reads an unloaded
+  document's history in one statement and its anchors in one batch, and no longer rewrites the
+  references of a question it did not change. A write stores the display trees of its texts after
+  it answers, beside the request, rather than before.
+time: 2026-12-10T17:06:19Z
+custom:
+  Issue: write-round-trips
