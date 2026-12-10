@@ -19,3 +19,23 @@ func UseTheTableBeforeStreamsLower(c *Client) {
 func DecideBeforeStreamsLower(d Done, req Request) error {
 	return tableFor(rulesBeforeStreamsLower()).Decide(d, modelRequest{Request: req})
 }
+
+// rulesBeforeStoreRecovery are the current rules without StoreRecovery: the table a command client
+// or a broker built before the store-recovery workflow carries.
+func rulesBeforeStoreRecovery() rules {
+	r := currentRules
+	r.StoreRecovery = false
+	return r
+}
+
+// UseTheTableBeforeStoreRecovery makes c's Admit decide by the workflow table before
+// StoreRecovery, as a command client built before that change does.
+func UseTheTableBeforeStoreRecovery(c *Client) {
+	t := tableFor(rulesBeforeStoreRecovery())
+	c.table = &t
+}
+
+// DecideBeforeStoreRecovery is Decide by the workflow table before StoreRecovery.
+func DecideBeforeStoreRecovery(d Done, req Request) error {
+	return tableFor(rulesBeforeStoreRecovery()).Decide(d, modelRequest{Request: req})
+}

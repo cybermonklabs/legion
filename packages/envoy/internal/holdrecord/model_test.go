@@ -118,7 +118,7 @@ var (
 		r := currentModel
 		r.Name, r.WayOut, r.EveryCommandStoppable, r.EndIsFinal, r.BackupCommand, r.HubAbortAfterStop = "v62", false, false, false, false, false
 		r.AbortAfterOwnStop, r.DiskGoneRestore, r.RestoreBack, r.ReleasedPrepareAbort, r.PrepareRowLoss = false, false, false, false, false
-		r.ReleasedNoJournalAbort, r.StreamsLower = false, false
+		r.ReleasedNoJournalAbort, r.StreamsLower, r.StoreRecovery = false, false, false
 		return r
 	}()
 )
@@ -771,7 +771,7 @@ func TestTheHoldJournalModel(t *testing.T) {
 	})
 	if currentModel.Name != "v63" || currentModel.rules != currentRules || v62.WayOut || v62.EveryCommandStoppable || v62.EndIsFinal ||
 		v62.BackupCommand || v62.HubAbortAfterStop || v62.AbortAfterOwnStop || v62.DiskGoneRestore || v62.RestoreBack ||
-		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort || v62.StreamsLower {
+		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort || v62.StreamsLower || v62.StoreRecovery {
 		t.Fatalf("the current rules are %q, the model's runs another table than the package's, or v62 carries a rule added since; the counts below are v62's and v63's", currentModel.Name)
 	}
 	for _, p := range modelProfiles() {

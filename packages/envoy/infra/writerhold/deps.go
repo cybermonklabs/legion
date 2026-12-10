@@ -10,12 +10,13 @@ import (
 // ErrNoKeyStore is a `hold keygen` run whose Deps name no key store.
 var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 
-// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|census` and
-// `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
-// routes and the hub that HubFlags names. NewDeps composes the same from another key store, hub
-// reach and serving broker's read. A test, of this package or of infra/buckets, gives its own to
-// Command, StreamsCommand or buckets.Command. The hold's flags are required and checked whatever
-// Deps a run takes; a test's functions need not read them.
+// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|census`,
+// `envoy-infra buckets` and `envoy-infra store restore|new-epoch --as operator`, reach outside the
+// process. RealDeps gives a real run's: the broker's routes and the hub that HubFlags names. NewDeps
+// composes the same from another key store, hub reach and serving broker's read. A test, of this
+// package or of infra/buckets or infra/store, gives its own to Command, StreamsCommand,
+// buckets.Command or store.Command. The hold's flags are required and checked whatever Deps a run
+// takes; a test's functions need not read them.
 type Deps struct {
 	// Records opens the operator's client of the broker's hold routes h names, with the signing key
 	// when signing.

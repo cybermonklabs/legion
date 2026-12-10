@@ -49,6 +49,7 @@ go_test(
         "model_test.go",
         "model_transitions_test.go",
         "streams_lower_test.go",
+        "store_recovery_test.go",
         "table_test.go",
     ],
     data = [

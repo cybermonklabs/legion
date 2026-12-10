@@ -2,9 +2,12 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/nats-io/jsm.go"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
@@ -26,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -832,18 +837,15 @@ func closedNames(t *testing.T, server *testnats.Server, user string) []string {
 	return names
 }
 
-// restore and new-epoch run --as operator connect under the operator's one client name
-// (operatorname.Name), the name every connection of `envoy-infra hold` presents: the held
-// operator's grant writes the session consumers' selection bucket, so once the broker's
-// BROKER_NATS_REQUIRE_SELECTION_TTL is on the auth service refuses an operator connection whose
-// name lacks the build and selection-ttl. new-epoch runs --as operator, then --as topology, whose
-// grant (natsgrant.Topology) writes no key of that bucket and which keeps the command's own name,
-// each as the service user with its token, and the server's census of its closed connections names
-// each run's connection. restore names its connection through the same identity (identity.name);
-// its archive read needs Application Default Credentials, so it does not run here. It fails when a
-// store command connects as the operator under its own name, envoy-infra-store-new-epoch, as it
-// did before.
-func TestTheStoreCommandsConnectAsTheOperatorUnderTheOperatorsName(t *testing.T) {
+// restore and new-epoch run --as operator only inside a hold, as the hold's operator: given
+// --servers, or without the hold's flags and --reason, each is a usage error that connects to
+// nothing, and the hold's flags are refused --as topology. new-epoch --as topology runs on
+// --servers as the topology service under the command's own name, which the server's census of
+// its closed connections lists, the one connection of the service user there. The held run itself,
+// as the operator under the operator's one client name, is writerhold/heldstore's
+// (TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal). It fails when --as operator runs on
+// --servers outside a hold, as it did before the held run: that run exits 0.
+func TestAStoreCommandRunsAsTheOperatorOnlyInsideAHold(t *testing.T) {
 	t.Parallel()
 	const serviceToken = "store-token"
 	server, uri := testnats.StartConfig(t, fmt.Sprintf(`authorization {
@@ -862,18 +864,259 @@ no_auth_user: "admin"
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte(serviceToken+"\n"), 0o600))
 
-	var want []string
-	for _, c := range []struct{ as, name string }{
-		{"operator", operatorname.Name()},
-		{"topology", "envoy-infra-store-new-epoch"},
+	for _, c := range []struct {
+		name    string
+		args    []string
+		problem string
+	}{
+		{"--as operator on --servers", []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", "operator", "--reason", "a lost quorum"},
+			"--servers is not taken with --as operator"},
+		{"--as operator without the hold's flags", []string{"restore", "--token-file", token, "--as", "operator", "--reason", "a lost store",
+			"--bucket", outRegionBucket, "--object", "envoy-store/x/ENVOY_NOTIFICATIONS.tar.gz", "--generation", "1"}, "--broker-url is required"},
+		{"--as operator without --reason", []string{"new-epoch", "--token-file", token, "--as", "operator", "--nats", uri}, "--reason is required"},
+		{"the hold's flags --as topology", []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", "topology", "--nats", uri},
+			"--nats is the hold's operator's"},
 	} {
 		var stdout, stderr bytes.Buffer
-		code := Command(testwait.Context(t), []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", c.as}, &stdout, &stderr)
-		require.Equal(t, 0, code, "new-epoch --as %s: %s%s", c.as, stdout.String(), stderr.String())
-		want = append(want, c.name)
-		testwait.Until(t, fmt.Sprintf("the server to list new-epoch --as %s's connection, named %q, among the closed", c.as, c.name), func() ([]string, bool) {
-			names := closedNames(t, server, natscred.ServiceUser)
-			return names, slices.Equal(names, want)
-		})
+		code := Command(testwait.Context(t), c.args, &stdout, &stderr, Deps{})
+		require.Equal(t, 2, code, "%s: %s%s", c.name, stdout.String(), stderr.String())
+		require.Contains(t, stderr.String(), c.problem, c.name)
 	}
+	require.Empty(t, closedNames(t, server, natscred.ServiceUser), "a refused run connected")
+
+	var stdout, stderr bytes.Buffer
+	code := Command(testwait.Context(t), []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", "topology"}, &stdout, &stderr, Deps{})
+	require.Equal(t, 0, code, "new-epoch --as topology: %s%s", stdout.String(), stderr.String())
+	want := []string{"envoy-infra-store-new-epoch"}
+	testwait.Until(t, "the server to list new-epoch --as topology's connection, under the command's own name, among the closed", func() ([]string, bool) {
+		names := closedNames(t, server, natscred.ServiceUser)
+		return names, slices.Equal(names, want)
+	})
+}
+
+// The held operator's grant (natsgrant.Operator(natsgrant.OperatorPhaseHeld)), which `store
+// restore --as operator` runs under, restores every store the table marks for backup: on a server
+// whose operator user is held to exactly that grant's lists, under the operator's inbox prefix and
+// client name, a restore with --replace-empty of each backed-up store from its archive, each store
+// left empty as a server that restarted with no store leaves it, sends the stream's info, the empty
+// stream's delete, the restore request and its chunks, and brings each back with the archive's
+// messages under a new stream id. The control is the same grant less the chunk subject of one
+// backed-up row ($JS.SNAPSHOT.RESTORE.<stream>.*), whose restore the server refuses on that
+// subject. It fails when a row marked for backup is one the held grant does not cover, as a row
+// added to the table without its restore entries would be.
+func TestTheOperatorRestoreGrantCoversEveryRowMarkedForBackup(t *testing.T) {
+	t.Parallel()
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	rows := backedUpRows()
+	require.NotEmpty(t, rows, "the table marks no row for backup")
+	first := rows[0].Name()
+	chunks := "$JS.SNAPSHOT.RESTORE." + first + ".*"
+	lacking := natsgrant.Permissions{Publish: slices.DeleteFunc(slices.Clone(held.Publish), func(s string) bool { return s == chunks }), Subscribe: held.Subscribe}
+	require.Len(t, lacking.Publish, len(held.Publish)-1, "the held grant names %s once", chunks)
+	operatorSeed, operatorKey := testnats.User(t)
+	lackingSeed, lackingKey := testnats.User(t)
+	_, adminKey := testnats.User(t)
+	_, uri := testnats.StartConfig(t, grantedAuthorization(adminKey, grantedUser(operatorKey, held), grantedUser(lackingKey, lacking)), []string{"-js"}, true)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	makeStores(t, js, rows, 1)
+	fake := newFakeStorage(t)
+	refs := map[string]ArchiveRef{}
+	for _, row := range rows {
+		writeMessages(t, js, row, 2)
+		refs[row.Name()] = archiveOf(t, admin, fake.storage(), outRegionBucket, row.Name())
+		require.NoError(t, js.DeleteStream(row.Name()))
+		makeStores(t, js, []topology.Store{row}, 1)
+	}
+
+	// restoreAs restores ref's store as the user of seed, as the operator connects, and returns
+	// the restore's answer and each subject the server refused it.
+	restoreAs := func(seed string, ref ArchiveRef) (Restored, []string, error) {
+		work, cancel := context.WithCancelCause(testwait.Context(t))
+		defer cancel(nil)
+		var mu sync.Mutex
+		var refused []string
+		nc, err := testnats.ConnectSeed(t, uri, seed, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox), natsgo.Name(operatorname.Name()),
+			natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+				if errors.Is(err, natsgo.ErrPermissionViolation) {
+					mu.Lock()
+					refused = append(refused, err.Error())
+					mu.Unlock()
+					cancel(err)
+				}
+			}))
+		require.NoError(t, err)
+		defer nc.Close()
+		restored, err := Restore(work, nc, fake.storage(), RestoreOptions{Archive: ref, ReplaceEmpty: true}, io.Discard)
+		mu.Lock()
+		defer mu.Unlock()
+		return restored, slices.Clone(refused), err
+	}
+	for _, row := range rows {
+		name := row.Name()
+		restored, refused, err := restoreAs(operatorSeed, refs[name])
+		require.NoError(t, err, "the held operator's restore of %s", name)
+		require.Empty(t, refused, "the server refused the held operator's restore of %s", name)
+		require.Equal(t, uint64(2), restored.Messages, name)
+		require.Equal(t, restored.StreamID, streamID(t, js, name), "%s's stream id after its restore", name)
+	}
+
+	t.Run("control: the grant less "+chunks, func(t *testing.T) {
+		require.NoError(t, js.DeleteStream(first))
+		_, refused, err := restoreAs(lackingSeed, refs[first])
+		require.Error(t, err, "the restore of %s without its chunk subject", first)
+		require.NotEmpty(t, refused, "the server refused no subject of the restore of %s: %v", first, err)
+		require.Contains(t, strings.Join(refused, "\n"), "$JS.SNAPSHOT.RESTORE."+first+".", "the refused subjects")
+	})
+}
+
+// A region's restore onto a new hub restores before the provisioning step makes any store
+// (decision 44 of dispatch://INFRA-7052). A three-server hub provisioned as production's is
+// (internal/topology.Apply of topology.Declared()), its notification stream stamped with an older
+// table version, is backed up with writes in every store the backup takes, and then holds no store,
+// as a new hub in another region does. Every backed-up store is restored there from the copy
+// outside the lost region, with its messages under a new stream id; then the provisioning step's
+// apply makes each store no backup holds and each declared consumer, makes no backed-up store
+// again, moves the restored notification stream's version stamp to the table's and keeps its new
+// stream id; and its check reports no difference. The control runs the apply first on the emptied
+// hub, as an apply before the restore would: every restore of the runbook, which replaces no
+// store, is then refused on the store the apply made, which stays empty. It fails when a restore
+// does not bring a store back, when the apply does not make what the backup lacks or move a
+// restored setting toward the table, and its control when a restore writes over a store the apply
+// made.
+func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+	admin := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	updater, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	declared := topology.Declared()
+	settle := func() {
+		for _, store := range declared {
+			testnats.AwaitStreamCopies(t, js, store.Name(), store.Config().Replicas)
+			for _, consumer := range store.Consumers {
+				testnats.AwaitConsumerCopies(t, js, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+			}
+		}
+	}
+	emptyHub := func() {
+		for name := range js.StreamNames() {
+			require.NoError(t, js.DeleteStream(name), "delete %s", name)
+		}
+		for name := range js.StreamNames() {
+			require.FailNow(t, "the hub still holds "+name)
+		}
+	}
+	_, err = reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
+	require.NoError(t, err, "the lost region's provisioning apply")
+	settle()
+	// The update goes through the jetstream client, which keeps every field the server holds, as
+	// the apply's own updates do.
+	notifications, err := updater.Stream(testwait.Context(t), topology.Stream)
+	require.NoError(t, err)
+	older := notifications.CachedInfo().Config
+	older.Metadata = maps.Clone(older.Metadata)
+	older.Metadata[topology.VersionMetadataKey] = previousVersion(t)
+	_, err = updater.UpdateStream(testwait.Context(t), older)
+	require.NoError(t, err, "stamp an older table version on %s", topology.Stream)
+	rows := backedUpRows()
+	backedUp := map[string]bool{}
+	before := map[string]natsgo.StreamState{}
+	for _, row := range rows {
+		backedUp[row.Name()] = true
+		writeMessages(t, js, row, 3)
+		info, err := js.StreamInfo(row.Name())
+		require.NoError(t, err)
+		before[row.Name()] = info.State
+	}
+	fake := newFakeStorage(t)
+	receipts, err := Backup(testwait.Context(t), admin, fake.storage(),
+		BackupOptions{Destinations: []string{inRegionBucket, outRegionBucket}, Prefix: "envoy-store", Started: time.Now(), RunID: nuid.Next()}, io.Discard)
+	require.NoError(t, err)
+	var outside []ArchiveRef
+	for _, receipt := range receipts {
+		if receipt.Bucket == outRegionBucket {
+			outside = append(outside, ArchiveRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation})
+		}
+	}
+	require.Len(t, outside, len(rows), "one archive of each backed-up store outside the region")
+	emptyHub()
+
+	ids := map[string]string{}
+	for _, ref := range outside {
+		restored, err := Restore(testwait.Context(t), admin, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
+		require.NoError(t, err, "restore gs://%s/%s", ref.Bucket, ref.Object)
+		state := before[restored.Store]
+		require.Equal(t, state.Msgs, restored.Messages, "%s's messages", restored.Store)
+		require.Equal(t, state.LastSeq, restored.LastSeq, "%s's last sequence", restored.Store)
+		ids[restored.Store] = restored.StreamID
+	}
+	require.Len(t, ids, len(rows), "a restore of each backed-up store")
+	differences, _, err := reconcile.Check(testwait.Context(t), js, declared, reconcile.FixedNames)
+	require.NoError(t, err)
+	require.Contains(t, differences, reconcile.Difference{Stream: topology.CIRevisionsStream}, "the check before the apply finds no missing revisions stream")
+
+	changes, err := reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
+	require.NoError(t, err, "the provisioning apply after the restore")
+	var made []string
+	for _, change := range changes {
+		if change.Field == "" {
+			made = append(made, change.String())
+		}
+	}
+	var want []string
+	for _, store := range declared {
+		if !backedUp[store.Name()] {
+			want = append(want, reconcile.Change{Stream: store.Name()}.String())
+		}
+		for _, consumer := range store.Consumers {
+			want = append(want, reconcile.Change{Stream: store.Name(), Consumer: consumer.Config.Durable}.String())
+		}
+	}
+	require.Equal(t, want, made, "the apply made each store no backup holds and each declared consumer, and no backed-up store")
+	require.Contains(t, changes, reconcile.Change{Stream: topology.Stream, Field: "metadata." + topology.VersionMetadataKey,
+		From: strconv.Quote(previousVersion(t)), To: strconv.Quote(topology.Version)}, "the apply did not move the restored version stamp to the table's")
+	settle()
+	differences, owed, err := reconcile.Check(testwait.Context(t), js, declared, reconcile.FixedNames)
+	require.NoError(t, err)
+	require.Empty(t, differences, "the check after the restore and the apply")
+	require.Empty(t, owed)
+	for _, row := range rows {
+		info, err := js.StreamInfo(row.Name())
+		require.NoError(t, err)
+		require.Equal(t, before[row.Name()].Msgs, info.State.Msgs, "%s's messages after the apply", row.Name())
+		require.Equal(t, ids[row.Name()], info.Config.Metadata[bus.StreamIDMetadataKey], "%s's restored stream id after the apply", row.Name())
+	}
+
+	t.Run("control: the apply first", func(t *testing.T) {
+		emptyHub()
+		_, err := reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
+		require.NoError(t, err)
+		settle()
+		for _, ref := range outside {
+			_, err := Restore(testwait.Context(t), admin, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
+			require.ErrorContains(t, err, "refusing to restore", "a restore after the apply, of gs://%s/%s", ref.Bucket, ref.Object)
+			require.ErrorContains(t, err, "it exists, holding 0 messages")
+		}
+		for _, row := range rows {
+			info, err := js.StreamInfo(row.Name())
+			require.NoError(t, err)
+			require.Zero(t, info.State.Msgs, "%s after a refused restore", row.Name())
+		}
+	})
+}
+
+// previousVersion is the table's version before this head's, which the region test stamps on the
+// lost hub's notification stream so its archive carries a setting the apply moves.
+func previousVersion(t *testing.T) string {
+	t.Helper()
+	version, err := strconv.Atoi(topology.Version)
+	require.NoError(t, err, "topology.Version %q is no number", topology.Version)
+	require.Greater(t, version, 1, "topology.Version %q has no earlier version", topology.Version)
+	return strconv.Itoa(version - 1)
 }

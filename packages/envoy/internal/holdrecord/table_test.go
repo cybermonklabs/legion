@@ -9,7 +9,7 @@ import (
 // workflows is every workflow of the hold's table, in the design's order.
 func workflows() []Workflow {
 	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsCreate, WorkflowBucketsRecreate,
-		WorkflowBucketsRestore, WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
+		WorkflowBucketsRestore, WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus, WorkflowStoreRecovery}
 }
 
 // Assumption A2, as Decide stands: a command's own pending intent admits it again (its rerun after a

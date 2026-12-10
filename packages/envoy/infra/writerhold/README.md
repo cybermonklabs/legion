@@ -87,10 +87,10 @@ and `hold abort` are UNKNOWN before the row moves. `cmd/envoy-infra` routes `hol
 `buckets` through `writerhold/heldcmd`, and `NewDeps` and `NewOperator` compose the same commands
 over another `Host`; `envoy-infra` has no flag that selects one.
 
-Every command that connects to the hub (`--nats`) connects as the operator, named `envoy-infra hold
-legion@<commit> selection-ttl` (`ConnectOperator`, with the name `infra/internal/operatorname`
-writes, which `envoy-infra store restore|new-epoch --as operator` and every test that connects as
-the operator present too): its build, then the word
+Every command that connects to the hub (`--nats`), `envoy-infra store restore|new-epoch --as
+operator` among them, connects as the operator, named `envoy-infra hold legion@<commit>
+selection-ttl` (`ConnectOperator`, with the name `infra/internal/operatorname` writes, which every
+test that connects as the operator presents too): its build, then the word
 `selection-ttl`, in the order every bus client names itself. The held grant writes the keys of
 `envoy_session_consumers`, so once the broker's `BROKER_NATS_REQUIRE_SELECTION_TTL` is on the auth
 service refuses a held operator whose name lacks the word (`cmd/cipherd/README.md`, "The NATS auth
@@ -251,6 +251,14 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `streams-update` | `streams update` |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
+| `store-recovery` | `store restore` (repeatable), `store new-epoch`: each is final, so one done restore completes the record, and the next store's restore is admitted after it |
+
+`store-recovery` is the hold of `envoy-infra store restore` and `envoy-infra store new-epoch` run
+`--as operator` (package `infra/store`). Its hold set expects every protected stream possibly
+absent, since a lost store or region loses them all and the restores bring them back one at a
+time. A command client or a broker built before the workflow refuses its commands ("the workflow
+does not admit this command"), so the broker that serves the hold routes must carry this table
+before a held restore runs in production.
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is

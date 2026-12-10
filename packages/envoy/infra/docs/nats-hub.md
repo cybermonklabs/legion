@@ -2111,7 +2111,12 @@ gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace
 Take one receipt for each store, all from one run (the object's `<UTC time>-<run id>`), from the bucket the runbook names.
 
 **The connection to the hub.**
-The store commands reach the hub through a port-forward, as `envoy-infra hold` does, and connect as the hold's operator (`--as operator`, inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` as `envoy-infra hold` names its own connection, so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on) with the operator's token file:
+In production `envoy-infra store restore` and `envoy-infra store new-epoch` run `--as operator`, as held commands of the writer hold's `store-recovery` workflow: they take the hold's flags, `--hold <hold id>` and `--reason`, reach the hub as `envoy-infra hold` does, and connect as the hold's operator (inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` as `envoy-infra hold` names its own connection, so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on).
+Each run writes its intent to the hold's journal before it changes anything, then its done entry naming the store and both stream ids, or a stop naming why and what it left; `envoy-infra hold status --hold <hold id>` prints the journal.
+A restore's done entry completes the record, so `hold release` follows the last store's restore; a restore that stops leaves the record open, and its rerun with `--replace-empty`, or `hold abort`, is the way on.
+The broker that serves the hold routes must carry the `store-recovery` workflow (`internal/holdrecord`'s table) before a held restore runs: an older broker refuses the workflow's commands.
+The archive's read uses the operator's own Google sign-in (Application Default Credentials).
+The hub's client port is reached through a port-forward, as `envoy-infra hold` reaches it, `--nats nats://127.0.0.1:4222` among the hold's flags:
 
 ```sh
 kubectl -n envoy port-forward pod/envoy-nats-0 4222:4222
@@ -2211,13 +2216,13 @@ New writes after a lossy recovery take the lost sequence numbers again, so a res
 
    It refuses every client but the operator, restarts each running server by a pod delete, records each server that waits at the start gate as `gated`, and reads the connection list until no connection but the operator's and the auth service's remains.
 4. Release each gated server with the recovery id (`kubectl -n envoy annotate pod envoy-nats-<n> envoy-start-gate-release=<recovery id> --overwrite`), and wait for three current copies.
-5. Through the port-forward, stamp the new stream id:
+5. Through the port-forward, stamp the new stream id in the recovery mode's hold:
 
    ```sh
-   envoy-infra store new-epoch --servers nats://127.0.0.1:4222 --token-file <operator token file> --as operator
+   envoy-infra store new-epoch --as operator --hold <hold id> --reason "two servers lost their stores" <the hold's flags>
    ```
 
-   It prints one line, `{"event":"envoy_store_new_epoch","store":"ENVOY_NOTIFICATIONS","previous_stream_id":"<old id>","stream_id":"<new id>"}`, keeping every other setting of the stream; record both ids.
+   It prints one line, `{"event":"envoy_store_new_epoch","store":"ENVOY_NOTIFICATIONS","previous_stream_id":"<old id>","stream_id":"<new id>"}`, keeping every other setting of the stream, and its done entry in the hold's journal names both ids; record them.
 6. Take the holder-generation advance with the recovery id, and record `show` before and after.
 7. End the hold: `envoy-infra hold release --hold <hold id> --reason "quorum recovered"`.
    The serving processes reconnect.
@@ -2236,17 +2241,18 @@ When every server's store is lost, the stores marked for backup come back from t
 4. Set the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id> --reason "the store is lost" <the hold's flags>`.
    The servers start empty, wait at the start gate, and the recovery mode releases them.
 5. Read the receipts of the last successful backup, one for each store.
-6. Through the port-forward, restore each store from its receipt:
+6. Through the port-forward, restore each store from its receipt in the recovery mode's hold:
 
    ```sh
-   envoy-infra store restore --servers nats://127.0.0.1:4222 --token-file <operator token file> --as operator \
+   envoy-infra store restore --as operator --hold <hold id> --reason "the store is lost" <the hold's flags> \
      --bucket <receipt's bucket> --object <receipt's object> --generation <receipt's generation>
    ```
 
    Each prints one line, `{"event":"envoy_store_restore","store":"<store>","bucket":…,"object":…,"generation":…,"previous_stream_id":"<archive's id>","stream_id":"<new id>","messages":<n>,"last_seq":<n>}`: the restored stream holds the archive's messages to its last sequence, each at its own sequence, under a new stream id.
+   Its intent in the hold's journal names the store and the archive, and its done entry the stream ids and the state.
    A restore refuses a store that exists.
    A restore JetStream cannot place yet, as for a while after the hold's restart, is sent again for up to 10 minutes, printing `restore <store>: JetStream could not place it yet (attempt <n>)` before each try.
-   A restore that stops part way can leave an empty stream: run it again with `--replace-empty`, which deletes a store that holds no message and no consumer first, and still refuses one that holds either.
+   A restore that stops part way can leave an empty stream, which its stop in the journal names: run it again with `--replace-empty`, which deletes a store that holds no message and no consumer first, and still refuses one that holds either.
 7. Take the holder-generation advance with the recovery id, and record `show` before and after.
 8. End the hold: `envoy-infra hold release --hold <hold id> --reason "the store is restored"`.
 9. Run the provisioning step's apply and then its check, which make each declared store no backup holds and each declared consumer still missing, and move the restored settings toward the table.
@@ -2260,7 +2266,7 @@ Every recipient whose resume names the stream id from before the restore is answ
 ### The loss of the region
 
 When `us-central1` is lost, a new hub in another region takes the stores from the backup's copy outside the lost region alone, and restores them before the provisioning step makes any store.
-The order is fixed: the provisioning step makes `dispatch-ci-revisions` and intake's durables, so a store it made first would hold a consumer, and a restore refuses a store that holds one, `--replace-empty` included.
+The order is fixed: the provisioning step makes every declared store, and a restore refuses a store that exists, so every store it made first is refused (`TestARegionRestoreRestoresBeforeTheProvisioningApply`'s control).
 
 1. Choose the recovery id, such as `storage-region-20261208T004612Z`, and read the receipts of the last successful backup whose bucket is the copy outside `us-central1`.
 2. Apply the new hub with `startGateBootstrapRelease` set to `bootstrap-<UTC time, RFC 3339>`, and `storeBackupSuspend`, `servingHold` and `topologyJobHold` set.

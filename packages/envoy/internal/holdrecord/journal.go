@@ -23,6 +23,11 @@ const (
 	WorkflowStreamsUpdate     Workflow = "streams-update"
 	WorkflowHubRestore        Workflow = "hub-restore"
 	WorkflowStreamsCensus     Workflow = "streams-census"
+	// WorkflowStoreRecovery is the recovery of the hub's stores after a loss (StoreRecovery):
+	// `envoy-infra store restore` of each lost store from its archive, and `envoy-infra store
+	// new-epoch` after a lost quorum, each as the hold's operator, every protected stream possibly
+	// absent.
+	WorkflowStoreRecovery Workflow = "store-recovery"
 )
 
 // Operation is one journal entry. State is StateIntent, StateDone or StateStop. An `intent` entry

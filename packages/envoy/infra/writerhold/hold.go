@@ -75,14 +75,15 @@ func pause(ctx context.Context, d time.Duration) error {
 
 // expectedAbsent are the protected streams a workflow's preflight records as expected absence when
 // the server answers `stream not found`: the selection bucket for the cutover's first create-bucket
-// and for selection-recovery, and every protected stream for streams-update, which creates each
-// one absent. A buckets workflow's target is the buckets command's, which it passes itself.
+// and for selection-recovery, every protected stream for streams-update, which creates each one
+// absent, and every protected stream for store-recovery, whose lost stores come back one restore
+// at a time. A buckets workflow's target is the buckets command's, which it passes itself.
 func expectedAbsent(w holdrecord.Workflow, extra []string) []string {
 	out := append([]string{}, extra...)
 	switch w {
 	case holdrecord.WorkflowCutover, holdrecord.WorkflowSelectionRecovery:
 		out = append(out, kvStreamPrefix+bus.SessionConsumersBucket)
-	case holdrecord.WorkflowStreamsUpdate:
+	case holdrecord.WorkflowStreamsUpdate, holdrecord.WorkflowStoreRecovery:
 		out = append(out, streamset.HoldStreams()...)
 	}
 	return out

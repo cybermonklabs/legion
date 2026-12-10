@@ -90,16 +90,26 @@ type rules struct {
 	// ErrNotAdmitted, and reads a journal that holds a lower entry by rows that lack it; so the
 	// route runs only once the broker that serves the hold routes carries this table.
 	StreamsLower bool
+	// StoreRecovery: the store-recovery workflow, `envoy-infra store restore` and `envoy-infra store
+	// new-epoch` as the hold's operator after a loss of the hub's stores. Each is final and
+	// Stoppable like every other command: a lost store's or region's recovery restores each store
+	// in a run of its own and runs no new epoch (a restore stamps a new stream id itself), so each
+	// done restore completes the record, and a lost quorum's runs the new epoch alone. The restore
+	// is Repeatable and, with the new epoch, admitted after completion, so the next store's restore
+	// follows a complete record (afterComplete). A table without it, the one a command client or a
+	// broker built before it carries, refuses the workflow's commands ErrNotAdmitted; so a held
+	// restore runs only once the broker that serves the hold routes carries this table.
+	StoreRecovery bool
 }
 
 // currentRules are the hold's rules as its design stands: the frozen model's v62 (every fix, with
 // no account move) and the rules added since, WayOut, EveryCommandStoppable, EndIsFinal,
 // BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort,
-// ReleasedNoJournalAbort and StreamsLower.
+// ReleasedNoJournalAbort, StreamsLower and StoreRecovery.
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true, StreamsLower: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true, StoreRecovery: true}
 
 var current = tableFor(currentRules)
 
@@ -110,6 +120,13 @@ const commandBackup = "buckets backup"
 // commandStreamsLower is `envoy-infra streams lower` (StreamsLower), which runs before the final
 // `streams update` of a streams-update hold.
 const commandStreamsLower = "streams lower"
+
+// The store-recovery workflow's commands (StoreRecovery): `envoy-infra store restore` and
+// `envoy-infra store new-epoch`.
+const (
+	commandStoreRestore  = "store restore"
+	commandStoreNewEpoch = "store new-epoch"
+)
 
 type entry struct {
 	name       string
@@ -198,6 +215,10 @@ func tableFor(r rules) table {
 		WorkflowStreamsUpdate:     update,
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
+	}
+	if r.StoreRecovery {
+		rows[WorkflowStoreRecovery] = []entry{{name: commandStoreRestore, final: true, repeatable: true, stoppable: stop},
+			{name: commandStoreNewEpoch, final: true, stoppable: stop}}
 	}
 	if r.WayOut { // hold abort, every workflow's way out; hub-restore names it already
 		for w := range rows {
@@ -438,12 +459,15 @@ func (t table) decideProve(d Done, req modelRequest) error {
 }
 
 // afterComplete reports whether a command is admitted after completion: only where the workflow's
-// final command can follow it again.
+// final command can follow it again. In store-recovery both commands are final, so the next
+// store's restore, or the new epoch, follows a complete record (StoreRecovery).
 func (t table) afterComplete(d Done, req modelRequest) bool {
 	switch {
 	case d.Workflow == WorkflowSelectionRecovery && (req.Command == "replay" || req.Command == "replay --final"):
 		return true
 	case d.Workflow == WorkflowHubRestore && req.Command == CommandProve && !req.Plain && req.DisksMoved && t.Rules.ProveEpochs:
+		return true
+	case d.Workflow == WorkflowStoreRecovery && (req.Command == commandStoreRestore || req.Command == commandStoreNewEpoch) && t.Rules.StoreRecovery:
 		return true
 	}
 	return false

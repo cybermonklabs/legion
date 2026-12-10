@@ -50,11 +50,11 @@ func main() {
 // stores are the seed command's stores, and open the Source the routes command reads a hub through.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
 	// deps are a real run's Deps of the writer hold's commands: hold, streams update and census,
-	// and buckets. hub-restore's abort and the census reconcile the daemon stores' stream ids with
-	// the writer deps.Readers.Stores names, and the census reads the recorded session consumers and
-	// fresh names with the others. They are envoy-infra consumer-names', which this build does not
-	// carry, so it sets no deps.Readers: every census, and an abort that has daemon stores to
-	// reconcile, is UNKNOWN.
+	// buckets, and store restore and new-epoch run as the hold's operator. hub-restore's abort and
+	// the census reconcile the daemon stores' stream ids with the writer deps.Readers.Stores names,
+	// and the census reads the recorded session consumers and fresh names with the others. They are
+	// envoy-infra consumer-names', which this build does not carry, so it sets no deps.Readers:
+	// every census, and an abort that has daemon stores to reconcile, is UNKNOWN.
 	deps := writerhold.RealDeps()
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
@@ -74,7 +74,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
 	}
 	if len(args) > 0 && args[0] == "store" {
-		return store.Command(ctx, args[1:], stdout, stderr)
+		return store.Command(ctx, args[1:], stdout, stderr, store.RealDeps(deps))
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
@@ -96,7 +96,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
-	store.Command(ctx, []string{"--help"}, stdout, stderr)
+	store.Command(ctx, []string{"--help"}, stdout, stderr, store.RealDeps(deps))
 	if help {
 		return 0
 	}
