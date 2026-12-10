@@ -9,6 +9,9 @@
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
  *   `py-px` and a 1 px border, 24 px tall at every width;
+ * - the view row's Outline control (`OutlineSheet` in `contents-frame.tsx`), which stands in the
+ *   Contents pane's place where the pane does not fit the body frame: `text-sm leading-5`,
+ *   `py-1.5` and a 1 px border, 34 px tall;
  * - each view menu row below 1280 px: the shared `DisplayMenu` label around its radio.
  *   From 768 px without the touch floor, `IssuePresets.tsx` gives it 7 px of padding
  *   above and below the 20 px text line, for a total of 34 px;
@@ -93,14 +96,47 @@ function conversationPath(key: string): string {
   return `${presetPath(key, "conversation")}?issue_page=new`;
 }
 
-/** The new page of the seeded issue at `width`, with the Contents list's Focus branch toggle:
- *  the pane's from 1024 px, the Outline sheet's below it. */
+/** The new page of the seeded issue at `width`, with the Contents list's Focus branch toggle: the
+ *  pane's where the pane stands, from 1024 to 1279 px and from 1376 px (`useContentsPaneFit`),
+ *  and the Outline sheet's below 1024 px. */
 async function focusToggle(page: Page, key: string, width: number): Promise<Locator> {
   await page.setViewportSize(viewportAt(width));
   await gotoIssue(page, conversationPath(key));
   if (width >= 1024) return focusBranchControl(contentsPane(page));
   await outlineControl(page).click();
   return focusBranchControl(outlineSheet(page));
+}
+
+/** The new page of the seeded issue at `width`, with the control the Contents list is reached by
+ *  there and its name. The pane stands only where the body frame B reaches 64rem and keeps the
+ *  body's 600 px (`useContentsPaneFit`), and the view row draws its Outline control wherever the
+ *  pane does not, never both. At 1280 px B is the window less the sidebar's 22rem column, under
+ *  64rem, so the control is the Outline control; at 1440 px the pane stands, and the control is
+ *  its Focus branch. The control is waited for before the other is counted, so the count is read
+ *  on the page that made the decision, not on one still loading. */
+async function contentsControl(
+  page: Page,
+  key: string,
+  width: 1280 | 1440
+): Promise<{ control: Locator; name: string }> {
+  if (width === 1440) {
+    const control = await focusToggle(page, key, width);
+    await expect(control, `Focus branch at ${width} is not drawn`).toBeVisible();
+    await expect(
+      outlineControl(page),
+      `the Outline control is drawn at ${width} px, where the Contents pane stands`
+    ).toHaveCount(0);
+    return { control, name: "Focus branch" };
+  }
+  await page.setViewportSize(viewportAt(width));
+  await gotoIssue(page, conversationPath(key));
+  const control = outlineControl(page);
+  await expect(control, `the Outline control at ${width} is not drawn`).toBeVisible();
+  await expect(
+    contentsPane(page),
+    `the Contents pane is drawn at ${width} px, where it does not fit the body frame`
+  ).toHaveCount(0);
+  return { control, name: "the Outline control" };
 }
 
 /** The choices of the view row's menu, which the row's one control opens below 1280 px: the
@@ -248,10 +284,11 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
 });
 
 /** The heights these controls' own classes give them at 1280 and 1440 px, with a mouse and with
- *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
- *  a pixel. */
+ *  touch alike: the Contents list's control - the Outline control at 1280 px, where the pane does
+ *  not fit the body frame, and the pane's Focus branch at 1440 px - then the view row's seven
+ *  toolbar toggles, in order, to a tenth of a pixel. */
 const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
-  1280: [24, 33, 33, 33, 33, 33, 33, 33],
+  1280: [34, 33, 33, 33, 33, 33, 33, 33],
   1440: [24, 33, 33, 33, 33, 33, 33, 33],
 };
 
@@ -264,9 +301,8 @@ test("at 1280 px and above nothing changes", async ({ browser }) => {
     try {
       const page = await context.newPage();
       for (const width of [1280, 1440] as const) {
-        const read = [
-          (await box(await focusToggle(page, seed.key, width), `Focus branch at ${width}`)).height,
-        ];
+        const { control, name } = await contentsControl(page, seed.key, width);
+        const read = [(await box(control, `${name} at ${width}`)).height];
         await expect(presetToolbar(page)).toBeVisible();
         // The toolbar is drawn, waited for above, and its toggles are drawn with it.
         for (const one of await presetToggles(page).all()) {
@@ -280,7 +316,7 @@ test("at 1280 px and above nothing changes", async ({ browser }) => {
         expect
           .soft(
             tenths,
-            `Focus branch and the toolbar's toggles at ${width} px with ${pointer} are not the base's heights`
+            `${name} and the toolbar's toggles at ${width} px with ${pointer} are not the base's heights`
           )
           .toEqual(BASE_HEIGHTS[width]);
       }

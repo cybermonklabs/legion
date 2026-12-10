@@ -2,12 +2,13 @@
  * The header and the ask card in the reviewed design (dispatch://INFRA-6758, c-fixes and
  * c-quality): one row for each clause of R2 (rows 1 to 8, including the chosen priority/urgency
  * colour and status icon set), row 9 and row 10 on the Inbox's reading column, the row that the
- * audits open every surface of R1, the eight audits of the design's Part 5 (22.3), the two rows
- * that the header's refusals are the page's word list's, the four inventory rows of Parts 1 and
- * 2, one test for each member, the five rows of the builds and the case of the header's count,
- * and the states with timing that the part adds, one test for each. Each row seeds its own
- * (`header-ask-card-seed.ts`) and reads with a mouse at 1440, 1024 and 390 px unless it names
- * fewer; a row that reads with a finger opens a context with touch.
+ * audits open every surface of R1, the eight audits of the design's Part 5 (22.3) and the control
+ * of the spacing audit's one exemption, the two rows that the header's refusals are the page's
+ * word list's, the four inventory rows of Parts 1 and 2, one test for each member, the five rows
+ * of the builds and the case of the header's count, and the states with timing that the part
+ * adds, one test for each. Each row seeds its own (`header-ask-card-seed.ts`) and reads with a
+ * mouse at 1440, 1024 and 390 px unless it names fewer; a row that reads with a finger opens a
+ * context with touch.
  * Each row and audit that reads 390 px carries `@phone`, and the `iphone` project reads it at
  * 390 px alone, with touch (`widths`).
  * @stack real each row seeds its issues, questions and approval requests through the server and
@@ -45,6 +46,7 @@ import {
 import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
+import { framePageInset, frameRailOffset } from "../web/src/theme/shell-classes";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { pageIds } from "./dismissed-seed";
@@ -3900,10 +3902,22 @@ test("no badge of the head overlaps the title @phone", async ({ page }) => {
 });
 
 /** The spacing scale (the design's Part 3, 15.1): every gap, padding and margin of the audited
- *  parts is one of these. 2 px is none of them: the design allows it only to set a 16 px mark
- *  level with the first 20 px line of the words beside it (Part 5, 21.2 rule 2), which the
- *  spacing check reads apart (`findings`). */
+ *  parts is one of these, but for the boxes the shell owns (`SHELL_BOXES`). 2 px is none of them:
+ *  the design allows it only to set a 16 px mark level with the first 20 px line of the words
+ *  beside it (Part 5, 21.2 rule 2), which the spacing check reads apart (`findings`). */
 const SCALE = [0, 4, 8, 12, 16, 24, 32];
+
+/** The boxes of the new issue page that the shell owns, which the spacing check leaves out: the
+ *  page's inset (`framePageInset`), the inline padding the page frame P resolves once for every
+ *  box of the page - 14 px below a 48rem frame and 24 px from it - and the rail's room
+ *  (`frameRailOffset`), the start margin by which a box of P keeps clear of the icon rail, 56 px
+ *  where the shell draws the rail. Neither is a step a part of the page chooses. Each is left out
+ *  only on a box that carries its class, and only in the properties that class sets: `px-` the
+ *  left and right padding, and `ms-` the start margin, the left one on this left-to-right page. */
+const SHELL_BOXES: readonly { readonly className: string; readonly sets: readonly string[] }[] = [
+  { className: framePageInset, sets: ["paddingLeft", "paddingRight"] },
+  { className: frameRailOffset, sets: ["marginLeft"] },
+];
 
 /** The steps the spacing check's sidebar reading rounds the room under a label to: the scale
  *  that reading was written against, 2 px among them, so it rounds each room as it did. */
@@ -4208,6 +4222,7 @@ async function findings(
       roomSteps,
       roots,
       scale,
+      shellBoxes,
       sizes,
       typed,
     }) => {
@@ -4332,7 +4347,16 @@ async function findings(
               (element.classList.contains(`m${side}-auto`) ||
                 element.classList.contains(`m${side === "l" || side === "r" ? "x" : "y"}-auto`));
             const value = style[property];
-            if (auto || value === "normal" || value === "auto") continue;
+            // The boxes the shell owns (`shellBoxes`): on a box that carries the page's inset or
+            // the rail's room, the properties that class sets hold the shell's value and are left
+            // out. Every other property of that box, and those properties of every other box,
+            // are read.
+            const shells = shellBoxes.some(
+              ({ className, sets }) =>
+                sets.includes(property) &&
+                className.split(" ").every((token) => element.classList.contains(token))
+            );
+            if (auto || value === "normal" || value === "auto" || shells) continue;
             const step = Math.abs(Math.round(Number.parseFloat(value)));
             if (scale.includes(step) || (step === 2 && alignsAMark(element, property))) continue;
             report(`${nameOf(element)}: ${property} ${value}`);
@@ -4808,6 +4832,7 @@ async function findings(
       roomSteps: ROOM_STEPS,
       roots: AUDITED,
       scale: SCALE,
+      shellBoxes: SHELL_BOXES,
       sizes: SIZES,
       typed: TYPED_PARTS,
     }
@@ -4928,6 +4953,47 @@ for (const width of WIDTHS) {
       }
     });
   }
+
+  // The control of the spacing check's one exemption (`SHELL_BOXES`). The new page's title, a box
+  // of its header that carries neither of the shell's classes, given 14 px of its own - the
+  // page's inset below 48rem, which the check leaves out where the shell sets it - as its left
+  // padding and its left margin, is still found off the scale in both, and nothing else of the
+  // page is.
+  // SLOW(>=2s): a root issue and two children seeded, then the new page loaded and let go quiet.
+  test(`audit: the spacing check leaves out the shell's inset and rail room and nothing else at ${width}${tags}`, async ({
+    page,
+  }) => {
+    const key = await seedRootIssue();
+    await at(page, width);
+    await gotoIssuePage(page, `/issues/${key}?issue_page=new`);
+    await page.waitForLoadState("networkidle");
+    const title = page.locator("[data-issue-header] h1");
+    await expect(title, "the new page's header draws one title").toHaveCount(1);
+    expect(
+      await title.evaluate(
+        (element, shell) =>
+          shell
+            .map(({ className }) => className)
+            .filter((className) =>
+              className.split(" ").every((token) => element.classList.contains(token))
+            ),
+        SHELL_BOXES
+      ),
+      "the title carries a class of the shell's boxes, which the check leaves out"
+    ).toEqual([]);
+    await title.evaluate((element) => {
+      element.style.paddingLeft = "14px";
+      element.style.marginLeft = "14px";
+    });
+    expect(
+      await findings(page, "spacing"),
+      `the new issue page at ${width} px, its title given 14 px of left padding and margin`
+    ).toEqual(
+      ["paddingLeft", "marginLeft"].map((property) =>
+        expect.stringMatching(new RegExp(`^h1\\b.* in \\[data-issue-header\\]: ${property} 14px$`))
+      )
+    );
+  });
 
   test(`audit: no surface scrolls sideways at ${width}${tags}`, async ({ page }) => {
     // R1's fourteen surfaces and the Inbox's two more lists, each loaded and let go quiet before
