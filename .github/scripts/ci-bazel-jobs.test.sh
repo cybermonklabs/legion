@@ -875,6 +875,11 @@ STEP_TRANSITIVE_READS = [
         "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
     ),
     (
+        "//.github/ci/jobs:tool-fallback_steps",
+        "MODULE.bazel",
+        "the grep of tool-fallback-row-call-sites.sh reads MODULE.bazel for each row a Bazel repository rule reads",
+    ),
+    (
         "//docs/site:build",
         "packages/envoy/internal/cipher/secretstore/",
         "cipher-refgen's storeExitCalls, which docs:build runs, walks every non-test Go file under the secretstore directory",

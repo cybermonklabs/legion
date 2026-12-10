@@ -1248,3 +1248,10 @@ exports_files(
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
+
+# The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
+# keep
+exports_files(
+    ["MODULE.bazel"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
