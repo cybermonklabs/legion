@@ -711,6 +711,8 @@ size and digest from it.
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+The placement is .github/scripts/dispatch-browser-place-binaries.sh, one body for the shard and
+alone jobs, which keeps the workflow file under its byte limit.
 
 ## Shard executable bits
 
@@ -1550,6 +1552,8 @@ with the pair's verdict as their reason. A walk the tool cannot finish - a candi
 failed, or none down to legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step,
 and the tool's stderr names each candidate it tried. It stands after the dashboard's placement,
 which it reads, and after the go-envoy-test restore, since a build it starts runs go.
+The step runs .github/scripts/dispatch-browser-retention-pair.sh, which keeps the workflow file
+under its byte limit.
 
 The budget: the previous release paired with this tree measured witnesses both ways, so the tool
 built nothing and ended in under a second (legion-envoy-v35.108.1's dist against this tree's, in
