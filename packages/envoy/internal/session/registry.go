@@ -1305,6 +1305,11 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 	case answered && bus.IsCASConflict(err):
 		return 0, RewriteRefused, nil
 	}
+	// A write whose answer did not come may have landed: the leader is read for it.
+	if again, readErr := readLatest(ctx, kv, sessionID, true); sent != nil && readErr == nil && again.Entry != nil &&
+		again.Revision > read.Revision && string(again.Entry.Value()) == string(value) {
+		sent.Inc()
+	}
 	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
 }
 

@@ -3572,8 +3572,6 @@ type registeredSession struct {
 	// uncaptured, there, is what the kept registration named as captured by no stream subject,
 	// which its answer names again with no read of the stream.
 	unchanged  bool
-	// fellBack says the unchanged path sent its write and lost it, and the full path follows.
-	fellBack bool
 	uncaptured map[string]struct{}
 	row        store.Interest
 	plan       store.InterestPlan
@@ -4407,13 +4405,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			d.consumers.registrations.mark(body.SessionID)
-			registered.fellBack = true
-		}
-		deps := d
-		if registered.fellBack {
-			fallback := *d
-			fallback.checkCounters.FullRegistrationWrites = nil
-			deps = &fallback
 		}
 		// A registration whose admission cleared another principal was counted on the full path
 		// as that clear began (session.KnownSessions.AdmitRegistration).
@@ -4425,7 +4416,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err := deps.registerSession(ctx, budgetEnds, machineID, body, requested, projects, hold, logger)
+		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, hold, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4441,7 +4432,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			d.afterRegistrationUnlock(body.SessionID)
 		}
 		answer, uncaptured := registrationAnswer(ctx, body, requested, hold, released, registered)
-		stored := answerRegistration(w, r, deps, admission, session.KnownSession{
+		stored := answerRegistration(w, r, d, admission, session.KnownSession{
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
 			Topics: registered.row.Topics, Principal: principal,
 		}, answer, logger)
