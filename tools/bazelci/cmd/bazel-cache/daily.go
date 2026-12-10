@@ -43,6 +43,7 @@ import (
 //	missing comparison <target>: no daily result
 //	missing comparison <target>: no input key: <why>
 //	missing comparison <target>: tagged external, and a cache served shard <n> run <r>[ attempt <a>] (<how>)
+//	missing comparison <target>: incomplete evidence for configuration <configuration>: <why>
 //	missing comparison of the invocation <directory>: <why>
 //
 // A row of the index is no cached pass: a D with no entry is a missing comparison. A build-only

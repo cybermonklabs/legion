@@ -41,12 +41,13 @@ description: >-
   (.github/ci-notes/ci-caches.md#the-remote-cache-reader).
 
   In the daily run (a `schedule` run of CI, or a manual CI run with `audit`) it makes every Bazel
-  command of the job read no cached result: no disk cache and no cached test result, and no
-  reader started, though the job still signs in for its daily comparison. Each invocation run
-  through .github/actions/bazel-test/invocation/run.sh then cleans the output base first. A
-  caller with pending reader trust whose sign-in is refused still does all of that, but reports
-  that its daily comparison is not run and gives `audit` false; every other daily job keeps
-  `audit` true, and its comparison fails where the job holds no reader session
+  command of the job read no cached result: no disk cache, which it then does not restore, no
+  cached test result, and no reader started, though the job still signs in for its daily
+  comparison. Each invocation run through .github/actions/bazel-test/invocation/run.sh then
+  cleans the output base first. A caller with pending reader trust whose sign-in is refused still
+  does all of that, but reports that its daily comparison is not run and gives `audit` false;
+  every other daily job keeps `audit` true, and its comparison fails where the job holds no reader
+  session
   (.github/ci-notes/ci-caches.md#the-daily-audit-run).
 inputs:
   job:
@@ -60,7 +61,8 @@ inputs:
     description: >-
       `job.check_run_id` of the calling job: with `job`, it names the artifacts of each Bazel
       invocation the job collects, and the collector is built. Empty for a job that collects no
-      invocation (the fills of .github/workflows/ci-caches.yaml), where a collect step fails.
+      invocation (the fills of .github/workflows/ci-caches.yaml, and the calls of docs-site.yaml and
+      dispatch-browser.yaml that ci.yaml does not make), where a collect step fails.
     required: false
     default: ""
   cache-bucket:
@@ -236,43 +238,12 @@ runs:
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
 
-    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
-    # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
-    # disk-cache legs that run after bazel-repository, or a branch filled by `only: bazel`), the
-    # key hits directly; on every other commit the restore-keys prefix takes main's latest save
-    # for this platform. Any external repository the shared entry lacks is still downloaded.
-    - if: inputs.restore-cache != 'false'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/repository-cache
-        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
-
-    # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
-    # saves it under this key). The job id stands in brackets, since one job's id starts another's
-    # (envoy-go, envoy-go-race): a prefix that ended in the bare id would also take the newest
-    # entry of every job whose id it starts.
-    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/disk-cache
-        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
-        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
-
-    # Unlike restore, actions/cache registers a post-job save. It runs after the tests, and only
-    # after a successful job and a cache miss; a hit never skips a Bazel invocation.
-    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/disk-cache
-        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
-        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
-
     # The daily run, scheduled or requested with the manual audit input of CI (whose github
     # context every workflow it calls shares): every build or test reads no cached result, from the
     # disk cache or as a cached test result, and starts no reader, so each target the cache could
-    # serve runs again. run.sh, which runs each collected invocation, also cleans the output base
-    # first, since an earlier command of the job leaves its actions up to date there.
+    # serve runs again. It is decided before the restores below, so the daily run restores no disk
+    # cache it would not read. run.sh, which runs each collected invocation, also cleans the output
+    # base first, since an earlier command of the job leaves its actions up to date there.
     # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
     - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && github.workflow == 'CI' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && github.event.inputs.audit == 'true')
       id: audit
@@ -288,6 +259,38 @@ runs:
         echo "LEGION_BAZEL_DISK_CACHE=" >> "$GITHUB_ENV"
         echo "audit=true" >> "$GITHUB_OUTPUT"
         echo "setup-bazel: the daily run: no disk cache, no cached test result, a clean output base before each collected invocation"
+
+    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
+    # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
+    # disk-cache legs that run after bazel-repository, or a branch filled by `only: bazel`), the
+    # key hits directly; on every other commit the restore-keys prefix takes main's latest save
+    # for this platform. Any external repository the shared entry lacks is still downloaded.
+    - if: inputs.restore-cache != 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
+    # saves it under this key), except in the daily run, whose commands read no disk cache. The job
+    # id stands in brackets, since one job's id starts another's (envoy-go, envoy-go-race): a prefix
+    # that ended in the bare id would also take the newest entry of every job whose id it starts.
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && steps.audit.outputs.audit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+
+    # Unlike restore, actions/cache registers a post-job save. It runs after the tests, and only
+    # after a successful job and a cache miss; a hit never skips a Bazel invocation.
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
 
     # The reader needs all three cache inputs, and a run the reader role's trust admits. A fork, an
     # empty input or a ref the trust does not admit starts no reader and fails no step for that

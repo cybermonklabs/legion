@@ -1074,18 +1074,18 @@ a merge group's or a branch's build reads what main wrote and writes none, and G
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
-(2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group whose change reaches that job's Bazel targets (its `worker_image` output): the image target `//packages/daemon:worker_image`, whose data hold every file the build reads, and the job's step files, `//.github/ci/jobs:worker-image_steps`
-— building and probing the group's commit, and pushing and attesting nothing
+(2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group whose change reaches that job's Bazel targets (its `worker_image` output), on the scheduled daily run, and on a dispatch of `ci.yaml` with `every-job` or `audit`: the image target `//packages/daemon:worker_image`, whose data hold every file the build reads, and the job's step files, `//.github/ci/jobs:worker-image_steps`
+— building and probing the run's commit, and pushing and attesting nothing
 — and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it.
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
 No pull request run builds the image (`.github/ci-notes/ci-job-worker-image.md`, "Why the job runs on merge groups only").
-Builds of one commit share one concurrency group, and no run cancels a build that has started.
+The builds that publish one commit (`release.yaml`'s and a dispatch's) share one concurrency group, each `ci.yaml` run's build has a group of its own run and attempt, and no run cancels a build that has started.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
-the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it on a merge group).
+the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it).
 What a pod executes is part of the image's behaviour
 — the command a Sandbox pod runs, the launch probes `legion probe-image` runs in the image's final step and in the Go daemon's probe Sandbox, and every package they import
 — so a change to any of it builds the image in its merge group, and a change that breaks the image fails that merge group rather than merging and publishing nothing.

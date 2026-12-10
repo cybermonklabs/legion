@@ -68,7 +68,7 @@ func newBundle(stdout io.Writer) *cobra.Command {
 	f.StringVar(&in.Origin.Event, "event", os.Getenv("GITHUB_EVENT_NAME"), "the run's event")
 	f.Int64Var(&in.Origin.RunID, "run-id", runID, "the run's id")
 	f.IntVar(&in.Origin.Attempt, "attempt", attempt, "the run's attempt")
-	f.StringVar(&in.Origin.Job, "job", "", "the producer's artifact token: the runner job's identity, <job>-<check-run-id> (setup-bazel's LEGION_BAZEL_RUNNER), then '-' and the invocation's ordinal among the job's collected invocations (daemon-go-legs-1234-0000)")
+	f.StringVar(&in.Origin.Job, "job", "", "the producer's artifact token: the runner job's identity, <job>-<check-run-id> (setup-bazel's LEGION_BAZEL_RUNNER), then '-' and the invocation's ordinal among the job's collected invocations (daemon-go-1234-0000)")
 	f.StringVar(&in.Origin.Invocation, "invocation", "", "the invocation token: the configuration group and the command's ordinal (ci-0000)")
 	f.StringVar(&in.Origin.Architecture, "architecture", "", "the runner's architecture (x64, arm64)")
 	f.StringVar(&in.Origin.Command, "command", "", "the Bazel command (build, test, run)")

@@ -216,17 +216,7 @@ func copyExecuted(diskCache, dst string, log *execlog.Log) error {
 		if err != nil {
 			continue
 		}
-		var blobs []bucket.Digest
-		for _, f := range a.Files {
-			if !f.Inline {
-				blobs = append(blobs, f.Digest)
-			}
-		}
-		for _, d := range []*bucket.Digest{a.StdoutDigest, a.StderrDigest} {
-			if d != nil {
-				blobs = append(blobs, *d)
-			}
-		}
+		blobs := a.FileBlobs()
 		for _, d := range a.Directories {
 			if d.RootDigest != nil {
 				blobs = append(blobs, *d.RootDigest)

@@ -64,7 +64,7 @@ type Origin struct {
 	// Job is the producer's complete artifact token, the <job> of bazel-results-<job>-<attempt>
 	// and bazel-cache-<job>-<attempt>, and no reader takes it apart. bazel-test's collector writes
 	// the runner job's identity and the invocation's ordinal in that job
-	// (daemon-go-legs-1234-0000); a literal workflow job ID (changes) or matrix + "-" + entry
+	// (daemon-go-1234-0000); a literal workflow job ID (changes) or matrix + "-" + entry
 	// (shard-x86-64-1) is a token too.
 	Job string `json:"job"`
 	// Invocation is the invocation token, the name of the invocation's directory in both

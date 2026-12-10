@@ -16,30 +16,32 @@ approval run and a dispatch that asks for no full run skip it.
 The Dockerfile's final step runs `legion probe-image`, so a successful build has probed the image.
 The job needs `changes` alone and no work job waits for it; only `ci-ok` needs its result.
 
-The `worker_image` output holds the event policy in one place, beside its existing reached and
-every-job terms: a reached merge group, the daily schedule, or an explicit full manual run with
-`every-job: true` or `audit: true`.
-Specialized two-build and formal-model dispatches keep their existing exclusions.
-The caller consumes that output and the ordinary merge-group rerun guard; it repeats no event
-policy of its own.
-This makes the existing generic `selected_by` class require the worker's success on every selected
-run, including schedule and manual audit runs, without changing shared ci-ok classification.
+The `worker_image` output holds that event policy in one place: true on a merge group whose change
+reaches the unit, on the daily schedule, and on a manual run with `every-job: true` or
+`audit: true`.
+The two-build and formal-model dispatches, which each run one job alone, leave it false.
+The job's `if:` reads that output and the re-run guard every job carries,
+`(github.event_name != 'merge_group' || github.run_attempt == '1')`, and holds no event term of
+its own.
+So ci-ok reads the job as selected by that output alone (its `selected_by` class), and requires
+the job's success on every run that selects it, the schedule and the manual audit among them.
 
-The schedule and manual audit cover the worker target because its actions can be read from the
-remote cache, just as other CI targets' can.
+The schedule and the manual audit build the worker target because its actions can be read from
+the remote cache, as other CI targets' can.
 The audit cleans synchronously before each Bazel invocation, reads no cached result, and compares
-its collected test results in the job.
-`.github/ci-notes/ci-caches.md#the-daily-audit-run` describes that mode.
-All CI calls remain build-only; the presence of `ci-ok-changes` prevents a push, digest publication
-or attestation, including on the newly admitted schedule and full manual events.
-Direct worker-image dispatches and release calls keep their publication behavior.
+its collected test results in the job (.github/ci-notes/ci-caches.md#the-daily-audit-run).
+Every CI call passes `ci-ok-changes`, which keeps the build from pushing, recording a digest or
+attesting, on the schedule and the full manual runs as on a merge group
+([below](#why-a-merge-group-pushes-and-attests-nothing)).
+A dispatch of worker-image.yaml and release.yaml's calls publish.
 
-The image target remains `//packages/daemon:worker_image`, with the job's step inputs in
+The image target is `//packages/daemon:worker_image`, with the job's step inputs in
 `//.github/ci/jobs:worker-image_steps`.
 `.github/scripts/check-image-trigger-paths.sh` holds its input list to the build.
-`.github/scripts/ci-router-outputs.test.sh` exercises the output policy, caller and ci-ok verdict:
-ordinary PR exclusion, original merge-group behavior, required schedule/full-manual success and
-the second-attempt merge-group skip.
+`.github/scripts/ci-router-outputs.test.sh` holds the output, the job's `if:` and ci-ok's verdict
+on each run: a reached merge group, the schedule and a full manual run build it and ci-ok
+requires its success; a pull request, an approval run and a plain dispatch skip it, and so does a
+merge group's second attempt.
 
 ## Why the image target leaves out daemon test files and testdata
 
@@ -75,18 +77,18 @@ Its attest-only call sets `attest_digest` to that digest and skips the build.
 It attests after the caller's own publish job.
 The attest-only call also sets `skip_attest` to its plugin-pair gate, so it attests nothing when the pair did not publish.
 
-`ci.yaml`'s merge-group call and a `workflow_dispatch` run leave both inputs unset and build in one run.
-A dispatch pushes and attests too, while a merge group pushes and attests nothing.
+`ci.yaml`'s calls and a `workflow_dispatch` run leave both inputs unset and build in one run.
+A dispatch pushes and attests too, while a CI call pushes and attests nothing.
 The build job runs when `attest_digest` is empty, including `release.yaml`'s build-only call.
 `.github/scripts/check-image-trigger-paths.sh` admits this call-mode term.
 
 ## Why the workflow declares these permissions
 
 This workflow has no `pull_request` or `merge_group` trigger of its own.
-No pull request calls it, and a merge group's run is `ci.yaml`'s call on `merge_group`, which gets this same token.
+No pull request calls it. `ci.yaml` calls it on a merge group, on its daily run and on an explicit full dispatch, and each of those calls gets this same token.
 The legion version tag and the release note run in `release.yaml`'s own `worker_image_release` job.
 The release note needs `contents: write`.
-The build's cache reader and the separate attestation job use `id-token: write`; only the attestation job receives `attestations: write`, and every CI call skips it.
+The build job's read-only cache reader signs in with `id-token: write` (.github/ci-notes/ci-caches.md#the-remote-cache-reader), and the `attest` job's attestation needs it too; `attestations: write` is the `attest` job's alone, and every CI call skips that job.
 
 A merge group whose change drops that `if:` gets those scopes too.
 Its attestation is still refused because its certificate names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), never `refs/heads/main`.
@@ -98,13 +100,13 @@ Its attestation is still refused because its certificate names the queue's branc
 ## Why a merge group pushes and attests nothing
 
 Every CI call builds its commit and stops without publishing the image.
-`push`, Record digest and the `attest` job retain their merge-group exclusion and also require
-an empty `ci-ok-changes`, the existing discriminator between a CI call and a direct/release call.
-The schedule and full manual CI calls therefore publish no tag, ref or attestation.
-The CI caller reads none of those outputs.
+The build step's `push:`, the Record digest step and the `attest` job each skip on a merge group
+and wherever `ci-ok-changes` is set, which only `ci.yaml`'s calls pass.
+So the schedule and the full manual CI calls publish no tag, ref or attestation either, and a CI
+call's `ref`, `image` and `digest` outputs are empty; the CI caller reads none of them.
 
-Direct calls of worker-image.yaml and release.yaml's calls pass no `ci-ok-changes` and retain
-their existing pushes and attestations, including the build-only/attest-only release split.
+Direct calls of worker-image.yaml and release.yaml's calls pass no `ci-ok-changes`, so they push
+and attest, release.yaml's build-only and attest-only calls among them.
 The workflow keeps `packages: write` for those callers, and GitHub requires its CI caller to
 grant the scopes the called workflow declares too.
 
@@ -113,22 +115,24 @@ grant the scopes the called workflow declares too.
 Concurrency is job-level rather than workflow-level because this file is a called workflow.
 Job-level concurrency behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
 `BUILT_SHA` is `github.sha`, the commit the build uses and the `sha-` tag names.
-That is the merge group's commit for `ci.yaml`'s call and the triggering commit for `release.yaml`'s call and `workflow_dispatch`.
+That is the commit the CI run tests for `ci.yaml`'s call (a merge group's commit, or main's tip on the daily run) and the triggering commit for `release.yaml`'s call and `workflow_dispatch`.
 
-The build job's `concurrency` is `group: worker-image-${{ github.sha }}` with
-`cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
-another commit's, so a pending run of one commit never drops another's, and no run cancels a build
-that has started. While each pull request called the file, its builds shared one group per pull
-request number, with cancel-in-progress on pull_request, so a newer head's build cancelled an
-older head's; no pull request calls the file now.
+The build of a call that passes no `ci-ok-changes`, which can publish, runs in the group
+`worker-image-<commit>` with `cancel-in-progress: false`: one group per built commit. A run of one
+commit shares no group with another commit's, so a pending run of one commit never drops
+another's, and no run cancels a build that has started.
 
-Two runs of one commit do share a group. A merge group's commit is the one main gets when the
-group merges, so its build and the build of release.yaml's run on that push to main share one, and
-they never meet: ci-ok needs the merge-group build, so that build ends before ci-ok passes, the
-group merges and the push to main starts release.yaml. A re-run attempt of the group starts no
-build, since the job's `if:` holds `github.run_attempt == '1'`. A dispatch of worker-image.yaml at a
-commit another run is building waits for that build. GitHub keeps one running and one pending run a
-group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
+A CI call's build, which publishes nothing, runs in a group of its own run and attempt,
+`worker-image-ci-<run id>-<run attempt>`, also with `cancel-in-progress: false`, so it meets no
+publishing build and no other CI run's build. GitHub keeps one running and one pending run a
+group, and a newer run replaces the pending one whatever cancel-in-progress says. Were the daily
+run's build in its commit's group, it could keep release.yaml's build of main's tip pending, and
+the next run to arrive would replace one of them: release.yaml's worker_image would fail, or the
+daily run's required worker-image job would be cancelled and fail ci-ok.
+`.github/scripts/ci-router-outputs.test.sh` evaluates the group for each kind of call.
+
+Two publishing runs of one commit do share a group. A dispatch of worker-image.yaml at a commit
+another publishing run is building waits for that build, and a manual
 `gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
 release.yaml's worker_image then fails, so worker_image_attest and worker_image_release skip and
 nothing names an unattested image: that fails closed. Of a release run's two calls only the
@@ -160,8 +164,8 @@ A pull request's build paired them that way: it ran the merge ref's copy of work
 checked out the pull request's head, so a head from before the cutover met a copy of the step from
 after it.
 
-This repository's current callers select the copy at the commit they build. ci.yaml's merge-group
-call and release.yaml's two calls name `./.github/workflows/worker-image.yaml`, which GitHub reads
+This repository's current callers select the copy at the commit they build. ci.yaml's call and
+release.yaml's two calls name `./.github/workflows/worker-image.yaml`, which GitHub reads
 at the caller's commit, and a dispatch of worker-image.yaml runs the file at the ref whose head it
 checks out. Each of those builds a commit from after the cutover, so none of them takes the branch.
 worker-image.yaml is a public reusable workflow, though: a workflow of another branch or of a fork
@@ -177,7 +181,7 @@ The pinning check reads the script as an input computed into the image build.
 
 `.github/scripts/repo-paths.sh` derives the image repository from `$GITHUB_REPOSITORY` rather than a name written in this workflow.
 Moving the repository to another owner or name therefore moves the image with it.
-The build tags that image and pushes it on every run but a merge group's.
+The build tags that image and pushes it on every run but a CI call's.
 The `attest` job attests its digest.
 
 The build job derives the name because the `attest` job holds `id-token` and `attestations: write`.
@@ -252,7 +256,7 @@ The `gh attestation verify` command in `docs/kubernetes.md`, "Pin by digest, nev
 
 A branch's attestation names the branch, so that command refuses it.
 Consumers name this workflow file in that command, so moving the attestation to another workflow breaks every one of them.
-A merge group's run pushes nothing and skips this job.
+A CI call pushes nothing and skips this job.
 The [permissions section](#why-the-workflow-declares-these-permissions) covers a change that removes that `if:`.
 This statement is GitHub's, separate from the BuildKit provenance the build job keeps off with `provenance: false`.
 
@@ -330,6 +334,6 @@ The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 4
 The job's 45 minutes add the checkout's 3.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
-The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
+A publishing build's concurrency group is its built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit that another dispatch or `release.yaml` is building waits for that build.
 A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
 

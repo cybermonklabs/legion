@@ -87,7 +87,7 @@ jobs:
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
-      group: worker-image-${{ github.sha }}
+      group: worker-image-${{ inputs.ci-ok-changes == '' && github.sha || format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
       cancel-in-progress: false
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -271,7 +271,7 @@ jobs:
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
-      - name: Compare the daily results and stop the cache reader
+      - name: Compare the daily test results with the cache
         if: always()
         uses: ./.github/actions/bazel-test/daily
         with:

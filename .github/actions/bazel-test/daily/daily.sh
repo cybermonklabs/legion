@@ -2,8 +2,10 @@
 # The daily run's comparison of one runner job: bazel-cache daily (tools/bazelci/cmd/bazel-cache/daily.go)
 # over the results directory of each artifact pair the job collected
 # ($RUNNER_TEMP/bazel-invocations/<NNNN>/results), each with its own record of the bucket
-# requests it sent. It fails where any comparison fails, after it ran every one, so a difference
-# or a missing comparison of each pair is printed.
+# requests it sent ($RUNNER_TEMP/bazel-daily-requests/<NNNN>/bazel-cache-daily.jsonl), which
+# .github/actions/bazel-test/daily uploads after this script, pass or fail. It fails where any
+# comparison fails, after it ran every one, so a difference or a missing comparison of each pair
+# is printed.
 #
 # Env: LEGION_CACHE_BUCKET and LEGION_CACHE_REGION, and the reader session's AWS_ACCESS_KEY_ID,
 # AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which sign the comparison's reads.

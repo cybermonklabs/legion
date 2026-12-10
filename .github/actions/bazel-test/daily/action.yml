@@ -1,13 +1,17 @@
-name: Compare the daily results and stop the cache reader
+name: Compare the daily test results with the cache
 description: >-
-  The daily run's comparison of one runner job, after its last collected invocation: bazel-cache
-  daily reads the results of each invocation the job collected with
-  .github/actions/bazel-test/invocation and compares each test spawn with the entry the cache
-  holds for its inputs, and the step fails on a difference or a missing comparison, so the
-  scheduled run fails. A calling job runs it after its last collected invocation, with `always()`,
-  and passes setup-bazel's output `audit`: only the daily comparison receives the reader session.
-  It then stops the owned cache reader even when the comparison failed. No Bazel command reads
-  the session's credentials
+  The end of each runner job that sets Bazel up, which the job runs after its last Bazel step,
+  with `always()`, passing setup-bazel's output `audit`. It first collects the collector's own
+  build with .github/actions/bazel-test/invocation, where no earlier collect step of the job took
+  it beside its own invocation, so a job whose steps collected no invocation still uploads that
+  build's pair. In the daily run it then compares: bazel-cache daily reads the results of each
+  invocation the job collected and compares each test spawn with the entry the cache holds for its
+  inputs, and the step fails on a difference or a missing comparison, so the scheduled run fails.
+  Pass or fail, it then uploads the comparison's record of its bucket requests as the artifact
+  bazel-daily-requests-<LEGION_BAZEL_RUNNER>-<attempt>, which holds one directory for each pair
+  compared, <NNNN>/bazel-cache-daily.jsonl. Last, on every run, it stops the owned cache reader,
+  even when an earlier step failed. Only the daily comparison receives the reader session, and no
+  Bazel command reads its credentials
   (.github/ci-notes/ci-caches.md#the-daily-audit-run).
 inputs:
   audit:
@@ -31,6 +35,16 @@ inputs:
 runs:
   using: composite
   steps:
+    # A job whose legs took no target ran no invocation of its own, so no collect step took the
+    # collector's build beside one; one that did leaves nothing here to collect.
+    # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+    - name: Collect the collector's build where no earlier step of the job collected it
+      if: always()
+      uses: ./.github/actions/bazel-test/invocation
+      with:
+        dir: ${{ runner.temp }}/bazel-invocations/helper
+        command: build
+
     - name: Compare each collected invocation's test results with the cache
       if: always() && inputs.audit == 'true'
       shell: bash
@@ -41,6 +55,19 @@ runs:
         AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
         AWS_SESSION_TOKEN: ${{ inputs.aws-session-token }}
       run: bash "$GITHUB_ACTION_PATH/daily.sh"
+
+    # The record the reading of the cache's cost takes, under a prefix of its own: the cache
+    # upload reads only the bazel-results-* and bazel-cache-* pairs. A job that collected no pair
+    # sent no request, and one whose comparison could not start wrote no record, so either keeps
+    # none.
+    - name: Keep the daily comparison's record of its bucket requests
+      if: always() && inputs.audit == 'true'
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: bazel-daily-requests-${{ env.LEGION_BAZEL_RUNNER }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/bazel-daily-requests
+        if-no-files-found: ignore
+        retention-days: 90
 
     - name: Stop the owned cache reader
       if: always()

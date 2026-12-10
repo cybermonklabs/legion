@@ -142,6 +142,12 @@ runs:
         # No OIDC request variable in this step's Bazel commands, its queries among them: Bazel
         # writes its client's whole environment into the build events the job uploads.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
+        mkdir -p "$out"
+        # An earlier step of this job, unit and leg left its invocation's files here and collected
+        # them: none of them is this step's, so they go before any check below can end the step and
+        # leave them for this step's collect step to take as its own.
+        rm -f "$out/bep.json" "$out/execution-log.binpb.zst"
         if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
           echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
           exit 1
@@ -155,8 +161,6 @@ runs:
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
         esac
         select="$GITHUB_ACTION_PATH/../../../bazel/bazel-select.sh"
-        out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
-        mkdir -p "$out"
         result=
         if [ -n "$CHANGES" ] && ! result=$(jq -er '.result | strings' <<<"$CHANGES" 2>/dev/null); then
           echo "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded" >&2
@@ -215,9 +219,6 @@ runs:
           fi
         fi
         shopt -u extglob
-        # An earlier step of this job, unit and leg left its invocation's files here and collected
-        # them: none of them is this step's.
-        rm -f "$out/bep.json" "$out/execution-log.binpb.zst"
         if [ ! -s "$out/targets.txt" ]; then
           echo "bazel-test: the unit's patterns expand to fewer targets than its $legs legs, and leg $LEG of $JOB/$UNIT takes none of them"
           exit 0

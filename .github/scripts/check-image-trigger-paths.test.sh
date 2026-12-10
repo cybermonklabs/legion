@@ -2665,9 +2665,9 @@ run_check "$root"
 check "a draft term as one && conjunct beside an event term passes" "$(is "$status" 0)"
 
 echo "case: the router's shape: a merge_group-only call behind a draft-skipped changes job"
-# The call's if: is ci.yaml's worker-image job's: a merge group's first attempt, whose change the
-# changes job's Bazel answer reaches. So the pull_request and push triggers start no build through
-# it, and the merge_group trigger is held to the build's inputs both ways.
+# The call's if: admits a merge group's first attempt alone, and only where the changes job's Bazel
+# answer reaches the build. So the pull_request and push triggers start no build through it, and
+# the merge_group trigger is held to the build's inputs both ways.
 ci_router() {
   local root=$1
   cat > "$root/.github/workflows/image.yaml" <<'YAML'

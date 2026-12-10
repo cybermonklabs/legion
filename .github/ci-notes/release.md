@@ -504,12 +504,15 @@ released it and that attestation verifies.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
-No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand every secret the run can read to a job that runs a
+No `secrets:`: the called workflow reads the optional cache secrets only in the Bazel steps of a
+ci.yaml call, which this call skips, and otherwise reads only GITHUB_TOKEN, which it receives
+automatically; `inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 on every ci.yaml call, the one caller that passes `ci-ok-changes`,
-.github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report) and its `attest` job's (id-token and attestations:
+.github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report, and id-token:
+write for the read-only cache reader of those calls' Bazel steps,
+.github/ci-notes/ci-caches.md#the-remote-cache-reader) and its `attest` job's (id-token and attestations:
 write, for the image's GitHub attestation).
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.

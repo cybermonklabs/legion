@@ -146,6 +146,7 @@ jobs:
       attestations: write
       issues: read
       pull-requests: read
-    # No `secrets:`: ci.yaml reads GITHUB_TOKEN alone, which it receives anyway, and a pull request
-    # can change ci.yaml.
+    # No `secrets:`, since a pull request can change ci.yaml: the run gets GITHUB_TOKEN alone, which
+    # every called workflow receives. ci.yaml's cache secrets are optional and stay empty here, so
+    # this approval run reads no remote cache (.github/ci-notes/ci-caches.md#the-remote-cache-reader).
     uses: ./.github/workflows/ci.yaml

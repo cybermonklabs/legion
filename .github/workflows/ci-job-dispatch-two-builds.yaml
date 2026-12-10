@@ -227,7 +227,8 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         id: bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -513,16 +514,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: dispatch-two-builds
-          check-run-id: ${{ job.check_run_id }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          export-go-env: 'true'
+      - *setup_bazel
       # No cache: the head is a new commit in every run. The target's data are the script alone, as
       # for the earlier releases it builds above; what this build reads of this tree is in the
       # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.

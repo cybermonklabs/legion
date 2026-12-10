@@ -927,16 +927,22 @@ func TestDailyRequiresEveryExecutedAttempt(t *testing.T) {
 	}
 }
 
-// announceDaily adds a native child id to one target's completion event in a temporary copy.
-func announceDaily(t *testing.T, dir, label, kind string, id bep.ResultID) {
-	t.Helper()
+// dailyNativeID is the build events' id of one target's kind of child: its label and
+// configuration, and for a testResult its run, shard and attempt.
+func dailyNativeID(kind string, id bep.ResultID) map[string]any {
 	native := map[string]any{
 		"label": id.Label, "configuration": map[string]string{"id": id.Configuration},
 	}
 	if kind == "testResult" {
 		native["run"], native["shard"], native["attempt"] = id.Run, id.Shard, id.Attempt
 	}
-	data, err := json.Marshal(map[string]any{kind: native})
+	return native
+}
+
+// announceDaily adds a native child id to one target's completion event in a temporary copy.
+func announceDaily(t *testing.T, dir, label, kind string, id bep.ResultID) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{kind: dailyNativeID(kind, id)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,13 +952,7 @@ func announceDaily(t *testing.T, dir, label, kind string, id bep.ResultID) {
 // postDaily adds one native event before BuildFinished in a temporary refusal-control pair.
 func postDaily(t *testing.T, dir, kind string, id bep.ResultID, payload map[string]any) {
 	t.Helper()
-	native := map[string]any{
-		"label": id.Label, "configuration": map[string]string{"id": id.Configuration},
-	}
-	if kind == "testResult" {
-		native["run"], native["shard"], native["attempt"] = id.Run, id.Shard, id.Attempt
-	}
-	data, err := json.Marshal(map[string]any{"id": map[string]any{kind: native}, kind: payload})
+	data, err := json.Marshal(map[string]any{"id": map[string]any{kind: dailyNativeID(kind, id)}, kind: payload})
 	if err != nil {
 		t.Fatal(err)
 	}

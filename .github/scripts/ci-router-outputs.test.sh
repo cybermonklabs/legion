@@ -65,11 +65,15 @@
 # ci-ok.sh's verdict over that run as the ci-ok job reaches it: the EVENT ci.yaml's verdict step
 # hands it, the classes ci-ok-classes.sh reads off ci.yaml, under the names the verdict step hands
 # them by, changes' outputs as computed, worker-image's result as its if: gave it, and success for
-# every other job ci-ok needs, so the verdict turns on worker-image alone. Its dedicated rows
-# cover the original reached merge-group build, every selected schedule/full-manual build, their
-# skip/failure verdicts, and ordinary PR/dispatch exclusion. Another case holds the job's skip on
-# a merge group's second attempt, and one reads changes alone as its needs, with only ci-ok
-# depending on it.
+# every other job ci-ok needs, so the verdict turns on worker-image alone. A merge group whose
+# change reaches the image's target, the scheduled run and a dispatch that names every-job or audit
+# run the job, and ci-ok fails a skip or a failure of it there; every other run, a pull request,
+# an approval run, a plain dispatch and a dispatch that selects as a pull request among them, skips
+# it, and ci-ok passes. One case holds that the job's if: skips it on that merge group's second
+# attempt, one reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it,
+# and one evaluates the concurrency group of worker-image.yaml's build: a CI call's build shares
+# no group with a build that publishes or with another CI run's, and the builds that publish one
+# commit share one.
 #
 # The browser and pgvector-textsearch image jobs are native whole-job checks instead: their
 # policy-only outputs admit both on a merge group even when no target was reached or the
@@ -1607,6 +1611,57 @@ check "a second attempt of a merge group whose change reaches the image's target
   "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
 
+echo "case: a CI build of the worker image keys its group on its run, and a publishing build on its commit"
+# worker-image.yaml's build job, its `concurrency:` as GitHub evaluates it for each call. GitHub
+# keeps one running and one pending run a group, and a newer arrival replaces the pending one, so
+# a CI call's build, which publishes nothing, must share no group with a build that publishes
+# (release.yaml's call or a dispatch) or with another CI run's; the builds that publish one commit
+# share one group, and no build is cancelled once it started.
+groups=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$repo/.github/workflows/worker-image.yaml" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, interpolate, text_of, truthy
+
+concurrency = yaml.safe_load(Path(sys.argv[2]).read_text())["jobs"]["build"]["concurrency"]
+changes = json.dumps({"result": "success", "outputs": {"worker_image": "true"}}, indent=2)
+old, new = "1" * 40, "2" * 40
+# <call>: (its ci-ok-changes, its commit, its run id, its attempt).
+calls = {
+    # release.yaml passes no ci-ok-changes, which the input's default leaves empty.
+    "release-old": ("", old, "100", "1"),
+    "release-old-again": ("", old, "101", "1"),
+    "release-new": ("", new, "102", "1"),
+    # A dispatch's inputs hold no ci-ok-changes at all, which an expression reads as null.
+    "dispatch-old": (None, old, "103", "1"),
+    "ci-old": (changes, old, "200", "1"),
+    "ci-old-rerun": (changes, old, "200", "2"),
+    "ci-old-other-run": (changes, old, "201", "1"),
+}
+for name, (given, sha, run_id, attempt) in calls.items():
+    evaluator = Evaluator({"github": {"sha": sha, "run_id": run_id, "run_attempt": attempt},
+                           "inputs": {"ci-ok-changes": given}})
+    print(f"{name}.group={text_of(interpolate(concurrency['group'], evaluator))}")
+    cancel = truthy(interpolate(concurrency.get("cancel-in-progress", False), evaluator))
+    print(f"{name}.cancel={text_of(cancel)}")
+PY
+)
+# same_group <call> <call>: true when the two calls' builds share a concurrency group.
+same_group() { is "$(value "$groups" "$1.group")" "$(value "$groups" "$2.group")"; }
+check "two release builds of one commit share a group" "$(same_group release-old release-old-again)"
+check "  and a dispatch of that commit joins it" "$(same_group release-old dispatch-old)"
+check "  while a release build of another commit is in another group" "$(is "$(same_group release-old release-new)" false)"
+check "a CI build of that commit shares no group with its release build" "$(is "$(same_group ci-old release-old)" false)"
+check "  nor with its dispatch" "$(is "$(same_group ci-old dispatch-old)" false)"
+check "  nor with another CI run of that commit" "$(is "$(same_group ci-old ci-old-other-run)" false)"
+check "  nor with a re-run attempt of its own run" "$(is "$(same_group ci-old ci-old-rerun)" false)"
+check "no build of any call is cancelled once it started" \
+  "$(is "$(sed -n 's/^[^=]*\.cancel=//p' <<<"$groups" | sort -u)" false)"
+
 echo "case: native CI image jobs run whole on admitted events and ci-ok requires their success"
 native_image_jobs=(browser-image pgvector-textsearch-image)
 for failed in false true; do
@@ -1674,4 +1729,4 @@ done
 image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, the worker-image job runs on a reached merge group, the scheduled run and an every-job or audit dispatch, and its CI build shares no concurrency group with a publishing build or another CI run"

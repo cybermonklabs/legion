@@ -306,7 +306,8 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         id: bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -450,16 +451,7 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
-          check-run-id: ${{ job.check_run_id }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          export-go-env: 'true'
+      - *setup_bazel
       # The priorities read's four tests need a Postgres that preloads pg_stat_statements. The
       # service above is held to postgres-service-settings.sh --command (check-workflow-files.sh
       # rule 7), which does not preload pg_stat_statements, so start a second container on port 5433 for
@@ -624,16 +616,7 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # The route adopter's rows need jj on PATH.
       - uses: ./.github/actions/install-jj
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
-          check-run-id: ${{ job.check_run_id }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          export-go-env: 'true'
+      - *setup_bazel
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -818,16 +801,7 @@ jobs:
             packages/envoy/internal/testnats/nats.go LegacyImage
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go
-          check-run-id: ${{ job.check_run_id }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          export-go-env: 'true'
+      - *setup_bazel
       # Only what the natslive tag adds across the five packages
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the natslive-tagged tests to run

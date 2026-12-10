@@ -1267,4 +1267,28 @@ check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
 
+echo "case: a step of a leg whose selection fails leaves no earlier invocation of the leg to collect"
+# An earlier step of a leg left its invocation's bep.json and compact log in the leg's directory,
+# and the collect step after it took them. A later step of that leg whose selection fails before
+# Bazel starts leaves neither file, so its own collect step, which runs after a failure too, takes
+# no earlier invocation as this step's.
+for failing in download changes; do
+  run="$work/action-stale-$failing"
+  stale="$run/bazel-test/daemon-go-legs-1"
+  mkdir -p "$stale"
+  echo '{}' > "$stale/bep.json"
+  echo log > "$stale/execution-log.binpb.zst"
+  case $failing in
+    download) run_action_step "$run" "$SUCCEEDED" 1 false failure ;;
+    changes) run_action_step "$run" failure 1 ;;
+  esac
+  left=
+  for file in bep.json execution-log.binpb.zst; do
+    [ ! -e "$stale/$file" ] || left="$left $file"
+  done
+  check "a step whose $failing fails after an earlier invocation of its leg: exit 1, and no bazel test runs" \
+    "$(is "$action_status/$(cat "$run/ran.log")" 1/)"
+  check "  and it leaves none of that invocation's files for its collect step" "$(is "$left" "")"
+done
+
 summary "bazel/bazel-select.sh"
