@@ -88,8 +88,10 @@
 # With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
-# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at step 5,
-# because the child's committed close reads as open while the mirror still shows testing.
+# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the testing-echo run
+# fails, because the mirrored testing, newer than the record's retro, reads as a reopen of the
+# committed close. The close-before-echo run passes under that mutation: its mirror shows testing
+# at the record's own sequence, so record.closedByRecord closes the child before ChildOpen reads it.
 # With that branch's return expression replaced by false, the run fails at step 6, before
 # the newer mirrored reopen reaches the child's record. With the `recorded.DispatchStatus ==
 # DoneStatus` term of that return expression dropped, the testing-echo run fails, because the
