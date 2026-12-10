@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -24,8 +25,8 @@ import (
 // nothing and exits 0, so every `up` of the single-node compose file after its first passes while
 // the listener serves. A read that answers anything but "not found" refuses the run, and no bucket
 // is created. Otherwise it creates each missing one, with its copied-bucket configuration at
-// replicas copies, after one line on standard error naming the operator, the hub, the bucket and
-// that the run is break-glass, and leaves each one there as it is.
+// replicas copies, after one line on standard error naming the operator, the hub, the bucket, the
+// connected NATS user and that the run is break-glass, and leaves each one there as it is.
 //
 // It takes no writer proof and stops no listener. A missing bucket only gains a create: the writes
 // its deleted stream acknowledged were lost when it was deleted, and every listener has answered
@@ -92,12 +93,13 @@ func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) 
 		return 1
 	}
 	hub := bus.NATSURLWithoutUserinfo(natsURL)
+	user := breakGlassUser(natsURL, nc)
 	for _, bucket := range o.buckets {
 		if exists[bucket] {
 			fmt.Fprintf(stdout, "%s exists; left as it is\n", bucket)
 			continue
 		}
-		fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, as the environment's NATS user and with no writer proof\n", o.operator, bucket, hub)
+		fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, %s and with no writer proof\n", o.operator, bucket, hub, user)
 		if _, err := bus.CreateMissingCopiedBucket(ctx, nc.Conn, js, bucket, o.replicas); errors.Is(err, bus.ErrBucketExists) {
 			fmt.Fprintf(stderr, "envoy-infra buckets create --break-glass: refused: KV_%s was made by another client after the read, and is left as it is: %v\n", bucket, err)
 			return 1
@@ -108,4 +110,27 @@ func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) 
 		fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, o.replicas)
 	}
 	return 0
+}
+
+// breakGlassUser describes the NATS credential the break-glass run connected with, in nats.go's
+// precedence order (URL userinfo over environment nkey seed, else no credential), never returning
+// a password, auth token or seed.
+func breakGlassUser(natsURL string, nc *bus.Client) string {
+	server := strings.TrimSpace(natsURL)
+	if !strings.Contains(server, "://") {
+		server = "nats://" + server
+	}
+	if parsed, err := url.Parse(server); err == nil && parsed.User != nil {
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			if name := parsed.User.Username(); name != "" {
+				return "as URL user " + name
+			}
+			return "as the --nats URL's auth token"
+		}
+		return "as the --nats URL's auth token"
+	}
+	if nc != nil && nc.Conn != nil && nc.Conn.Opts.Nkey != "" {
+		return "as the environment's NATS nkey user " + nc.Conn.Opts.Nkey
+	}
+	return "with no NATS credential"
 }

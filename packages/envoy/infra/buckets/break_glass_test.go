@@ -22,6 +22,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -55,6 +56,14 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 
 	uri, _, seed := listenerUserServer(t)
+	listenerKP, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("parse listener seed: %v", err)
+	}
+	listenerPublic, err := listenerKP.PublicKey()
+	if err != nil {
+		t.Fatalf("listener public key: %v", err)
+	}
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, watcher)
@@ -75,8 +84,12 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 	logged := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 	if len(logged) != 1 || !strings.Contains(logged[0], "break-glass") || !strings.Contains(logged[0], "operator operator@example.com") ||
-		!strings.Contains(logged[0], " "+bus.SessionBucket+" ") || !strings.Contains(logged[0], " on "+uri+",") {
-		t.Fatalf("create --break-glass logged %q, want one line naming break-glass, the operator, the bucket and the server", stderr)
+		!strings.Contains(logged[0], " "+bus.SessionBucket+" ") || !strings.Contains(logged[0], " on "+uri+",") ||
+		!strings.Contains(logged[0], "as the environment's NATS nkey user "+listenerPublic) {
+		t.Fatalf("create --break-glass logged %q, want one line naming break-glass, the operator, the bucket, the server and nkey user %s", stderr, listenerPublic)
+	}
+	if strings.Contains(stdout+stderr, seed) {
+		t.Fatalf("create --break-glass printed the nkey seed\n%s%s", stdout, stderr)
 	}
 	// The run's read, the create's own lookup (bus.CreateMissingCopiedBucket), the create, the
 	// lookup after it, which waits for the member to apply the create, and the handle open, each
@@ -91,6 +104,25 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	if !reflect.DeepEqual(created.Config, reference.Config) {
 		t.Fatalf("create --break-glass made %+v\nthe copied bucket's configuration is %+v", created.Config, reference.Config)
 	}
+
+	t.Run("NATS_NKEY_SEED_FILE logs the public nkey user and never the seed", func(t *testing.T) {
+		seedFile := filepath.Join(t.TempDir(), "listener.seed")
+		if err := os.WriteFile(seedFile, []byte(seed+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fixtureenv.Unset(t, bus.NkeySeedEnvVar)
+		t.Setenv("NATS_NKEY_SEED_FILE", seedFile)
+		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.InterestBucket, "--nats", uri)
+		if code != 0 || stdout != "created "+bus.InterestBucket+" (1 copies)\n" {
+			t.Fatalf("create --break-glass with NATS_NKEY_SEED_FILE = %d\n%s%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "as the environment's NATS nkey user "+listenerPublic) {
+			t.Fatalf("create --break-glass with NATS_NKEY_SEED_FILE logged %q, want nkey user %s", stderr, listenerPublic)
+		}
+		if strings.Contains(stdout+stderr, seed) {
+			t.Fatalf("create --break-glass with NATS_NKEY_SEED_FILE printed the seed\n%s%s", stdout, stderr)
+		}
+	})
 }
 
 // On a hub with another client connected (a running listener), `create --break-glass` takes no
@@ -325,11 +357,57 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || !breakGlassConnected(t, server) {
 		t.Fatalf("control: create --break-glass with neither variable set = %d\n%s%s", code, stdout, stderr)
 	}
+	if !strings.Contains(stderr, "with no NATS credential") {
+		t.Fatalf("control: create --break-glass with no credential logged %q, want \"with no NATS credential\"", stderr)
+	}
 
 	code, stdout, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.InterestBucket, "--nats", withUser(operatorUser, operatorSecret))
 	if code != 0 || stdout != "created "+bus.InterestBucket+" (1 copies)\n" {
 		t.Fatalf("control: create --break-glass with user info naming %s, no service's user = %d\n%s%s", operatorUser, code, stdout, stderr)
 	}
+	if !strings.Contains(stderr, "as URL user "+operatorUser) {
+		t.Fatalf("control: create --break-glass with user:pass logged %q, want \"as URL user %s\"", stderr, operatorUser)
+	}
+	if strings.Contains(stdout+stderr, operatorSecret) {
+		t.Fatalf("control: create --break-glass with user:pass printed the password\n%s%s", stdout, stderr)
+	}
+
+	t.Run("URL userinfo wins over environment nkey seed in the audit line", func(t *testing.T) {
+		envSeed, envPublic := testnats.User(t)
+		t.Setenv(bus.NkeySeedEnvVar, envSeed)
+		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.RoleClaimBucket, "--nats", withUser(operatorUser, operatorSecret))
+		if code != 0 || stdout != "created "+bus.RoleClaimBucket+" (1 copies)\n" {
+			t.Fatalf("create --break-glass with URL user:pass and NATS_NKEY_SEED = %d\n%s%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "as URL user "+operatorUser) {
+			t.Fatalf("create --break-glass with URL user:pass and NATS_NKEY_SEED logged %q, want \"as URL user %s\"", stderr, operatorUser)
+		}
+		for _, secret := range []string{operatorSecret, envSeed, envPublic} {
+			if strings.Contains(stdout+stderr, secret) {
+				t.Fatalf("create --break-glass with URL user:pass and NATS_NKEY_SEED leaked %q in output\n%s%s", secret, stdout, stderr)
+			}
+		}
+	})
+
+	t.Run("URL auth token logs no token value", func(t *testing.T) {
+		urlToken := strings.Repeat("t", 24)
+		_, tokenURI := testnats.StartConfig(t, fmt.Sprintf("jetstream {}\nauthorization { token: %q }\n", urlToken), []string{"-js"}, true)
+		parsed, err := url.Parse(tokenURI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.User = url.User(urlToken)
+		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", parsed.String())
+		if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" {
+			t.Fatalf("create --break-glass with URL token@ = %d\n%s%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "as the --nats URL's auth token") {
+			t.Fatalf("create --break-glass with URL token@ logged %q, want \"as the --nats URL's auth token\"", stderr)
+		}
+		if strings.Contains(stdout+stderr, urlToken) {
+			t.Fatalf("create --break-glass with URL token@ printed the token\n%s%s", stdout, stderr)
+		}
+	})
 }
 
 // holdingRelay relays a break-glass run's connections to a hub, the run's side a protocol message
