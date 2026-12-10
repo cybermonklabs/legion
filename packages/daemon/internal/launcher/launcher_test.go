@@ -1319,11 +1319,9 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	// waited for, before any child's own wait, which it would otherwise race.
 	t.Cleanup(func() {
 		cancel()
-		bound, stop := testwait.TeardownContext(t)
-		defer stop()
 		select {
 		case <-done:
-		case <-bound.Done():
+		case <-time.After(cleanupBeforeDeadline(t)):
 			t.Error("the reaper did not return after its context ended, by the teardown's bound")
 		}
 	})

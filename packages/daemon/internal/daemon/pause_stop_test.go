@@ -548,11 +548,12 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	return waiting
 }
 
-// underWay runs op, a pause operation a case overlaps with a transaction of its own, in a
-// goroutine under a context of its own, and answers op's result on a channel the case reads once.
-// The case's end cancels that context and waits for op to return, on a channel of its own, so a
-// case that fails while op waits on the transaction's lock leaves no operation running: the
-// rollback of the case's transaction and the close of the pool cancel no part of op.
+// underWay runs op, a pause operation a case overlaps with a transaction of its own, under a
+// context of its own, and answers op's result on a channel the case reads once. The case's end
+// cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
+// under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
+// rollback, releases the lock Resume waits on. A wait that ends at the teardown's bound is a
+// named failure, not a proof that no operation is left: the pool's close can still wait on one.
 func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -569,7 +570,7 @@ func underWay[T any](t *testing.T, ctx context.Context, what string, op func(con
 		select {
 		case <-ended:
 		case <-bound.Done():
-			t.Errorf("%s had not returned once the case's end cancelled it", what)
+			t.Errorf("%s had not returned by the teardown's bound after the case's end cancelled it", what)
 		}
 	})
 	return done

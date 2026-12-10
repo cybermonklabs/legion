@@ -350,7 +350,7 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 		if err := signalGeneration(0, syscall.SIGKILL); err != nil {
 			t.Error(err)
 		}
-		bound, stop := testwait.TeardownContext(t)
+		bound, stop := context.WithTimeout(context.Background(), cleanupBeforeDeadline(t))
 		defer stop()
 		for _, done := range e.joins {
 			select {

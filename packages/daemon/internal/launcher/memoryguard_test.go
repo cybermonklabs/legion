@@ -1439,11 +1439,9 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 	release := sync.OnceFunc(func() { close(conn.release) })
 	t.Cleanup(func() {
 		release()
-		bound, stop := testwait.TeardownContext(t)
-		defer stop()
 		select {
 		case <-sent:
-		case <-bound.Done():
+		case <-time.After(cleanupBeforeDeadline(t)):
 			t.Error("the role's sender did not return after the case let its held write go, by the teardown's bound")
 		}
 	})

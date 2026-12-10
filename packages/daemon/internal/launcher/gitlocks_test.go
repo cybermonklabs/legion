@@ -1280,11 +1280,9 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		go func() { defer close(done); s.pass(ctx, false) }()
 		t.Cleanup(func() {
 			cancel()
-			bound, stop := testwait.TeardownContext(t)
-			defer stop()
 			select {
 			case <-done:
-			case <-bound.Done():
+			case <-time.After(cleanupBeforeDeadline(t)):
 				t.Errorf("the sweep's pass did not return after the row cancelled it, by the teardown's bound")
 			}
 		})
