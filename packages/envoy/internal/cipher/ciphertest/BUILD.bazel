@@ -48,7 +48,10 @@ go_library(
 
 go_test(
     name = "ciphertest_test",
-    srcs = ["rig_test.go"],
+    srcs = [
+        "rig_test.go",
+        "store_check_test.go",
+    ],
     embed = [":ciphertest"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
@@ -56,6 +59,9 @@ go_test(
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_oauth2//:oauth2",

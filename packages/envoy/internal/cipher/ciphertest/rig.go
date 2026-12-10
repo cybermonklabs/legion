@@ -253,6 +253,9 @@ type rigConfig struct {
 	// reread budget the broker's reread buckets derive from (api.NewRereadRate), as cipherd's do;
 	// unset, the api's default limits.
 	rereadBudget *ratelimit.Limit
+	// storeCheck, when set (WithStoreCheck), runs once the broker's store is open and before its
+	// first read; its error stops the rig.
+	storeCheck func(ctx context.Context) error
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -463,6 +466,15 @@ func WithOpenedSecretStore(backend secretstore.Backend) Option {
 	return func(c *rigConfig) { c.openStore = backend }
 }
 
+// WithStoreCheck has the rig run check once the broker's store is open and before anything reads
+// it: after WithOpenedSecretStore's configuration and open, with their refusals, and before the
+// policy's first load, which is the store's first List. An error from check fails t with it, and
+// the rig starts nothing that reads the store. A live test passes the check its vault must pass
+// before any item call, after the settings a broker would refuse have refused it.
+func WithStoreCheck(check func(ctx context.Context) error) Option {
+	return func(c *rigConfig) { c.storeCheck = check }
+}
+
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
 // TEST_SECRET, human-tier, which a request from any session makes an approval request to her,
 // and TEST_AUTO_SECRET, agent-tier, which her own sessions get at once; WithSecretStore gives it
@@ -513,6 +525,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	case secretStore == nil:
 		local = memory.New(fixtures...)
 		secretStore, storeName = local, memory.Name
+	}
+	if config.storeCheck != nil {
+		if err := config.storeCheck(testwait.Context(t)); err != nil {
+			t.Fatalf("ciphertest: the %s store is open, and its check refused it before its first read: %v", storeName, err)
+		}
 	}
 	// The policy's metrics as main wires them: the store-read counter before the first load,
 	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
