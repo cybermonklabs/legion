@@ -385,7 +385,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 18 # 180 + 4 × 120 + 408 + 5 + 62 = 1135 s; ceiling 1080 s.
+    timeout-minutes: 18 # 240 + 4 × 120 + 408 + 5 + 62 = 1195 s; ceiling 1080 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       BAZEL_UNIT: dispatch-browser/alone[4]
@@ -475,7 +475,8 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: 3
+        # chromium-alone: 176 x 1.15 = 203 s -> 4 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 4 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -490,7 +491,8 @@ jobs:
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
-        timeout-minutes: 3
+        # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 4 || 3 }}
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           PROJECT: ${{ matrix.project }}

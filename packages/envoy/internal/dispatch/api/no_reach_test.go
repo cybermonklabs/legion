@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // personNodesRoute is the one route the node and tuple store adds to the table: a person's own
@@ -1556,7 +1557,7 @@ func readsUnchanged(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "An unchanged read", readsUnchangedSpec)
 	// A field whose value is empty is one an answer may leave out, so the comment gives each of

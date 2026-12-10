@@ -51,8 +51,21 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 		Detached: detached, NotifyReread: func(context.Context, string, []string) { ran.record(thePeersTold) }})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+	// A failed request must release the held store before closing its server.
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 
-	resp, err := http.Post(srv.URL+"/v1/secrets/WORKER_TOKEN/reread", "application/json", nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, srv.URL+"/v1/secrets/WORKER_TOKEN/reread", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
