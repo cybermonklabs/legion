@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",

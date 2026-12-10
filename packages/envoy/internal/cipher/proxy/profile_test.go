@@ -1,6 +1,6 @@
 // packages/envoy/internal/cipher/proxy/profile_test.go
 // The proxy in front of the broker's own release of a GitHub profile: a real requests.Machine on
-// a schema of its own, whose github-app minter mints against proxyrulestest's GitHub stand-in, read
+// a database of its own, whose github-app minter mints against proxyrulestest's GitHub stand-in, read
 // by the rig's proxy where every other row of this package reads fakeGrants. The stand-in answers
 // twice: on a plain service of its own, which the minter reaches, and as the service behind the
 // bound host, which the command's calls reach through the proxy. Both are one GitHubStand, so a
@@ -610,6 +610,7 @@ func TestAWordGetsNoAppToken(t *testing.T) {
 		headers              []string
 	}{
 		{"an installation token's request", http.MethodPost, "https://" + gitHubHost + "/app/installations/1/access_tokens", nil},
+		{"a webhook redelivery without its selector", http.MethodPost, "https://" + gitHubHost + "/app/hook/deliveries/73/attempts", nil},
 		{"a delete of an installation", http.MethodDelete, "https://" + gitHubHost + "/app/installations/1", nil},
 		{"a change to the App's hook", http.MethodPatch, "https://" + gitHubHost + "/app/hook/config", nil},
 		{"a PUT of /app", http.MethodPut, "https://" + gitHubHost + "/app", nil},
