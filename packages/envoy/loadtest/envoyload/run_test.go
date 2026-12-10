@@ -721,7 +721,7 @@ func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 			SessionID: "session-7", RevokedAt: *at(28 * time.Minute),
 			LastMessageByPath: R3LastMessages{Direct: at(28*time.Minute - time.Second), Role: at(28*time.Minute - 2*time.Second), Topic: at(28*time.Minute - 3*time.Second)},
 		}}}},
-		ConsumerReads: &R3ConsumerReads{IntervalS: 10, Reads: 180, Missed: 0, FirstAt: at(2 * time.Minute), LastAt: at(32 * time.Minute)},
+		ConsumerReads: &R3ConsumerReads{IntervalS: 10, Reads: 180, Missed: 0, FirstAt: at(2 * time.Minute), LastAt: at(32 * time.Minute), MaxGapS: num(10.4)},
 		Processes: []R3Process{{
 			Name: "listener", Kind: "program", InstanceID: &instance, MemorySource: "rss",
 			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: &memory, EndMemoryBytes: &endMemory, PeakCPUCores: num(1.2), EndCPUCores: num(0.3), CPUSeconds: num(640)},

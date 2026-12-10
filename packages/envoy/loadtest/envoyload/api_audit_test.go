@@ -171,6 +171,27 @@ func auditCountsEqual(a, b map[string]int64) bool {
 	return true
 }
 
+// A malformed frame after payloads of several lines names its own line of the capture: each line
+// break of a payload counts, the three of an HMSG's headers among them, not only the protocol
+// lines.
+func TestTheAuditWireNamesTheTrueLineOfAMalformedFrame(t *testing.T) {
+	t.Parallel()
+	adv := auditAdv{id: "line-1", at: time.Date(2026, 12, 9, 23, 0, 0, 0, time.UTC), server: "nats-0", account: AccountENVOY,
+		subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", client: "envoy-listener"}
+	payload, headers := string(adv.payload()), "NATS/1.0\r\nNats-Line: 3\r\n\r\n"
+	var wire strings.Builder
+	wire.WriteString("INFO {}\r\n")
+	// Lines 2 to 6: the HMSG line, its headers' three lines and its payload's.
+	fmt.Fprintf(&wire, "HMSG %s 1 %d %d\r\n%s%s\r\n", adv.wireSubject(), len(headers), len(headers)+len(payload), headers, payload)
+	// Lines 7 and 8: the MSG line and its payload's.
+	fmt.Fprintf(&wire, "MSG %s 2 %d\r\n%s\r\n", adv.wireSubject(), len(payload), payload)
+	wire.WriteString("BOGUS\r\n")
+	_, err := readAuditWire(strings.NewReader(wire.String()), "spike-", map[string]bool{AccountSYS: true, AccountNOJS: true})
+	if want := `line 9: "BOGUS" is no NATS protocol line`; err == nil || err.Error() != want {
+		t.Errorf("the capture reads with %v, want %s", err, want)
+	}
+}
+
 func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
 	t.Parallel()
 	next := strings.ReplaceAll(natsserver.JSApiRequestNextT, "%s", "*")

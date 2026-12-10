@@ -806,7 +806,7 @@ The value for each request, session or delivery is a line of an event part, and 
 | the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms` | |
 | the answer time of each webhook delivery | `phases[].answers.webhook` and `replay.answers` | `webhook_delivery` |
 | the time of each revoked session's last message on each path | `events.revoke_credential[].sessions[].last_message_by_path` (`direct`, `role`, `topic`) | |
-| the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`) | `consumers` |
+| the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers` |
 | the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | |
 | the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | |
 | the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness | `process_sample` |

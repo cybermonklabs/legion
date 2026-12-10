@@ -634,15 +634,16 @@
       }
     },
     "consumer_reads": {
-      "$comment": "The JetStream consumers with their names, read every interval_s; each read is a consumers line of an event part.",
+      "$comment": "The JetStream consumers with their names, read every interval_s; each read is a consumers line of an event part. max_gap_s is the longest time in seconds between the starts of two consecutive reads on one step's cadence, over its schedule's span, 0 where no step made two.",
       "type": "object",
-      "required": ["interval_s", "reads", "missed", "first_at", "last_at"],
+      "required": ["interval_s", "reads", "missed", "first_at", "last_at", "max_gap_s"],
       "properties": {
         "interval_s": { "type": "number", "exclusiveMinimum": 0 },
         "reads": { "$ref": "#/$defs/count" },
         "missed": { "$ref": "#/$defs/count" },
         "first_at": { "$ref": "#/$defs/nullable_time" },
-        "last_at": { "$ref": "#/$defs/nullable_time" }
+        "last_at": { "$ref": "#/$defs/nullable_time" },
+        "max_gap_s": { "type": "number", "minimum": 0 }
       }
     },
     "process_resources": {

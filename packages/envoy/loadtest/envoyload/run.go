@@ -1208,13 +1208,16 @@ type R3LastMessages struct {
 	Topic  *time.Time `json:"topic"`
 }
 
-// R3ConsumerReads is the reads of the JetStream consumers, every interval_s.
+// R3ConsumerReads is the reads of the JetStream consumers, every interval_s. MaxGapS is the
+// longest time between the starts of two consecutive reads on one step's cadence, over its
+// schedule's span; 0 where no step made two.
 type R3ConsumerReads struct {
 	IntervalS float64    `json:"interval_s"`
 	Reads     int        `json:"reads"`
 	Missed    int        `json:"missed"`
 	FirstAt   *time.Time `json:"first_at"`
 	LastAt    *time.Time `json:"last_at"`
+	MaxGapS   *float64   `json:"max_gap_s"`
 }
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,

@@ -126,8 +126,6 @@ type loadWorkload struct {
 	fetchTimes     []time.Duration
 	lastEvent      *EventContext
 	sessions       *workloadSessions // the run's sessions, which carry from step to step (runStep)
-	mu             sync.Mutex
-	part           int
 	readID         atomic.Uint64
 	nodeID         atomic.Uint64
 	hz             uint64
@@ -137,6 +135,17 @@ type loadWorkload struct {
 	audit          *workloadAudit
 	corpusDir      string
 	replay         *workloadReplay
+
+	// mu guards answers. partMu orders the event parts: it guards part and is held for each
+	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
+	// answer.
+	mu     sync.Mutex
+	partMu sync.Mutex
+	part   int
+	// sampleMu serializes sampleProcesses, which the step's sampler and the replica controller's
+	// signals call from two goroutines, and guards children and resources, which it reads, against
+	// startProgram's writes on the schedule's goroutine.
+	sampleMu sync.Mutex
 }
 
 type workloadAnswer struct {
@@ -196,12 +205,14 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	start := time.Now()
 	response, err := t.base.RoundTrip(req)
 	if kind != "" {
-		status := "transport_error"
+		// The answer's time is taken before the lock, so a wait for the lock never adds to it.
+		end := time.Now()
+		answer := workloadAnswer{end.UTC(), kind, "transport_error", float64(end.Sub(start)) / float64(time.Millisecond)}
 		if response != nil {
-			status = strconv.Itoa(response.StatusCode)
+			answer.status = strconv.Itoa(response.StatusCode)
 		}
 		t.work.mu.Lock()
-		t.work.answers = append(t.work.answers, workloadAnswer{time.Now().UTC(), kind, status, float64(time.Since(start)) / float64(time.Millisecond)})
+		t.work.answers = append(t.work.answers, answer)
 		t.work.mu.Unlock()
 	}
 	return response, err
@@ -246,12 +257,13 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.Build == nil {
 		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds")}.Build
 	}
+	noGap := 0.0
 	w := &loadWorkload{
 		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
 		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
 		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
 		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
-		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds()},
+		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
 		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
 		steps: []StepRecord{}, phases: []map[string]any{},
 	}
@@ -327,8 +339,8 @@ func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
 	if err != nil {
 		return err
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.partMu.Lock()
+	defer w.partMu.Unlock()
 	_, err = w.oc.Recorder.WriteEventPart(ctx, w.part, []json.RawMessage{line})
 	if err == nil {
 		w.part++
@@ -685,7 +697,11 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 	if err != nil {
 		return ReplicaProcess{}, err
 	}
+	// A replacement starts on the schedule's goroutine while the sampler reads these maps.
+	w.sampleMu.Lock()
 	w.children[generation.InstanceID] = child
+	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
+	w.sampleMu.Unlock()
 	name := programConnectionName(program, generation)
 	w.programs = append(w.programs, map[string]any{
 		"program": program.Program, "mode": program.Mode, "measured": true, "instance_id": generation.InstanceID,
@@ -694,7 +710,6 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		"connection_names": []string{name}, "pid": child.PID(), "started_at": started,
 		"ended_at": nil, "build": program.Program, "r7_process_id": nil,
 	})
-	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
 	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
 	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
 	if program.Program == programDispatch {
@@ -898,26 +913,11 @@ func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
 	}
 }
 
+// stepRead reads path of server: through ReadStep where it is set, else from the route of the
+// server's monitor, or of its profiler for /debug/pprof/.
 func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path string) ([]byte, error) {
 	if w.opts.ReadStep != nil {
 		return w.opts.ReadStep(ctx, server, path)
-	}
-	if path == "memory.current" || path == "memory.stat" {
-		answer, err := w.node(ctx, server.Name, "read-cgroup")
-		if err != nil {
-			return nil, err
-		}
-		if answer.Cgroup == nil {
-			return nil, errors.New("load cluster: node returned no cgroup read")
-		}
-		if path == "memory.current" {
-			return []byte(strconv.FormatUint(answer.Cgroup.MemoryCurrent, 10) + "\n"), nil
-		}
-		var text strings.Builder
-		for key, value := range answer.Cgroup.MemoryStat {
-			fmt.Fprintf(&text, "%s %d\n", key, value)
-		}
-		return []byte(text.String()), nil
 	}
 	index := slices.IndexFunc(w.opts.Servers, func(node WorkloadServer) bool { return node.Name == server.Name })
 	if index < 0 {
@@ -943,8 +943,45 @@ func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path str
 	return raw, err
 }
 
+// stepReads is a step's reader of each server's paths. memory.current and memory.stat are both in
+// one read-cgroup answer of the server's envoy-node, which answers at its next poll: it asks each
+// node once a step and serves both paths from that answer, so the pair costs the step's 5-second
+// window one node round trip, not two. Every other path, and every path where ReadStep is set, is
+// stepRead's.
+func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]byte, error) {
+	var mu sync.Mutex
+	cgroups := map[string]func() (nodeAnswer, error){}
+	return func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		if w.opts.ReadStep != nil || (path != "memory.current" && path != "memory.stat") {
+			return w.stepRead(ctx, server, path)
+		}
+		mu.Lock()
+		read := cgroups[server.Name]
+		if read == nil {
+			read = sync.OnceValues(func() (nodeAnswer, error) { return w.node(ctx, server.Name, "read-cgroup") })
+			cgroups[server.Name] = read
+		}
+		mu.Unlock()
+		answer, err := read()
+		if err != nil {
+			return nil, err
+		}
+		if answer.Cgroup == nil {
+			return nil, errors.New("load cluster: node returned no cgroup read")
+		}
+		if path == "memory.current" {
+			return []byte(strconv.FormatUint(answer.Cgroup.MemoryCurrent, 10) + "\n"), nil
+		}
+		var text strings.Builder
+		for key, value := range answer.Cgroup.MemoryStat {
+			fmt.Fprintf(&text, "%s %d\n", key, value)
+		}
+		return []byte(text.String()), nil
+	}
+}
+
 func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int, factor float64) error {
-	collector := StepCollector{Client: w.opts.HTTP, Read: w.stepRead, StoreRead: w.storeRead,
+	collector := StepCollector{Client: w.opts.HTTP, Read: w.stepReads(), StoreRead: w.storeRead,
 		PublishAckSamples: w.publishAcks, FetchSamples: w.fetchTimes,
 		CheckNoAuditSubscribers: w.oc.Run.Run.Audit == nil, IncludingAuditAdvisories: w.oc.Run.Run.Audit != nil}
 	for _, server := range w.opts.Servers {
@@ -955,7 +992,12 @@ func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int,
 	return errors.Join(err, w.emit(ctx, "step", step))
 }
 
+// sampleProcesses observes the memory and CPU of each program generation, the harness and each
+// server, and writes them as a process_sample line. The step's sampler and the replica
+// controller's signals both call it, so it holds sampleMu.
 func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
 	if w.hz == 0 {
 		raw, err := exec.CommandContext(ctx, "getconf", "CLK_TCK").Output()
 		if err != nil {
@@ -983,6 +1025,10 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			return err
 		}
 		statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child.PID()))
+		// The child can end between its two reads.
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -1016,18 +1062,37 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 		return err
 	}
-	for _, server := range w.opts.Servers {
+	// Each server's node answers at its next poll, so every server is asked at once; the answers
+	// apply in server order, and the first error in that order is the sample's.
+	type serverRead struct {
+		varz   []byte
+		answer nodeAnswer
+		err    error
+	}
+	reads := make([]serverRead, len(w.opts.Servers))
+	var asked sync.WaitGroup
+	for i, server := range w.opts.Servers {
+		asked.Go(func() {
+			if w.opts.StartCluster != nil {
+				reads[i].varz, reads[i].err = w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
+			} else {
+				reads[i].answer, reads[i].err = w.node(ctx, server.Name, "read-cgroup")
+			}
+		})
+	}
+	asked.Wait()
+	for i, server := range w.opts.Servers {
 		if w.resources[server.Name] == nil {
 			w.resources[server.Name] = &R3Process{Name: server.Name, Kind: "nats_server", MemorySource: "cgroup"}
+		}
+		read := reads[i]
+		if read.err != nil {
+			return read.err
 		}
 		if w.opts.StartCluster != nil {
 			// An in-process server has no separate container. Its own monitor
 			// reports real process RSS and instantaneous CPU, not a fake cgroup.
-			raw, err := w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
-			if err != nil {
-				return err
-			}
-			varz, err := ParseVarz(raw)
+			varz, err := ParseVarz(read.varz)
 			if err != nil {
 				return err
 			}
@@ -1042,14 +1107,10 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			}
 			resource.EndMemoryBytes, resource.EndCPUCores = &memory, &cpu
 		} else {
-			answer, err := w.node(ctx, server.Name, "read-cgroup")
-			if err != nil {
-				return err
-			}
-			if answer.Cgroup == nil || answer.Proc == nil {
+			if read.answer.Cgroup == nil || read.answer.Proc == nil {
 				return errors.New("load cluster: node returned incomplete resource reads")
 			}
-			if err := w.resources[server.Name].Observe(answer.At, answer.Cgroup.MemoryCurrent, w.cpuTime(answer.Proc.Stat)); err != nil {
+			if err := w.resources[server.Name].Observe(read.answer.At, read.answer.Cgroup.MemoryCurrent, w.cpuTime(read.answer.Proc.Stat)); err != nil {
 				return err
 			}
 		}
@@ -1073,7 +1134,17 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 	return processes
 }
 
-func (w *loadWorkload) sampleConsumers(ctx context.Context) error {
+// sampleConsumers reads every consumer of the stream and records the read, a failed one as
+// missed. previous is the start of the read before it on the sampler's cadence (runStep), zero
+// for a read off that cadence: the time between the two starts can raise consumer_reads'
+// max_gap_s. It answers the start of its own read.
+func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
+	start := time.Now()
+	if !previous.IsZero() {
+		if gap := start.Sub(previous).Seconds(); w.consumerReads.MaxGapS == nil || gap > *w.consumerReads.MaxGapS {
+			w.consumerReads.MaxGapS = &gap
+		}
+	}
 	values := []any{}
 	stream, err := w.js.Stream(ctx, bus.Stream)
 	if err == nil {
@@ -1096,7 +1167,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context) error {
 	if err != nil {
 		record.Error = err.Error()
 	}
-	return errors.Join(err, w.emit(ctx, "consumers", record))
+	return start, errors.Join(err, w.emit(ctx, "consumers", record))
 }
 
 func (w *loadWorkload) probe(ctx context.Context) error {
@@ -1146,7 +1217,9 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 }
 
 func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
+	w.sampleMu.Lock()
 	processes := w.processSnapshot()
+	w.sampleMu.Unlock()
 	sections := LoadSections{
 		Cluster: workloadRaw(cluster), Programs: workloadRaw(w.programs),
 		ProgramsNotRun: workloadRaw([]any{map[string]any{"program": programDispatch, "mode": "redeliver-webhooks",
@@ -2075,8 +2148,8 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) er
 		lines = append(lines, line)
 	}
 	r.Answers.LatencySummary = latencySummary(latencies)
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.partMu.Lock()
+	defer w.partMu.Unlock()
 	for part := range slices.Chunk(lines, replayLinesPerPart) {
 		if _, err := w.oc.Recorder.WriteEventPart(ctx, w.part, part); err != nil {
 			return err
@@ -2107,8 +2180,8 @@ func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
 		answer.ByStatus = map[string]int{}
 		samples[kind] = []float64{}
 	}
+	// The latency summaries sort their samples after the lock is released.
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	for _, observed := range w.answers {
 		answer := answers[observed.kind]
 		if answer == nil || observed.at.Before(start) || !observed.at.Before(end) {
@@ -2117,6 +2190,7 @@ func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
 		samples[observed.kind] = append(samples[observed.kind], observed.ms)
 		answer.ByStatus[observed.status]++
 	}
+	w.mu.Unlock()
 	for kind, answer := range answers {
 		answer.LatencySummary = latencySummary(samples[kind])
 	}
@@ -2235,50 +2309,68 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return err
 	}
 	var records []EventRecord
-	lastSample := time.Time{}
-	assignmentsSynced := false
-	sample := func(ctx context.Context) error {
-		if !assignmentsSynced && len(eventContext.SessionSpecs) >= len(schedule.Sessions) {
-			sessions.mu.Lock()
-			for i, spec := range eventContext.SessionSpecs {
-				if current, ok := sessions.specs[spec.ID]; ok {
-					eventContext.SessionSpecs[i] = current
-				}
-			}
-			sessions.mu.Unlock()
-			assignmentsSynced = true
-		}
-		if !lastSample.IsZero() && time.Since(lastSample) < w.opts.SampleInterval {
-			return nil
-		}
+	// sample records the registrations so far and a gauge sample, reads the consumers (previous is
+	// sampleConsumers') and samples the processes. It answers the start of its consumer read.
+	sample := func(ctx context.Context, previous time.Time) (time.Time, error) {
 		sessions.recordRegistrations()
 		sessions.mu.Lock()
 		live, held := len(sessions.specs), len(sessions.roles)
 		sessions.mu.Unlock()
 		w.tracker.RecordGaugeSample(time.Now().UTC(), live, held)
-		if err := w.sampleConsumers(ctx); err != nil {
-			return err
+		start, err := w.sampleConsumers(ctx, previous)
+		if err != nil {
+			return start, err
 		}
-		if err := w.sampleProcesses(ctx); err != nil {
-			return err
+		return start, w.sampleProcesses(ctx)
+	}
+	// The sampler samples over the schedule's span on a goroutine of its own, so that no read
+	// delays an action of the schedule: at once when the schedule's clock starts, then at each tick
+	// of SampleInterval. An error of a sample ends the schedule (running), and the step returns it.
+	running, endSchedule := context.WithCancel(ctx)
+	defer endSchedule()
+	stopSampler := make(chan struct{})
+	var sampler sync.WaitGroup
+	var samplerErr error
+	runSampler := func() {
+		ticker := time.NewTicker(w.opts.SampleInterval)
+		defer ticker.Stop()
+		var previous time.Time
+		for {
+			var err error
+			if previous, err = sample(running, previous); err != nil {
+				samplerErr = err
+				endSchedule()
+				return
+			}
+			select {
+			case <-stopSampler:
+				return
+			case <-running.Done():
+				return
+			case <-ticker.C:
+			}
 		}
-		lastSample = time.Now()
-		return nil
+	}
+	// Once the schedule's initial sessions have started, each one's assigned listener is copied into
+	// the events' session specs. Only the schedule's goroutine changes those specs, so the copy
+	// runs there, in Sleep.
+	assignmentsSynced := false
+	syncAssignments := func() {
+		if assignmentsSynced || len(eventContext.SessionSpecs) < len(schedule.Sessions) {
+			return
+		}
+		sessions.mu.Lock()
+		for i, spec := range eventContext.SessionSpecs {
+			if current, ok := sessions.specs[spec.ID]; ok {
+				eventContext.SessionSpecs[i] = current
+			}
+		}
+		sessions.mu.Unlock()
+		assignmentsSynced = true
 	}
 	eventContext.Sleep = func(ctx context.Context, duration time.Duration) error {
-		until := time.Now().Add(max(0, duration))
-		for {
-			if err := sample(ctx); err != nil {
-				return err
-			}
-			left := time.Until(until)
-			if left <= 0 {
-				return ctx.Err()
-			}
-			if err := workloadSleep(ctx, min(left, w.opts.SampleInterval-time.Since(lastSample))); err != nil {
-				return err
-			}
-		}
+		syncAssignments()
+		return workloadSleep(ctx, duration)
 	}
 	defer func() {
 		if ended.IsZero() {
@@ -2372,6 +2464,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.preparing = false
 		sessions.mu.Unlock()
 		close(scheduleStarted)
+		sampler.Go(runSampler)
 	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
@@ -2523,15 +2616,16 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		events = append(events, *phase.Fault)
 	}
-	scheduleCtx := ctx
+	scheduleCtx := running
 	if stepHasDrive(events) {
 		hooks := w.opts.DriveHooks
 		if hooks == nil {
 			hooks = w.driveHooks(eventContext, sessions, schedule, options.BindRole)
 		}
-		scheduleCtx = WithDriveHooks(ctx, hooks)
+		scheduleCtx = WithDriveHooks(running, hooks)
 	}
-	if err := sample(ctx); err != nil {
+	syncAssignments()
+	if _, err := sample(ctx, time.Time{}); err != nil {
 		return err
 	}
 	if eventContext.SendNoJSRequests != nil {
@@ -2582,6 +2676,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
 	ended = time.Now().UTC()
+	close(stopSampler)
+	sampler.Wait()
+	err = errors.Join(err, samplerErr)
 	if replayed != nil {
 		if err != nil {
 			stopReplay()
@@ -2620,7 +2717,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			return err
 		}
 	}
-	return w.sampleConsumers(ctx)
+	_, err = w.sampleConsumers(ctx, time.Time{})
+	return err
 }
 
 func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64) error {

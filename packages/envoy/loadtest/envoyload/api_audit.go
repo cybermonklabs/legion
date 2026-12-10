@@ -268,16 +268,19 @@ func ReadAuditWireGzip(path, markerToken string, noJSAccounts map[string]bool) (
 	return advs, nil
 }
 
+// readAuditWire reads the advisories of a NATS protocol capture. An error names the line of the
+// capture it is on: a MSG or HMSG payload spans lines of its own, so each of its line breaks
+// counts.
 func readAuditWire(r io.Reader, markerToken string, noJSAccounts map[string]bool) ([]AuditAdvisory, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var advs []AuditAdvisory
-	for frame := 1; ; frame++ {
+	for lineNo := 1; ; lineNo++ {
 		line, err := br.ReadString('\n')
 		if errors.Is(err, io.EOF) && line == "" {
 			return advs, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", frame, err)
+			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		line = strings.TrimRight(line, "\r\n")
 		fields := strings.Fields(line)
@@ -290,44 +293,46 @@ func readAuditWire(r io.Reader, markerToken string, noJSAccounts map[string]bool
 		case "INFO", "+OK", "PING", "PONG":
 			continue
 		case "-ERR":
-			return nil, fmt.Errorf("line %d: the server answered %s", frame, line)
+			return nil, fmt.Errorf("line %d: the server answered %s", lineNo, line)
 		case "MSG":
 			if len(fields) != 4 && len(fields) != 5 {
-				return nil, fmt.Errorf("line %d: %q is no MSG frame", frame, line)
+				return nil, fmt.Errorf("line %d: %q is no MSG frame", lineNo, line)
 			}
 			subject = fields[1]
 			if total, err = strconv.Atoi(fields[len(fields)-1]); err != nil {
-				return nil, fmt.Errorf("line %d: %q: %w", frame, line, err)
+				return nil, fmt.Errorf("line %d: %q: %w", lineNo, line, err)
 			}
 		case "HMSG":
 			if len(fields) != 5 && len(fields) != 6 {
-				return nil, fmt.Errorf("line %d: %q is no HMSG frame", frame, line)
+				return nil, fmt.Errorf("line %d: %q is no HMSG frame", lineNo, line)
 			}
 			subject = fields[1]
 			if hdrLen, err = strconv.Atoi(fields[len(fields)-2]); err != nil {
-				return nil, fmt.Errorf("line %d: %q: %w", frame, line, err)
+				return nil, fmt.Errorf("line %d: %q: %w", lineNo, line, err)
 			}
 			if total, err = strconv.Atoi(fields[len(fields)-1]); err != nil {
-				return nil, fmt.Errorf("line %d: %q: %w", frame, line, err)
+				return nil, fmt.Errorf("line %d: %q: %w", lineNo, line, err)
 			}
 		default:
-			return nil, fmt.Errorf("line %d: %q is no NATS protocol line", frame, line)
+			return nil, fmt.Errorf("line %d: %q is no NATS protocol line", lineNo, line)
 		}
 		if total < 0 || hdrLen < 0 || hdrLen > total {
-			return nil, fmt.Errorf("line %d: %q has sizes that do not hold", frame, line)
+			return nil, fmt.Errorf("line %d: %q has sizes that do not hold", lineNo, line)
 		}
 		body := make([]byte, total+2)
 		if _, err := io.ReadFull(br, body); err != nil {
-			return nil, fmt.Errorf("line %d: the payload of %q: %w", frame, line, err)
+			return nil, fmt.Errorf("line %d: the payload of %q: %w", lineNo, line, err)
 		}
 		if !bytes.Equal(body[total:], []byte("\r\n")) {
-			return nil, fmt.Errorf("line %d: the payload of %q does not end its frame", frame, line)
+			return nil, fmt.Errorf("line %d: the payload of %q does not end its frame", lineNo, line)
 		}
 		adv, err := ParseAuditAdvisory(subject, body[hdrLen:total], markerToken, noJSAccounts)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", frame, err)
+			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		advs = append(advs, adv)
+		// The next protocol line follows the payload's last line break.
+		lineNo += bytes.Count(body, []byte("\n"))
 	}
 }
 

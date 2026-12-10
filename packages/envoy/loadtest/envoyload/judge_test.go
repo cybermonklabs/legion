@@ -137,7 +137,7 @@ func judgeLoad(checks ...string) jobj {
 		"connection_names": jlist("envoy-listener"), "pid": 41, "started_at": jt(time.Minute), "ended_at": jt(50 * time.Minute),
 		"build": "listener", "r7_process_id": nil}}
 	m["phases"] = []any{judgePhase("one-times")}
-	m["consumer_reads"] = jobj{"interval_s": 10, "reads": 60, "missed": 0, "first_at": jt(time.Minute), "last_at": jt(11 * time.Minute)}
+	m["consumer_reads"] = jobj{"interval_s": 10, "reads": 60, "missed": 0, "first_at": jt(time.Minute), "last_at": jt(11 * time.Minute), "max_gap_s": 10.2}
 	m["processes"] = []any{judgeProcess("listener", "program"), judgeProcess("nats-0", "nats_server"), judgeProcess("loadgen", "harness")}
 	m["evaluator"] = jobj{"prometheus_version": "v3.16.0", "rules_source": "alerts/delivery.rules.yaml", "rules_rendered": "delivery.rules.rendered.yaml",
 		"intervals":      jobj{"probe_scrape_s": 10, "listener_scrape_s": 60, "dispatch_scrape_s": 60, "evaluation_s": 30, "alert_read_s": 5},
@@ -585,6 +585,10 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"a named event with no record", fails("events.timings"), func(m jobj) { delete(m["events"].(jobj), "reconnect_all") }},
 			{"consumers read each 30 seconds", fails("events.consumer-reads"), func(m jobj) { m["consumer_reads"].(jobj)["interval_s"] = 30 }},
+			{"consumers read 13 seconds apart", fails("events.consumer-reads"), func(m jobj) { m["consumer_reads"].(jobj)["max_gap_s"] = 13 }},
+			{"no time between consumer reads", map[string]ClauseStatus{"events.consumer-reads": ClauseIncomplete}, func(m jobj) {
+				delete(m["consumer_reads"].(jobj), "max_gap_s")
+			}},
 			{"no stream bytes", fails("events.stream-bytes"), func(m jobj) { phaseOf(m, 0)["stream_bytes_per_delivered"] = nil }},
 			{"no key-value rate", fails("events.kv-rate"), func(m jobj) { phaseOf(m, 0)["kv_writes_per_s"] = jobj{} }},
 			{"the harness unmeasured", fails("events.resources"), func(m jobj) { m["processes"] = m["processes"].([]any)[:2] }},
@@ -707,6 +711,13 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		receipts["run"].(jobj)["expect_fail"] = jlist("events.receipts")
 		if _, err := sideAJudges().judge(context.Background(), "h-v-event-faults", judgeRecordOf(t, receipts), JudgeOptions{}); err == nil {
 			t.Error("h-v-event-faults takes an expect_fail of side B's events.receipts, which it does not hold")
+		}
+		// Two consumer reads 11 seconds apart are 10% over their 10-second interval, the time a read
+		// takes to start, which passes.
+		slack := faults()
+		slack["consumer_reads"].(jobj)["max_gap_s"] = 11.0
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", slack, JudgeOptions{}); !r.Passed || statusOf(r, "events.consumer-reads") != ClausePass {
+			t.Errorf("consumer reads 11 seconds apart read %s (%s), events.consumer-reads %s\n%s", r.Status, r.Error, statusOf(r, "events.consumer-reads"), verdictText(r))
 		}
 	})
 

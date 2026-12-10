@@ -1429,3 +1429,272 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 		t.Errorf("the window lasts %v, want the schedule's 1s", window)
 	}
 }
+
+// TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence runs a step whose every process sample
+// takes 600 ms of its 1 s sample interval, beside a schedule that registers its session every
+// 100 ms. The step samples beside its schedule, not in it: each registration reaches the listener
+// at its offset rather than after a sample, and the consumers are read at each tick of the
+// interval, so consumer_reads' max_gap_s stays within 10% of it.
+func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	const interval, sampling, duration = time.Second, 600 * time.Millisecond, 3 * time.Second
+	run.options.SampleInterval = interval
+	read := run.options.ReadStep
+	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		// A process sample reads the in-process server's /varz.
+		if path == "/varz" {
+			if err := workloadSleep(ctx, sampling); err != nil {
+				return nil, err
+			}
+		}
+		return read(ctx, server, path)
+	}
+	var registrations []ProfileRegistration
+	for at := 100 * time.Millisecond; at < duration; at += 100 * time.Millisecond {
+		registrations = append(registrations, ProfileRegistration{At: at, Session: 0, Topics: 1})
+	}
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: duration,
+			Sessions:      []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}},
+			Roles:         []ProfileRole{{ID: 0, Session: 0}},
+			Registrations: registrations,
+		}, nil
+	}
+	end := run.run(ctx, t, "load-sampler")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	var phases []struct {
+		StartedAt time.Time `json:"started_at"`
+	}
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	// The session's first registration is its start, before the schedule's clock starts.
+	times := run.rig.subscribeTimes("load-session-00000000")
+	if len(times) < 1+len(registrations) {
+		t.Fatalf("the session registered %d times, want its start's and the schedule's %d", len(times), len(registrations))
+	}
+	for i, registration := range registrations {
+		// A registration that waited for a sample would be late by most of the sample's 600 ms.
+		if late := times[1+i].Sub(phases[0].StartedAt.Add(registration.At)); late > 200*time.Millisecond {
+			t.Errorf("the registration due at %v reached the listener %v late", registration.At, late)
+		}
+	}
+	var reads R3ConsumerReads
+	if err := json.Unmarshal(end.LoadSections.ConsumerReads, &reads); err != nil {
+		t.Fatal(err)
+	}
+	if reads.MaxGapS == nil {
+		t.Fatalf("consumer_reads holds no max_gap_s: %s", end.LoadSections.ConsumerReads)
+	}
+	if reads.IntervalS != interval.Seconds() || *reads.MaxGapS <= 0 || *reads.MaxGapS > 1.1*interval.Seconds() {
+		t.Errorf("the consumers were read every %vs, at most %vs apart; want every %v, within 10%% of it", reads.IntervalS, *reads.MaxGapS, interval)
+	}
+}
+
+// workloadHeldStore holds each upload of an event part until release closes; entered closes when
+// the first one begins.
+type workloadHeldStore struct {
+	memoryStore
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *workloadHeldStore) InsertOnce(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+	if strings.HasPrefix(object, "events-") {
+		s.once.Do(func() { close(s.entered) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ObjectRef{}, ctx.Err()
+		}
+	}
+	return s.memoryStore.InsertOnce(ctx, object, contentType, data)
+}
+
+// workloadTestAnswer is a transport that answers every request 200 at once.
+type workloadTestAnswer struct{}
+
+func (workloadTestAnswer) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+// A request answered while an event part uploads records its answer at once, with its own time:
+// the upload holds no lock the answer's record waits for.
+func TestAnAnswerDuringAnUploadRecordsItsOwnTime(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	store := &workloadHeldStore{memoryStore: newMemoryStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(store.release) })
+	defer release()
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, store, "load-held-upload", "pod-1", time.Now().UTC(), ExecutorLoad)}}
+	uploaded := make(chan error, 1)
+	go func() { uploaded <- w.emit(ctx, "consumers", ConsumerReadRecord{At: time.Now().UTC()}) }()
+	select {
+	case <-store.entered:
+	case <-ctx.Done():
+		t.Fatal("the event part never began its upload")
+	}
+	transport := workloadTransport{base: workloadTestAnswer{}, work: w}
+	answered := make(chan error, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://listener.invalid/v1/messages/send", strings.NewReader("{}"))
+		if err == nil {
+			var response *http.Response
+			if response, err = transport.RoundTrip(req); err == nil {
+				_ = response.Body.Close()
+			}
+		}
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a request answered during an event part's upload waited for the upload to record its answer")
+		release()
+		if err := <-answered; err != nil {
+			t.Fatal(err)
+		}
+	}
+	release()
+	if err := <-uploaded; err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	answers := slices.Clone(w.answers)
+	w.mu.Unlock()
+	if len(answers) != 1 || answers[0].kind != "send_direct" || answers[0].status != "200" || answers[0].ms >= 1000 {
+		t.Errorf("the answers recorded are %+v, want the send's 200 in its own time, well under a second", answers)
+	}
+}
+
+// workloadTestNode stands in for envoy-node (RunNodeCommand) over dir: it takes each request of
+// the driver and, once hold lets it where set, answers it with answer's answer to its command.
+// took counts the requests it took.
+type workloadTestNode struct {
+	dir    string
+	answer func(command string) nodeAnswer
+	took   atomic.Int64
+}
+
+func (n *workloadTestNode) serve(ctx context.Context, hold func(context.Context) bool) {
+	for ctx.Err() == nil {
+		requests, _ := filepath.Glob(filepath.Join(n.dir, "*.req"))
+		for _, request := range requests {
+			body, err := os.ReadFile(request)
+			if err != nil || os.Remove(request) != nil {
+				continue
+			}
+			n.took.Add(1)
+			if hold != nil && !hold(ctx) {
+				return
+			}
+			data, err := json.Marshal(n.answer(strings.TrimSpace(string(body))))
+			if err != nil {
+				return
+			}
+			base := strings.TrimSuffix(request, ".req")
+			if os.WriteFile(base+".done.next", data, 0o644) != nil || os.Rename(base+".done.next", base+".done") != nil {
+				return
+			}
+		}
+		_ = workloadSleep(ctx, 5*time.Millisecond)
+	}
+}
+
+// A process sample asks every server's node at once, since each answers at its next poll: nodes
+// that answer only once all of them hold a request answer it. The answers apply in server order,
+// and the sample fails with the first error in that order.
+func TestAProcessSampleAsksEveryServersNodeAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// The nodes end before their directories are removed.
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "load-node-sample", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
+	const servers = 3
+	all := make(chan struct{})
+	var holding atomic.Int64
+	hold := func(ctx context.Context) bool {
+		if holding.Add(1) == servers {
+			close(all)
+		}
+		select {
+		case <-all:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	failures := map[string]string{"nats-1": "nats-1 cannot read its cgroup", "nats-2": "nats-2 cannot read its cgroup"}
+	for i := range servers {
+		name := fmt.Sprintf("nats-%d", i)
+		node := &workloadTestNode{dir: t.TempDir(), answer: func(command string) nodeAnswer {
+			return nodeAnswer{Command: command, At: time.Now().UTC(), Running: true, Error: failures[name],
+				Cgroup: &CgroupSnapshot{MemoryCurrent: 1 << 20}, Proc: &ProcSnapshot{Stat: ProcStat{UTime: 10, STime: 5}}}
+		}}
+		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: name, ControlDir: node.dir})
+		serving.Go(func() { node.serve(ctx, hold) })
+	}
+	sampleCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := w.sampleProcesses(sampleCtx); err == nil || err.Error() != failures["nats-1"] {
+		t.Fatalf("the sample fails with %v, want nats-1's error, the first in server order", err)
+	}
+	if r := w.resources["nats-0"]; r == nil || r.EndMemoryBytes == nil || *r.EndMemoryBytes != 1<<20 {
+		t.Errorf("nats-0's resources are %+v, want its answer applied before nats-1's error", r)
+	}
+}
+
+// A step reads each server's memory.current and memory.stat from one read-cgroup answer of its
+// node, so the two reads cost the step's window one node round trip.
+func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// The nodes end before their directories are removed.
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	w := &loadWorkload{}
+	var nodes []*workloadTestNode
+	for i := range 2 {
+		node := &workloadTestNode{dir: t.TempDir(), answer: func(command string) nodeAnswer {
+			return nodeAnswer{Command: command, At: time.Now().UTC(), Running: true,
+				Cgroup: &CgroupSnapshot{MemoryCurrent: uint64(i+1) << 20, MemoryStat: map[string]uint64{"anon": uint64(i + 1)}}}
+		}}
+		nodes = append(nodes, node)
+		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: fmt.Sprintf("nats-%d", i), ControlDir: node.dir})
+		serving.Go(func() { node.serve(ctx, nil) })
+	}
+	read := w.stepReads()
+	for i, server := range w.opts.Servers {
+		current, err := read(ctx, StepServer{Name: server.Name}, "memory.current")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat, err := read(ctx, StepServer{Name: server.Name}, "memory.stat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(current), fmt.Sprintf("%d\n", (i+1)<<20); got != want {
+			t.Errorf("%s's memory.current reads %q, want %q", server.Name, got, want)
+		}
+		if got, want := string(stat), fmt.Sprintf("anon %d\n", i+1); got != want {
+			t.Errorf("%s's memory.stat reads %q, want %q", server.Name, got, want)
+		}
+		if took := nodes[i].took.Load(); took != 1 {
+			t.Errorf("%s's node took %d requests for the step's two cgroup reads, want 1", server.Name, took)
+		}
+	}
+}

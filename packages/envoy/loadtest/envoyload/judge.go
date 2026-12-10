@@ -1571,20 +1571,7 @@ func judgeEventsSideA(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 		return r3CountIssues(v), "each phase holds its offered load and R3's counts"
 	})
 	out.from(v, "events.timings", phases, func() ([]string, string) { return timingIssues(v) })
-	out.from(v, "events.consumer-reads", []string{"consumer_reads"}, func() ([]string, string) {
-		var issues issueList
-		c := v.consumer
-		if c.IntervalS != 10 {
-			issues.addf("the consumers are read every %vs, not every 10s", c.IntervalS)
-		}
-		if c.Reads == 0 || c.FirstAt == nil || c.LastAt == nil {
-			issues.addf("the record holds no consumer read")
-		}
-		if c.Missed > 0 {
-			issues.addf("%d consumer reads were missed", c.Missed)
-		}
-		return issues, fmt.Sprintf("%d consumer reads every 10 seconds, none missed", c.Reads)
-	})
+	out = append(out, consumerReadsVerdict(v))
 	out.from(v, "events.stream-bytes", phases, func() ([]string, string) {
 		var issues issueList
 		for _, p := range v.phases {
@@ -1637,6 +1624,38 @@ func judgeEventsSideA(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 	})
 	out = append(out, dropVerdict(v), countAtSendVerdict(v), storeFaultsVerdict(v))
 	return out, nil
+}
+
+// consumerReadsVerdict judges events.consumer-reads: the consumers are read every 10 seconds, no
+// read is missed, and no two consecutive reads of a step's cadence start more than 1.1 intervals
+// apart, 10% being the time a read takes to start after its tick. A record with no max_gap_s
+// cannot show the reads' cadence: it is incomplete where nothing else fails it.
+func consumerReadsVerdict(v *judgeView) ClauseVerdict {
+	const id = "events.consumer-reads"
+	if why, absent := v.absent["consumer_reads"]; absent {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
+	}
+	var issues issueList
+	c := v.consumer
+	if c.IntervalS != 10 {
+		issues.addf("the consumers are read every %vs, not every 10s", c.IntervalS)
+	}
+	if c.Reads == 0 || c.FirstAt == nil || c.LastAt == nil {
+		issues.addf("the record holds no consumer read")
+	}
+	if c.Missed > 0 {
+		issues.addf("%d consumer reads were missed", c.Missed)
+	}
+	if c.MaxGapS != nil && *c.MaxGapS > 1.1*c.IntervalS {
+		issues.addf("two consecutive consumer reads started %gs apart, more than 10%% over their %gs interval", *c.MaxGapS, c.IntervalS)
+	}
+	switch {
+	case len(issues) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
+	case c.MaxGapS == nil:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: "consumer_reads holds no max_gap_s, so the reads' cadence is unknown"}
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("%d consumer reads every 10 seconds, none missed, at most %gs apart", c.Reads, *c.MaxGapS)}
 }
 
 func r3CountIssues(v *judgeView) []string {
