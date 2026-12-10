@@ -76,44 +76,6 @@ func requireEntered(t *testing.T, e *heldSearchEmbedder, what, want string) {
 	}
 }
 
-// heldSearches is a server whose four meaning slots are each held by a search waiting in the
-// embedder. held receives each held search's answer, and releaseAll lets every embedding answer,
-// those held now and any later one. Each held search gives its slot back by itself at
-// searchEmbedTimeout (3 s), when its embedding times out, so a test must finish within it.
-type heldSearches struct {
-	embedder   *heldSearchEmbedder
-	handler    http.Handler
-	srv        *server
-	held       chan *httptest.ResponseRecorder
-	releaseAll func()
-}
-
-// holdMeaningSlots starts four meaning searches and answers once each has reached the embedder.
-func holdMeaningSlots(t *testing.T) heldSearches {
-	t.Helper()
-	return holdMeaningSlotsOn(t, nil)
-}
-
-// holdMeaningSlotsOn is holdMeaningSlots on a server over database, which a test seeded through
-// a server of its own whose embedder answers: a write that runs the related-item check asks the
-// held server's embedder for a query embedding and waits on it. A nil database is the server's
-// own.
-func holdMeaningSlotsOn(t *testing.T, database *store.Store) heldSearches {
-	t.Helper()
-	e := newHeldSearchEmbedder()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, store: database})
-	hold := heldSearches{
-		embedder:   e,
-		handler:    handler,
-		srv:        srv,
-		held:       make(chan *httptest.ResponseRecorder, 5),
-		releaseAll: sync.OnceFunc(func() { close(e.release) }),
-	}
-	testcleanup.Add(t, hold.releaseAll)
-	startHeldSearches(t, hold.handler, e, hold.held)
-	return hold
-}
-
 // startHeldSearches starts four meaning searches, each of which answers on held, and answers
 // once each has reached the embedder: through its own admission, each holds a meaning slot. Its
 // one bound is the test binary's deadline (testwait.Context).
