@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,7 +184,32 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
+	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+// nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
+// uuidAddressedKinds, and a lens kind) - an interaction, a lens, a risk, a constraint and a lens
+// kind - each named by the head of its stored text: a run's words, a lens's verdict or its kind's
+// words, a risk's heading, a constraint's standard or measurement, a lens kind's words
+// (refs.TargetNames).
+var nameTreeKinds = []string{
+	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
+}
+
+// referenceTargetNameTrees gives each member that names a node of nameTreeKinds and is not gone
+// the tree of its name, for a caller that asked for the trees. A name is the head of the node's
+// text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
+// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
+// lens is a member of kind block, whose text_tree is its whole text (blockTrees).
+func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range answers {
+			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
+				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+			}
+		}
+	})
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
@@ -647,19 +673,20 @@ func withoutBlankEnds(lines string) string {
 
 // referenceTargetsETag hashes the answer itself, every member in order: its reference, its kind,
 // whether it is gone, whether it is ambiguous, its post's marks, its author, its part type, its
-// document's name, its name, its status and its tree, each of the last five after its length so
-// no name's own line endings can read as another member's fields. The answer depends on nothing
-// else, so a set whose members all stand as they did is answered 304, and a member renamed,
-// deleted or restored changes the tag, as does one whose author, part type or document's name
-// changed, the member of an item of a project document that was renamed among them, and an issue
-// whose status moved; for a caller given trees, a block whose text changed anywhere changes the
-// tag, and so does a footnote definition added or removed elsewhere in its document, which
-// changes how the block reads a call of it and not its stored text (calledFootnotes). An edit of
-// a post changes the tag of every member naming it or a block of it, the block the edit left as
-// it was included, and so does its delete. A member gone because its short id is ambiguous and a
-// member gone because its target is deleted never share a tag, so a short id that stops being
-// ambiguous, or starts to be, changes the tag too. A caller given trees and one given none are
-// answered different bodies wherever a block is named, and different tags with them.
+// document's name, its name, its status, its tree and its name's tree, each of the last six after
+// its length so no name's own line endings can read as another member's fields. The answer
+// depends on nothing else, so a set whose members all stand as they did is answered 304, and a
+// member renamed, deleted or restored changes the tag, as does one whose author, part type or
+// document's name changed, the member of an item of a project document that was renamed among
+// them, and an issue whose status moved; for a caller given trees, a block whose text changed
+// anywhere changes the tag, and so does a footnote definition added or removed elsewhere in its
+// document, which changes how the block reads a call of it and not its stored text
+// (calledFootnotes). An edit of a post changes the tag of every member naming it or a block of it,
+// the block the edit left as it was included, and so does its delete. A member gone because its
+// short id is ambiguous and a member gone because its target is deleted never share a tag, so a
+// short id that stops being ambiguous, or starts to be, changes the tag too. A caller given trees
+// and one given none are answered different bodies wherever a block or a node of nameTreeKinds is
+// named, and different tags with them.
 func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
@@ -670,10 +697,11 @@ func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []displaymodel.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
 			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
-			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree)
+			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree,
+			len(target.NameTree), target.NameTree)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A Keep acts on the decision's own node: it is two appends on the
@@ -351,7 +352,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the transaction that holds %s: %v", race.what, err)
 		}
-		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1150019)`); err != nil {
 			t.Fatalf("take the key %s waits on: %v", race.what, err)
 		}

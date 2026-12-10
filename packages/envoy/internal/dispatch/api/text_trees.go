@@ -54,6 +54,37 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 	}
 }
 
+// textVisit is what a walk over the stored texts of one answer calls for each text the answer
+// holds: the tree field beside the text, and the text. Each answer a node-model write makes has
+// one such walk, its texts method, and it is the one list of that answer's texts, as
+// texttrees.VisitAskTexts is an ask's: the answer's shape walks it with its reader's text
+// (displayTreeReader.text), and the write stores the tree of every text it visits (walkedTexts),
+// so a text whose tree the answer carries is a text whose tree the write stores. A walk never
+// visits an empty text, which has no tree and no row (pmdoc.DisplayJSON).
+type textVisit func(tree *displaymodel.DisplayTree, text string)
+
+// visitTreeText visits text beside tree, where it holds something.
+func visitTreeText(visit textVisit, tree *displaymodel.DisplayTree, text string) {
+	if text != "" {
+		visit(tree, text)
+	}
+}
+
+// visitTreeTextOf is visitTreeText for a text a row may not hold at all.
+func visitTreeTextOf(visit textVisit, tree *displaymodel.DisplayTree, text *string) {
+	if text != nil {
+		visitTreeText(visit, tree, *text)
+	}
+}
+
+// walkedTexts is every text walk visits, in the order it visits them: the texts a write stores
+// the trees of, taken from the walk its answer's shape registers them by (textVisit).
+func walkedTexts(walk func(textVisit)) []string {
+	var texts []string
+	walk(func(_ *displaymodel.DisplayTree, text string) { texts = append(texts, text) })
+	return texts
+}
+
 // displayTreeReader is one request's reading of the display trees its answer carries: every
 // route that shows a stored text's tree has one, and no route reads a text for display on its
 // own account.

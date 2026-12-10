@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -298,7 +299,7 @@ func binaryDeadlineGuard(t *testing.T) <-chan time.Time {
 		return ch
 	}
 	stop := context.AfterFunc(testwait.Context(t), func() { ch <- end })
-	t.Cleanup(func() { stop() })
+	testcleanup.Add(t, func() { stop() })
 	return ch
 }
 
@@ -616,7 +617,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -658,7 +659,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -707,7 +708,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -762,7 +763,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -835,7 +836,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
@@ -926,7 +927,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
@@ -934,7 +935,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	// A keyed handler still in flight when shutdown begins its wait.
 	srv.detached.start()
 	handlerDone := sync.OnceFunc(srv.detached.done)
-	t.Cleanup(handlerDone)
+	testcleanup.Add(t, handlerDone)
 	waited := make(chan any, 1)
 	go func() {
 		defer func() { waited <- recover() }()
@@ -1201,7 +1202,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}

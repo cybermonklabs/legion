@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -350,7 +351,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 		logins := []string{"alice", "bob"}
 		responses := make([]*httptest.ResponseRecorder, len(titles))
 		var writes sync.WaitGroup
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			release()
 			writes.Wait()
 		})
