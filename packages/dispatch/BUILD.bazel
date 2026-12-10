@@ -121,7 +121,7 @@ bun_test(
     data = [
         source
         for source in _LANE_DATA
-        if not ("packages/dispatch/" + source).startswith("packages/dispatch/e2e/acceptance/")
+        if not ("packages/dispatch/" + source).startswith("packages/envoy/scripts/dispatch-acceptance/")
     ] + glob([
         "web/**/*.test.ts",
         "web/**/*.test.tsx",

@@ -26,36 +26,36 @@ filegroup(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the acceptance tests and their
-# TypeScript program live in packages/dispatch/e2e/acceptance.
+# TypeScript program live in packages/envoy/scripts/dispatch-acceptance.
 # Keep the targets in this package on both trees, with explicit source labels and a runner
 # directory the move map rewrites. No BUILD or package.json belongs inside the source directory.
 #
 # Each test names its own file directly in data, as bazel/test-inventory.sh requires. Shared
 # lists hold only the helpers and drivers those tests read; they do not collect test files.
 _DISPATCH_ACCEPTANCE_DATA = [
-    "//packages/dispatch:e2e/acceptance/bounds.ts",
-    "//packages/dispatch:e2e/acceptance/tsconfig.json",
+    "//packages/envoy/scripts:dispatch-acceptance/bounds.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/tsconfig.json",
     "//packages/test-fixtures:srcs",
 ]
 
 # copyLeg reads every support file even when its test runs only one of the three legs.
 _DISPATCH_ACCEPTANCE_AGENT_DATA = _DISPATCH_ACCEPTANCE_DATA + [
-    "//packages/dispatch:e2e/acceptance/host-fixtures.ts",
-    "//packages/dispatch:e2e/acceptance/lib.sh",
-    "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.md",
-    "//packages/dispatch:e2e/acceptance/outside-agent-fixture.ts",
-    "//packages/dispatch:e2e/acceptance/outside-agent-grants.sh",
-    "//packages/dispatch:e2e/acceptance/outside-agent-lib.sh",
-    "//packages/dispatch:e2e/acceptance/outside-agent-peer.sh",
-    "//packages/dispatch:e2e/acceptance/outside-agent-pins.sh",
-    "//packages/dispatch:e2e/acceptance/outside-agent-sweep.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/host-fixtures.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/lib.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-acceptance.md",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-fixture.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-grants.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-lib.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-peer.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-pins.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-sweep.sh",
 ]
 
 # The real probe imports contracts and envoy-client's broker credential, which in turn holds
 # cipher-client's sources. GEN_API supplies the generated API modules in the target's copy.
 _DISPATCH_ACCEPTANCE_PROBE_DATA = [
     "//packages/contracts:api_documents",
-    "//packages/dispatch:e2e/acceptance/outside-agent-probe.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-agent-probe.ts",
     "//packages/envoy-client:srcs",
 ]
 
@@ -63,18 +63,18 @@ _DISPATCH_ACCEPTANCE_PROBE_DATA = [
 # runtime inputs even to a test that imports the edge's types alone. The fixtures quote each path
 # they write into a script with @legion/envoy-client/shell-quote.
 _DISPATCH_ACCEPTANCE_EDGE_DATA = _DISPATCH_ACCEPTANCE_DATA + [
-    "//packages/dispatch:e2e/acceptance/fake-host-server.ts",
-    "//packages/dispatch:e2e/acceptance/host-fixtures.ts",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-edge.ts",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-fixtures.ts",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals.md",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/fake-host-server.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/host-fixtures.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals-edge.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals-fixtures.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals.md",
+    "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals.sh",
     "//packages/envoy-client:shell_quote",
 ]
 
 _DISPATCH_ACCEPTANCE_PRODUCTION_DATA = _DISPATCH_ACCEPTANCE_DATA + [
-    "//packages/dispatch:e2e/acceptance/lib.sh",
-    "//packages/dispatch:e2e/acceptance/production-look-fixture.ts",
+    "//packages/envoy/scripts:dispatch-acceptance/lib.sh",
+    "//packages/envoy/scripts:dispatch-acceptance/production-look-fixture.ts",
 ]
 
 # Each inner deadline is the file's own process bound, not Bazel's timeout category. The literal
@@ -93,14 +93,14 @@ bun_script_test(
     # @legion/envoy-client/shell-quote. Its label stands in a list of its own, so the sorted list of
     # acceptance files stays sorted when the move rewrites their labels.
     data = _DISPATCH_ACCEPTANCE_AGENT_DATA + ["//packages/envoy-client:shell_quote"] + [
-        "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-after.txt",
-        "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-before.txt",
-        "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/fixtures/peer-pane-after.txt",
+        "//packages/envoy/scripts:dispatch-acceptance/fixtures/peer-pane-before.txt",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-acceptance.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-stand-in-dispatch.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-tailnet.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-tailnet-stand-ins.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -112,9 +112,9 @@ bun_script_test(
         "'exec timeout --signal=KILL 720s bun test --randomize --timeout 60000 ./outside-edge-refusals.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_EDGE_DATA + [
-        "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -126,9 +126,9 @@ bun_script_test(
         "'exec timeout --signal=KILL 720s bun test --randomize --timeout 60000 ./outside-edge-refusals-signal.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_EDGE_DATA + [
-        "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals-signal.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -140,9 +140,9 @@ bun_script_test(
         "'exec timeout --signal=KILL 240s bun test --randomize --timeout 60000 ./outside-edge-refusals-input.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_EDGE_DATA + [
-        "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals-input.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -154,10 +154,10 @@ bun_script_test(
         "'exec timeout --signal=KILL 240s bun test --randomize --timeout 60000 ./priorities-production.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_PRODUCTION_DATA + [
-        "//packages/dispatch:e2e/acceptance/priorities-production.sh",
-        "//packages/dispatch:e2e/acceptance/priorities-production.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/priorities-production.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/priorities-production.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -169,10 +169,10 @@ bun_script_test(
         "'exec timeout --signal=KILL 240s bun test --randomize --timeout 60000 ./priority-list-production.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_PRODUCTION_DATA + [
-        "//packages/dispatch:e2e/acceptance/priority-list-production.sh",
-        "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/priority-list-production.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/priority-list-production.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -184,11 +184,11 @@ bun_script_test(
         "'exec timeout --signal=KILL 240s bun test --randomize --timeout 60000 ./lib.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_DATA + [
-        "//packages/dispatch:e2e/acceptance/host-fixtures.ts",
-        "//packages/dispatch:e2e/acceptance/lib.sh",
-        "//packages/dispatch:e2e/acceptance/lib.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/host-fixtures.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/lib.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/lib.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 bun_script_test(
@@ -201,9 +201,9 @@ bun_script_test(
         "'exec timeout --signal=KILL 240s bun test --randomize --timeout 60000 ./outside-agent-probe.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     data = _DISPATCH_ACCEPTANCE_DATA + _DISPATCH_ACCEPTANCE_PROBE_DATA + [
-        "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-probe.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 # The declared program includes every tracked acceptance .ts, not just imported modules. In
@@ -220,27 +220,27 @@ bun_script_test(
         ".",
     ],
     data = _DISPATCH_ACCEPTANCE_AGENT_DATA + _DISPATCH_ACCEPTANCE_EDGE_DATA + _DISPATCH_ACCEPTANCE_PROBE_DATA + _DISPATCH_ACCEPTANCE_PRODUCTION_DATA + [
-        "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-after.txt",
-        "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-before.txt",
-        "//packages/dispatch:e2e/acceptance/lib.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex-model.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex-provenance.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-public.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
-        "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts",
-        "//packages/dispatch:e2e/acceptance/priorities-production.sh",
-        "//packages/dispatch:e2e/acceptance/priorities-production.test.ts",
-        "//packages/dispatch:e2e/acceptance/priority-list-production.sh",
-        "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/fixtures/peer-pane-after.txt",
+        "//packages/envoy/scripts:dispatch-acceptance/fixtures/peer-pane-before.txt",
+        "//packages/envoy/scripts:dispatch-acceptance/lib.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-acceptance.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-codex.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-codex-model.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-codex-provenance.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-probe.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-public.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-stand-in-dispatch.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-tailnet.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-agent-tailnet-stand-ins.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals-input.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/outside-edge-refusals-signal.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/priorities-production.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/priorities-production.test.ts",
+        "//packages/envoy/scripts:dispatch-acceptance/priority-list-production.sh",
+        "//packages/envoy/scripts:dispatch-acceptance/priority-list-production.test.ts",
     ],
-    directory = "packages/dispatch/e2e/acceptance",
+    directory = "packages/envoy/scripts/dispatch-acceptance",
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test
