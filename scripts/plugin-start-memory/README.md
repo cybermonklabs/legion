@@ -2,11 +2,12 @@
 
 `plugin-start-memory.ts` measures how much anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an `omp` process at start.
 It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of thirteen pairs of such starts.
-The work is split into four subcommands, so that each command starts at most two `omp` processes, one after the other.
-`prime` and `pair` are short; `pack` installs and builds the commit's tree, and can take several minutes.
+Five four-arm rounds, each a start with no plugin, with pi-envoy, with pi-legion and with both, split what both plugins add into each plugin's part and their overlap.
+The work is split into six subcommands, so that each command starts at most four `omp` processes, one after the other.
+`prime`, `pair` and `round` are short; `pack` installs and builds the commit's tree, and can take several minutes.
 
 ```text
-bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine> [options]
+bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine|round|attribute> [options]
 ```
 
 - `pack` packs both plugins from a commit of this repository, as the worker image packs them.
@@ -16,6 +17,10 @@ bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine>
 - `pair` measures one pair of starts: the no-plugin arm and the plugin arm, in the order given.
 
 - `combine` takes thirteen pairs and prints the readings, each arm's median and the difference the plugins make.
+
+- `round` measures one four-arm round: one start with no plugin, one with pi-envoy, one with pi-legion and one with both, in the order fixed for that round.
+
+- `attribute` takes five rounds and prints the readings, each arm's median, each plugin's part and their overlap.
 
 It needs Linux (`/proc/self/smaps`), Bun and an executable `omp`.
 `pack` also needs git, tar, bash, jq and access to the dependency registry or a populated Bun cache.
@@ -27,7 +32,7 @@ Each start runs one `omp`, and `probe.ts`, an Oh My Pi extension, is the last ex
 25 000 ms after the spawn the probe runs a full garbage collection (`Bun.gc(true)`), then reads `/proc/self/smaps` and `heapStats()` of `bun:jsc`, and writes one reading as JSON:
 
 - `anonKiB`: the sum of every mapping's `Anonymous:` line, the memory the process holds that no file backs.
-  This is the number `combine` compares.
+  This is the number `combine` and `attribute` compare.
 
 - `rssKiB`: the sum of every `Rss:` line, file-backed pages included.
 
@@ -52,6 +57,7 @@ The probe imports only node builtins and `bun:jsc`, so its own cost is the same 
 - **The arms.**
   The no-plugin arm, `none`, loads the probe alone.
   The plugin arm is `both` unless `pair --plugin-arm` names another: `both` loads pi-envoy then pi-legion, `envoy` pi-envoy alone and `legion` pi-legion alone.
+  `round` runs all four arms, `none`, `envoy`, `legion` and `both`, one start each.
   The probe loads after the plugins in each.
 
 - **The environment**, built from nothing: `PATH` from the caller, `HOME` and `TMPDIR` both set to a new directory, `ANTHROPIC_API_KEY=x`, and the probe's two variables, `PLUGIN_START_MEMORY_SPAWNED_AT` (the spawn's epoch ms) and `PLUGIN_START_MEMORY_OUT` (where it writes).
@@ -60,7 +66,7 @@ The probe imports only node builtins and `bun:jsc`, so its own cost is the same 
 - **The directory.**
   The new directory, `<TMPDIR>/psm-XXXXXX` (`psm-prime-XXXXXX` for `prime`), is the start's HOME.
   It holds `omp`'s stdout and stderr, the probe's reading and an empty `work/` that is the working directory, so no repository's files are read.
-  It is empty when `omp` starts, except for the parse cache that `pair --parse-cache` copies in, and it is removed after the start.
+  It is empty when `omp` starts, except for the parse cache that `pair --parse-cache` or `round` copies in, and it is removed after the start.
 
 - **Stdin** is a pipe the program keeps open and never writes: `omp`'s RPC mode runs while its stdin is open.
 
@@ -80,13 +86,14 @@ The warm-cache measurement takes that parse out of every start:
 
 1. `prime` fills a cache once, from one start with both plugins.
 
-2. `pair --parse-cache` copies that cache into the HOME of each start it runs, the no-plugin arm's included, so no arm parses at start.
+2. `pair --parse-cache` and `round` copy that cache into the HOME of each start they run, the no-plugin arm's included, so no arm parses at start.
 
 The cold variant is `pair` without `--parse-cache`: each start's HOME stays empty and the start parses every extension it loads, the probe included.
+`round` has no cold variant.
 
 ### Which files the cache must hold
 
-`prime` and `pair --parse-cache` check the cache against the files that `omp` parses at start:
+`prime`, `pair --parse-cache` and `round` check the cache against the files that `omp` parses at start:
 
 - `probe.ts`, which every start loads, the no-plugin arm's included;
 
@@ -103,11 +110,11 @@ A packed plugin loads only `.js` files under its `dist/`, so the check covers ex
 
 The program refuses an unknown subcommand, an unknown option, an option given twice, a missing required option, an empty value or a bad value with a message naming it, before it builds or starts anything.
 
-`--omp <path>` is an option of `prime` and `pair`, the subcommands that start `omp`.
+`--omp <path>` is an option of `prime`, `pair` and `round`, the subcommands that start `omp`.
 It names the `omp` binary, default `/opt/omp/bin/omp.real`, the release binary; `/opt/omp/bin/omp` is a wrapper script and would measure that script's launch too.
 It is refused unless it is an executable file.
 
-A plugins directory, the `--plugins <dir>` of `prime` and `pair`, holds `<dir>/pi-envoy` and `<dir>/pi-legion`: a directory `pack` wrote, or `/opt/legion` in a worker pod.
+A plugins directory, the `--plugins <dir>` of `prime`, `pair` and `round`, holds `<dir>/pi-envoy` and `<dir>/pi-legion`: a directory `pack` wrote, or `/opt/legion` in a worker pod.
 It is refused when either plugin has no `package.json`, no nonempty `omp.extensions` list, or an extension entry that does not name a file: Oh My Pi can silently skip a missing manifest entry without printing a load error.
 It is also refused when it holds a `packed.json` that names no full commit sha.
 
@@ -256,7 +263,6 @@ bound 40 MiB: pass|fail
   With `--plugin-arm envoy` or `legion` the plugin arm's name stands where `both` stands here.
 
 - The median of the thirteen no-plugin readings and the median of the thirteen plugin-arm readings: the middle one of each.
-  Thirteen pairs, rather than five, keep the run-to-run spread of the no-plugin arm (a standard deviation of 13.4 MiB over 25 starts) to about 6 MiB in a median, against about 10 MiB for five.
 
 - The plugin arm's median less the no-plugin arm's, which is what the plugins add to a start, and whether that is within the bound.
 
@@ -266,14 +272,139 @@ The exit status is 0 whatever the bound line says: `bound 40 MiB: fail` is a mea
 
 A MiB is 1024 KiB, and each MiB figure is rounded to one decimal; each difference is taken from the unrounded KiB.
 
+### round
+
+```text
+round --plugins <dir> --parse-cache <cache dir> --round 1|2|3|4|5 --out <file.json> [--omp <path>]
+```
+
+Runs one round of four measured starts, one after the other: one start of each arm, in the order the program fixes for round `--round`:
+
+1. `none`, `envoy`, `legion`, `both`
+
+2. `envoy`, `legion`, `both`, `none`
+
+3. `legion`, `both`, `none`, `envoy`
+
+4. `both`, `none`, `envoy`, `legion`
+
+5. `both`, `legion`, `envoy`, `none`
+
+Rounds 1 to 4 put each arm once in each place, and round 5 runs round 1's order backwards.
+No option changes an order.
+Each start runs as a `pair` start runs: a fresh HOME, the same command line for its arm, the same environment, the reading 25 000 ms after the spawn, and the same end.
+`<file.json>` must not exist, and its directory must.
+
+`--parse-cache <cache dir>` is required: `round` has no cold variant.
+`<cache dir>` is refused, before any start, unless it holds `legacy-pi-extension-cache.db` and the `primed.json` that `prime` writes, and unless its cache holds a key for each file the `both` arm parses at start: the probe and both plugins' files, which cover every arm's.
+They are checked against `<dir>` as `prime` checks them.
+Each start's fresh HOME, the `none` arm's included, first gets a copy of that cache at `.omp/cache/`.
+
+`round` prints:
+
+```text
+omp: /opt/omp/bin/omp.real sha256 <hex>
+commit: <full sha> | none (no packed.json in <dir>)
+pi-envoy: @sjawhar/pi-envoy@<version> <dir>/pi-envoy
+pi-legion: @sjawhar/pi-legion@<version> <dir>/pi-legion
+parse cache: <cache dir> (primed <time>)
+round 3: legion, both, none, envoy; reading at 25000 ms after spawn
+arm        anonMiB rssMiB heapMiB heapCapacityMiB extraMiB functions moduleRecords msAfterSpawn
+legion         ...    ...     ...             ...      ...       ...           ...          ...
+both           ...    ...     ...             ...      ...       ...           ...          ...
+none           ...    ...     ...             ...      ...       ...           ...          ...
+envoy          ...    ...     ...             ...      ...       ...           ...          ...
+```
+
+Each reading's line, with the columns of `pair`'s, is printed as its start ends.
+
+A start fails for the reasons a `pair` start fails: a line with `Failed to load extension` on `omp`'s stderr, no reading within 60 000 ms of the spawn or before `omp` exits, or a reading taken more than 1 000 ms after the 25 000 ms mark.
+The round stops at the first failed start, and no later arm starts.
+`round` names the round, the arm and the reason with the last 20 lines of `omp`'s stderr, still writes `<file.json>` with the readings taken before the failure and the failure itself, and exits 1.
+It prints no summary, and `attribute` refuses that file.
+`round` does not retry; the worked example below says when to run a round again.
+
+`<file.json>` holds one object:
+
+- `conditions`: `omp` and `ompSha256`, `plugins`, `versions`, `packedCommit`, `files` (the probe's and both plugins' start files, each with the hash read before the starts), `parseCache` (`{ dir, primed }` with the content of `primed.json`), `round`, `order` (the four arms in the order they start), `argv` (each arm's `omp` command line), `env`, `readingAtMs`, `lateMs` and `time` (when the file was written).
+
+- `readings`: each accepted start's `arm`, `spawnedAtMs` (the epoch ms of its spawn) and the probe's whole `reading`, in the order the starts ran.
+
+- `failure`: `null` when all four starts gave a reading.
+  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed before the start ended, such as a cache copy that failed), `reason` (the message `round` printed) and `reading` (what the probe wrote, such as a late reading, or `null`).
+
+### attribute
+
+```text
+attribute <round1.json> <round2.json> <round3.json> <round4.json> <round5.json> --out <summary.json>
+```
+
+Takes the files of the five rounds of one set, round 1 first, and refuses them, before it prints anything, unless:
+
+- there are exactly five, each holds what `round` writes, and the file in place N holds round N, so no round is missing or given twice;
+
+- no round failed: a file that holds a failure is refused, naming the arm and the first line of the reason;
+
+- each holds every condition `round` writes, in the form `round` writes it: the binary's path and sha256, the plugins directory, both plugins' `name@version`, a full packed commit sha or `null`, the start files with their hashes, the parse cache directory and the whole `primed.json`, a command line for each of the four arms and no other, the variable names, the reading time, the lateness limit and the time it was written.
+  A condition missing from every file is refused, not taken as shared;
+
+- each ran its round's fixed order and holds exactly one reading of each arm, in that order: no arm missing, none twice, no other;
+
+- each reading has its `spawnedAtMs`, and its `anonKiB` is a finite number of at least 0;
+
+- they agree in their conditions: the same `omp` sha256 and command lines, the same `name@version` of each plugin, the same packed commit (or none), the same start files and hashes, the same `primed.json` content, and the same environment variable names, reading time and lateness limit.
+
+`--out <summary.json>` is required and must not exist.
+
+`attribute` prints:
+
+```text
+omp sha256: <hex>
+commit: <full sha> | none (no packed.json)
+pi-envoy: @sjawhar/pi-envoy@<version>
+pi-legion: @sjawhar/pi-legion@<version>
+parse cache: primed <time>
+round      none anonMiB envoy anonMiB legion anonMiB both anonMiB start order
+1                   ...           ...            ...          ... none,envoy,legion,both
+...
+5                   ...           ...            ...          ... both,legion,envoy,none
+median anonMiB none: <n>
+median anonMiB envoy: <n>
+median anonMiB legion: <n>
+median anonMiB both: <n>
+envoy (envoy - none medians): <n> MiB
+legion (legion - none medians): <n> MiB
+overlap (both - envoy - legion + none medians): <n> MiB
+sum (both - none medians): <n> MiB
+```
+
+- One row per round: each arm's `anonKiB` in MiB, and the order the round's starts ran in.
+
+- Each arm's median: the middle one of its five readings.
+
+- Each plugin's part, its own arm's median less the no-plugin arm's: `envoy = median(envoy) - median(none)` and `legion = median(legion) - median(none)`.
+
+- The overlap, `median(both) - median(envoy) - median(legion) + median(none)`: what both plugins together add beyond their two parts.
+  It is signed: below 0 when the two together add less than their parts, above 0 when they add more.
+  A signed overlap is expected, not an error: it is a sum and difference of four medians, not memory that an allocator attributes to either plugin.
+
+- The sum, `median(both) - median(none)`, which the two parts and the overlap add up to.
+
+Each median and each difference is taken from the unrounded KiB, and only the printed figures are rounded, each on its own, so the three printed parts can add up to a figure that differs from the printed sum in the last digit.
+Every figure comes from the five rounds of the one set: `attribute` never subtracts a median of one set from a median of another.
+It applies no bound and prints no pass or fail, and its exit status is 0 whatever the figures are.
+
+It writes `<summary.json>`, one object: `conditions` (`ompSha256`, `argv`, `versions`, `packedCommit`, `files`, `primed`, `env`, `readingAtMs`, `lateMs`), `rounds` (each round's number, `file`, `order`, `anonKiB` by arm, and `record`, the round file's whole content), `medians` (by arm, `anonKiB` and `anonMiB`), `attribution` (`envoyMiB`, `legionMiB`, `overlapMiB` and `bothLessNoneMiB`, unrounded) and `time`.
+
 ## Exit status
 
 - 0: the subcommand did its work.
 
 - 2: it refused its subcommand, an option, a value or an input file, before it built or started anything.
-  A `--parse-cache` that lacks a file the plugin arm parses is refused this way.
+  A `--parse-cache` that lacks a file the plugin arm parses, or for `round` a file the `both` arm parses, is refused this way.
 
 - 1: a build step failed, a start measured nothing, or the cache `prime` filled lacks a file.
+  `round` exits 1 after it has written its file with the failure.
 
 ## Worked example: the warm-cache measurement
 
@@ -317,6 +448,37 @@ Each start's HOME is empty, so each start parses every extension it loads; `pair
 
 ### One plugin alone
 
-To attribute the difference to one plugin, give each of the thirteen `pair` commands the same `--plugin-arm envoy` or `--plugin-arm legion`.
+To measure one plugin alone against the no-plugin arm with thirteen pairs, give each of the thirteen `pair` commands the same `--plugin-arm envoy` or `--plugin-arm legion`.
 The plugin arm then loads that plugin alone, `--order both-first` still means the plugin arm first, and `combine` prints the plugin arm's name where it prints `both`.
 `combine` refuses thirteen files whose plugin arms differ.
+
+## Worked example: a four-arm set
+
+A four-arm set splits what both plugins add to a start into pi-envoy's part, pi-legion's part and their overlap, with the parse cache warm in every start.
+It does not replace the thirteen pairs: only `combine` checks the 40 MiB bound, and `attribute` checks no bound.
+Run each command on its own, one after the other, from the repository root, with no other job running while the set runs:
+
+```bash
+H=scripts/plugin-start-memory/plugin-start-memory.ts
+W="$TMPDIR/start-memory-<head sha>"
+bun "$H" pack --commit <head sha> --out "$W/plugins"
+bun "$H" prime --plugins "$W/plugins" --out "$W/cache"
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 1 --out "$W/round1.json"
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 2 --out "$W/round2.json"
+# … one command for each round up to round5.json, each with its own --round
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 5 --out "$W/round5.json"
+bun "$H" attribute "$W"/round{1..5}.json --out "$W/attribution.json"
+```
+
+1. `pack` and `prime` are those of the warm-cache measurement; one primed cache serves both, since a start copies the cache and never changes it.
+
+2. The five `round` commands run the five rounds, one round per command, rounds 1 to 5 in that order.
+   Each takes under two minutes: four starts of 25 s each, and the ends.
+
+3. `attribute` checks the five files and prints the twenty readings, the four medians and the attribution.
+
+Keep every sample.
+When a start fails, `round` reports it and writes its file with the failure: run that round's command once more into a new file, such as `round3-again.json`, give that file to `attribute` in that round's place, and report the failure with the result.
+Never run a round or a set again to get a better median.
+
+Record the twenty readings (the rows `attribute` prints, or `rounds` in its summary), the full sha of the harness commit that ran, and the bundles' commit (`attribute`'s `commit:` line).

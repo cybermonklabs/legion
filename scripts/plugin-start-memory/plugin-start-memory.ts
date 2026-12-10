@@ -2,18 +2,20 @@
 // process at start. Each measured start runs omp in RPC mode from a fresh HOME and a scrubbed
 // environment, with no plugin or with the plugins, and probe.ts last; the probe reads the
 // process's memory 25 s after the spawn. The work is split into subcommands, so that each command
-// starts at most two omp processes, one after the other. prime and pair are short; pack installs
-// and builds the commit's tree, and can take several minutes:
+// starts at most four omp processes, one after the other. prime, pair and round are short; pack
+// installs and builds the commit's tree, and can take several minutes:
 //
-//   pack     packs both plugins from a commit of this repository as the worker image packs them;
-//   prime    starts omp once with both plugins to fill Oh My Pi's parse cache, checks it, keeps it;
-//   pair     measures one pair of starts, the no-plugin arm and the plugin arm, in the given order;
-//   combine  takes thirteen pairs and prints each arm's median and the difference the plugins make.
+// pack       packs both plugins from a commit of this repository as the worker image packs them;
+// prime      starts omp once with both plugins to fill Oh My Pi's parse cache, checks it, keeps it;
+// pair       measures one pair of starts, the no-plugin arm and the plugin arm, in the given order;
+// combine    takes thirteen pairs and prints each arm's median and the difference the plugins make;
+// round      measures one four-arm round: no plugin, pi-envoy, pi-legion, both, in a fixed order;
+// attribute  takes five rounds and prints each arm's median, each plugin's part and their overlap.
 //
 // README.md beside this file gives every option, the protocol these implement, what the output
 // means and the refusals.
 //
-//   bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine> [options]
+//   bun scripts/plugin-start-memory/plugin-start-memory.ts <subcommand> [options]
 
 import { Database } from "bun:sqlite";
 import {
@@ -97,11 +99,24 @@ type Arm = "none" | PluginArm;
 const ORDERS = ["none-first", "both-first"] as const;
 type Order = (typeof ORDERS)[number];
 /** The orders of the thirteen pairs combine takes, pair 1 first: the no-plugin arm first in the odd
- *  pairs, the plugin arm first in the even ones. Thirteen keep the no-plugin arm's run-to-run spread
- *  (a standard deviation of 13.4 MiB over 25 starts) to about 6 MiB in each median. */
+ *  pairs, the plugin arm first in the even ones. */
 const PAIR_ORDERS: readonly Order[] = Array.from({ length: 13 }, (_, i) =>
   i % 2 === 0 ? "none-first" : "both-first"
 );
+
+/** The four arms of a round, in the order attribute prints them. */
+const ARMS = ["none", "envoy", "legion", "both"] as const satisfies readonly Arm[];
+/** The start order of each of the five rounds attribute takes, round 1 first, fixed before any set
+ *  runs: rounds 1 to 4 put each arm once in each place, and round 5 runs round 1's backwards. */
+const ROUND_ORDERS: readonly (readonly Arm[])[] = [
+  ["none", "envoy", "legion", "both"],
+  ["envoy", "legion", "both", "none"],
+  ["legion", "both", "none", "envoy"],
+  ["both", "none", "envoy", "legion"],
+  ["both", "legion", "envoy", "none"],
+];
+/** The values of round's --round, "1" to "5". */
+const ROUNDS = ROUND_ORDERS.map((_, i) => String(i + 1));
 
 const READING_COLUMNS = [
   "arm",
@@ -174,7 +189,41 @@ interface PairResult {
   differenceMiB: number;
 }
 
+/** What round writes, a round that a failed start ended included. */
+interface RoundResult {
+  conditions: {
+    omp: string;
+    ompSha256: string;
+    plugins: string;
+    versions: Record<PluginDir, string>;
+    packedCommit: string | null;
+    /** The probe's and both plugins' start files, with the hashes read before the starts. */
+    files: StartFile[];
+    parseCache: { dir: string; primed: Primed };
+    round: number;
+    order: readonly Arm[];
+    argv: Record<Arm, string[]>;
+    env: readonly string[];
+    readingAtMs: number;
+    lateMs: number;
+    time: string;
+  };
+  /** Each accepted start's arm, spawn time (epoch ms) and reading, in the order the starts ran. */
+  readings: Array<{ arm: Arm; spawnedAtMs: number; reading: Reading }>;
+  /** The start that failed and ended the round, or null when all four gave a reading. */
+  failure: {
+    arm: Arm;
+    /** null when the start failed before omp was spawned. */
+    spawnedAtMs: number | null;
+    reason: string;
+    /** What the probe wrote, if anything: a late reading, or one beside a load failure. */
+    reading: Reading | null;
+  } | null;
+}
+
 interface Launch {
+  /** Epoch ms of the spawn. */
+  spawnedAtMs: number;
   reading: Reading | null;
   /** How omp ended when it ended before its reading arrived, else null. */
   endedEarly: string | null;
@@ -527,6 +576,11 @@ function ompArgv(omp: string, extensions: string[]): string[] {
   return [omp, ...OMP_FLAGS, ...extensions.flatMap((dir) => ["-e", dir]), "-e", PROBE];
 }
 
+/** The command line of a start of `arm` with the plugins of plugins directory `dir`. */
+function armArgv(omp: string, dir: string, arm: Arm): string[] {
+  return ompArgv(omp, arm === "none" ? [] : PLUGIN_ARMS[arm].map((plugin) => join(dir, plugin)));
+}
+
 /**
  * Starts omp once, with command line `argv` and HOME and TMPDIR at `home`, waits for the probe's
  * reading or omp's end, then ends omp (SIGTERM, SIGKILL after TERM_GRACE_MS) and waits for its
@@ -575,6 +629,7 @@ async function launch(argv: string[], home: string, readAfterLoad: boolean): Pro
   child.stdin.end();
   running = undefined;
   return {
+    spawnedAtMs: spawnedAt,
     reading: existsSync(out) ? (JSON.parse(readFileSync(out, "utf8")) as Reading) : null,
     endedEarly,
     stderr: readFileSync(stderrPath, "utf8"),
@@ -619,6 +674,19 @@ async function withScratch<T>(prefix: string, body: (dir: string) => Promise<T>)
   }
 }
 
+/**
+ * Runs one measured start of command line `argv` in a fresh HOME, which first gets a copy of the
+ * parse cache in `cache`, when there is one, and returns what the start left.
+ */
+async function measure(label: string, argv: string[], cache: string | null): Promise<Launch> {
+  return withScratch("psm-", async (home) => {
+    // Every arm's HOME gets the same cache, the no-plugin arm's too, so no arm parses at start.
+    if (cache !== null) copyCache(cache, join(home, PARSE_CACHE_DIR));
+    progress(`${label}: measuring`);
+    return launch(argv, home, false);
+  });
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
@@ -636,6 +704,21 @@ function row(columns: string[], cells: Array<string | number>, left = 1): string
       return i < left ? String(cell).padEnd(width) : String(cell).padStart(width);
     })
     .join(" ");
+}
+
+/** A start's line under READING_COLUMNS. */
+function readingRow(arm: Arm, reading: Reading): string {
+  return row(READING_COLUMNS, [
+    arm,
+    mib(reading.anonKiB),
+    mib(reading.rssKiB),
+    mib(reading.heapSize / 1024),
+    mib(reading.heapCapacity / 1024),
+    mib(reading.extraMemorySize / 1024),
+    reading.functions,
+    reading.moduleRecords,
+    reading.msAfterSpawn,
+  ]);
 }
 
 function printPlugins(plugins: Plugins): void {
@@ -770,10 +853,7 @@ async function pair(argv: string[]): Promise<void> {
   const ompSha256 = await sha256(omp);
   const arms: Arm[] = order === "none-first" ? ["none", pluginArm] : [pluginArm, "none"];
   const argvs: Record<string, string[]> = {};
-  for (const arm of arms) {
-    const extensions = arm === "none" ? [] : PLUGIN_ARMS[arm].map((dir) => join(plugins.dir, dir));
-    argvs[arm] = ompArgv(omp, extensions);
-  }
+  for (const arm of arms) argvs[arm] = armArgv(omp, plugins.dir, arm);
 
   console.log(`omp: ${omp} sha256 ${ompSha256}`);
   printPlugins(plugins);
@@ -788,26 +868,9 @@ async function pair(argv: string[]): Promise<void> {
   const readings: PairResult["readings"] = [];
   for (const arm of arms) {
     const label = `arm ${arm}`;
-    const reading = await withScratch("psm-", async (home) => {
-      // Every arm's HOME gets the same cache, the no-plugin arm's too, so no arm parses at start.
-      if (parseCache !== null) copyCache(parseCache.dir, join(home, PARSE_CACHE_DIR));
-      progress(`${label}: measuring`);
-      return accept(label, await launch(argvs[arm], home, false), true);
-    });
+    const reading = accept(label, await measure(label, argvs[arm], parseCache?.dir ?? null), true);
     readings.push({ arm, reading });
-    console.log(
-      row(READING_COLUMNS, [
-        arm,
-        mib(reading.anonKiB),
-        mib(reading.rssKiB),
-        mib(reading.heapSize / 1024),
-        mib(reading.heapCapacity / 1024),
-        mib(reading.extraMemorySize / 1024),
-        reading.functions,
-        reading.moduleRecords,
-        reading.msAfterSpawn,
-      ])
-    );
+    console.log(readingRow(arm, reading));
   }
   const anonKiB = Object.fromEntries(readings.map(({ arm, reading }) => [arm, reading.anonKiB]));
   const differenceMiB = (anonKiB[pluginArm] - anonKiB.none) / 1024;
@@ -978,11 +1041,306 @@ async function combine(argv: string[]): Promise<void> {
   }
 }
 
+async function round(argv: string[]): Promise<void> {
+  const { values } = parse("round", argv, ["omp", "plugins", "parse-cache", "round", "out"]);
+  const omp = ompOption(values.omp ?? DEFAULT_OMP);
+  const plugins = readPlugins(required("round", values, "plugins"));
+  const index = Number(oneOf("--round", required("round", values, "round"), ROUNDS));
+  const out = newFile("--out", required("round", values, "out"));
+  // The both arm parses every file the other arms parse, so its files cover the whole round.
+  const files = await startFiles(plugins.dir, PLUGIN_ARMS.both);
+  const parseCache = await readParseCache(required("round", values, "parse-cache"), files);
+  const ompSha256 = await sha256(omp);
+  const order = ROUND_ORDERS[index - 1];
+  const argvs = Object.fromEntries(
+    ARMS.map((arm) => [arm, armArgv(omp, plugins.dir, arm)])
+  ) as Record<Arm, string[]>;
+
+  console.log(`omp: ${omp} sha256 ${ompSha256}`);
+  printPlugins(plugins);
+  console.log(`parse cache: ${parseCache.dir} (primed ${parseCache.primed.time})`);
+  console.log(`round ${index}: ${order.join(", ")}; reading at ${READING_AT_MS} ms after spawn`);
+  console.log(row(READING_COLUMNS, READING_COLUMNS));
+
+  const conditions: Omit<RoundResult["conditions"], "time"> = {
+    omp,
+    ompSha256,
+    plugins: plugins.dir,
+    versions: plugins.versions,
+    packedCommit: plugins.packedCommit,
+    files,
+    parseCache,
+    round: index,
+    order,
+    argv: argvs,
+    env: ENV_NAMES,
+    readingAtMs: READING_AT_MS,
+    lateMs: LATE_MS,
+  };
+  const readings: RoundResult["readings"] = [];
+  const write = (failure: RoundResult["failure"]) => {
+    const result: RoundResult = { conditions: { ...conditions, time: now() }, readings, failure };
+    // "wx" refuses a file that appeared while the starts ran.
+    writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
+    progress(
+      failure === null
+        ? `wrote ${out}`
+        : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
+    );
+  };
+  for (const arm of order) {
+    const label = `round ${index} arm ${arm}`;
+    let launched: Launch | null = null;
+    try {
+      launched = await measure(label, argvs[arm], parseCache.dir);
+      const reading = accept(label, launched, true);
+      readings.push({ arm, spawnedAtMs: launched.spawnedAtMs, reading });
+      console.log(readingRow(arm, reading));
+    } catch (error) {
+      // The round ends at its first failed start, which is not retried; the file keeps what the
+      // round measured before it and why it failed, and attribute refuses it.
+      try {
+        write({
+          arm,
+          spawnedAtMs: launched?.spawnedAtMs ?? null,
+          reason: error instanceof Error ? error.message : String(error),
+          reading: launched?.reading ?? null,
+        });
+      } catch (writeError) {
+        progress(`${out} was not written: ${(writeError as Error).message}`);
+      }
+      throw error;
+    }
+  }
+  write(null);
+}
+
+/**
+ * The first condition round writes that `conditions` lacks or holds in a form round never writes,
+ * by its field and what it is, or null when it holds each. attribute checks this before it
+ * compares the rounds, since a condition that every file lacks would compare as shared.
+ */
+function roundConditionDefect(conditions: RoundResult["conditions"]): string | null {
+  const text = (value: unknown) => typeof value === "string" && value !== "";
+  const texts = (value: unknown) => Array.isArray(value) && value.length > 0 && value.every(text);
+  const sha256 = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  const commit = (value: unknown) =>
+    value === null || (typeof value === "string" && /^[0-9a-f]{40}$/.test(value));
+  const startFiles = (value: unknown) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((file) => text(file?.path) && /^[0-9a-f]+$/.test(String(file?.hash)));
+  const { argv, parseCache } = conditions;
+  const primed = parseCache?.primed;
+  const checks: Array<[string, boolean]> = [
+    ["omp, the binary's path", text(conditions.omp)],
+    ["ompSha256, the binary's sha256", sha256(conditions.ompSha256)],
+    ["plugins, the plugins directory", text(conditions.plugins)],
+    [
+      "versions, each plugin's name@version",
+      PLUGINS.every(({ dir }) => text(conditions.versions?.[dir])),
+    ],
+    ["packedCommit, a full commit sha or null", commit(conditions.packedCommit)],
+    ["files, each start file's path and hash", startFiles(conditions.files)],
+    ["parseCache.dir, the parse cache directory", text(parseCache?.dir)],
+    [
+      "parseCache.primed, the content of primed.json",
+      typeof primed === "object" &&
+        primed !== null &&
+        text(primed.plugins) &&
+        commit(primed.commit) &&
+        text(primed.omp) &&
+        sha256(primed.ompSha256) &&
+        startFiles(primed.files) &&
+        text(primed.time),
+    ],
+    [
+      "argv, the omp command line of each of the four arms and no other",
+      typeof argv === "object" &&
+        argv !== null &&
+        Object.keys(argv).length === ARMS.length &&
+        ARMS.every((arm) => texts(argv[arm])),
+    ],
+    ["env, the names of the variables omp got", texts(conditions.env)],
+    [
+      "readingAtMs, the reading time",
+      Number.isFinite(conditions.readingAtMs) && conditions.readingAtMs > 0,
+    ],
+    ["lateMs, the lateness limit", Number.isFinite(conditions.lateMs) && conditions.lateMs >= 0],
+    ["time, when round wrote the file", text(conditions.time)],
+  ];
+  return checks.find(([, held]) => !held)?.[0] ?? null;
+}
+
+/**
+ * The round file at `path`, given as round `position`, refused unless round wrote it whole: every
+ * condition round writes, that round's fixed order, no failure, and one reading of each arm in that
+ * order, each with its spawn time and an anonKiB that is a finite number of at least 0.
+ */
+function readRound(path: string, position: number): RoundResult {
+  let result: RoundResult;
+  try {
+    result = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new UsageError(`${path} cannot be read as JSON: ${(error as Error).message}`);
+  }
+  const conditions = result?.conditions;
+  if (
+    typeof conditions !== "object" ||
+    conditions === null ||
+    !Array.isArray(conditions.order) ||
+    !Array.isArray(result.readings) ||
+    result.failure === undefined
+  ) {
+    throw new UsageError(`${path} is not a file round wrote`);
+  }
+  const label = `round ${position}, ${path},`;
+  if (conditions.round !== position) {
+    throw new UsageError(
+      `${label} holds round ${JSON.stringify(conditions.round)}; the files must be rounds 1 to ${ROUND_ORDERS.length}, in that order`
+    );
+  }
+  if (result.failure !== null) {
+    throw new UsageError(
+      `${label} ended when its start of arm ${result.failure.arm} failed, so it lacks a reading; run round ${position} again into a new file. The failure: ${String(result.failure.reason).split("\n")[0]}`
+    );
+  }
+  const defect = roundConditionDefect(conditions);
+  if (defect !== null) {
+    throw new UsageError(`${label} has no usable conditions.${defect}, which round writes`);
+  }
+  const order = ROUND_ORDERS[position - 1];
+  if (JSON.stringify(conditions.order) !== JSON.stringify(order)) {
+    throw new UsageError(
+      `${label} ran ${conditions.order.join(", ")}; round ${position} runs ${order.join(", ")}`
+    );
+  }
+  const arms = result.readings.map((entry) => String(entry?.arm));
+  if (JSON.stringify(arms) !== JSON.stringify(order)) {
+    throw new UsageError(
+      `${label} holds readings of ${arms.join(", ") || "no arm"}; it must hold one reading of each arm, in the order ${order.join(", ")}`
+    );
+  }
+  for (const { arm, spawnedAtMs, reading } of result.readings) {
+    if (!Number.isFinite(spawnedAtMs)) {
+      throw new UsageError(`${label} arm ${arm} has no usable spawnedAtMs, which round writes`);
+    }
+    const kib: unknown = reading?.anonKiB;
+    if (typeof kib !== "number" || !Number.isFinite(kib) || kib < 0) {
+      throw new UsageError(
+        `${label} arm ${arm}'s anonKiB is ${typeof kib === "number" ? kib : JSON.stringify(kib)}, not a finite number of at least 0`
+      );
+    }
+  }
+  return result;
+}
+
+/** The conditions the five rounds must share, by the name a refusal gives each. */
+function roundShared(result: RoundResult): Record<string, unknown> {
+  const { conditions } = result;
+  return {
+    "omp sha256": conditions.ompSha256,
+    "omp command lines": conditions.argv,
+    "plugin versions": conditions.versions,
+    "packed commit": conditions.packedCommit,
+    "start files and their hashes": conditions.files,
+    "parse cache (its primed.json)": conditions.parseCache.primed,
+    "environment variable names": conditions.env,
+    "reading time and lateness limit": [conditions.readingAtMs, conditions.lateMs],
+  };
+}
+
+async function attribute(argv: string[]): Promise<void> {
+  const { values, positionals } = parse("attribute", argv, ["out"], true);
+  const out = newFile("--out", required("attribute", values, "out"));
+  if (positionals.length !== ROUND_ORDERS.length) {
+    throw new UsageError(
+      `attribute takes exactly ${ROUND_ORDERS.length} round files, round 1 first; it was given ${positionals.length}`
+    );
+  }
+  const files = positionals.map((value) => resolve(value));
+  const rounds = files.map((file, i) => readRound(file, i + 1));
+  const first = roundShared(rounds[0]);
+  rounds.forEach((result, i) => {
+    for (const [name, value] of Object.entries(roundShared(result))) {
+      if (JSON.stringify(value) !== JSON.stringify(first[name])) {
+        throw new UsageError(
+          `round ${i + 1}, ${files[i]}, differs from round 1 in its ${name}: ${JSON.stringify(value)}, not ${JSON.stringify(first[name])}`
+        );
+      }
+    }
+  });
+
+  const rows = rounds.map((result, i) => ({
+    round: i + 1,
+    file: files[i],
+    order: result.conditions.order,
+    // readRound has checked that the round holds one reading of each arm.
+    anonKiB: Object.fromEntries(
+      result.readings.map(({ arm, reading }) => [arm, reading.anonKiB])
+    ) as Record<Arm, number>,
+    record: result,
+  }));
+  const medians = Object.fromEntries(
+    ARMS.map((arm) => [arm, median(rows.map((r) => r.anonKiB[arm]))])
+  ) as Record<Arm, number>;
+  // Each part is taken from the unrounded median KiB; the three add up to both less none.
+  const attribution = {
+    envoyMiB: (medians.envoy - medians.none) / 1024,
+    legionMiB: (medians.legion - medians.none) / 1024,
+    overlapMiB: (medians.both - medians.envoy - medians.legion + medians.none) / 1024,
+    bothLessNoneMiB: (medians.both - medians.none) / 1024,
+  };
+
+  const { conditions } = rounds[0];
+  const columns = ["round", ...ARMS.map((arm) => `${arm} anonMiB`), "start order"];
+  console.log(`omp sha256: ${conditions.ompSha256}`);
+  console.log(`commit: ${conditions.packedCommit ?? "none (no packed.json)"}`);
+  for (const { dir } of PLUGINS) console.log(`${dir}: ${conditions.versions[dir]}`);
+  console.log(`parse cache: primed ${conditions.parseCache.primed.time}`);
+  console.log(row(columns, columns));
+  for (const r of rows) {
+    const cells = ARMS.map((arm) => mib(r.anonKiB[arm]));
+    console.log(row(columns, [r.round, ...cells, r.order.join(",")]));
+  }
+  for (const arm of ARMS) console.log(`median anonMiB ${arm}: ${mib(medians[arm])}`);
+  console.log(`envoy (envoy - none medians): ${attribution.envoyMiB.toFixed(1)} MiB`);
+  console.log(`legion (legion - none medians): ${attribution.legionMiB.toFixed(1)} MiB`);
+  console.log(
+    `overlap (both - envoy - legion + none medians): ${attribution.overlapMiB.toFixed(1)} MiB`
+  );
+  console.log(`sum (both - none medians): ${attribution.bothLessNoneMiB.toFixed(1)} MiB`);
+
+  const summary = {
+    conditions: {
+      ompSha256: conditions.ompSha256,
+      argv: conditions.argv,
+      versions: conditions.versions,
+      packedCommit: conditions.packedCommit,
+      files: conditions.files,
+      primed: conditions.parseCache.primed,
+      env: conditions.env,
+      readingAtMs: conditions.readingAtMs,
+      lateMs: conditions.lateMs,
+    },
+    rounds: rows,
+    medians: Object.fromEntries(
+      ARMS.map((arm) => [arm, { anonKiB: medians[arm], anonMiB: Number(mib(medians[arm])) }])
+    ),
+    attribution,
+    time: now(),
+  };
+  writeFileSync(out, `${JSON.stringify(summary, null, 2)}\n`, { flag: "wx" });
+  progress(`wrote ${out}`);
+}
+
 const COMMANDS: Record<string, (argv: string[]) => Promise<void>> = {
   pack,
   prime,
   pair,
   combine,
+  round,
+  attribute,
 };
 
 async function main(argv: string[]): Promise<void> {
