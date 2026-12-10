@@ -873,9 +873,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store a message for the session: %v", err)
 	}
-	if frame := standIn.receive(t, 1)[0]; frame.item.EventID != item.EventID {
-		t.Fatalf("the session was relayed event %q, want %q", frame.item.EventID, item.EventID)
-	}
+	requireFrames(t, standIn.receive(t, 1), item)
 	listener.waitHealthy(t)
 	if output := listener.Output.String(); strings.Contains(strings.ToLower(output), "permissions violation") {
 		t.Fatalf("the server refused the listener a subject:\n%s", output)

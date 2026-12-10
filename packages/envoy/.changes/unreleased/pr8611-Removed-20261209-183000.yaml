@@ -7,7 +7,8 @@ body: |-
     service answers a listener with) still holds the bucket's reads, for a listener of an earlier
     release that reads with them, so this release changes no rendered user and replaces no VM hub.
     `github.com/sjawhar/envoy/legiontasks` keeps only `Bucket`: its task-value codec (`Value`,
-    `Decode`), `Epoch`, `OwnedBy`, `Stream` and the task frame's header names are gone.
+    `Decode`), `Epoch`, `OwnedBy`, `Stream`, and the task frame's header names and values
+    (`HeaderClaim`, `HeaderEpoch`, `HeaderRevision`, `HeaderOp`, `OpPut`, `OpDelete`) are gone.
 time: 2026-12-09T18:30:00Z
 custom:
     Issue: pr8611
