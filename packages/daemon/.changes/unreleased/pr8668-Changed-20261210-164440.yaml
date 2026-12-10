@@ -11,4 +11,4 @@ body: |-
     App approves it.
 time: 2026-12-10T16:44:40Z
 custom:
-    Issue: review-app-workflows-write
+    Issue: pr8668
