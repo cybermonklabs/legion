@@ -445,14 +445,18 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
 They also count each message the notification stream stores, once, with its recipients and its size ("Recipients of a stored message", below), and the acknowledgements, the floor and the messages the floor passed of each service durable ("Service durables", below).
+They also count the traffic of the listener and the other Envoy programs that store or call: webhook deliveries, registrations and sessions, role sends, relay replies, logical publishes and each program's JetStream API requests ("Labels kept whole" and the sections after it, below).
 The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
 Dispatch (`cmd/dispatch`) serves its acknowledgement series on its own `/metrics`.
-No label holds a session id, a role name or a topic: each label below, but the renamed durable counter's `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
+Dispatch serves its logical publishes and its JetStream API series there too, and Dispatch's `redeliver-webhooks` mode, envoy-mcp (`cmd/mcp`) and natstail (`cmd/natstail`) serve their JetStream API series on a `/metrics` of their own ("JetStream API requests", below).
+No label holds a session id, a role name, a topic or a hook URL: each label below, but the renamed durable counter's `delivery_status` and the labels kept whole ("Labels kept whole", below), takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
+The one exception is the JetStream API counter bank's counters, which serve each combination from its first count in the lifetime ("The counter bank", below).
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 The committed totals `envoy_stream_messages_uncounted_total`, `envoy_service_durable_floor_passed_messages_total` and `envoy_service_durable_uncounted_total` are the exception to both rules.
 Each is one count of the stream, which every listener that holds its committed record serves, so a fleet reading takes its largest value and never adds them.
 A listener serves these totals and the two census baseline gauges only from a committed record it holds, and serves no sample, not 0, before it holds one.
 A listener that may not run the census ("The counting listener", below) serves no `envoy_stream_` series, and no `envoy_service_durable_` series but the acknowledgements.
+A reading takes the JetStream API counter bank's series per process lifetime, between two cuts of that lifetime ("The counter bank", below).
 
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
 | --- | --- | --- | --- | --- | --- |
@@ -491,6 +495,30 @@ A listener that may not run the census ("The counting listener", below) serves n
 | `envoy_census_record_sequence_issued` | listener | gauge | none | the highest census record sequence number the process issued, each number issued before its record is written ("Census records") | per process, read with that process's lifetime below |
 | `envoy_jetstream_api_lifetime_id` | listener | gauge | `part`: `0`, `1`, `2`, `3` | the id of the process's lifetime as four unsigned 32-bit parts, part 0 the id's first 8 hexadecimal digits; registered once from the process's one identity (`metrics.RegisterProcessLifetime`), which the JetStream API counter bank serves beside its counters too | per process: the four parts give back the 128-bit id exactly |
 | `envoy_jetstream_api_lifetime_start_seconds` | listener | gauge | none | the UTC time the process's lifetime started, in Unix seconds | per process |
+| `envoy_webhook_deliveries_total` | listener | counter | `route`: `github`, `slack`; `event`; `action`: the action list's values ("The action list", below), `none`, `other`; `hook`; `result`: `published`, `ci_recorded`, `ignored`, `refused`, `failed`, `other`; `route`, `event` and `hook` kept whole ("Labels kept whole", below) | each webhook delivery whose signature verifies, once, before the CI branch returns ("Webhook deliveries", below) | sum |
+| `envoy_webhook_refused_total` | listener | counter | `route`; `reason`: `missing_headers`, `invalid_signature`, `other` | each webhook delivery the route refuses at its header or signature check, with no event and no hook | sum |
+| `envoy_webhook_body_bytes` | listener | histogram | `route` | the body size, in bytes, of each delivery `envoy_webhook_deliveries_total` counts | sum of the buckets |
+| `envoy_webhook_body_bytes_max` | listener | gauge | `route` | the largest body size of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
+| `envoy_ci_observations_total` | listener | counter | `outcome`: `new`, `transition`, `repeat`, `other` | each check observation of a webhook delivery that the CI record folds, by what the record decided ("Webhook deliveries", below) | sum |
+| `envoy_registrations_total` | listener | counter | `plugin`, `plugin_version`: kept whole; `resume`: `yes`, `no`, `other` | each registration, once, on the listener that admits it; `yes` for one that carries a resume point (`delivery.resume`) | sum |
+| `envoy_live_sessions` | listener | gauge | `plugin`; `plugin_version` | this machine's live sessions, reported only by the process that holds the machine's durable binding, and only while its binding evidence is fresh ("Registrations and live sessions", below) | sum |
+| `envoy_roles_held` | listener | gauge | none | the roles this machine's sessions hold, reported as `envoy_live_sessions` is | sum |
+| `envoy_session_starts_total` | listener | counter | none | each registration that creates its session's record | sum |
+| `envoy_session_ends_total` | listener | counter | `how`: `clean_stop`, `reaped`, `expired`, `other` | each end of a session's record, by how it ended ("Registrations and live sessions", below) | sum |
+| `envoy_session_topics` | listener | histogram | none | the topic count of each admitted registration | sum of the buckets |
+| `envoy_session_topics_max` | listener | gauge | none | the largest topic count of the last 2 minutes, 0 for a window with none | maximum |
+| `envoy_role_sends_total` | listener | counter | `path`: `publish`, `send_mark`, `core_lane`, `other`; `caller`: `session`, `daemon`, `dispatch`, `service`, `shared_token`, `core_unverified`, `other` | each role send, by its path and its caller's class, each with one log line that names its caller ("Role sends", below) | sum |
+| `envoy_relay_replies_total` | listener | counter | `word`: `received`, `progress`, `done`, `nak`, `other` | each reply on a relay frame's reply subject, once, by its word ("Relay replies", below) | sum |
+| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `other` | each logical publish, once, where its producer begins it ("Logical publishes", below) | sum |
+| `envoy_logical_publish_records_total` | listener, Dispatch | counter | `producer` | each record a logical publish stored | sum |
+| `envoy_logical_publish_retries_total` | listener, Dispatch | counter | `producer` | each resend or back-off within a logical publish that stored no record | sum |
+| `envoy_jetstream_api_attempts_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`: each family of "JetStream API families and callers", below; `origin`: `sdk`, `raw`, `other`; `caller`: the callers of the same section | each JetStream API request attempt: A of the counter bank ("JetStream API requests", below) | per process lifetime, between two cuts ("The counter bank", below) |
+| `envoy_jetstream_api_answers_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`; `origin`; `caller`; `code`: `none`, each numeric `err_code` of the pinned server's schema, the `DIRECT.GET` statuses `404`, `408`, `412`, `413` and `500`, and `other` ("JetStream API families and callers", below) | each answer to a counted attempt, by its code: R, summed over the codes | as the attempts |
+| `envoy_jetstream_api_raw_refusals_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`; `caller`; `cause`: `draining`, `max_payload`, `reconnect_buffer`, `other` | each proved no-publish refusal of a raw attempt that its boundary counted: F | as the attempts |
+| `envoy_jetstream_operation_outcomes_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `caller`; `kind`: `api`, `publish`, `other`; `outcome`: `success`, `coded_error`, `returned_error`, `other`; `code` | each inventoried repository operation's final returned outcome, once, apart from every request count | sum |
+| `envoy_jetstream_api_unresolved_balance` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | `family` | B = A − R − F at the bank's cut: unresolved observation evidence, never a count of requests in flight | per process lifetime, at its cut |
+| `envoy_jetstream_api_cut_timestamp_seconds` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | none | the UTC wall-clock time, in Unix seconds, of the cut that the bank's series of this scrape were copied at | per process |
+| `envoy_jetstream_api_cut_valid` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | none | 1 for a coherent cut; 0 for a cut with R + F > A for a family, an overflowed counter or an invalid timestamp, which a reading takes as no cut | per process |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -730,7 +758,7 @@ A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 ### Maximum gauges
 
 A histogram registered with a maximum also serves `<name>_max`: for each label set, the largest observation of the last 2 minutes, exact over a sliding window on the caller's clock, and 0 for a window with no observation.
-The probe's `envoy_probe_send_to_receipt_seconds` has one, and so do the census's `envoy_stream_message_recipients` and `envoy_stream_message_size_bytes`; the listener's other histograms keep their series and serve no maximum.
+The probe's `envoy_probe_send_to_receipt_seconds` has one, and so do the census's `envoy_stream_message_recipients` and `envoy_stream_message_size_bytes`, the webhook routes' `envoy_webhook_body_bytes` and the registrations' `envoy_session_topics`; the listener's other histograms keep their series and serve no maximum.
 The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
 
 ### Subject families
@@ -839,6 +867,234 @@ A listener's growth across a change of counting listener is its final total less
 `envoy_service_durable_ack_floor{durable}` is the position series: each durable's `AckFloor.Stream`, never its consumer sequence, from each paged read of the consumer list (`CONSUMER.LIST`, 256 consumers a page, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL`, 5 minutes by default).
 For the durables of one value, such as every `legion-go-<project>-wake`, it is the lowest floor, the one furthest behind.
 Only the census holder serves it, and the other listeners serve no sample.
+
+### Labels kept whole
+
+A label whose values a reading needs whole keeps each value, with no list in code and no `other`: the registration series' `plugin` and `plugin_version`, and the webhook series' `route`, `event` and `hook`.
+None of them holds a session id, a role name, a topic or a hook URL, and each has few values, so its series stay few:
+
+| Label | Its values | Expected count |
+| --- | --- | --- |
+| `plugin` | the plugin a registration names | 3 today, the deployed plugins (dispatch://INFRA-6725/artifact/measure-md, 3.7) |
+| `plugin_version` | the build of its plugin a registration names | one for each deployed version of each plugin |
+| `route` | the webhook route: `github` or `slack` | 2 |
+| `event` | a GitHub delivery's `X-GitHub-Event`; a Slack delivery's kind, `contracts.SlackKind`: `mention` or `message` | 18: the 16 events of the action list (below) and the 2 Slack kinds |
+| `hook` | a GitHub delivery's `X-GitHub-Hook-ID`; `none` for a Slack delivery | 2: the App's one webhook (dispatch://INFRA-8421/spec) and `none` |
+
+A registration from a client that predates the plugin fields names no plugin and no version, and counts under the empty value of each.
+
+### Webhook deliveries
+
+`envoy_webhook_deliveries_total{route, event, action, hook, result}` counts each delivery whose signature verifies, once, in the webhook handler (`internal/webhook`).
+It counts before the CI branch returns, the branch where a pull request's check events update the CI record and publish nothing (`contracts.GithubCIObservations`), so the deliveries that feed the CI record, about 91% of all deliveries (dispatch://INFRA-6725/artifact/measure-md, 7.5), count too.
+`action` is the payload's `action`, read for every verified GitHub delivery, through the action list (below): `none` for an event whose schema names no action, such as `push`, `status` and `ping`, and `other` for an action outside the list.
+A Slack delivery's `action` and `hook` are `none`.
+`result` says what the handler did with the delivery:
+
+- `published`: it published the delivery's envelopes, the delivery's logical publish ("Logical publishes", below).
+
+- `ci_recorded`: the CI branch took the delivery's check observations, and nothing was published.
+
+- `ignored`: it published no envelope and recorded nothing.
+
+- `refused`: it refused the delivery after the signature verified: a body that is no JSON, or a GitHub envelope that fails validation, each answered 400.
+
+- `failed`: its CI record or an envelope's publish failed, and the handler answered 503, so GitHub delivers it again; each redelivery counts as a delivery of its own.
+
+- `other`: a result outside the list.
+
+A delivery that the route refuses before its signature verifies counts in `envoy_webhook_refused_total{route, reason}` instead, with no event and no hook, so no unsigned header becomes a label value.
+Its `reason` is `missing_headers` for a GitHub delivery with no `X-GitHub-Delivery` or no `X-GitHub-Event` header (400), `invalid_signature` for a signature that does not check (401, `verify.Github` or `verify.Slack`), or `other`.
+`envoy_webhook_body_bytes{route}` observes the body size of each delivery that `envoy_webhook_deliveries_total` counts.
+
+`envoy_ci_observations_total{outcome}` counts each check observation of a webhook delivery that the CI record folds (`cistore.Store.Record`), by what the record's rules (`applyCheckRun`) decided: `new` for a check the record did not hold, `transition` for a held check whose state changed, `repeat` for an observation the record holds already, a redelivery or a duplicate, and `other` for a decision outside the list.
+
+### The action list
+
+The `action` label takes its values from one list in code (`internal/webhook/githubactions.go`): for each event of `appEvents`, every action that `octokit/webhooks`' schema names at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`, the commit dispatch://INFRA-8421 pins.
+An event's actions are the names of its files `payload-schemas/api.github.com/<event>/<action>.schema.json`, and an event whose directory holds only `event.schema.json` has no action, so its deliveries count as `none`.
+An action outside the list counts as `other`, so `other` takes only an action that the schema does not name.
+`appEvents` is the union of the events that the App's webhook delivers and the events that an approved spec subscribes the App to, each entry with its source beside it:
+
+| Event | Source |
+| --- | --- |
+| `check_run` | the App's live events (`gh api /apps/legion-envoy --jq .events`, read on 2026-12-07) |
+| `check_suite` | the App's live events |
+| `issues` | the App's live events |
+| `issue_comment` | the App's live events |
+| `merge_group` | the App's live events |
+| `pull_request` | the App's live events |
+| `pull_request_review` | the App's live events |
+| `pull_request_review_comment` | the App's live events |
+| `push` | the App's live events |
+| `status` | the App's live events |
+| `workflow_run` | the App's live events |
+| `installation` | the events GitHub sends every App, whatever it subscribes |
+| `installation_repositories` | the events GitHub sends every App |
+| `github_app_authorization` | the events GitHub sends every App |
+| `ping` | the events GitHub sends every App |
+| `workflow_job` | the approved spec that subscribes the App to it: R7 of dispatch://INFRA-8063/spec; its actions at the commit are `completed`, `in_progress`, `queued` and `waiting` |
+
+The schema's event directories and action files at that commit are committed fixtures, and a test reads the list in code against them: it fails, naming the event and the action, for an action the schema names that the list lacks and for one the list holds that the schema does not name.
+The App's manifest, `scripts/github-apps/envoy.json`, subscribes 9 of these events (`default_events`), each among the App's live events, and a test holds that.
+dispatch://INFRA-8421's corpus takes its mix of events and actions from this list, so the label and the corpus read one source.
+
+### Registrations and live sessions
+
+`envoy_registrations_total{plugin, plugin_version, resume}` counts each registration on the listener that admits it, so each request counts once; `resume` is `yes` for a registration that carries a resume point (`delivery.resume`) and `no` for one that does not.
+`envoy_session_starts_total` counts each registration that creates its session's record.
+`envoy_session_ends_total{how}` counts each end of a session's record, by how it ended: `clean_stop` for a clean stop (`DELETE /v1/sessions/{session_id}`), `reaped` for a record the session reaper deleted past the gone horizon (`session.SessionRegistry.ReapSessions`), `expired`, or `other`.
+`envoy_session_topics` observes the topic count of each admitted registration; a session registers about every 103 s (dispatch://INFRA-6725/artifact/measure-md, 6.4), so each session weighs alike.
+
+`envoy_live_sessions{plugin, plugin_version}` and `envoy_roles_held` report this machine's live sessions and the roles they hold.
+Only the process that holds the machine's durable binding reports them, so two processes of one machine id, as in a rolling deploy, report the machine's sessions once.
+The collector reads the owned state that `sessionRelays.setOwned` keeps, and makes no second ownership flag.
+It reports a sample only while the process holds the binding, has not begun to stop, and holds positive binding evidence younger than 90 seconds.
+With no evidence, expired evidence or the binding not held, it reports no sample, not 0.
+
+Positive binding evidence comes from two places:
+
+- Each successful bind or rebind, which publishes its evidence into the listener's holder for its binds before its unchanged `setOwned(true)` ("Relay log records", below).
+
+- Each successful `ConsumerInfo` read of the machine's durable, for the current binding generation and subscription subject, that does not find the durable unbound (`durableUnbound`), stamped with the time the read started on the monotonic clock, not the time it completed.
+  An answer for an older binding generation or another subscription subject is ignored.
+
+A failed read never renews the evidence, and neither does a probe that returns nil after an unclassified error or an interrupted confirmation wait, nor a health pass that stops at a cache failure.
+The 90-second bound is checked each time `/metrics` collects the gauges, not by the self-health monitor, and no probe is added for it.
+Ninety seconds allows the monitor's 30-second cadence and a normally bounded probe, without taking that cadence as a deadline.
+So after an unclean loss of the binding, the old process's contribution stays only until 90 seconds after its last positive evidence, and its first collection after that reports none; until then, a fleet reading can count the machine's sessions in both processes.
+While confirmation fails or is skipped, a holder's gauges can undercount once its evidence expires.
+The evidence and its expiry change no delivery: every return, wait, retry, rebuild and `setOwned` transition of the binding stays as it was, and an expiry sends no NATS request and changes no relay state.
+
+### Role sends
+
+`envoy_role_sends_total{path, caller}` counts each role send once, by its path: `publish` for a role publish (`sendToRole`), `send_mark` for a send to a role (`answerRoleSend`), `core_lane` for the core role lane (`coreNATSDeliveryHandler`, `resolveRoleForward`), or `other`.
+Its `caller` is the class of the caller:
+
+- `session`: a broker token.
+
+- `daemon`: a daemon caller (`daemonCaller`).
+
+- `dispatch`: the verified Dispatch principal.
+
+- `service`: another OIDC or Google identity.
+
+- `shared_token`: the shared token.
+
+- `core_unverified`: the core lane, which names its caller only in the envelope's unverified `SourceSession`.
+
+- `other`: a class outside the list.
+
+Each role send writes one INFO line, `listener role send caller`, with the caller's class, its principal or session, and the path.
+
+### Relay replies
+
+`envoy_relay_replies_total{word}` counts each reply on a relay frame's reply subject once, by its word: `received`, `progress`, `done` and `nak` (`bus.RelayReply*`), and `other` for any other word.
+The relay's reply handler (`sessionRelays.onReply`) counts a reply in the relay record that holds the reply's token, found by that token, so a session's two relays never count each other's replies.
+A reply whose token no record holds, as one to a frame whose relay ended and whose record the relay finisher dropped, counts once by its word too.
+The answer that the edge's relay socket writes itself for a frame it withholds (`Envoy-Relay-Answer: withheld`, "Receipts and the boundary", above) is no session's reply and counts nothing here: the relay counts it as its refusal.
+The count changes neither the outcome counts nor how the relay handles a reply.
+
+### Logical publishes
+
+`envoy_logical_publishes_total{producer, transport}` counts each logical publish once, where its producer begins it:
+
+- `listener_publish`: a request to `POST /v1/messages/publish` (`publishHandler`).
+
+- `listener_send`: a request to `POST /v1/messages/send` (`sendHandler`).
+
+- `webhook`: a verified GitHub or Slack delivery that enters its envelope-publish handling, begun once before its envelope loop, so a delivery that makes several envelopes, as a comment that mentions the trigger does, is one logical publish.
+
+- `dispatch_outbox`: an event of Dispatch's outbox, at its event boundary.
+
+- `other`: a producer outside the list.
+
+`transport` is the path the producer chose: `core` for core NATS, `jetstream` for the stream, or `other`.
+`envoy_logical_publish_records_total{producer}` counts the records the operation actually stored, every envelope's topic, rename and session copies together: a copy the stream already held counts no record, and a resend's duplicate counts as stored, as `publishResult` (`internal/webhook`) reads the stream's answer.
+`envoy_logical_publish_retries_total{producer}` counts each resend or back-off of the bus within the operation that stored no record.
+A CI-only webhook delivery and an ignored one publish no envelope and add no logical publish.
+A repeated HTTP delivery is a new handling and another logical publish, which can store no record, since the stream deduplicates it.
+Internal wakes, kept copies, cursors, resume records, exceptions and frames are no logical publishes; the census counts their stored records ("Recipients of a stored message", below).
+
+### JetStream API requests
+
+A JetStream API request is each message a program sends on `$JS.API.` other than `$JS.API.CONSUMER.MSG.NEXT.`, which goes through `PublishRequest` and reaches no trace callback.
+A stream publish adds no API request, and a `CONSUMER.MSG.NEXT` adds no attempt, no answer and no refusal, a denied one included.
+Each counted program observes three sets apart, by API family, with no patched nats.go and no state or id for each request:
+
+- SDK requests: each `ClientTrace.RequestSent` of a legacy or a typed JetStream context counts one attempt, and each `ResponseReceived` counts one answer by its code, `none` for an answer with no error; nothing else counts an SDK attempt or answer, and both have `origin="sdk"` and `caller="none"`.
+  This covers direct calls, compound methods, internal lookups, the requests of an ordered consumer's reset, cleanups and retries: each retry the SDK sends is one more attempt.
+  No outer SDK return classifies an individual request or gives it a repository caller.
+
+- Raw requests: a one-request sender of this repository that goes through neither trace counts its attempt, its answer by code and its proved no-publish refusal at its own send and reply boundary, with `origin="raw"` and its caller.
+  A refusal counts only against an attempt that the same boundary counted, and a validation exit before the boundary sends nothing and is an operation outcome only.
+
+- Repository operations: each inventoried operation of this repository, such as `namedRequests.AddConsumer`, counts its final returned outcome once in `envoy_jetstream_operation_outcomes_total`, with its caller: `success`, `coded_error` for a returned coded API error, or `returned_error` for another returned error, and its `kind`, `api` or `publish`.
+  Its code describes the returned value, never an answer the server gave an individual request, and one operation is not one request.
+
+No set is added to or subtracted from another: an operation outcome enters no request count, and no request count stands for operations.
+An SDK request that gets no response callback, as at a timeout, a no-responders, a permission denial or a closed connection, gives no answer and no refusal, and stays in the unresolved balance B ("The counter bank", below).
+
+A counted use of a listing method of the legacy context (`ConsumerNames`, `ConsumersInfo`, `StreamNames`, `Streams` and the like) would lose its pages: in nats.go v1.55.0 each builds a context of its own that drops the trace, and hides a page that gets no answer by closing its channel.
+So `migrateLegacyConsumerFilters` lists consumers with a paginated request of this repository's own, `$JS.API.CONSUMER.NAMES` with its offset, on the connection that installs the stream.
+Each page is a raw attempt of the caller `stream_subjects`, and a coded, denied or unanswered page returns its failure to the migration, which never reads a failed list as an empty one.
+
+The counting is observation only.
+It adds no preflight refusal, request serialization, context substitution, early return, wait or retry, and keeps each request's options, context, timeouts, returned value and error, so a program's requests behave the same with the counts on and off.
+The SDK observer is the trace alone, on every context factory (`bus.JetStreamOn` for a legacy context, `bus.NewJetStreamOn` for a typed one, `wrapKeyValue`'s typed handle and each context the SDK derives from it), the raw observer is the one-request sender alone, and an operation counts at its one boundary of the inventory, so no delegate above or below it counts it again.
+
+The counted programs are the listener, with its main and edge connections, Dispatch's server, Dispatch's `redeliver-webhooks` mode, envoy-mcp and natstail.
+Each keeps its counts in its own registry and serves them on its `/metrics`; natstail and the `redeliver-webhooks` sweep serve theirs on the address `ENVOY_METRICS_ADDR` names, when it is set (`internal/metrics.Serve`).
+Each counted process sends its requests under an inbox prefix of its own, `ENVOY_INBOX_PREFIX` for the listener, envoy-mcp and natstail and `DISPATCH_NATS_INBOX_PREFIX` for Dispatch's server and sweep, so a recorder of `$JS.API.>` (`internal/jsapitap`) gives each request to its program by its reply subject.
+Dispatch's agent-stream connection, the probe and the broker connect with `bus.Dial` and are no API clients, and dispatch-seed and natsprobe use NATS with no JetStream: none of them counts.
+
+### JetStream API families and callers
+
+The `family` label is a request's operation: the tokens of its subject after `$JS.API.`, without the stream, bucket, consumer or reply inbox it names.
+One table in code (`internal/bus/jsapi.go`) gives each request its family, and the SDK and raw observers and the recorder's readings use that one table: `INFO` (the account's information), `STREAM.CREATE`, `STREAM.UPDATE`, `STREAM.INFO`, `STREAM.DELETE`, `STREAM.PURGE`, `STREAM.NAMES`, `STREAM.LIST`, `STREAM.MSG.GET`, `STREAM.MSG.DELETE`, `DIRECT.GET`, `CONSUMER.CREATE`, `CONSUMER.DURABLE.CREATE`, `CONSUMER.INFO`, `CONSUMER.DELETE`, `CONSUMER.NAMES`, `CONSUMER.LIST`, each other operation the programs' requests reach, as the inventory in code lists them, and `other`.
+
+`caller` is `none` for an SDK request.
+A raw request and an operation take one of the repository's fixed callers: `session_consumers`, `stored_publish`, `async_publish`, `kv`, `durable`, `stream_state`, `stored_read`, `kept_lane`, `census`, `spent_proofs`, `stream_subjects`, `mcp_bridge`, `tail`, or `other`.
+No request identity, goroutine id, mutable current-caller slot, stack walk or tracker of each request gives a caller.
+
+An ordinary API reply's `code` is its JSON `error.err_code`, one of the numeric codes of the pinned nats-server v2.15.1's schema (`server/errors.json`, 227 codes), and `none` for a reply with no coded error.
+A `DIRECT.GET` reply's code comes from its `Status` header alone, `404`, `408`, `412`, `413` or `500`, and `none` with no status; its body is the stored message, which is never parsed for an error, even when it is JSON that holds an `error` object.
+A code outside these lists is `other`.
+A returned SDK local error never counts a refusal, in a compound operation either.
+For a raw request alone, the send call's own no-publish result proves a refusal, by its `cause`: `draining` for a draining connection (`ErrConnectionDraining`), `max_payload` for a payload over the server's maximum (`ErrMaxPayload`), and `reconnect_buffer` for a full reconnect buffer (`ErrReconnectBufExceeded`).
+A later confirmation, permission, timeout or decoding error proves nothing about the publish, and counts no refusal.
+
+### The counter bank
+
+Each counted process keeps, for each family, cumulative unsigned integers A, the attempts, R, the answers summed over the codes, and F, the proved raw refusals, always 0 for SDK requests; their origin, caller and code subcounts are in the same bank.
+Each attempt, answer and refusal updates the bank under one short mutex, which no send, network operation, wait, trace decorator or test barrier holds.
+A cut copies every field, its wall-clock timestamp and the process lifetime while it holds that mutex, and computes B = A − R − F from that copy.
+A scrape serves the attempts, the answers, the refusals, `envoy_jetstream_api_unresolved_balance`, `envoy_jetstream_api_cut_timestamp_seconds` and `envoy_jetstream_api_cut_valid` from one cut, never from counters read one after another.
+The process lifetime is `envoy_jetstream_api_lifetime_id{part}` and `envoy_jetstream_api_lifetime_start_seconds` (above), registered once in each process from its one `metrics.ProcessIdentity` (`metrics.RegisterProcessLifetime`).
+In the listener the bank reads the one registration the listener makes for its census records ("Census records", below), and in each other program it counts, the bank makes that same one registration, never a second copy.
+The identity never changes within a lifetime, so every cut of a lifetime reads the same id and start, which in the listener are the ones its census records name.
+
+`envoy_jetstream_api_attempts_total`, `envoy_jetstream_api_answers_total`, `envoy_jetstream_api_raw_refusals_total` and `envoy_jetstream_operation_outcomes_total` serve each combination of their labels from its first count in the lifetime, not each value of their lists at 0 from the start, which would be tens of thousands of series in each program, nearly all of them always 0.
+A combination absent from a cut reads as 0 within that lifetime, since each lifetime starts at zero (below).
+So a reading compares two cuts of one lifetime, and a raw `increase()` across a series' first appearance reads it wrongly.
+The lifetime, the cut timestamp, `envoy_jetstream_api_cut_valid` and `envoy_jetstream_api_unresolved_balance{family}`, for every family, are served from the start.
+
+B is unresolved observation evidence: requests whose answer is still to come, answers whose accounting is late, and requests that never give another event.
+It is no gauge of requests in flight, and its change is no rate or share of unanswered requests.
+
+Each process builds its bank, with its zero counters, its lifetime id and its start time, and installs every SDK trace and raw boundary observer, before any measured connection or context can send its first request, `Client.install`'s stream and bucket requests among them.
+So the cut at a lifetime's start reads zero, and a reading may take that zero tuple, at the lifetime's start time, as the opening cut of the lifetime's first interval.
+Without the lifetime's id and start, or without that installation before the first request, the first interval is incomplete.
+
+Between two valid cuts of one lifetime, a reading takes the balances B0 and B1, the changes dA, dR and dF, and the time elapsed between the cuts' timestamps.
+For S, the API publishes the client accepted in the window: max(0, dR − B0) ≤ S ≤ dR + B1, and the upper bound also equals B0 + dA − dF.
+Divided by the elapsed time, the bounds give a rate interval, and the reading states both balances and the interval's width.
+No deadline bounds late accounting.
+The interval is no rate the servers received: a reading shows the attempt and answer rates apart, takes error rates by code as rates of observed answers, and shows operation outcomes apart.
+Against a recorder of `$JS.API.>`, a window that ends at its programs' completed events reads answers ≤ the recorder's requests ≤ A − F, never an equality after subtracting operation errors.
+
+An interval is incomplete when a cut is missing, its two cuts are of different lifetimes (a restart), a counter decreased or overflowed, a timestamp is invalid, or a cut has R + F > A for a family.
+A reading never clamps an invalid balance and never joins two lifetimes, and a program publishes no repaired value as a valid cut.
 
 ## Recipients of a stored message
 
