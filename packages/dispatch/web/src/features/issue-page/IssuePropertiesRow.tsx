@@ -79,10 +79,14 @@ export function IssuePropertiesRow({
       // 44 px press square, which reaches 4 px past it on each side, so at 8 px the status's
       // square and the priority's overlapped by 3 px (the audit of press squares, Part 5,
       // 22.3). The card's head holds its controls apart by the same step (`AskFrameHead`).
+      // The line below the title leaves 12 px below 768 px, where Edit title's 36 px box
+      // extends past the title's 30 px line, and under any coarse pointer, where its 44 px
+      // press square extends farther. The title and its sticky band keep their own height;
+      // this line clears the whole target without changing either control's press behavior.
       className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 text-sm leading-5 empty:hidden ${
         part === "state"
           ? "mt-3 pb-2 max-md:gap-x-3"
-          : `border-b px-4 pt-1 pb-2 min-[761px]:gap-x-3 min-[761px]:px-8 min-[761px]:pb-2 ${pageLineBorder}`
+          : `border-b px-4 pt-1 pb-2 max-md:pt-3 [@media(any-pointer:coarse)]:pt-3 min-[761px]:gap-x-3 min-[761px]:px-8 min-[761px]:pb-2 ${pageLineBorder}`
       } ${pageMutedText}`}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}
     >

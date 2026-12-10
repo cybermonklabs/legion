@@ -13920,3 +13920,177 @@ test("a gate chip's advertised press square opens Reviews at every sampled point
     await context?.close();
   }
 });
+
+// The PR link keeps its native anchor and destination; only that destination's HTTP response
+// is supplied locally. Its top two pixels are the strip a 36 px Edit title covered below a
+// one-line title in the narrow layout. At 761 px the state controls precede the PR, so the same
+// top-strip press also guards that boundary without assuming a horizontal overlap there.
+// SLOW(>=2s): two pointer contexts, seven widths, native link navigations and three title edits.
+test("title editing and its pull request keep separate press targets", async ({
+  baseURL,
+  browser,
+}) => {
+  test.slow();
+  const seeds = await seedHeaderState("each field of the header");
+  expect(seeds, "one open issue with a short title and one pull request").toHaveLength(1);
+  const seed = seeds[0];
+  if (seed === undefined || seed.title === undefined) {
+    throw new Error("the header seed has no issue title");
+  }
+  const title = seed.title;
+  const links = (await getIssue(seed.issueKey)).external_links ?? [];
+  expect(links, "the issue has exactly one stored pull request link").toHaveLength(1);
+  const href = links[0]?.url;
+  if (href === undefined) throw new Error("the header seed has no pull request address");
+  expect(href, "the stored link is the seeded GitHub pull request").toMatch(
+    /^https:\/\/github\.com\/acme\/hac-ledger-[^/]+\/pull\/21$/
+  );
+
+  for (const touch of [false, true]) {
+    const context = await browser.newContext({ baseURL, hasTouch: touch });
+    try {
+      await signIn(context, "alice");
+      await context.route(href, (route) =>
+        route.fulfill({
+          body: '<!doctype html><link rel="icon" href="data:,"><h1>Pull request destination</h1>',
+          contentType: "text/html",
+        })
+      );
+      const page = await context.newPage();
+      for (const width of [760, 761, 767, 768, 1279, 1280, 1440]) {
+        const named = `${width} px with ${touch ? "touch" : "a mouse"}`;
+        const address = `/issues/${seed.issueKey}?issue_page=new`;
+        await at(page, width);
+        await gotoIssuePage(page, address);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await nextFrames(page);
+        const header = page.locator("[data-issue-header]");
+        const heading = header.getByRole("heading", { level: 1 });
+        const edit = header.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_title });
+        const editor = header.getByRole("textbox", { exact: true, name: "Issue title" });
+        const link = pullOf(header).getByRole("link");
+        const destination = page.getByRole("heading", {
+          exact: true,
+          name: "Pull request destination",
+        });
+        await expect(heading, `${named}: the seeded title`).toHaveText(title);
+        await expect(edit, `${named}: one native Edit title button`).toHaveAttribute(
+          "type",
+          "button"
+        );
+        await expect(link, `${named}: one native PR anchor`).toHaveCount(1);
+        await expect(link, `${named}: the anchor keeps its stored destination`).toHaveAttribute(
+          "href",
+          href
+        );
+        await expect(link, `${named}: the PR has finished drawing its state`).toContainText("Open");
+        await expect(link, `${named}: the PR has finished drawing its checks`).toContainText(
+          "success"
+        );
+        const titleBox = await boxOf(heading, `${named}: the title`);
+        expect(titleBox.height, `${named}: the seeded title occupies one 30 px line`).toBe(30);
+        const editBox = await boxOf(edit, `${named}: Edit title`);
+        const linkBox = await boxOf(link, `${named}: the PR link`);
+        // Include the whole coarse-pointer square, laid in the button's padding box, rather
+        // than only its border box. No width limit applies to that square's media query.
+        const target = await edit.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          let { left, top, right, bottom } = box;
+          const after = getComputedStyle(button, "::after");
+          if (after.content !== "none" && after.position === "absolute") {
+            const own = getComputedStyle(button);
+            const leftBorder = Number.parseFloat(own.borderLeftWidth) || 0;
+            const topBorder = Number.parseFloat(own.borderTopWidth) || 0;
+            const paddingWidth =
+              box.width - leftBorder - (Number.parseFloat(own.borderRightWidth) || 0);
+            const paddingHeight =
+              box.height - topBorder - (Number.parseFloat(own.borderBottomWidth) || 0);
+            const px = (value: string, whole: number) =>
+              value.endsWith("%")
+                ? (Number.parseFloat(value) / 100) * whole
+                : Number.parseFloat(value);
+            const transform = new DOMMatrixReadOnly(
+              after.transform === "none" ? undefined : after.transform
+            );
+            const squareLeft = box.left + leftBorder + px(after.left, paddingWidth) + transform.m41;
+            const squareTop = box.top + topBorder + px(after.top, paddingHeight) + transform.m42;
+            left = Math.min(left, squareLeft);
+            top = Math.min(top, squareTop);
+            right = Math.max(right, squareLeft + px(after.width, paddingWidth));
+            bottom = Math.max(bottom, squareTop + px(after.height, paddingHeight));
+          }
+          return { bottom, left, right, top };
+        });
+        const across =
+          Math.min(target.right, linkBox.x + linkBox.width) - Math.max(target.left, linkBox.x);
+        const down =
+          Math.min(target.bottom, linkBox.y + linkBox.height) - Math.max(target.top, linkBox.y);
+        // Both checks are soft so restoring the old spacing reports the geometry and the
+        // swallowed real press independently, even though that press opens the title editor.
+        expect
+          .soft(
+            across > 0 && down > 0 ? { across, down } : null,
+            `${named}: Edit title's press target does not intersect the pull request link`
+          )
+          .toBeNull();
+        const stripLeft = Math.max(editBox.x, linkBox.x);
+        const stripRight = Math.min(editBox.x + editBox.width, linkBox.x + linkBox.width);
+        const x =
+          stripRight > stripLeft
+            ? (stripLeft + stripRight) / 2
+            : linkBox.x + Math.min(16, linkBox.width / 2);
+        if (touch) await page.touchscreen.tap(x, linkBox.y + 1);
+        else await page.mouse.click(x, linkBox.y + 1);
+        const outcome = await settledState(`${named}: the strip press's actual result`, [
+          ["pull request destination", destination],
+          ["title editor", editor],
+        ]);
+        expect
+          .soft(
+            outcome,
+            `${named}: a real press in the pull request's former overlapped strip follows its link`
+          )
+          .toBe("pull request destination");
+        if (outcome === "pull request destination") {
+          await expect(
+            page,
+            `${named}: the native anchor navigated to its stored address`
+          ).toHaveURL(href);
+        }
+        // Reload even after a swallowed press, so the mutation cannot prevent the remaining
+        // native mouse/touch and keyboard checks from running on the real issue page.
+        await gotoIssuePage(page, address);
+        for (const activation of ["Edit title", "the title's words", "Enter"] as const) {
+          if (activation === "Enter") {
+            await edit.focus();
+            await expect(edit, `${named}: Edit title holds the keyboard focus`).toBeFocused();
+            await expect(editor, `${named}: focus alone does not start an edit`).toHaveCount(0);
+            await page.keyboard.press("Enter");
+          } else {
+            const box = await boxOf(
+              activation === "Edit title" ? edit : heading,
+              `${named}: ${activation}`
+            );
+            const pressX =
+              box.x + (activation === "Edit title" ? box.width / 2 : Math.min(60, box.width / 2));
+            const pressY = box.y + box.height / 2;
+            if (touch) await page.touchscreen.tap(pressX, pressY);
+            else await page.mouse.click(pressX, pressY);
+          }
+          await expect(editor, `${named}: ${activation} opens the title editor`).toBeFocused();
+          await expect(editor, `${named}: the editor holds the title`).toHaveValue(title);
+          await page.keyboard.press("Escape");
+          await expect(editor, `${named}: Escape ends that edit`).toHaveCount(0);
+        }
+        await link.focus();
+        await expect(link, `${named}: the native PR anchor holds the keyboard focus`).toBeFocused();
+        await expect(editor, `${named}: focusing the link does not edit the title`).toHaveCount(0);
+        await page.keyboard.press("Enter");
+        await expect(page, `${named}: Enter follows the PR anchor normally`).toHaveURL(href);
+        await expect(destination, `${named}: Enter reaches the PR destination`).toBeVisible();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});

@@ -241,10 +241,10 @@ export function IssueHeader({
           (`sidebar-1196-new-1440x900-whole-2.png`), and a 1,000-character title would have
           filled the screen, which the change exists to prevent.
 
-          The band takes no padding under its last row: its 2 px there was no step of the
-          spacing scale (the design's Part 3, 15.1), and from 761 px the line under it
-          (`IssuePropertiesRow`) holds the 4 px between the two that its 2 px and the band's
-          stood for. */}
+          The band takes no padding under its last row. The line under it (`IssuePropertiesRow`)
+          holds the gap: 4 px with a mouse from 768 px up, and 12 px below that width or under
+          any coarse pointer, so the line clears Edit title's box and its touch square without
+          changing the band's height. */}
       {/* The box that holds the block's place in the page's flow. While the block draws its slim
           band the box keeps the height the block draws whole (`useIdentityBlock`), so the page
           under it stays where the reader left it: a block that shrank in the flow would move the
