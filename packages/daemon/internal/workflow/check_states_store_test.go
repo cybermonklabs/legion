@@ -47,7 +47,7 @@ const heldLine = "workflow: a check state is held"
 // processed, logs that it is held, and moves nothing. A later event of the same check at a lower
 // Dispatch sequence changes nothing and logs nothing, and an event of an issue the workflow does
 // not record is held nowhere, though it leaves its record as processed too. The fact names no
-// issue for the reads of a step's totals (factIssue), since it starts and ends no step.
+// issue for the reads of a step's totals (factIssues), since it starts and ends no step.
 func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -88,20 +88,20 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	}
 
 	var got *record.Issue
-	var named string
+	var named []string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
 		if got, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208"); err != nil {
 			return err
 		}
-		named, err = engine.factIssue(t.Context(), tx, firstFact)
+		named, err = engine.factIssues(t.Context(), tx, firstFact)
 		return err
 	})
 	if got == nil || got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 after its state events = %+v, want it still in testing: a state moves nothing", got)
 	}
-	if named != "" {
-		t.Fatalf("the state event names issue %q for the reads of a step's totals, want none: it starts and ends no step", named)
+	if len(named) != 0 {
+		t.Fatalf("the state event names issues %q for the reads of a step's totals, want none: it starts and ends no step", named)
 	}
 
 	const stranger = "dispatch-event:LEGION-999:1004"

@@ -29,7 +29,12 @@
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
 -- At a rollback, run the ways back of any release that reached main after
--- 20261208143936_step_commits, then 20261208143936_step_commits, where the rollback runs them.
+-- 20261206031656_next_change_follows_repo, newest arrival first, including the check states'
+-- two ways back (docs/rollbacks/20261207134402_check_states.md), whose release reaches main
+-- after every release listed here. Leave 20261209121943_production_close_notice in place:
+-- it carries no way back. Next run 20261206031656_next_change_follows_repo, then
+-- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits, where
+-- the rollback runs each recorded migration's way back.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

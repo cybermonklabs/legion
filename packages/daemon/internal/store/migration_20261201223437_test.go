@@ -355,14 +355,17 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty-eight migrations stand
-// above this one by stamp. The test migrates the store through 20261207134403_check_states_seq
-// by stamp, so it lacks only 20261208143936_step_commits. Stamps do not give release order. Of
-// the newer releases this fixture holds, a rollback to a release before this one runs their ways
-// back first, as the guide orders them: the check states' two, whose release reaches main last,
-// first of all (runTheCheckStatesWaysBack), then 20261207052802_status_write_ids, which gives
-// queued next-change-todo status rows of the project the kind ordinary, then
-// 20261206053940_sign_off_wake, then the three claim-token releases,
+// the rows the release before cannot decode and keeps every other. The test migrates the store
+// through 20261207134403_check_states_seq by stamp, so it lacks 20261208143936_step_commits and
+// 20261209121943_production_close_notice. Stamps do not give release order. Of the newer releases
+// this fixture holds, a rollback to a release before this one runs their ways back first, as the
+// guide orders them: the check states' two, whose release reaches main last, first of all
+// (runTheCheckStatesWaysBack), then 20261206031656_next_change_follows_repo's, which drops
+// issues.next_change_follows_repo, next_change_start_number, next_change_start_base and
+// next_change_start_head, then 20261204192929_pull_requests_by_repository_and_number's, which keys
+// pull_requests and pull_request_settled_heads by the issue and the branch again, then
+// 20261207052802_status_write_ids, which gives queued next-change-todo status rows of the project
+// the kind ordinary, then 20261206053940_sign_off_wake, then the three claim-token releases,
 // 20261203182606_release_suspends_claims, then
 // 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
 // (runTheClaimTokenWaysBack), then the production check of each merge's,
@@ -415,11 +418,17 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
 	runTheCheckStatesWaysBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, after the check states' ways back: %v", nextChangeFollowsRepoRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByRepositoryRelease, err)
+	}
 	if _, err := conn.run(t, wayBackOf(t, statusWriteIDsVersion, statusWriteIDsRelease), "ACME"); err != nil {
-		t.Fatalf("run the way back of %s for ACME, after the check states' ways back: %v", statusWriteIDsRelease, err)
+		t.Fatalf("run the way back of %s for ACME, after the pull-requests-by-repository way back: %v", statusWriteIDsRelease, err)
 	}
 	if _, err := conn.run(t, wayBackOf(t, signOffWakeVersion, "sign-off wake"), ""); err != nil {
-		t.Fatalf("run the way back of the sign-off wake, after the status-write IDs' way back: %v", err)
+		t.Fatalf("run the way back of the sign-off wake, after the status-write IDs' way back and before the claim-token ways back: %v", err)
 	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
@@ -497,14 +506,15 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 // refuses with the words that say what to do, and changes nothing: the table of defects, the
 // columns and the migration's version all stand, and the
 // other project's issue still stands in verifying. Once that project's block A ran, block B runs.
-//
-// The store holds every migration, and seeded first runs the ways back it needs before block
-// A, newest release first, as the guide orders them. It runs none of the ways back of
-// the check states (20261207134402_check_states and 20261207134403_check_states_seq),
-// 20261208143936_step_commits, 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the
-// production check of each merge (20261207001429_production_check_of_each_merge) and
-// 20261204085751_cap_prompt, and 20261205224500_pod_releases_issue_suspending carries none. This
-// test compares the store only with itself before block B.
+// Each store is migrated through the outbox kinds' 20261203030347 and none above it.
+// Seeded first runs the ways back it needs before block A, newest release first, as the guide
+// orders them. It runs none of the ways back of the check states (20261207134402_check_states and
+// 20261207134403_check_states_seq), 20261206031656_next_change_follows_repo,
+// 20261204192929_pull_requests_by_repository_and_number, 20261208143936_step_commits,
+// 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the production check of each
+// merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt.
+// 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
+// with itself before block B.
 //
 // The negative control is block B without its refusal: run first, it fails on outbox_kind_check
 // instead, with no words for the operator, and this test fails at the words it wants.
@@ -512,7 +522,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
+		store := emptyStore(t)
+		migrateThrough(t, store, migrations.OutboxKinds)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
