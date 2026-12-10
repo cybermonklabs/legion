@@ -158,7 +158,7 @@ runs:
     # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
     # saves it under this key). The job id stands in brackets, since one job's id starts another's
     # (envoy-go, envoy-go-race): a prefix that ended in the bare id would also take the newest
-    # entry of every job whose id it starts. Restore only on every event; the fill alone saves.
+    # entry of every job whose id it starts.
     # Existing PR-scoped entries can restore before main until GitHub evicts them.
     # With no such match, later pushes rebuild PR changes from shared main caches.
     - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
