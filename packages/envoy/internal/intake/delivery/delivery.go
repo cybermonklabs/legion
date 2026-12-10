@@ -31,7 +31,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // ErrUnreadable is wrapped by Read's error for a message that is no delivery a receiver stored and
@@ -71,12 +71,12 @@ func Subject(route Route, senderID, attempt string) string {
 
 // subject is Subject of the sender's token.
 func subject(route Route, token, attempt string) string {
-	return natsgrant.IntakeDeliverySubjects + "." + string(route) + "." + token + "." + attempt
+	return bus.IntakeDeliverySubjects + "." + string(route) + "." + token + "." + attempt
 }
 
 // Filter is the subject filter of route's durable: every attempt of every delivery of the route.
 func Filter(route Route) string {
-	return natsgrant.IntakeDeliverySubjects + "." + string(route) + ".>"
+	return bus.IntakeDeliverySubjects + "." + string(route) + ".>"
 }
 
 // MessageID is the message id (Nats-Msg-Id) every attempt of a delivery of route from senderID is
@@ -90,9 +90,9 @@ func messageID(route Route, token string) string { return string(route) + "." + 
 // Durable is the name of route's durable on the delivery stream, which Filter filters.
 func Durable(route Route) string {
 	if route == Slack {
-		return natsgrant.IntakeSlackDurable
+		return bus.IntakeSlackDurable
 	}
-	return natsgrant.IntakeGitHubDurable
+	return bus.IntakeGitHubDurable
 }
 
 // HookLabel is the hook label of a signed GitHub request: its X-GitHub-Hook-ID as GitHub sent it,
@@ -353,7 +353,7 @@ func parse(msg *nats.Msg) (Delivery, string, []byte, error) {
 
 // parseSubject is the route, the sender's token and the attempt of a delivery's subject.
 func parseSubject(s string) (route Route, token, attempt string, ok bool) {
-	rest, ok := strings.CutPrefix(s, natsgrant.IntakeDeliverySubjects+".")
+	rest, ok := strings.CutPrefix(s, bus.IntakeDeliverySubjects+".")
 	if !ok {
 		return "", "", "", false
 	}

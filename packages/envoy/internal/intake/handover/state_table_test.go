@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -41,7 +40,7 @@ func newHandoverRig(t *testing.T) *handoverRig {
 	require.NoError(t, err)
 	redelivery, err := js.KeyValue(bus.WebhookRedeliveryBucket)
 	require.NoError(t, err)
-	state, err := js.KeyValue(natsgrant.IntakeStateBucket)
+	state, err := js.KeyValue(bus.IntakeStateBucket)
 	require.NoError(t, err)
 	return &handoverRig{redelivery: redelivery, state: state, clock: clocktest.New(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)), logs: &logtest.Buffer{}}
 }

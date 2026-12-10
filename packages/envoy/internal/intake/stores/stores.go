@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ErrAbsent is wrapped by Check's refusal for each store or durable the program uses that the
@@ -94,9 +93,9 @@ func Declared(copies int) []Store {
 	}
 	return []Store{
 		{
-			Name: natsgrant.IntakeDeliveriesStream,
+			Name: bus.IntakeDeliveriesStream,
 			Stream: &nats.StreamConfig{
-				Name:       natsgrant.IntakeDeliveriesStream,
+				Name:       bus.IntakeDeliveriesStream,
 				Subjects:   []string{delivery.Filter(delivery.GitHub), delivery.Filter(delivery.Slack)},
 				Retention:  nats.InterestPolicy,
 				Storage:    nats.FileStorage,
@@ -113,19 +112,19 @@ func Declared(copies int) []Store {
 			},
 		},
 		{
-			Name:   natsgrant.IntakeBodiesBucket,
-			Object: &nats.ObjectStoreConfig{Bucket: natsgrant.IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: BodiesBytes},
+			Name:   bus.IntakeBodiesBucket,
+			Object: &nats.ObjectStoreConfig{Bucket: bus.IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: BodiesBytes},
 		},
 		{
-			Name: natsgrant.IntakeHeldBucket,
+			Name: bus.IntakeHeldBucket,
 			KeyValue: &nats.KeyValueConfig{
-				Bucket: natsgrant.IntakeHeldBucket, History: 1, Storage: nats.FileStorage, Replicas: copies,
+				Bucket: bus.IntakeHeldBucket, History: 1, Storage: nats.FileStorage, Replicas: copies,
 				MaxBytes: HeldBytes, MaxValueSize: LargestMessage,
 			},
 		},
 		{
-			Name:     natsgrant.IntakeStateBucket,
-			KeyValue: &nats.KeyValueConfig{Bucket: natsgrant.IntakeStateBucket, History: 1, Storage: nats.FileStorage, Replicas: copies, MaxBytes: StateBytes},
+			Name:     bus.IntakeStateBucket,
+			KeyValue: &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, History: 1, Storage: nats.FileStorage, Replicas: copies, MaxBytes: StateBytes},
 		},
 		{
 			Name:     bus.WebhookRedeliveryBucket,
@@ -158,7 +157,7 @@ func (p Program) String() string {
 // whose durables it needs because an interest stream keeps nothing for a route with no consumer,
 // and each large body in the body store; the processor uses every store.
 func (p Program) uses(store Store) bool {
-	return p == Processor || store.Name == natsgrant.IntakeDeliveriesStream || store.Name == natsgrant.IntakeBodiesBucket
+	return p == Processor || store.Name == bus.IntakeDeliveriesStream || store.Name == bus.IntakeBodiesBucket
 }
 
 // The check's count and line of a setting that differs from the declaration.

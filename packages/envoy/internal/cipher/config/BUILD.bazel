@@ -50,6 +50,7 @@ go_test(
         "file_refusal_test.go",
         "minted_entry_test.go",
         "nats_callout_test.go",
+        "nats_intake_test.go",
         "nats_services_test.go",
         "pod_operators_test.go",
         "proxy_chain_test.go",

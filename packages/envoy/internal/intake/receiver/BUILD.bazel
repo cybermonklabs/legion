@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/stores",
@@ -22,7 +23,6 @@ go_library(
         "//packages/envoy/internal/verify",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -58,7 +58,6 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],

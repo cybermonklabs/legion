@@ -12,11 +12,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // store stores d as one attempt of the receiver does, its body's object first where its body is
@@ -37,7 +37,7 @@ func (a account) store(t *testing.T, d delivery.Delivery) error {
 // stored is how many deliveries the delivery stream holds, and the sequence of its first.
 func (a account) stored(t *testing.T) (msgs, first uint64) {
 	t.Helper()
-	info, err := a.js.StreamInfo(natsgrant.IntakeDeliveriesStream)
+	info, err := a.js.StreamInfo(bus.IntakeDeliveriesStream)
 	require.NoError(t, err)
 	return info.State.Msgs, info.State.FirstSeq
 }
@@ -126,7 +126,7 @@ func TestAFullStoreRefusesWith503AndKeepsEveryStoredDelivery(t *testing.T) {
 
 	t.Run("control: a refusal for another reason is no full store's", func(t *testing.T) {
 		t.Parallel()
-		a := newAccount(t, onStore(natsgrant.IntakeDeliveriesStream, func(s *stores.Store) { s.Stream.MaxMsgSize = 64 << 10 }))
+		a := newAccount(t, onStore(bus.IntakeDeliveriesStream, func(s *stores.Store) { s.Stream.MaxMsgSize = 64 << 10 }))
 		err := a.store(t, githubDelivery(0, bytes.Repeat([]byte("a"), 100<<10)))
 		require.ErrorContains(t, err, "message size exceeds maximum allowed", "the stream took a delivery above its largest message")
 		require.False(t, stores.Full(err), "the refusal of a delivery above the largest message %v is a full store's", err)

@@ -11,5 +11,14 @@ exports_files(
     ],
 )
 
+# The captured rate-limit answers the sweep's state table reads (TestTheSweepStateTable in
+# internal/intake/sweep), named in the data of that test.
+# keep
+filegroup(
+    name = "ratelimit_answers",
+    srcs = glob(["testdata/ratelimit-*"]),
+    visibility = ["//packages/envoy/internal/intake/sweep:__pkg__"],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()

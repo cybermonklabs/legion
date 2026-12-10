@@ -371,6 +371,7 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 // entries and no session consumer's call. Its publish deny is the base grant's with Dispatch's
 // lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's lane, then
 // the listener's resume lane, which only a listener holding the session consumers' calls writes.
+// It publishes the intake processor's coverage ask and subscribes its own machine's answers.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -397,12 +398,14 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.FC.KV_envoy_webhook_redelivery.>",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
+		"envoy.intake.coverage.ask",
 	)
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
+			"envoy.intake.coverage.reply.example-host-a.>",
 		)},
 	}
 	got := core.DispatchPermissions("example-host-a")
@@ -420,6 +423,8 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
+		"intake receiver":       core.IntakeReceiverPermissions(),
+		"intake processor":      core.IntakeProcessorPermissions(),
 	}
 }
 

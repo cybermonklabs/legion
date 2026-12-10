@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // used is each store each program uses, by the name an operator reads, the processor's two
@@ -30,12 +29,12 @@ import (
 // every store of the declaration.
 var used = map[stores.Program][]string{
 	stores.Receiver: {
-		natsgrant.IntakeDeliveriesStream, natsgrant.IntakeGitHubDurable, natsgrant.IntakeSlackDurable,
-		natsgrant.IntakeBodiesBucket,
+		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
+		bus.IntakeBodiesBucket,
 	},
 	stores.Processor: {
-		natsgrant.IntakeDeliveriesStream, natsgrant.IntakeGitHubDurable, natsgrant.IntakeSlackDurable,
-		natsgrant.IntakeBodiesBucket, natsgrant.IntakeHeldBucket, natsgrant.IntakeStateBucket,
+		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
+		bus.IntakeBodiesBucket, bus.IntakeHeldBucket, bus.IntakeStateBucket,
 		bus.WebhookRedeliveryBucket,
 	},
 }
@@ -70,7 +69,7 @@ func newAccount(t *testing.T, options ...intaketest.Option) account {
 	intaketest.MakeStores(t, conn, options...)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	bodies, err := js.ObjectStore(natsgrant.IntakeBodiesBucket)
+	bodies, err := js.ObjectStore(bus.IntakeBodiesBucket)
 	require.NoError(t, err)
 	return account{js: js, bodies: bodies}
 }
@@ -326,13 +325,13 @@ func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 // stored then would answer 2xx for a delivery the stream drops. Its check makes no durable.
 func TestTheReceiverRefusesToStartWithoutTheProcessorsDurables(t *testing.T) {
 	t.Parallel()
-	durables := []string{natsgrant.IntakeGitHubDurable, natsgrant.IntakeSlackDurable}
+	durables := []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable}
 	for _, row := range []struct {
 		name   string
 		absent []string
 	}{
-		{"the GitHub durable absent", []string{natsgrant.IntakeGitHubDurable}},
-		{"the Slack durable absent", []string{natsgrant.IntakeSlackDurable}},
+		{"the GitHub durable absent", []string{bus.IntakeGitHubDurable}},
+		{"the Slack durable absent", []string{bus.IntakeSlackDurable}},
 		{"both durables absent", durables},
 		{"control: both durables present", nil},
 	} {
@@ -372,14 +371,14 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 		found := map[string]bool{}
 		for _, store := range stores.Declared(stores.Copies) {
 			switch store.Name {
-			case natsgrant.IntakeDeliveriesStream:
+			case bus.IntakeDeliveriesStream:
 				found[store.Name] = true
 				require.Zero(t, store.Stream.MaxAge, "the delivery stream's age limit")
 				require.Len(t, store.Consumers, 2)
 				for _, consumer := range store.Consumers {
 					require.Zero(t, consumer.InactiveThreshold, "the inactivity limit of %s", consumer.Durable)
 				}
-			case natsgrant.IntakeBodiesBucket:
+			case bus.IntakeBodiesBucket:
 				found[store.Name] = true
 				require.Zero(t, store.Object.TTL, "the body store's age limit")
 			}
@@ -390,35 +389,35 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 	t.Run("the stores made from it hold none", func(t *testing.T) {
 		t.Parallel()
 		a := newAccount(t)
-		info, err := a.js.StreamInfo(natsgrant.IntakeDeliveriesStream)
+		info, err := a.js.StreamInfo(bus.IntakeDeliveriesStream)
 		require.NoError(t, err)
 		require.Zero(t, info.Config.MaxAge, "the delivery stream's age limit")
-		for _, durable := range []string{natsgrant.IntakeGitHubDurable, natsgrant.IntakeSlackDurable} {
-			consumer, err := a.js.ConsumerInfo(natsgrant.IntakeDeliveriesStream, durable)
+		for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+			consumer, err := a.js.ConsumerInfo(bus.IntakeDeliveriesStream, durable)
 			require.NoError(t, err)
 			require.Zero(t, consumer.Config.InactiveThreshold, "the inactivity limit of %s", durable)
 		}
-		bodies, err := a.js.StreamInfo("OBJ_" + natsgrant.IntakeBodiesBucket)
+		bodies, err := a.js.StreamInfo("OBJ_" + bus.IntakeBodiesBucket)
 		require.NoError(t, err)
 		require.Zero(t, bodies.Config.MaxAge, "the body store's age limit")
 	})
 
 	t.Run("a delivery stream with an age limit is logged and counted at each program's start", func(t *testing.T) {
 		t.Parallel()
-		a := newAccount(t, onStore(natsgrant.IntakeDeliveriesStream, func(s *stores.Store) { s.Stream.MaxAge = 72 * time.Hour }))
-		a.requirePlanted(t, map[difference]value{{natsgrant.IntakeDeliveriesStream, "max_age"}: {"none", "72h0m0s"}})
+		a := newAccount(t, onStore(bus.IntakeDeliveriesStream, func(s *stores.Store) { s.Stream.MaxAge = 72 * time.Hour }))
+		a.requirePlanted(t, map[difference]value{{bus.IntakeDeliveriesStream, "max_age"}: {"none", "72h0m0s"}})
 	})
 
 	t.Run("a durable the server ends once idle is logged and counted at each program's start", func(t *testing.T) {
 		t.Parallel()
-		a := newAccount(t, onDurable(natsgrant.IntakeGitHubDurable, func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }))
-		a.requirePlanted(t, map[difference]value{{natsgrant.IntakeGitHubDurable, "inactive_threshold"}: {"none", "1h0m0s"}})
+		a := newAccount(t, onDurable(bus.IntakeGitHubDurable, func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }))
+		a.requirePlanted(t, map[difference]value{{bus.IntakeGitHubDurable, "inactive_threshold"}: {"none", "1h0m0s"}})
 	})
 
 	t.Run("a body store with an age limit is logged and counted at each program's start", func(t *testing.T) {
 		t.Parallel()
-		a := newAccount(t, onStore(natsgrant.IntakeBodiesBucket, func(s *stores.Store) { s.Object.TTL = time.Hour }))
-		a.requirePlanted(t, map[difference]value{{natsgrant.IntakeBodiesBucket, "max_age"}: {"none", "1h0m0s"}})
+		a := newAccount(t, onStore(bus.IntakeBodiesBucket, func(s *stores.Store) { s.Object.TTL = time.Hour }))
+		a.requirePlanted(t, map[difference]value{{bus.IntakeBodiesBucket, "max_age"}: {"none", "1h0m0s"}})
 	})
 }
 
@@ -428,12 +427,12 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 	t.Parallel()
 	const (
-		deliveries = natsgrant.IntakeDeliveriesStream
-		github     = natsgrant.IntakeGitHubDurable
-		slack      = natsgrant.IntakeSlackDurable
+		deliveries = bus.IntakeDeliveriesStream
+		github     = bus.IntakeGitHubDurable
+		slack      = bus.IntakeSlackDurable
 	)
 	githubSubjects, slackSubjects := delivery.Filter(delivery.GitHub), delivery.Filter(delivery.Slack)
-	otherSubjects := natsgrant.IntakeDeliverySubjects + ".other.>"
+	otherSubjects := bus.IntakeDeliverySubjects + ".other.>"
 
 	t.Run("the test's stores of one copy: each copy count below three is logged and counted", func(t *testing.T) {
 		t.Parallel()
@@ -494,18 +493,18 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		},
 		{
 			"a held bucket that keeps history",
-			onStore(natsgrant.IntakeHeldBucket, func(s *stores.Store) { s.KeyValue.History = 5 }),
-			map[difference]value{{natsgrant.IntakeHeldBucket, "max_msgs_per_subject"}: {"1", "5"}},
+			onStore(bus.IntakeHeldBucket, func(s *stores.Store) { s.KeyValue.History = 5 }),
+			map[difference]value{{bus.IntakeHeldBucket, "max_msgs_per_subject"}: {"1", "5"}},
 		},
 		{
 			"a held bucket with a smaller largest value",
-			onStore(natsgrant.IntakeHeldBucket, func(s *stores.Store) { s.KeyValue.MaxValueSize = 64 << 10 }),
-			map[difference]value{{natsgrant.IntakeHeldBucket, "max_msg_size"}: {"1048576", "65536"}},
+			onStore(bus.IntakeHeldBucket, func(s *stores.Store) { s.KeyValue.MaxValueSize = 64 << 10 }),
+			map[difference]value{{bus.IntakeHeldBucket, "max_msg_size"}: {"1048576", "65536"}},
 		},
 		{
 			"a state bucket with no byte limit",
-			onStore(natsgrant.IntakeStateBucket, func(s *stores.Store) { s.KeyValue.MaxBytes = -1 }),
-			map[difference]value{{natsgrant.IntakeStateBucket, "max_bytes"}: {"67108864", "none"}},
+			onStore(bus.IntakeStateBucket, func(s *stores.Store) { s.KeyValue.MaxBytes = -1 }),
+			map[difference]value{{bus.IntakeStateBucket, "max_bytes"}: {"67108864", "none"}},
 		},
 		{
 			"a redelivery bucket that keeps a key a day",
@@ -529,8 +528,8 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		},
 		{
 			"a GitHub durable on every route's deliveries",
-			onDurable(github, func(c *natsgo.ConsumerConfig) { c.FilterSubject = natsgrant.IntakeDeliverySubjects + ".>" }),
-			map[difference]value{{github, "filter_subject"}: {githubSubjects, natsgrant.IntakeDeliverySubjects + ".>"}},
+			onDurable(github, func(c *natsgo.ConsumerConfig) { c.FilterSubject = bus.IntakeDeliverySubjects + ".>" }),
+			map[difference]value{{github, "filter_subject"}: {githubSubjects, bus.IntakeDeliverySubjects + ".>"}},
 		},
 		{
 			"a Slack durable that takes only new deliveries",

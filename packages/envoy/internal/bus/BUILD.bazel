@@ -13,6 +13,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "intake.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",

@@ -11,9 +11,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Delivery is a whole delivery of body from senderID on route, as one attempt of a receiver makes
@@ -42,7 +42,7 @@ func Delivery(route delivery.Route, senderID string, body []byte) delivery.Deliv
 func Take(t testing.TB, js natsgo.JetStreamContext, route delivery.Route, n int) []*natsgo.Msg {
 	t.Helper()
 	durable := delivery.Durable(route)
-	sub, err := js.PullSubscribe(delivery.Filter(route), durable, natsgo.Bind(natsgrant.IntakeDeliveriesStream, durable))
+	sub, err := js.PullSubscribe(delivery.Filter(route), durable, natsgo.Bind(bus.IntakeDeliveriesStream, durable))
 	if err != nil {
 		t.Fatalf("bind the durable %s: %v", durable, err)
 	}

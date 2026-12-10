@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/stretchr/testify/require"
 )
 
@@ -161,7 +161,7 @@ func TestBuiltReceiverSecondSignalEndsBootAndDrain(t *testing.T) {
 
 func TestTheBuiltReceiverRefusesAbsentStoresAndDurables(t *testing.T) {
 	t.Parallel()
-	for _, absent := range []string{natsgrant.IntakeDeliveriesStream, "OBJ_" + natsgrant.IntakeBodiesBucket, natsgrant.IntakeGitHubDurable, natsgrant.IntakeSlackDurable} {
+	for _, absent := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket, bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
 		t.Run(absent, func(t *testing.T) {
 			url := testnats.URL(t)
 			conn := testnats.Connect(t, url)
@@ -169,7 +169,7 @@ func TestTheBuiltReceiverRefusesAbsentStoresAndDurables(t *testing.T) {
 			js, err := conn.JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
 			if strings.HasPrefix(absent, "envoy-intake-") {
-				require.NoError(t, js.DeleteConsumer(natsgrant.IntakeDeliveriesStream, absent))
+				require.NoError(t, js.DeleteConsumer(bus.IntakeDeliveriesStream, absent))
 			} else {
 				require.NoError(t, js.DeleteStream(absent))
 			}
@@ -178,7 +178,7 @@ func TestTheBuiltReceiverRefusesAbsentStoresAndDurables(t *testing.T) {
 			require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 			require.Contains(t, process.Output.String(), strings.TrimPrefix(absent, "OBJ_"))
 			if strings.HasPrefix(absent, "envoy-intake-") {
-				_, err = js.ConsumerInfo(natsgrant.IntakeDeliveriesStream, absent)
+				_, err = js.ConsumerInfo(bus.IntakeDeliveriesStream, absent)
 				require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 			} else {
 				_, err = js.StreamInfo(absent)

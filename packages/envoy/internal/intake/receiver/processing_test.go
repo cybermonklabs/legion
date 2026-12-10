@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,7 +68,7 @@ func TestASenderIdAbove64KiBIsStoredAndProcessed(t *testing.T) {
 	rig, served := realReceiver(t, nil)
 	id := strings.Repeat("L", 70<<10)
 	sendSlackID(t, served, id)
-	msg, err := rig.JS.GetLastMsg(natsgrant.IntakeDeliveriesStream, delivery.Filter(delivery.Slack))
+	msg, err := rig.JS.GetLastMsg(bus.IntakeDeliveriesStream, delivery.Filter(delivery.Slack))
 	require.NoError(t, err)
 	d, err := delivery.Read(testnats.Context(t), &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data}, nil)
 	require.NoError(t, err)

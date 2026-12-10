@@ -32,6 +32,7 @@ go_test(
         "dotted_machine_id_test.go",
         "grant_fixture_test.go",
         "hub_host_live_test.go",
+        "intake_permissions_test.go",
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",

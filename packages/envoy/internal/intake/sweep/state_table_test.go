@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The captured fixtures the fake GitHub answers with (testdata/*.source.md and
@@ -176,7 +175,7 @@ func newSweepRig(t *testing.T, hook hooks.Hook, at time.Time) *sweepRig {
 	intaketest.MakeStores(t, conn)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	state, err := js.KeyValue(natsgrant.IntakeStateBucket)
+	state, err := js.KeyValue(bus.IntakeStateBucket)
 	require.NoError(t, err)
 	records, err := js.KeyValue(bus.WebhookRedeliveryBucket)
 	require.NoError(t, err)

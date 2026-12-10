@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Rig is one test's webhook intake on a NATS account of its own (testnats.URL): the stores of
@@ -303,7 +302,7 @@ func (r *Rig) PublicationIDs(t testing.TB) map[string]int {
 // Stored is how many deliveries the delivery stream holds.
 func (r *Rig) Stored(t testing.TB) uint64 {
 	t.Helper()
-	info, err := r.JS.StreamInfo(natsgrant.IntakeDeliveriesStream)
+	info, err := r.JS.StreamInfo(bus.IntakeDeliveriesStream)
 	if err != nil {
 		t.Fatalf("read the delivery stream: %v", err)
 	}
@@ -313,7 +312,7 @@ func (r *Rig) Stored(t testing.TB) uint64 {
 // Durable is route's durable as the server reads it.
 func (r *Rig) Durable(t testing.TB, route delivery.Route) *natsgo.ConsumerInfo {
 	t.Helper()
-	info, err := r.JS.ConsumerInfo(natsgrant.IntakeDeliveriesStream, delivery.Durable(route))
+	info, err := r.JS.ConsumerInfo(bus.IntakeDeliveriesStream, delivery.Durable(route))
 	if err != nil {
 		t.Fatalf("read the durable %s: %v", delivery.Durable(route), err)
 	}
@@ -323,7 +322,7 @@ func (r *Rig) Durable(t testing.TB, route delivery.Route) *natsgo.ConsumerInfo {
 // Objects is the name of each object the body store holds.
 func (r *Rig) Objects(t testing.TB) []string {
 	t.Helper()
-	store, err := r.JS.ObjectStore(natsgrant.IntakeBodiesBucket)
+	store, err := r.JS.ObjectStore(bus.IntakeBodiesBucket)
 	if err != nil {
 		t.Fatalf("open the body store: %v", err)
 	}
@@ -344,7 +343,7 @@ func (r *Rig) Objects(t testing.TB) []string {
 // HeldKeys is each key the held bucket holds.
 func (r *Rig) HeldKeys(t testing.TB) []string {
 	t.Helper()
-	kv, err := r.JS.KeyValue(natsgrant.IntakeHeldBucket)
+	kv, err := r.JS.KeyValue(bus.IntakeHeldBucket)
 	if err != nil {
 		t.Fatalf("open the held bucket: %v", err)
 	}

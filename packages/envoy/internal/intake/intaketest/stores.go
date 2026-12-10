@@ -12,10 +12,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Option changes one setting of the stores a test makes from the declaration, where the
@@ -37,7 +37,7 @@ func AckWait(wait time.Duration) Option {
 // need not wait out the declared 2 minutes.
 func DuplicateWindow(window time.Duration) Option {
 	return func(store *stores.Store) {
-		if store.Stream != nil && store.Stream.Name == natsgrant.IntakeDeliveriesStream {
+		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
 			store.Stream.Duplicates = window
 		}
 	}
@@ -46,7 +46,7 @@ func DuplicateWindow(window time.Duration) Option {
 // HeldLimit is the held bucket's byte limit, so a test can fill it.
 func HeldLimit(bytes int64) Option {
 	return func(store *stores.Store) {
-		if store.KeyValue != nil && store.KeyValue.Bucket == natsgrant.IntakeHeldBucket {
+		if store.KeyValue != nil && store.KeyValue.Bucket == bus.IntakeHeldBucket {
 			store.KeyValue.MaxBytes = bytes
 		}
 	}
@@ -55,7 +55,7 @@ func HeldLimit(bytes int64) Option {
 // DeliveriesLimit is the delivery stream's byte limit, so a test can fill it to its bytes.
 func DeliveriesLimit(bytes int64) Option {
 	return func(store *stores.Store) {
-		if store.Stream != nil && store.Stream.Name == natsgrant.IntakeDeliveriesStream {
+		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
 			store.Stream.MaxBytes = bytes
 		}
 	}
@@ -64,7 +64,7 @@ func DeliveriesLimit(bytes int64) Option {
 // DeliveriesMessages is the delivery stream's message limit, so a test can fill it to its count.
 func DeliveriesMessages(n int64) Option {
 	return func(store *stores.Store) {
-		if store.Stream != nil && store.Stream.Name == natsgrant.IntakeDeliveriesStream {
+		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
 			store.Stream.MaxMsgs = n
 		}
 	}
@@ -73,7 +73,7 @@ func DeliveriesMessages(n int64) Option {
 // BodiesLimit is the body store's byte limit, so a test can fill it.
 func BodiesLimit(bytes int64) Option {
 	return func(store *stores.Store) {
-		if store.Object != nil && store.Object.Bucket == natsgrant.IntakeBodiesBucket {
+		if store.Object != nil && store.Object.Bucket == bus.IntakeBodiesBucket {
 			store.Object.MaxBytes = bytes
 		}
 	}

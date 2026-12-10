@@ -107,14 +107,25 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// withCoverageAsk is dispatch, a Dispatch set of the merge-base fixture with its room subjects,
+// with the coverage ask Dispatch gained after them: the ask as the last entry of its publish list,
+// and its own machine's reply family, whose ids the fixture spells with no escape, as the last
+// entry of its subscribe list.
+func withCoverageAsk(dispatch set, machineID string) set {
+	return set{
+		Publish:   slices.Concat(dispatch.Publish, []string{"envoy.intake.coverage.ask"}),
+		Subscribe: slices.Concat(dispatch.Subscribe, []string{"envoy.intake.coverage.reply." + machineID + ".>"}),
+	}
+}
+
 // Every set this package builds is, element for element and in order, the set infra/core built at
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets) and the
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
-// the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added to the Dispatch
-// set alone, and the Legion daemons' task bucket: the listener's two sets end their publish list
-// with the bucket's reads (listenerTaskBucketReads), while Host, Dispatch, the session's set and
-// the daemon's gain nothing of it. So every row compares the full list.
+// the three grants Dispatch gained (withLegionStateDurable, withRoomSubjects, withCoverageAsk),
+// added to the Dispatch set alone, and the Legion daemons' task bucket: the listener's two sets end
+// their publish list with the bucket's reads (listenerTaskBucketReads), while Host, Dispatch, the
+// session's set and the daemon's gain nothing of it. So every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -126,7 +137,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withPublish(withStateBuckets(t, base.Listener[id], id), listenerTaskBucketReads), natsgrant.Listener(id)},
 			"ListenerHost": {withPublish(withStateBuckets(t, base.ListenerHost[id], id), listenerTaskBucketReads), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCoverageAsk(withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), id), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -544,6 +555,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
+		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
+		{"intake processor", natsgrant.IntakeProcessor(), bus.IntakeProcessorInbox, nil},
 		// The measurement job's prefix before its move shares the root's characters but not its
 		// token, so the root's export does not reach it; it goes when no job sets it.
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
@@ -975,6 +988,8 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
+		"IntakeProcessor()":   natsgrant.IntakeProcessor(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),

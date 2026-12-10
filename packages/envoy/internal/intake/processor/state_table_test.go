@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -280,7 +279,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		d := twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000001")
 		requireStored(t, send(t, at, d), "the delivery")
 		require.Equal(t, uint64(1), rig.Stored(t), "the 2xx came before the stream held the delivery")
-		stored, err := rig.JS.GetLastMsg(natsgrant.IntakeDeliveriesStream, delivery.Filter(delivery.GitHub))
+		stored, err := rig.JS.GetLastMsg(bus.IntakeDeliveriesStream, delivery.Filter(delivery.GitHub))
 		require.NoError(t, err)
 		require.Equal(t, delivery.MessageID(delivery.GitHub, d.id), stored.Header.Get(natsgo.MsgIdHdr), "the delivery's message id")
 		require.True(t, strings.HasPrefix(stored.Subject, strings.TrimSuffix(delivery.Filter(delivery.GitHub), ">")+delivery.Token(d.id)+"."),

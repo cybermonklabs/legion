@@ -667,6 +667,12 @@ func DispatchDurables() []string {
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
+//
+// Dispatch also asks the intake processor which repositories it covers: it publishes the
+// coverage ask (bus.IntakeCoverageAskSubject), and subscribes its own machine's reply family
+// (bus.IntakeCoverageReplyPrefix), which each ask names with a nonce. It holds no subject of the
+// processor's state bucket: coverage rests on the answers alone. Only the processor's grant
+// (IntakeProcessor) subscribes the ask and publishes the answers.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane)
 	publish := listener.Publish
@@ -679,10 +685,10 @@ func Dispatch(machineID string) Permissions {
 		)
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", bus.IntakeCoverageAskSubject)
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.IntakeCoverageReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }

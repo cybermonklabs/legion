@@ -12,10 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -46,7 +46,7 @@ func newRig(t *testing.T) rig {
 	intaketest.MakeStores(t, conn)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	bodies, err := js.ObjectStore(natsgrant.IntakeBodiesBucket)
+	bodies, err := js.ObjectStore(bus.IntakeBodiesBucket)
 	require.NoError(t, err)
 	return rig{js: js, bodies: bodies}
 }

@@ -935,8 +935,11 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find or
-	// ossv-find-consumers; webhook-listener is the listener that receives GitHub's webhook, the
+	// listener, webhook-listener, intake-receiver, intake-processor, edge-listener, daemon,
+	// measure, jsread, stepdown, ossv-find or ossv-find-consumers; intake-receiver and
+	// intake-processor each take no machine id and * alone and hold their own store grants
+	// (natsgrant.IntakeReceiver and natsgrant.IntakeProcessor); webhook-listener is the listener
+	// that receives GitHub's webhook, the
 	// one listener whose grant publishes GitHub's lane; jsread is the JetStream reader, whose grant
 	// reads every stream's and consumer's names and infos and no message (natsgrant.JSRead): its
 	// entry takes no machine id and refuses -, and a deployment lists one for each account its

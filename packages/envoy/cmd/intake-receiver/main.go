@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const name = "envoy-intake-receiver"
@@ -110,7 +109,7 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	// This service stores only to the NATS_URLS its operator supplied. Its closed
 	// table deliberately has no listener opt-in setting: the explicit typed reach
 	// decision is never taken from a webhook request or an unrestricted lookup.
-	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(natsgrant.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
+	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
 	if err != nil {
 		return err
 	}

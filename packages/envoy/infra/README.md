@@ -4989,6 +4989,46 @@ so a hub's static user and an admitted connection of the same kind hold the same
 lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
+`IntakeReceiverPermissions()` and `IntakeProcessorPermissions()` wrap the two intake grants for
+static users; production admits the programs through the auth callout as `intake-receiver` and
+`intake-processor`.
+Both use the names in `internal/bus/intake.go`, check their stores and both provisioned durables
+at start, and subscribe only their own reply prefix (`bus.IntakeReceiverInbox` or
+`bus.IntakeProcessorInbox`).
+Neither creates or updates a stream or bucket, and neither creates a consumer on
+`ENVOY_INTAKE_DELIVERIES` or `ENVOY_INTAKE_CI_PENDING`.
+
+The receiver publishes deliveries, object chunks and object metadata.
+Object puts and deletes need the body stream's message get and purge.
+NATS scopes both to the whole stream, not to one object or to metadata subjects.
+So the receiver's credential can read any message of `OBJ_envoy_intake_bodies`, every body's
+chunks included, and purge any body's chunks.
+The receiver's code restricts both calls to its own attempt's object; the grant cannot enforce
+that.
+The receiver holds no KV call, notification publish, pending-stream call or consumer create.
+The processor pulls and acknowledges the two durables, reads a stored delivery from the leader,
+lists, reads and deletes bodies, and reads and writes the held, CI state, intake state and
+webhook redelivery buckets.
+It deletes a body with two purges and writes no subject of `envoy_intake_bodies`.
+Of the delivery stream's subjects it publishes only the reclaim's fence,
+`envoy.intake.deliveries.fence`; its held fence is a put of the held bucket's key `fence`.
+For the CI lane's pending copies it publishes on `envoy.intake.ci-pending.>`, the pending fence
+among them, pulls and acknowledges `envoy-intake-ci-pending`, reads a copy from the leader, and
+puts, lists, reads and deletes objects of `envoy_intake_ci_pending_bodies`.
+Its key reads use `bus.WithStreamMessageReads()`, never direct gets.
+Its ordered-consumer calls name only `OBJ_envoy_intake_bodies`,
+`OBJ_envoy_intake_ci_pending_bodies`, `KV_envoy_ci_state` and `KV_envoy_webhook_redelivery`, all
+limits-retention streams.
+NATS scopes consumer creation by stream, not by a configuration's ephemeral or ordered fields;
+the program keeps those restrictions.
+The processor publishes CI revisions and GitHub and Slack envelopes, with no Dispatch, role,
+agent, merge-decision or CI lane.
+It subscribes the coverage ask, `envoy.intake.coverage.ask`, and publishes its answers on
+`envoy.intake.coverage.reply.>`; `DispatchPermissions` holds the ask's other half.
+The two static permission goldens are in `core/testdata/intake-*-permissions.golden.json`.
+The processor also reads `STREAM.INFO.ENVOY_NOTIFICATIONS` so `bus.Client` discovers its deployed
+subjects before publishing envelopes; the receiver holds no such read.
+
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' and the task bucket's is the base `HostPermissions` and
 `DispatchPermissions` are built from.
@@ -5514,10 +5554,13 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
-publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix; and the intake processor's coverage ask: it
+publishes `envoy.intake.coverage.ask` and subscribes its own machine's answers,
+`envoy.intake.coverage.reply.<m>.>`, and holds no subject of `envoy_intake_state`. A
+`gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds
+none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a
+read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
 denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to

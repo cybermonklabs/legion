@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -76,7 +75,7 @@ func (r *heldRig) records(t *testing.T) []held.Record {
 // revision is the revision of the held record of id.
 func (r *heldRig) revision(t *testing.T, id string) uint64 {
 	t.Helper()
-	kv, err := r.JS.KeyValue(natsgrant.IntakeHeldBucket)
+	kv, err := r.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
 	entry, err := kv.Get(held.Key(delivery.GitHub, id))
 	require.NoError(t, err, "read the held record of %s", id)
@@ -95,7 +94,7 @@ func (r *heldRig) awaitHeld(t *testing.T, n int) {
 // freeHeldBucket raises the held bucket's byte limit to the declaration's within the test server.
 func (r *heldRig) freeHeldBucket(t *testing.T) {
 	t.Helper()
-	info, err := r.JS.StreamInfo("KV_" + natsgrant.IntakeHeldBucket)
+	info, err := r.JS.StreamInfo("KV_" + bus.IntakeHeldBucket)
 	require.NoError(t, err)
 	config := info.Config
 	config.MaxBytes = 16 << 20
@@ -107,7 +106,7 @@ func (r *heldRig) errorLines() []map[string]any {
 	var found []map[string]any
 	for line := range strings.Lines(r.Logs.String()) {
 		var decoded map[string]any
-		if json.Unmarshal([]byte(line), &decoded) == nil && decoded["level"] == "ERROR" && strings.Contains(line, natsgrant.IntakeHeldBucket) {
+		if json.Unmarshal([]byte(line), &decoded) == nil && decoded["level"] == "ERROR" && strings.Contains(line, bus.IntakeHeldBucket) {
 			found = append(found, decoded)
 		}
 	}
@@ -274,7 +273,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		rig := newHeldRig(t, intaketest.HeldLimit(1<<10))
 		rig.send(t, "b1d2c3e4-0000-4000-8000-000000000007", intaketest.GitHubFixture(t, heldFixture))
 		running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused})
-		full := map[string]string{"store": natsgrant.IntakeHeldBucket}
+		full := map[string]string{"store": bus.IntakeHeldBucket}
 		testwait.Until(t, "two refusals of the full held bucket counted", func() (int64, bool) {
 			n := intaketest.Count(running.Metrics, processor.StoreFullMetric, full)
 			return n, n >= 2

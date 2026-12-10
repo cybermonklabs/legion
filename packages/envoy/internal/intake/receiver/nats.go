@@ -6,8 +6,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/stores"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type natsStore struct {
@@ -18,7 +18,7 @@ type natsStore struct {
 // NATSStore binds the provisioned body store. It creates neither a store nor a
 // consumer. The program checks the delivery stream and both durables before use.
 func NATSStore(js nats.JetStreamContext) (Store, error) {
-	bodies, err := js.ObjectStore(natsgrant.IntakeBodiesBucket)
+	bodies, err := js.ObjectStore(bus.IntakeBodiesBucket)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +43,7 @@ func (s *natsStore) DeleteBody(ctx context.Context, name string) error {
 	return err
 }
 func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
-	ack, err := s.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(natsgrant.IntakeDeliveriesStream))
+	ack, err := s.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(bus.IntakeDeliveriesStream))
 	if err != nil {
 		return false, storeError(err)
 	}
