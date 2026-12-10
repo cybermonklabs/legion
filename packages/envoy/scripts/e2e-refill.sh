@@ -30,10 +30,11 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 usage() {
   cat <<'EOF'
-Usage: e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
+Usage: e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|resume|role-markers|restore-restart|all]
                      [--interrupt-by stop|restart|both]
                      [--listener-bin <path>] [--natsd-bin <path>] [--out <dir>]
                      [--during-refuse <command>] [--after-refuse <command>]
+                     [--restore-control keep-old-process]
 
 Run the listener and a throwaway NATS server and prove, per scenario:
   reread         a recreated bucket's re-read keeps every record until it completes (session
@@ -48,6 +49,11 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  list answer lacks a record of the old copy, or shows part of the new bucket while
                  the copy claims to follow it (an old stream shorter than the new one, and one
                  longer)
+  resume         four watchers resume bounded backlogs on a real three-member cluster; a planted
+                 session retention gap forces exactly one full read
+  role-markers   10,000 real route releases leave readable markers, then the role reaper purges
+                 old markers while keeping live and later same-key claims
+  restore-restart two fresh listener processes read a real 2.10.26 snapshot restored on head NATS
 
 Options:
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout,
@@ -59,6 +65,9 @@ Options:
                                to <out>/refuse/during-refuse.log and NATS restarts once it exits
   --after-refuse <command>     the same, once both lists answer complete again
                                (<out>/refuse/after-refuse.log)
+  --restore-control keep-old-process
+                               only with --scenario restore-restart; keep one head listener
+                               paused across restore instead of restarting it (negative control)
 
 Exit status: 0 every verdict PASS, 1 a FAIL, 4 an INVALID and no FAIL, 2 usage, 3 environment.
 Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030).
@@ -72,13 +81,14 @@ natsd_bin=""
 out_dir="${TMPDIR:-/tmp}/envoy-e2e-refill"
 during_refuse=""
 after_refuse=""
+restore_control=""
 while (($#)); do
   case "$1" in
     --help | -h)
       usage
       exit 0
       ;;
-    --scenario | --interrupt-by | --listener-bin | --natsd-bin | --out | --during-refuse | --after-refuse)
+    --scenario | --interrupt-by | --listener-bin | --natsd-bin | --out | --during-refuse | --after-refuse | --restore-control)
       if (($# < 2)); then
         printf 'ERR: %s needs a value\n' "$1" >&2
         usage >&2
@@ -92,6 +102,7 @@ while (($#)); do
         --out) out_dir=$2 ;;
         --during-refuse) during_refuse=$2 ;;
         --after-refuse) after_refuse=$2 ;;
+        --restore-control) restore_control=$2 ;;
       esac
       shift 2
       ;;
@@ -103,7 +114,7 @@ while (($#)); do
   esac
 done
 case "$scenario" in
-  reread | interrupt | refuse | recreate-live | all) ;;
+  reread | interrupt | refuse | recreate-live | resume | role-markers | restore-restart | all) ;;
   *)
     printf 'ERR: unknown scenario: %s\n' "$scenario" >&2
     exit 2
@@ -116,6 +127,10 @@ case "$interrupt_by" in
     exit 2
     ;;
 esac
+if [[ -n "$restore_control" && ( "$scenario" != restore-restart || "$restore_control" != keep-old-process ) ]]; then
+  printf 'ERR: --restore-control keep-old-process requires --scenario restore-restart\n' >&2
+  exit 2
+fi
 for binary in "$listener_bin" "$natsd_bin"; do
   if [[ -n "$binary" && ! -x "$binary" ]]; then
     printf 'ERR: not an executable: %s\n' "$binary" >&2
@@ -193,10 +208,13 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  if declare -F live_cleanup >/dev/null; then live_cleanup; fi
   for pid in "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -CONT "$pid" 2>/dev/null
-      kill "$pid" 2>/dev/null
+    if [[ -n "$pid" ]]; then
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -CONT "$pid" 2>/dev/null
+        kill "$pid" 2>/dev/null
+      fi
       wait "$pid" 2>/dev/null
     fi
   done
@@ -204,7 +222,7 @@ cleanup() {
   exit "$rc"
 }
 
-for command in curl flock go jq setsid; do
+for command in curl flock go jq setsid sha256sum; do
   command -v "$command" >/dev/null || {
     printf 'ERR: required command is unavailable: %s\n' "$command" >&2
     exit 3
@@ -222,7 +240,8 @@ trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
 rm -rf "$bin_dir" "$nats_store_dir" "${out_dir}/reread" "${out_dir}/interrupt-stop" \
-  "${out_dir}/interrupt-restart" "${out_dir}/refuse" "${out_dir}/recreate-live"
+  "${out_dir}/interrupt-restart" "${out_dir}/refuse" "${out_dir}/recreate-live" \
+  "${out_dir}/resume" "${out_dir}/role-markers" "${out_dir}/restore-restart"
 mkdir -p "$bin_dir"
 
 say "building refillrig, and the listener and natsd unless given"
@@ -814,6 +833,9 @@ run_refuse() {
   verdict refuse "$(combine "${parts[@]}")"
 }
 
+# shellcheck source=e2e-refill-live.sh
+source "${script_dir}/e2e-refill-live.sh"
+
 case "$scenario" in
   reread | all) run_reread ;;&
   interrupt | all)
@@ -821,7 +843,10 @@ case "$scenario" in
     [[ "$interrupt_by" == stop ]] || run_interrupt restart
     ;;&
   recreate-live | all) run_recreate_live ;;&
-  refuse | all) run_refuse ;;
+  refuse | all) run_refuse ;;&
+  resume | all) run_live_case resume live_resume ;;&
+  role-markers | all) run_live_case role-markers live_role_markers ;;&
+  restore-restart | all) run_live_case restore-restart live_restore_restart ;;
 esac
 
 stop_listener

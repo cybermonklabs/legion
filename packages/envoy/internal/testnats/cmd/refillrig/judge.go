@@ -257,18 +257,21 @@ func complete(o observation, sets map[string]recordSet) bool {
 
 func runJudge(args []string) error {
 	if len(args) == 0 {
-		return errors.New("judge reread|interrupt|boot|outage|recreate-live")
+		return errors.New("judge reread|interrupt|boot|outage|recreate-live|resume|role-markers|restore-restart")
 	}
 	judges := map[string]func([]string) (verdict, error){
-		"reread":        judgeReread,
-		"interrupt":     judgeInterrupt,
-		"boot":          judgeBoot,
-		"outage":        judgeOutage,
-		"recreate-live": judgeRecreateLive,
+		"reread":          judgeReread,
+		"interrupt":       judgeInterrupt,
+		"boot":            judgeBoot,
+		"outage":          judgeOutage,
+		"recreate-live":   judgeRecreateLive,
+		"resume":          judgeResume,
+		"role-markers":    judgeRoleMarkers,
+		"restore-restart": judgeRestoreRestart,
 	}
 	judge, ok := judges[args[0]]
 	if !ok {
-		return fmt.Errorf("judge %q: want reread, interrupt, boot, outage or recreate-live", args[0])
+		return fmt.Errorf("unknown judge %q", args[0])
 	}
 	v, err := judge(args[1:])
 	if err != nil {

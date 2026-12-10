@@ -63,17 +63,16 @@ listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
 
 ## e2e-refill.sh
 
-Proves on the real listener and a NATS server of its own (`internal/testnats/cmd/natsd`, its file
-store under the output directory) that the listener keeps its copy of a bucket while it reads the
-bucket again, and that its two list routes refuse, with no active-sessions sample, while it cannot
-stand behind that copy (INFRA-261). `internal/testnats/cmd/refillrig` does the work a shell cannot
-do quickly: it seeds the session and interest buckets, through the listener's
-`POST /v1/interests/subscribe` and straight into the buckets, deletes and recreates a bucket,
-polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics` as fast as they answer, and judges
-each scenario from those polls beside the listener's own log lines.
+Proves on the real listener and NATS servers of its own (`internal/testnats/cmd/natsd`) that the
+listener keeps its copy while it reads a bucket again, refuses lists it cannot stand behind,
+resumes continuous streams, and collects old role markers.
+`internal/testnats/cmd/refillrig` seeds records through the listener's routes and straight into
+their buckets, polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics`, and judges those
+answers beside the listener's log lines.
+`e2e-refill-live.sh`, sourced by this driver, adds the clustered and legacy-restore cases.
 
 ```bash
-packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
+packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|resume|role-markers|restore-restart|all]
 ```
 
 The listener's watcher reads its bucket's stream every 2 s, so it finds a recreated bucket itself
@@ -133,16 +132,76 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   registered session whose topics make it that role's holder), `REFILL_RIG_SESSIONS` and
   `REFILL_RIG_DIR` exported, so another client (an MCP host, Dispatch) is checked in the same
   window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`.
+- `resume`: seeds 20,000 session, interest and known-session records and claims 1,000 roles on
+  three head-version servers in one real JetStream cluster, with three replicas per bucket.
+  Each member has its own store, ports and server name, and a configuration setting
+  `ping_interval: "2s"` and `ping_max: 2`.
+  The driver checks each member's actual JetStream health and meta leader, then stops the member
+  whose server lists the listener's main client (`envoy-listener <instance>` in each member's
+  `/connz`; the listener logs the server of a reconnect but none for its first connection).
+  Failover to another member must show in the client's `envoy nats reconnected` line and in the
+  live members' `/connz`.
+  It pauses the listener beyond server ping expiry, confirms the server dropped the connection,
+  makes a put, update and delete in sessions and interests plus a role claim and release, and
+  continues it.
+  All four watchers must resume, with replay counts bounded by acknowledged writes after their
+  logged `from_revision`; HTTP answers must show exact changed values, absences and session roles.
+  A second pause plants an unfiltered session-stream sequence purge past the saved point.
+  Only the session watcher may read in full, exactly once; the other three must resume.
+- `role-markers`: on another three-member cluster, with a 30 s role reaper interval, claims and
+  releases 10,000 distinct roles through the listener's actual claim and unsubscribe routes.
+  Claims and releases carry matching `client_instance_id` values.
+  Each claims command waits until every member's own copy of the role bucket (its `/jsz`) holds
+  the stream's last record, and releases only once every copy holds every claim, so a release
+  that reads its claim from whichever copy answers finds it on any listener build.
+  A direct get of each released key must find its marker before that marker is 100 s old.
+  Three live claims and a later claim on one released key must survive.
+  Nothing writes to the role bucket after those operations.
+  After the markers' purge age and an actual reaper/batch completion, the rig scans the stream:
+  no old marker remains, and the message count equals the live claims plus any young markers.
+- `restore-restart`: apart from the cluster, starts a pinned NATS 2.10.26 producer, captures fresh
+  session and interest snapshots, and restores them on a standalone head-version server.
+  `refillrig snapshot -nats URL -stream NAME -out DIR` retains the actual config, state, chunk
+  lengths, unmodified archive, SHA256, server version, capture command and native identity.
+  `refillrig restore -nats URL -stream NAME -from DIR` checks that hash and confirms a complete
+  server restore; neither command rewrites archive bytes or stream identity.
+  Two real listeners, the processes of two machines (`e2e-refill` and `e2e-refill-b`, each with its
+  own durable binding), first show later changed values and surplus keys through both HTTP
+  surfaces; each fresh process takes the machine of the one it replaces.
+  The driver stops and waits for both exact PIDs, deletes only the two fixture streams, restores
+  the same archives, confirms unchanged `Created` and an empty Raft group, and writes unrelated
+  records beyond the old sequences before starting fresh listeners.
+  Each fresh process's first read of both restored buckets must be full, with restored old values
+  and none of the surplus keys in its HTTP lists.
+  An account-keeper stream prevents last-stream directory cleanup during replacement.
+  `--scenario restore-restart --restore-control keep-old-process` uses the same head binary but
+  keeps one old process paused across restore and sequence catch-up.
+  Its intended `FAIL` is stale values or surplus keys, not a setup failure, dead process,
+  expired session, missed interest resume window or age-forced full read.
+  The second listener still proves the fresh-process path.
+
+`all` includes all three added scenarios.
+Run the legacy producer and these live scenarios in CI or a build Job, not in an issue pod.
+The pinned producer's binary, module cache and build cache stay under the output's `bin/legacy/`,
+which Bazel excludes from retained outputs.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
-`INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
-a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass. `recreate-live` runs an
+`INVALID <reason>` when setup failed or the run missed the window it was there to observe
+(including expired input, a scan that finished before interruption, or an age-forced restore
+control full read), which is never a pass. `recreate-live` runs an
 `INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
 `FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's for a negative control. The evidence (each scenario's listener and NATS
-logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
-`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
+such as the merge base's for the `resume` and `role-markers` negative controls.
+The separate restore control uses the head binary, not `--listener-bin`.
+The evidence goes to `--out` (default `$TMPDIR/envoy-e2e-refill`): listener and NATS logs,
+commands, exact child-process order and identities, all observations, config and stream metadata,
+archives and hashes, and capture/setup/scenario wall times in `timings-ns.tsv`.
+Cleanup continues stopped children before TERM and waits for this run's exact PIDs.
+`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the standalone and first
+listener ports; restore uses the next listener port.
+`E2E_REFILL_CLUSTER_PORT` (standalone NATS port + 100) starts the three client ports, with route
+ports at +10 and monitor ports at +20.
+`E2E_REFILL_LEGACY_PORT` (standalone NATS port + 200) moves the legacy producer.
 
 A record's set and variant are in what the listener keeps of it: the session id names the set, a
 session row's title (`refill <set> <index> v<n>`) and an interest row's directory
@@ -151,8 +210,9 @@ subject captures, so no seeded record carries its variant in a topic. `refillrig
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
 
-A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
-`.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
+CI's `envoy-refill` job runs `//packages/envoy/scripts:e2e_refill`, selected through the Bazel
+build graph, with every scenario.
+The target retains proof data in its undeclared outputs; a cached target result is not a live run.
 
 ## dev-broker.sh
 

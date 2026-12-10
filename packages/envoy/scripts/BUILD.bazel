@@ -354,8 +354,8 @@ go_srcs(
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
 # the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
 # listener and natsd with the host go, runs them on host ports and needs curl, flock, jq and setsid
-# on PATH. Its evidence directory, less the binaries it built, is kept in the target's undeclared
-# outputs, which the job's step uploads.
+# on PATH. Its evidence directory, less bin/ (including the pinned legacy producer and its Go
+# caches), is kept in the target's undeclared outputs, which the job's step uploads.
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -371,6 +371,7 @@ step_test(
     ],
     data = [
         "e2e-refill.sh",
+        "e2e-refill-live.sh",
         ":e2e_refill_go_srcs",
         "//:go_work",
     ],

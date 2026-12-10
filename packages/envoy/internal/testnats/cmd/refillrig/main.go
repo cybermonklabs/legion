@@ -48,12 +48,22 @@ func main() {
 		os.Exit(2)
 	}
 	commands := map[string]func([]string) error{
-		"seed":     runSeed,
-		"register": runRegister,
-		"recreate": runRecreate,
-		"poll":     runPoll,
-		"await":    runAwait,
-		"judge":    runJudge,
+		"seed":            runSeed,
+		"register":        runRegister,
+		"recreate":        runRecreate,
+		"poll":            runPoll,
+		"await":           runAwait,
+		"judge":           runJudge,
+		"state":           runLiveState,
+		"change":          runChange,
+		"claims":          runClaims,
+		"surface":         runSurface,
+		"await-role-pass": runAwaitRolePass,
+		"read-roles":      runReadRoles,
+		"snapshot":        runSnapshot,
+		"restore":         runRestore,
+		"delete-stream":   runDeleteStream,
+		"account-keeper":  runAccountKeeper,
 	}
 	run, ok := commands[os.Args[1]]
 	if !ok {
@@ -67,5 +77,5 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge [flags]; refillrig <command> -h lists a command's flags")
+	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge|state|change|claims|surface|await-role-pass|read-roles|snapshot|restore|delete-stream|account-keeper [flags]; refillrig <command> -h lists a command's flags")
 }
