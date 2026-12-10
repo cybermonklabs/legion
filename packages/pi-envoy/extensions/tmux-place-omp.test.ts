@@ -13,6 +13,8 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
 
 // Where a session sits in tmux, as the real Oh My Pi reports it (envoy-client's `readTmuxPlace`,
@@ -57,8 +59,17 @@ const SESSION_NAME = "tmux-place-case";
 const WINDOW_NAME = "the-window";
 const WINDOW_INDEX = 4;
 const PANE_INDEX = 1;
-/** The case's tmux server socket, under the case's root. */
-const TMUX_SOCKET = "tmux.sock";
+
+/** The case's tmux socket goes in a directory of its own, made under TMPDIR when its path fits there
+ *  and under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the 107 bytes a
+ *  socket path holds on Linux (`socketPathRefusal`), and tmux refuses it. The maker names a
+ *  directory <prefix>-XXXXXX. */
+const TMUX_PREFIX = "tmux-place-sock";
+const tmuxDirectory = temporaryDirectories(TMUX_PREFIX, {
+  root: socketRoot("tmux-place-omp.test.ts's tmux server", (parent) =>
+    socketPathRefusal(path.join(parent, `${TMUX_PREFIX}-XXXXXX`, "tmux.sock"))
+  ),
+});
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -267,14 +278,10 @@ test.skipIf(skip)(
   "a session in a tmux pane registers the pane it sits in, and the split that follows it",
   async () => {
     const { binary, nats, tmux } = setup();
-    // The case's tmux server listens on a socket under the root, so the root is one that leaves
-    // the socket's path within what a unix socket path holds (`ompRoot`'s `socket`).
-    const { root, home, workspace, sessions } = await ompRoot(binary, "tmux-place-omp-", cleanup, {
-      socket: TMUX_SOCKET,
-    });
+    const { root, home, workspace, sessions } = await ompRoot(binary, "tmux-place-omp-", cleanup);
     const { requests, base } = await standin(home, workspace);
 
-    const socket = path.join(root, TMUX_SOCKET);
+    const socket = path.join(tmuxDirectory(), "tmux.sock");
     const environmentFile = path.join(root, "pane-environment");
     const log = path.join(root, "omp.log");
     const environment = paneEnvironment(home, tmux);

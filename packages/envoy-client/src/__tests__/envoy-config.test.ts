@@ -44,6 +44,10 @@ import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../env
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
@@ -1002,7 +1006,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const signals = tempDir();
     const waiting = (name: string, value: string) =>
-      `!touch ${signals}/started-${name}; while [ ! -e ${signals}/go-${name} ]; do sleep 0.02; done; echo ${value} # ${home}`;
+      `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
       // The control: the same command waited for synchronously holds the loop, so no tick answers
@@ -1061,7 +1065,7 @@ describe("a ! command in envoy.json", () => {
       // A path used as a bearer would redact later tests' paths through the held-secret registry.
       envoy: {
         ...envoyOn,
-        token: `!test "$PWD" = ${JSON.stringify(realpathSync(directory))} && echo ${directorySecret}`,
+        token: `!test "$PWD" = ${shellQuote(realpathSync(directory))} && echo ${directorySecret}`,
       },
     });
     const original = process.cwd();
@@ -1239,7 +1243,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const file = writeFile(path.join(home, "envoy.json"), { dispatch: { token: command } });
     // Two fresh copies of the module, as the host's loader makes them (see the test above).
     const source = "../envoy-config.ts";
@@ -1266,7 +1270,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const secret = fixtureSecret("dsp");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${secret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${secret}` },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
     const restore = captureEnvironment(["TMPDIR"]);
@@ -1623,7 +1627,7 @@ ${end === "release" ? exit : ""}
           PATH: process.env.PATH ?? "",
           TMPDIR: scratch,
           // The child sleeps far past the test's timeout, so only the group's end ends it in time.
-          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${pidFile}; wait`,
+          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${shellQuote(pidFile)}; wait`,
           FILE: file,
           RELEASE: release,
         },
