@@ -1605,11 +1605,19 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// pull request standing at the server, so a nak sent while that pull is subscribed can be
 	// delivered straight back into the pull this run is giving up; its drain queues the message
 	// and the Release below naks it again, so the next owner gets it once more, as a further
-	// delivery and behind messages of higher sequences. Detached, the pull has no interest left
-	// and the frames reach the session's next owner, where it has one, in the order they are
-	// naked. TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder
-	// holds that order. The detach's error is not read here: Release calls Detach again, which
-	// answers the same result, and joins it into the error it returns.
+	// delivery and behind messages of higher sequences. Detached, the pull has no interest left,
+	// and the frames reach the session's next owner, where it has one, in stream order in either
+	// of two cases. In the first, an interested pull request of the next owner waits at the server
+	// when the naks arrive, so the server delivers the messages into it in the order release naks
+	// them, stream order but for a frame the relay sent again
+	// (TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder,
+	// TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder). In the
+	// second, the next owner starts through restart, which recreates the consumer at its ack floor
+	// and delivers the messages again in stream order
+	// (TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder). After a
+	// hand-over through restart, each message's delivery count, and with it relayNakDelayFor's
+	// step, starts again at 1. The detach's error is not read here: Release calls Detach again,
+	// which answers the same result, and joins it into the error it returns.
 	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
 	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
 	// as failed, naming what the server had not confirmed.
@@ -2006,8 +2014,10 @@ func (m *sessionRelays) forget(run *relayRun) map[string]*relayFrame {
 // is safe to repeat as far as the server goes, since the session consumer sets MaxDeliver = -1
 // (internal/bus/session_consumers.go, applySettings): a message returned here spends no server
 // redelivery budget. Each delivery still raises the message's delivery count, which the nak
-// ladder climbs by (relayNakDelayFor), so a message handed over is naked a rung higher the next
-// time the session refuses it. It returns how many messages it returned, and the naks that failed
+// ladder climbs by (relayNakDelayFor), so a message handed over to a next owner whose pull waits
+// on the same consumer is naked a rung higher the next time the session refuses it; a next owner
+// that starts through restart recreates the consumer, so the count and the ladder start again at
+// 1 (handOver). It returns how many messages it returned, and the naks that failed
 // as one error, so that the run's one hand-over line can say whether the hand-over was whole
 // rather than claiming it was.
 func (m *sessionRelays) release(run *relayRun) (int, error) {
