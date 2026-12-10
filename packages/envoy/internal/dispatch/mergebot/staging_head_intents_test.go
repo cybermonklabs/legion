@@ -41,3 +41,40 @@ func TestMergeBotPassedStagingHeadIntentsKeepTheMemberAndTestedCommit(t *testing
 		}
 	}
 }
+
+func TestMergeBotHeadIntentsUseTheModeAtStagingEnd(t *testing.T) {
+	for _, startMode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		for _, endMode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+			t.Run(startMode+"_to_"+endMode, func(t *testing.T) {
+				r := newStagingRig(t)
+				r.b.Modes[stagingRepo] = startMode
+				r.g.noRuns = true
+				r.step(t)
+				if s := r.first(t); s.Verdict != "" {
+					t.Fatalf("control ended before mode switch: %+v", s)
+				}
+				r.b.Modes[stagingRepo] = endMode
+				r.g.noRuns = false
+				r.step(t)
+				s := r.first(t)
+				if s.Verdict != mergebot.StagingPassed {
+					t.Fatalf("staging did not pass: %+v", s)
+				}
+				if _, err := r.s.NewMergeGroups(t.Context(), stagingRepo, 64); err != nil {
+					t.Fatal(err)
+				}
+				checks, _, err := r.s.UnfinishedTreeChecks(t.Context(), stagingRepo, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := 0
+				if endMode == mergebot.ModeLand {
+					want = len(s.Members)
+				}
+				if len(checks) != want {
+					t.Fatalf("staging started %s and ended %s created %d head intents, want %d", startMode, endMode, len(checks), want)
+				}
+			})
+		}
+	}
+}

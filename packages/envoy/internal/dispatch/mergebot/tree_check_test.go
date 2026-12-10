@@ -163,7 +163,7 @@ func (h *treeHarness) staging(ms []mergebot.Member, tree string, verdict string)
 		h.gh.heads[m.Number] = m.Head
 	}
 	body, _ := json.Marshal(rows)
-	h.exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,verdict,ended_at) values($1,$2,$2,'base',$3,'staged',$4,'[]',$5,now())`, treeRepo, id, body, tree, verdict)
+	h.exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,verdict,ended_at,ended_mode) values($1,$2,$2,'base',$3,'staged',$4,'[]',$5,now(),$6)`, treeRepo, id, body, tree, verdict, h.bot.Modes[treeRepo])
 	return id
 }
 func (h *treeHarness) group(groups []mergebot.QueueGroup) {

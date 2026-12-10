@@ -41,6 +41,19 @@ func (g *countingTreeReads) IntentRuns(ctx context.Context, repo, head, intent s
 	return g.TreeCheckReads.IntentRuns(ctx, repo, head, intent)
 }
 
+func (g *countingTreeReads) CheckRunsByExternalID(ctx context.Context, repo, head, external string) ([]int64, error) {
+	g.reads++
+	return g.TreeCheckReads.CheckRunsByExternalID(ctx, repo, head, external)
+}
+func (g *countingTreeReads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
+	g.reads++
+	return g.TreeCheckReads.CommitTree(ctx, repo, sha)
+}
+func (g *countingTreeReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	g.reads++
+	return g.TreeCheckReads.RunJobs(ctx, repo, run)
+}
+
 func TestMergeBotGroupCheckReconciliationReadBudgetRotates(t *testing.T) {
 	h := newTreeHarness(t)
 	for n := range 6 {
@@ -136,12 +149,97 @@ func TestMergeBotGroupCheckClosedStageBacklogPostsNothing(t *testing.T) {
 				h.step()
 			}
 			want := 0
-			if oneOpen {
-				want = 1
-			}
 			if len(h.w.posts) != want {
 				t.Fatalf("200 stage-backlog heads posted %d checks, want %d", len(h.w.posts), want)
 			}
 		})
+	}
+}
+
+func TestMergeBotGroupCheckResumeSharesTheWholePassReadBudget(t *testing.T) {
+	h := newTreeHarness(t)
+	counted := &countingTreeReads{TreeCheckReads: h.gh}
+	h.bot.TreeGitHub = counted
+	for n := range 20 {
+		number := 1000 + n
+		head := fmt.Sprintf("pending-%d", number)
+		h.gh.heads[number] = head
+		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", Number: number, HeadSHA: head, State: mergebot.TreePostIntended, Verdict: "head_tested", Conclusion: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pass := range 30 {
+		before := counted.reads
+		h.step()
+		if used := counted.reads - before; used > 8 {
+			t.Fatalf("resume and reconciliation pass %d made %d reads, want at most 8", pass, used)
+		}
+	}
+	var pending int
+	if err := h.pool.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where state<>'done'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 || len(h.w.posts) != 20 {
+		t.Fatalf("bounded oldest-first resume starved heads: pending=%d posts=%d", pending, len(h.w.posts))
+	}
+}
+
+func TestMergeBotGroupCheckStageBacklogCreatesNoHeadIntents(t *testing.T) {
+	h := newTreeHarness(t)
+	h.bot.Modes[treeRepo] = mergebot.ModeStage
+	for n := range 50 {
+		members := make([]mergebot.Member, 4)
+		for i := range members {
+			number := 1000 + n*4 + i
+			members[i] = mergebot.Member{Number: number, Head: fmt.Sprint(number)}
+			h.gh.closed[number] = true
+		}
+		h.staging(members, "stage-tree", "passed")
+	}
+	counted := &countingTreeReads{TreeCheckReads: h.gh}
+	h.bot.TreeGitHub = counted
+	h.bot.Modes[treeRepo] = mergebot.ModeLand
+	for pass := range 4 {
+		before := counted.reads
+		h.step()
+		if used := counted.reads - before; used > 8 {
+			t.Fatalf("stage activation pass %d made %d reads, want at most 8", pass, used)
+		}
+	}
+	var checks int
+	if err := h.pool.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where kind='head'`).Scan(&checks); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 0 || len(h.w.posts) != 0 {
+		t.Fatalf("stage-mode backlog created %d head intents and %d posts, want none", checks, len(h.w.posts))
+	}
+}
+
+func TestMergeBotGroupCheckLandStagingHeadsResumeWithinThePassBudget(t *testing.T) {
+	h := newTreeHarness(t)
+	const headCount = 20
+	members := make([]mergebot.Member, headCount)
+	for i := range members {
+		members[i] = mergebot.Member{Number: 1000 + i, Head: fmt.Sprintf("land-head-%d", i)}
+	}
+	h.staging(members, "land-tree", "passed")
+	counted := &countingTreeReads{TreeCheckReads: h.gh}
+	h.bot.TreeGitHub = counted
+	// Every open head needs its subject read and external-ID lookup before its POST.
+	const readsPerHead = 2
+	passes := (headCount*readsPerHead + mergebot.TreeReconcileReadsPerStep - 1) / mergebot.TreeReconcileReadsPerStep
+	for pass := range passes {
+		before := counted.reads
+		h.step()
+		if used := counted.reads - before; used > mergebot.TreeReconcileReadsPerStep {
+			t.Fatalf("land pass %d made %d reads", pass, used)
+		}
+	}
+	var pending, total int
+	if err := h.pool.QueryRow(t.Context(), `select count(*),count(*) filter(where state<>'done') from merge_bot_tree_checks where kind='head'`).Scan(&total, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if total != headCount || pending != 0 || len(h.w.posts) != headCount {
+		t.Fatalf("land head checks total=%d pending=%d posts=%d", total, pending, len(h.w.posts))
 	}
 }

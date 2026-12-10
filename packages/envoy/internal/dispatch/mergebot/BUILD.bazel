@@ -27,6 +27,7 @@ go_library(
         "staging_recovery.go",
         "staging_selection.go",
         "tree_check.go",
+        "tree_read_budget.go",
         "types.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot",

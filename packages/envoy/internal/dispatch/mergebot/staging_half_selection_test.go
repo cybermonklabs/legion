@@ -42,7 +42,7 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 			t.Fatal(ok, err)
 		}
 	} else {
-		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, nil, halves); err != nil || !ok {
+		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, nil, halves, mergebot.ModeLand); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 	}

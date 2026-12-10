@@ -21,7 +21,7 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `select id, sha, members from merge_bot_stagings
-		where repo=$1 and ended_at is not null and verdict in ('passed','lands') and tree_heads_recorded_at is null
+		where repo=$1 and ended_at is not null and ended_mode='land' and verdict in ('passed','lands') and tree_heads_recorded_at is null
 		order by ended_at,id limit $2 for update skip locked`, repo, limit)
 	if err != nil {
 		return nil, err
@@ -190,13 +190,32 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 		return exact, prefix, false, false, err
 	}
 	for _, whole := range []bool{true, false} {
+		var suffixes []snapshotSuffixStay
+		if !whole {
+			suffixes, err = s.snapshotSuffixStays(ctx, repo, members, snapshot)
+			if err != nil {
+				return exact, prefix, hasExact, false, err
+			}
+		}
 		var staging mergebot.Staging
 		var entries []memberRow
 		err = s.pool.QueryRow(ctx, `select s.repo,s.id,s.group_id,s.base_sha,s.members,s.sha,s.tree,s.commits,s.verdict,s.started_at,s.ended_at
    from merge_bot_staging_prefixes p join merge_bot_stagings s on s.repo=p.repo and s.id=p.staging
    where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and s.ended_at is not null and s.verdict in ('passed','lands')
    and ($4::timestamptz is null or s.ended_at>$4) and s.ended_at<=$5
-   order by s.ended_at desc,s.id desc limit 1`, repo, key, whole, after, at).Scan(&staging.Repo, &staging.ID, &staging.Group, &staging.BaseSHA, &entries, &staging.SHA, &staging.Tree, &staging.Commits, &staging.Verdict, &staging.StartedAt, &staging.EndedAt)
+   and ($3 or (
+     select count(queued.position)=jsonb_array_length(s.members)-$7::int
+       and coalesce(bool_and(coalesce(queued.started_at>s.ended_at and queued.position>queued.previous_position,false)),false)
+     from (
+       select stay.position,stay.started_at,lag(stay.position,1,$7::int) over(order by member.ordinal) previous_position
+       from jsonb_array_elements(s.members) with ordinality member(value,ordinal)
+       left join jsonb_to_recordset(coalesce($6,'[]'::jsonb))
+         as stay(number int,head text,position int,started_at timestamptz)
+         on stay.number=(member.value->>'number')::int and stay.head=member.value->>'head'
+       where member.ordinal>$7::int
+     ) queued
+   ))
+   order by s.ended_at desc,s.id desc limit 1`, repo, key, whole, after, at, suffixes, len(members)).Scan(&staging.Repo, &staging.ID, &staging.Group, &staging.BaseSHA, &entries, &staging.SHA, &staging.Tree, &staging.Commits, &staging.Verdict, &staging.StartedAt, &staging.EndedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 			continue
@@ -218,45 +237,55 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 		(prefix.EndedAt.Equal(exact.EndedAt) && bytes.Compare(prefix.ID[:], exact.ID[:]) < 0)) {
 		hasPrefix = false
 	}
-	if hasPrefix {
-		hasPrefix, err = s.stagingSuffixInSnapshot(ctx, repo, members, prefix, snapshot)
-	}
 	if !hasPrefix {
 		prefix = mergebot.Staging{}
 	}
 	return
 }
 
-func (s *Store) stagingSuffixInSnapshot(ctx context.Context, repo string, members []mergebot.Member, staging mergebot.Staging, snapshot mergebot.QueueRead) (bool, error) {
-	position, next := 0, len(members)
+// snapshotSuffixStay is current-queue evidence, not a staging-history page.
+type snapshotSuffixStay struct {
+	Number    int       `json:"number"`
+	Head      string    `json:"head"`
+	Position  int       `json:"position"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// Resolve every possible suffix stay once for this complete snapshot. The indexed
+// candidate query applies this evidence before ordering and limiting the result.
+func (s *Store) snapshotSuffixStays(ctx context.Context, repo string, members []mergebot.Member, snapshot mergebot.QueueRead) ([]snapshotSuffixStay, error) {
+	var suffixes []snapshotSuffixStay
+	position := 0
 	for _, group := range snapshot.Groups {
 		for _, entry := range group.Entries {
 			if entry.Number <= 0 || entry.Head == "" {
-				return false, nil
+				return nil, nil
 			}
 			if position < len(members) {
 				if entry.Number != members[position].Number || entry.Head != members[position].Head {
-					return false, nil
+					return nil, nil
 				}
-			} else if next < len(staging.Members) && entry.Number == staging.Members[next].Number && entry.Head == staging.Members[next].Head {
-				next++
+			} else {
+				suffixes = append(suffixes, snapshotSuffixStay{Number: entry.Number, Head: entry.Head, Position: position + 1})
 			}
 			position++
 		}
 	}
-	if position < len(members) || next != len(staging.Members) {
-		return false, nil
+	if position < len(members) {
+		return nil, nil
 	}
-	for _, member := range staging.Members[len(members):] {
-		start, _, found, ambiguous, err := s.QueueEntryStart(ctx, repo, member.Number, member.Head, snapshot.ReadAt)
+	known := suffixes[:0]
+	for _, suffix := range suffixes {
+		start, _, found, ambiguous, err := s.QueueEntryStart(ctx, repo, suffix.Number, suffix.Head, snapshot.ReadAt)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if !found || ambiguous || !start.After(staging.EndedAt) {
-			return false, nil
+		if found && !ambiguous {
+			suffix.StartedAt = start
+			known = append(known, suffix)
 		}
 	}
-	return true, nil
+	return known, nil
 }
 
 // TreeChecksToReconcile rotates an indexed batch, including done checks that can still matter.
