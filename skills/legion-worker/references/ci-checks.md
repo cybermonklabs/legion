@@ -41,7 +41,7 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   The next role that writes the body reads that line again and replaces a no-result line.
 
 - The tester runs and records only the checks with no `ci_check`.
-  A `ci_check` check goes in `failures` only when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` until the label is on (the last bullet below).
+  A `ci_check` check goes in `failures` only when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` until the label is on (the label bullet below).
   A run still going fails no round: say so in `implementerProof.how`.
 
 - The reviewer waits for a run still going by its name, polling nothing until CI's settlement wakes it, and neither approves nor requests changes for that check until it concludes.
@@ -54,8 +54,8 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on.
   A `ci_check` reads only the runs at the pull request's head, and the merge group and the schedule run that job on other commits.
-  So a `ci_check` that names it has a result only on a large pull request, from its approval run, and never on a pull request that is not large.
-  That run's `ci.yaml` runs under the caller job `approval`, so its check runs read `approval / attempt-orders / …`, and Dispatch matches a `ci_check` name exactly: such a `ci_check` gives that name.
+  Its only run at a pull request's head is a large pull request's approval run, `approval / <job> / …`, which starts after the approval, and a hand-started run of `ci.yaml`, which the repository asks you not to start (`.github/ci-notes/ci.md`).
+  So no `before_merge` `ci_check` names such a job: prove the behavior with a check whose `run` replays a shard of it by its shard and seed, as `ATTEMPT_ORDERS_SHARD=<i>/<n> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>` does in `packages/claude-envoy` and `packages/pi-envoy`.
 
 ## A name that no run answers
 

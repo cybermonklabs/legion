@@ -12,8 +12,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
   A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on.
   A `ci_check` reads only the runs at the pull request's head, and the merge group and the schedule run that job on other commits.
-  So a `ci_check` that names it has a result only on a large pull request, from its approval run, and never on a pull request that is not large.
-  That run's `ci.yaml` runs under the caller job `approval`, so its check runs read `approval / attempt-orders / …`, and Dispatch matches a `ci_check` name exactly: such a `ci_check` gives that name.
+  Its only run at a pull request's head is a large pull request's approval run, `approval / <job> / …`, which starts after the approval, and a hand-started run of `ci.yaml`, which the repository asks you not to start (`.github/ci-notes/ci.md`).
+  So no `before_merge` `ci_check` names such a job: prove the behavior with a check whose `run` replays a shard of it by its shard and seed, as `ATTEMPT_ORDERS_SHARD=<i>/<n> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>` does in `packages/claude-envoy` and `packages/pi-envoy`.
   No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
   `.github/ci-notes/ci.md` says when to take a lane label off.
 
