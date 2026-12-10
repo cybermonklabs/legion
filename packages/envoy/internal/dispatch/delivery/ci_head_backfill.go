@@ -29,7 +29,7 @@ const ciHeadBackfillInterval = WindowReconcileInterval
 
 // ciHeadAsksAPass is the most heads one pass asks intake for, so 120 an hour. Each ask makes
 // intake read the head whole from GitHub as Dispatch's App, on the installation that also serves
-// the results reads. That read was measured in production at 3.59 REST
+// the results reads and the CI reconcile. That read was measured in production at 3.59 REST
 // requests on average (p99 6, largest 10), with about one page more for intake's answer, so 120
 // asks cost about 550 requests an hour at the mean. No age limits the heads asked (CIHeadsToAsk):
 // the results read selects open heads, a repository's newest merged head and an older merged head
@@ -39,7 +39,7 @@ const ciHeadAsksAPass = 10
 // ciHeadHoldBackAbove is the share of its REST core limit, in percent, that an installation's
 // newest reading since its counter's last reset may have used for the backfill to still ask for
 // the installation's heads (lowOnBudget): the 20% left, 3,000 of 15,000, keeps the results reads
-// answered until the reset. The rate reading reads each installation every 10
+// and the CI reconcile answered until the reset. The rate reading reads each installation every 10
 // minutes (githubrate.Interval). A missing or stale reading holds nothing back, because the bound
 // of ciHeadAsksAPass already keeps the backfill's cost small.
 const ciHeadHoldBackAbove = 80
