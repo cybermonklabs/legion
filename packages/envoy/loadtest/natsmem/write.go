@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -34,18 +36,48 @@ func (r *rig) newPublisher() (*publisher, error) {
 	return p, nil
 }
 
-// drain waits for each publish's acknowledgement in turn.
+// drain waits for each publish's acknowledgement in turn. A message that carries a Nats-Msg-Id
+// header is idempotent under JetStream's duplicate window, so a transient ack timeout or leader
+// change during a large fill is retried synchronously rather than aborting the fill; expectStored
+// still verifies the exact stored message count afterward.
 func (p *publisher) drain() {
 	defer close(p.done)
 	for future := range p.pending {
 		select {
 		case <-future.Ok():
 		case err := <-future.Err():
+			if msg := future.Msg(); msg != nil && msg.Header.Get(jetstream.MsgIDHeader) != "" && transientPublishErr(err) {
+				if retryErr := p.retryIdempotent(msg); retryErr == nil {
+					continue
+				} else {
+					err = retryErr
+				}
+			}
 			if p.err == nil {
 				p.err = fmt.Errorf("publish on %s: %w", future.Msg().Subject, err)
 			}
 		}
 	}
+}
+
+func transientPublishErr(err error) bool {
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoStreamResponse) || strings.Contains(err.Error(), "timeout waiting for ack")
+}
+
+func (p *publisher) retryIdempotent(msg *nats.Msg) error {
+	var err error
+	for attempt := range 5 {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), ackWait)
+		_, err = p.js.PublishMsg(ctx, msg)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // publish sends msg, waiting while the window is full, until ctx ends.
