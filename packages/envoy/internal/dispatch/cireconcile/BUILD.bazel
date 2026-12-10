@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cireconcile",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
@@ -45,6 +46,7 @@ go_test(
         "older_listener_test.go",
         "pass_test.go",
         "passes_test.go",
+        "read_answer_test.go",
         "replicas_test.go",
         "skips_test.go",
         "summary_test.go",
@@ -52,8 +54,11 @@ go_test(
         "verify_test.go",
         "verify_watch_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":cireconcile"],
     deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cievidence/kvask",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",

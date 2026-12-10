@@ -57,10 +57,11 @@
 // writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
 // per head is shared by both processes.
 //
-// Where the token a read holds for a repository holds Commit statuses, it reads the commit
-// statuses of the head as well. Each status in success, failure or error is mapped through
-// contracts.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
-// head's statuses costs that head its statuses alone.
+// Where the token a read holds for a repository holds Commit statuses, it reads the head's statuses
+// list as well, every status of each context in any state, each mapped through
+// contracts.GithubStatusObservation and recorded. GitHub refusing a head's statuses costs that head
+// its statuses alone. A read also lists the head's workflow runs, whose events it gives each run's
+// suite; a listing that fails costs the head those events alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
 // request after another, with RequestPace between two of them; and the shared rate limits every
@@ -123,16 +124,16 @@ const (
 	UnreadGrace = 10 * time.Minute
 
 	// UnreadPerPass is the most heads one pass takes up. A head whose record a webhook marked
-	// costs one read of the CI bucket and no GitHub call. Every other head costs a read of two or
-	// three requests, RequestPace apart: some 200 such heads fill a pass's five minutes, and a pass
-	// with more ends on its bound and leaves the heads it did not reach for the passes after it.
+	// costs one read of the CI bucket and no GitHub call. Every other head costs a read of three or
+	// four requests, RequestPace apart: some 150 to 200 such heads fill a pass's five minutes, and a
+	// pass with more ends on its bound and leaves the heads it did not reach for the passes after it.
 	// So the first passes of this release, which take up every open head once (migration
 	// 20261130021129) while no record written before this release carries the mark, end on their
 	// bound; and so does every pass beside a listener that writes no mark, where each pass reads
 	// the open heads in turn (every one, stamped or not, where the process knows which listener
 	// ran in the last hour), the heads it has not read first, the newest event first, then those
-	// read longest ago (waits.go): some 2,700 open heads take about 70 minutes, what the listing
-	// pass spent reading every open head.
+	// read longest ago (waits.go): some 2,700 open heads take about 80 minutes, a little more than
+	// the listing pass spent reading every open head.
 	UnreadPerPass = 500
 )
 
@@ -223,10 +224,13 @@ type Reconciler struct {
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
 	// episode failed, when the loop reads the head again and whether it gave the episode up
 	// (Verify, verifyRetryAfter, permanentVerifyFailure); readFailed is the same of the read
-	// requests, whose episode is always zero. Only Verify touches them, never a pass, and a head is
-	// forgotten verifyForget after its last failure.
+	// requests, whose episode is always zero, and askFailed of the contract's read requests, by
+	// head (cievidence.Head's text), which the loop never gives up: a failure no read mends is
+	// answered (ask). Only Verify touches them, never a pass, and a head is forgotten verifyForget
+	// after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
+	askFailed    map[string]verifyFailure
 	// headWaits is the heads the pass left to read again on purpose: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
 	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head

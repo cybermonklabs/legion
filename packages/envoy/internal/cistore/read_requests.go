@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -162,6 +163,74 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
 		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
+	})
+	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
+		return nil
+	}
+	return err
+}
+
+// The contract's read requests (cievidence.ReadRequest), at cievidence.AskKey in the same bucket: a
+// head of any age, open, closed or merged, whose whole read from GitHub the fold (a late observation
+// of an unknown head, a run the bridge holds) or another reader (dispatch://INFRA-7399's backfill)
+// asks for, which kvask.Ask writes where none waits. Dispatch's CI verify loop lists them beside
+// the read requests (Writer.Asks), reads each head whole whatever Dispatch's rows say of it, records
+// the answer through the evidence record (Writer.RecordAnswer, Writer.RecordUnreadable), and deletes
+// the request at the revision it listed (Writer.DoneAsking).
+
+// askKeys is the watch filter of every read request of the contract and of nothing else: its key
+// (cievidence.AskKey) with each of its head's three segments a wildcard.
+var askKeys = strings.TrimSuffix(cievidence.AskKey(cievidence.Head{}), "...") + ".*.*.*"
+
+// AskedRead is one read request of the contract as the bucket holds it: the request, and the
+// revision the bucket holds it at, which DoneAsking deletes it at.
+type AskedRead struct {
+	cievidence.ReadRequest
+	Revision uint64
+}
+
+// Asks lists every read request of the contract the bucket holds, each with the revision it holds
+// it at, in one watch within ctx and RecordWait, as ReadRequests lists the read requests. A value
+// that is no read request the contract writes (cievidence.EncodeReadRequest), or that does not name
+// the head of its own key, asks for no read. A writer with no evidence bucket lists none: no store
+// of it would take an answer, so each request waits for a writer that has one.
+func (w *Writer) Asks(ctx context.Context) ([]AskedRead, error) {
+	if !w.store.evidence.Opened() {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	watcher, err := w.store.kv().WatchKeys(ctx, askKeys, jetstream.IgnoreDeletes())
+	if err != nil {
+		return nil, err
+	}
+	var asks []AskedRead
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			_ = watcher.Stop()
+			go bus.DrainWatcher(watcher)
+			return asks, nil
+		}
+		var request cievidence.ReadRequest
+		if err := json.Unmarshal(entry.Value(), &request); err != nil || entry.Key() != cievidence.AskKey(request.Head) {
+			continue
+		}
+		if _, err := cievidence.EncodeReadRequest(request); err != nil {
+			continue
+		}
+		asks = append(asks, AskedRead{ReadRequest: request, Revision: entry.Revision()})
+	}
+	return nil, fmt.Errorf("cistore: the watch of the contract's read requests ended before it delivered them all: %w", ctx.Err())
+}
+
+// DoneAsking deletes head's read request of the contract if the bucket still holds it at revision,
+// the one the caller listed and answered, as DoneReading deletes a read request: a request written
+// since is a newer one, which the delete leaves for the next answer, and a request already gone is
+// no error. The request is the CI state bucket's (w.store.kv), never the evidence bucket's.
+func (w *Writer) DoneAsking(ctx context.Context, head cievidence.Head, revision uint64) error {
+	key := cievidence.AskKey(head)
+	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+		return struct{}{}, w.store.kv().Delete(key, nats.LastRevision(revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil

@@ -67,10 +67,26 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 				if !ok || fn.Body == nil {
 					continue
 				}
-				body := string(src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset])
-				if !strings.Contains(body, "evidence") {
-					continue
-				}
+				// handles is each local the function binds to the evidence bucket's handle (kv :=
+				// l.store.evidence): a write through one of them, or through an expression that reaches
+				// the store's evidence field itself, is a write of the evidence bucket. A function that
+				// only names the contract (cievidence.AskKey) writes no evidence bucket.
+				handles := map[string]bool{}
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					assign, ok := node.(*ast.AssignStmt)
+					if !ok {
+						return true
+					}
+					if len(assign.Lhs) != len(assign.Rhs) {
+						return true
+					}
+					for i, rhs := range assign.Rhs {
+						if id, ok := assign.Lhs[i].(*ast.Ident); ok && reachesEvidenceHandle(rhs) {
+							handles[id.Name] = true
+						}
+					}
+					return true
+				})
 				ast.Inspect(fn.Body, func(node ast.Node) bool {
 					call, ok := node.(*ast.CallExpr)
 					if !ok {
@@ -80,8 +96,7 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 					if !ok || !slices.Contains(evidenceWrites, sel.Sel.Name) {
 						return true
 					}
-					receiver := string(src[fset.Position(sel.X.Pos()).Offset:fset.Position(sel.X.End()).Offset])
-					if !strings.Contains(receiver, "evidence") && receiver != "kv" {
+					if id, ok := sel.X.(*ast.Ident); !reachesEvidenceHandle(sel.X) && (!ok || !handles[id.Name]) {
 						return true
 					}
 					writers[fn.Name.Name] = true
@@ -147,6 +162,19 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 			t.Fatalf("the head's writes were %v, want %v", kinds, want)
 		}
 	})
+}
+
+// reachesEvidenceHandle reports whether expr reaches a store's evidence bucket handle, the field
+// evidence of a Store or its options (s.evidence, l.store.evidence, s.evidence.Streams()).
+func reachesEvidenceHandle(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(node ast.Node) bool {
+		if sel, ok := node.(*ast.SelectorExpr); ok && sel.Sel.Name == "evidence" {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // A JetStream API error's code, where err carries one.

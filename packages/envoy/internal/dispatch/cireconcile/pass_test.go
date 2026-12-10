@@ -165,8 +165,8 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 		t.Fatalf("a head whose record no webhook writes is stamped read at %q", read)
 	}
 	line := h.passLine()
-	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 2 {
-		t.Fatalf("the pass line is %v, want one unread head taken up, read in two requests and its record changed", line)
+	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 3 {
+		t.Fatalf("the pass line is %v, want one unread head taken up, read in three requests (check runs, check suites, workflow runs) and its record changed", line)
 	}
 
 	sent := h.github.count()
@@ -799,8 +799,8 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[string(githubreads.CIReconcile)] != 2 || core[githubrate.Other] != 0 {
-		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
+	if core[string(githubreads.CIReconcile)] != 3 || core[githubrate.Other] != 0 {
+		t.Fatalf("the read request's calls counted %v, want its three reads (check runs, check suites, workflow runs) under %s and none under %s",
 			core, githubreads.CIReconcile, githubrate.Other)
 	}
 }

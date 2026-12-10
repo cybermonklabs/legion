@@ -1,0 +1,41 @@
+GitHub's REST lists of three heads of cybermonklabs/legion, as the fake GitHub of this package's
+tests serves them (read_answer_test.go). Each file is the unchanged output of its command, every
+page of the listing slurped into one JSON array; biome.json excludes this directory so its raw REST
+bytes stay unchanged.
+
+cbbfe0f20fa9e310a8ee618ef1f4974968509cd8 (pull request #2934, merged 2026-11-07T13:31:42Z)
+  source: artifact dispatch://INFRA-8376/artifact/fixtures-2026-12-07-tar-gz, fixtures/github/<sha>/
+  captured: 2026-12-07T11:14:43Z
+  commands:
+    gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8/check-runs?filter=all&per_page=100' > check-runs.json
+    gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8/check-suites?per_page=100' > check-suites.json
+    gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8/statuses?per_page=100' > statuses.json
+    gh api --paginate --slurp 'repos/cybermonklabs/legion/actions/runs?head_sha=cbbfe0f20fa9e310a8ee618ef1f4974968509cd8&per_page=100' > actions-runs.json
+    gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8/pulls?per_page=100' > pulls.json
+
+72bdb00e47895aee76f61839a701b33db54be9a6 (pull request #2560, closed unmerged; its statuses hold
+scratch-proof-gate pending)
+  statuses.json
+    source: artifact fixtures/github/72bdb00e47895aee76f61839a701b33db54be9a6/statuses.json, the same
+    bytes as internal/contracts/testdata/github/72bdb00e47895aee76f61839a701b33db54be9a6/statuses.json
+    captured: 2026-12-07T11:19:07Z
+    command: gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/72bdb00e47895aee76f61839a701b33db54be9a6/statuses?per_page=100' > statuses.json
+  pulls.json
+    captured: 2026-12-10T11:13:35Z
+    command: gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/72bdb00e47895aee76f61839a701b33db54be9a6/pulls?per_page=100' > pulls.json
+    GitHub names no pull request for this commit, so a read of it answers the state none.
+
+1b5bc6b5fdb1dd12b23f7434a24e75600841ff53 (pull request #8612, closed unmerged 2026-12-10T10:09:14Z)
+  found with: gh pr list --repo cybermonklabs/legion --state closed --search 'is:unmerged' --limit 5 --json number,headRefOid,closedAt
+  (read on 2026-12-10 between 11:13:35Z and 11:13:53Z; #8612 was the newest)
+  pulls.json
+    captured: 2026-12-10T11:13:53Z
+    command: gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/1b5bc6b5fdb1dd12b23f7434a24e75600841ff53/pulls?per_page=100' > pulls.json
+    GitHub names no pull request for the head of a closed unmerged pull request either, so its state
+    closed comes from Dispatch's row of the pull request alone.
+
+No capture of GitHub's 404 for a head the App cannot read: the capture command
+  gh api -i 'repos/cybermonklabs/legion-no-such-repository-8376/commits/72bdb00e47895aee76f61839a701b33db54be9a6/check-runs'
+run on 2026-12-10T11:13:36Z printed the credential wrapper's own message in place of GitHub's
+status line and body. The tests answer such a read with the fake's GitHub answer for a status
+(fakeGitHub.answerStatus).

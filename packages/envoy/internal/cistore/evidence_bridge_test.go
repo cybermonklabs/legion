@@ -405,7 +405,7 @@ func TestARunTheBuildBeforeWroteIsFoldedIntoTheHeadRecord(t *testing.T) {
 				run.StartedAt = run.CompletedAt.Add(-time.Minute)
 				runs = append(runs, run)
 			}
-			if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: runs,
+			if _, _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: runs,
 				Statuses: []cievidence.Status{{ID: 77, Context: "ci/legacy", State: cievidence.StateSuccess, CreatedAt: time.Date(2026, 12, 1, 9, 53, 0, 0, time.UTC), CreatorLogin: "ci-bot", CreatorID: 5}}}); err != nil {
 				t.Fatal(err)
 			}
@@ -459,7 +459,7 @@ func TestARunTheBuildBeforeWroteIsFoldedIntoTheHeadRecord(t *testing.T) {
 		}
 		head := evidenceHeadOf(run)
 		value := evidenceOf(t, r.store, run)
-		if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(run)}}); err != nil {
+		if _, _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(run)}}); err != nil {
 			t.Fatal(err)
 		}
 		if !evidenceOf(t, r.store, run).Complete {
@@ -785,7 +785,7 @@ func TestAPullRequestNoListingNamesGetsNoNewSettlement(t *testing.T) {
 	t.Run("a read answer names no pull request", func(t *testing.T) {
 		r := newBridgeRig(t)
 		o := capturedEvidenceRun(t)
-		if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}); err != nil {
+		if _, _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}); err != nil {
 			t.Fatal(err)
 		}
 		evidenceOf(t, r.store, o)
@@ -944,7 +944,7 @@ func TestAnExpiredRecordTakesNoLateOldPass(t *testing.T) {
 		t.Fatalf("a settlement followed the late pass: %+v", pub.last())
 	}
 
-	if _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}); err != nil {
+	if _, _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}); err != nil {
 		t.Fatal(err)
 	}
 	// The read answer names no pull request; Dispatch's next read of the open pull request names it

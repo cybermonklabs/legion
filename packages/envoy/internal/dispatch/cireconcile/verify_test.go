@@ -569,7 +569,7 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 
 	h.verifyPass()
 
-	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/status"); len(asked) == 0 {
+	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/statuses"); len(asked) == 0 {
 		t.Fatal("the verify read never asked GitHub for the head's statuses")
 	}
 	if settled := h.settlement(settlements, "after a verify read whose status listing GitHub refused"); settled.Passed.Count != 1 {
@@ -728,8 +728,8 @@ func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 	}
 	h.pass()
 	line := h.passLine()
-	if number(t, line, "read_requests_read") != 1 || number(t, line, "read_request_requests") != 2 {
-		t.Fatalf("the pass line is %v, want one read request read in two requests", line)
+	if number(t, line, "read_requests_read") != 1 || number(t, line, "read_request_requests") != 3 {
+		t.Fatalf("the pass line is %v, want one read request read in three requests (check runs, check suites, workflow runs)", line)
 	}
 	h.pass()
 	if line := h.passLine(); number(t, line, "read_requests_read") != 0 || number(t, line, "read_request_requests") != 0 {

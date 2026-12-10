@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "ask_grant_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",
@@ -42,6 +43,7 @@ go_test(
     ],  # keep
     deps = [
         ":natsgrant",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",

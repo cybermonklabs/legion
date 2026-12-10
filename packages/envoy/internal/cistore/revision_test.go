@@ -1143,12 +1143,15 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 		t.Fatalf("the sending state at its largest is %d bytes stored, above %d", size, maxSentValueBytes)
 	}
 
-	// The longest reason a source series asks a read for (foldRuns, askForHeldRuns, foldSuite).
+	// The longest reason a source series asks a read for (foldRuns, askForHeldRuns, foldSuite), and
+	// the longest cause of an answer that read GitHub not whole (RecordUnreadable), each of whose
+	// bytes JSON writes in six.
 	ask := slices.MaxFunc([]string{"late observation of an unknown head", "check run held for a whole read", "differing completed observations",
 		"commit status held for a whole read"}, func(a, b string) int { return len(a) - len(b) })
 	metadata, err := json.Marshal(evidenceValue{Kind: evidenceKind, Series: snap.source.Series, Seq: most, LowestSeq: most, Complete: true,
 		Record: cievidence.Record{Head: longest}, Read: &cievidence.ReadPoint{Boundary: most, ReadAt: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)},
-		AskReason: ask, AnswersRead: true, Kept: &keptRevision{Seq: most, LowestSeq: most, Text: json.RawMessage(`null`)}, Ledger: largestLedger(snap.source.Series)})
+		AskReason: ask, AnswersRead: true, Unreadable: strings.Repeat("<", maxUnreadableBytes),
+		Kept: &keptRevision{Seq: most, LowestSeq: most, Text: json.RawMessage(`null`)}, Ledger: largestLedger(snap.source.Series)})
 	if err != nil {
 		t.Fatal(err)
 	}

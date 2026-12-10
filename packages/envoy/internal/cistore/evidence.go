@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const evidenceKind = "ci-source"
@@ -45,8 +46,15 @@ type evidenceValue struct {
 	HeldStatuses []string `json:"held_statuses,omitempty"`
 	// A failed Ask is retried even when the redelivered observation is Equal.
 	AskReason string `json:"ask_reason,omitempty"`
-	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer).
+	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer,
+	// RecordPartialAnswer, RecordUnreadable).
 	AnswersRead bool `json:"answers_read,omitempty"`
+	// Unreadable is why the newest answer of a read request read GitHub not whole, cut to
+	// maxUnreadableBytes: GitHub's answer for a head the App cannot read, or the limit the read
+	// reached (RecordUnreadable), or each list of the head the read did not take
+	// (RecordPartialAnswer). While it is set the record is not complete; a whole read answer clears
+	// it (RecordAnswer).
+	Unreadable string `json:"unreadable,omitempty"`
 	// Kept is the one revision the head owes besides the current one: its range and its text,
 	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
 	// until a change finds it acknowledged.
@@ -182,13 +190,34 @@ func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, error
 // time. It commits even if every run is Equal: the version answers that read.
 // It names no pull request, so it writes no pull request's record (writeHead):
 // the next write that names one derives that record from the evidence record.
-func (w *Writer) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) (uint64, error) {
+// It answers the sequence of the version it committed and whether that version's
+// record is complete: a run or a status the read did not answer stays held.
+func (w *Writer) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) (uint64, bool, error) {
 	return w.store.RecordAnswer(ctx, answer)
 }
 
-func (s *Store) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) (uint64, error) {
+func (s *Store) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) (uint64, bool, error) {
+	return s.recordAnswer(ctx, answer, "")
+}
+
+// RecordPartialAnswer folds a read of GitHub that read the head's check runs whole but not each of
+// its other lists, as RecordAnswer folds a whole one, and keeps cause, which names each list the
+// read did not take, cut to maxUnreadableBytes (RecordUnreadable): the version answers the read and
+// is not complete, since no whole read made it. It answers the sequence of the version it
+// committed.
+func (w *Writer) RecordPartialAnswer(ctx context.Context, answer cievidence.ReadAnswer, cause string) (uint64, error) {
+	if cause == "" {
+		return 0, fmt.Errorf("cistore: a partial read answer of %s names no cause", answer.Head)
+	}
+	seq, _, err := w.store.recordAnswer(ctx, answer, cutCause(cause))
+	return seq, err
+}
+
+// recordAnswer is RecordAnswer, and RecordPartialAnswer where unread, the cause the record keeps
+// (evidenceValue.Unreadable), names the lists the read did not take.
+func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, unread string) (uint64, bool, error) {
 	if answer.Read.ReadAt.IsZero() {
-		return 0, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
+		return 0, false, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
 	}
 	value, _, err := s.writeHead(ctx, answer.Head, nil, func(value *evidenceValue, seq uint64) bool {
 		point := answer.Read
@@ -205,10 +234,76 @@ func (s *Store) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) 
 		}
 		value.AskReason = ""
 		value.AnswersRead = true
+		value.Unreadable = unread
 		value.askForHeldRuns()
 		return true
 	})
+	return value.Seq, value.Complete, err
+}
+
+// maxUnreadableBytes bounds the cause an answer of a read request that read GitHub not whole keeps
+// (evidenceValue.Unreadable), so a source series' own fields stay within their sized bound
+// (maxSourceMetadataBytes): GitHub's answer, which names its status and a bounded body, or the limit
+// a read reached, each fits.
+const maxUnreadableBytes = 256
+
+// cutCause is cause cut to maxUnreadableBytes, at a character's boundary.
+func cutCause(cause string) string {
+	if len(cause) > maxUnreadableBytes {
+		cause = strings.ToValidUTF8(cause[:maxUnreadableBytes], "")
+	}
+	return cause
+}
+
+// RecordUnreadable answers a read request of head that no read of GitHub answers whole (D5): GitHub
+// refused the head, and cause names its answer, or the read reached a limit no read passes, and
+// cause names the limit. It commits a version of the head's record as it stands, which answers the
+// read, so its revision is marked answers_read and is not complete, and it asks no read again. The
+// record keeps cause, cut to maxUnreadableBytes, and stays not complete until a whole read answers
+// it (RecordAnswer). It names no pull request, as RecordAnswer does, and answers the sequence of
+// the version it committed.
+func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, cause string) (uint64, error) {
+	if cause == "" {
+		return 0, fmt.Errorf("cistore: an answer of %s that read GitHub not whole names no cause", head)
+	}
+	cause = cutCause(cause)
+	value, _, err := w.store.writeHead(ctx, head, nil, func(value *evidenceValue, _ uint64) bool {
+		value.AskReason = ""
+		value.AnswersRead = true
+		value.Unreadable = cause
+		return true
+	})
 	return value.Seq, err
+}
+
+// EvidenceSeq is the sequence of head's evidence record as the stream's leader holds it now, 0
+// where the store holds no record of the head or the writer has no evidence bucket: a read answer's
+// snapshot boundary, read before its read of GitHub begins (cievidence.ReadPoint), within ctx and
+// RecordWait.
+func (w *Writer) EvidenceSeq(ctx context.Context, head cievidence.Head) (uint64, error) {
+	if !w.store.evidence.Opened() {
+		return 0, nil
+	}
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	value, _, err := w.store.readEvidence(ctx, head)
+	return value.Seq, err
+}
+
+// ReadAnswerOf is a whole read of head from GitHub as the contract's read answer: each check run
+// and each commit status GitHub answered, mapped as an observation of them is folded, where the
+// read stands (read). Its runs and statuses are each mapped through
+// contracts.GithubCIObservation and contracts.GithubStatusObservation by the caller, which leaves
+// out what it records of no head.
+func ReadAnswerOf(head cievidence.Head, read cievidence.ReadPoint, runs []contracts.CIObservation, statuses []contracts.StatusObservation) cievidence.ReadAnswer {
+	answer := cievidence.ReadAnswer{Head: head, Read: read, CheckRuns: make([]cievidence.CheckRun, 0, len(runs)), Statuses: make([]cievidence.Status, 0, len(statuses))}
+	for _, run := range runs {
+		answer.CheckRuns = append(answer.CheckRuns, evidenceRun(run))
+	}
+	for _, status := range statuses {
+		answer.Statuses = append(answer.Statuses, evidenceStatus(status))
+	}
+	return answer
 }
 
 // parseEvidenceTime keeps GitHub's absent or null time as zero, not arrival time.

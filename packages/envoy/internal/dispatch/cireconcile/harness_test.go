@@ -138,6 +138,11 @@ type harness struct {
 	// openWriter's, made once for the harness: nats.go refuses a flush whose context names no
 	// deadline, as giveUp's does not under -timeout 0.
 	natsGiveUp context.Context
+	// evidence is the CI evidence bucket a test of a read of the contract makes
+	// (newEvidenceHarness), which the listener's store and every writer the Reconciler binds then
+	// open (cistore.WithEvidenceBucket, cistore.WithWriterEvidenceBucket); its zero value opens
+	// none, as at main.
+	evidence bus.KeyValue
 }
 
 // newHarness is the whole stack with the listener already running, which every test wants but
@@ -255,7 +260,11 @@ func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Optio
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), now))
 	return func() (Writer, error) {
-		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
+		options := []cistore.WriterOption{stamps}
+		if h.evidence.Opened() {
+			options = append(options, cistore.WithWriterEvidenceBucket(h.evidence))
+		}
+		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
 		if err != nil {
 			return nil, err
 		}
@@ -312,8 +321,12 @@ func (h *harness) endBound() {
 func (h *harness) startListener() {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(h.ciClock), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
+	options := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
+		cistore.WithClock(h.ciClock), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary)}
+	if h.evidence.Opened() {
+		options = append(options, cistore.WithEvidenceBucket(h.evidence))
+	}
+	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), options...)
 	if err != nil {
 		h.t.Fatalf("open the listener's CI store: %v", err)
 	}

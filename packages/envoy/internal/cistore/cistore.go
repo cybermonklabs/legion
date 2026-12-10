@@ -802,14 +802,14 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, RecordAnswer, CarriesHead, ReadMarks, VerifyRequests,
-// MarkVerified, DoneVerifying, ReadRequests and DoneReading, and no way
-// to reach the store behind it. Everything else on Store belongs to the listener's store and would
-// panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
-// and the settlement transitions all go through the watcher a writer has not got, so the type a
-// caller is given offers none of them rather than a comment telling it which to leave alone. The
-// one watch a writer reads through is its process's watch of the verify requests (requests,
-// VerifyWatch), which every writer the process binds shares.
+// RecordSuite, RecordStatus, RecordAnswer, RecordPartialAnswer, RecordUnreadable, EvidenceSeq,
+// CarriesHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying, ReadRequests, DoneReading,
+// Asks and DoneAsking, and no way to reach the store behind it. Everything else on Store belongs to
+// the listener's store and would panic here: the cache, the summary loop, Ping, Rewatch,
+// StopWatch, EndWatch, WaitForCacheReady and the settlement transitions all go through the watcher
+// a writer has not got, so the type a caller is given offers none of them rather than a comment
+// telling it which to leave alone. The one watch a writer reads through is its process's watch of
+// the verify requests (requests, VerifyWatch), which every writer the process binds shares.
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch

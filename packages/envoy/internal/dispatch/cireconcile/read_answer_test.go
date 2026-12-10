@@ -1,0 +1,772 @@
+package cireconcile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cievidence/kvask"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The heads of cybermonklabs/legion whose GitHub answers testdata/github holds (its capture.txt):
+// the head of #2934, merged on 2026-11-07, thirty days before its capture; the head of #2560, closed,
+// which GitHub's list of the commit's pull requests names none of, with a pending commit status; and
+// the head of #8612, closed unmerged, which GitHub's list names none of either.
+const (
+	capturedOwner        = "cybermonklabs"
+	capturedName         = "legion"
+	capturedRepository   = capturedOwner + "/" + capturedName
+	capturedRepositoryID = 1137
+	mergedHead           = "cbbfe0f20fa9e310a8ee618ef1f4974968509cd8"
+	mergedNumber         = 2934
+	unnamedHead          = "72bdb00e47895aee76f61839a701b33db54be9a6"
+	closedHead           = "1b5bc6b5fdb1dd12b23f7434a24e75600841ff53"
+	closedNumber         = 8612
+)
+
+// oldHeadReadAt is when a test reads the merged head as a head thirty days old: a day past its
+// capture (capture.txt), every run of it completed more than thirty days before.
+var oldHeadReadAt = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+
+// answeredMessage is the line each answer of a read request of the contract logs.
+const answeredMessage = "ci read answered"
+
+// capturedHead is the head sha of cybermonklabs/legion as the contract names it.
+func capturedHead(sha string) cievidence.Head {
+	return cievidence.Head{Owner: capturedOwner, Repo: capturedName, SHA: sha}
+}
+
+// capturedObjects is every object of one list GitHub answered for sha on capture
+// (testdata/github/<sha>/<list>.json, every page slurped into one array): each page's objects under
+// key, or the page itself where key is "", a list GitHub answers as a bare array. Numbers stay as
+// GitHub wrote them. A list the capture holds no file of is nil.
+func capturedObjects(t *testing.T, sha, list, key string) []object {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", sha, list+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the captured %s of %s: %v", list, sha, err)
+	}
+	decode := func(raw []byte, into any) {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(into); err != nil {
+			t.Fatalf("decode the captured %s of %s: %v", list, sha, err)
+		}
+	}
+	var pages []json.RawMessage
+	decode(data, &pages)
+	objects := []object{}
+	for _, page := range pages {
+		if key != "" {
+			var wrapped map[string]json.RawMessage
+			decode(page, &wrapped)
+			page = wrapped[key]
+		}
+		var items []object
+		decode(page, &items)
+		objects = append(objects, items...)
+	}
+	return objects
+}
+
+// serveCaptured makes the fake GitHub answer the head sha of cybermonklabs/legion as GitHub
+// answered it on capture: each list testdata/github holds for it, and an empty list for each it
+// holds none of. The App is installed on the repository.
+func (h *harness) serveCaptured(sha string) {
+	h.t.Helper()
+	h.github.setRepository(capturedRepository, capturedRepository, capturedRepositoryID)
+	h.github.setCheckRuns(capturedRepository, sha, capturedObjects(h.t, sha, "check-runs", "check_runs")...)
+	h.github.setCheckSuites(capturedRepository, sha, capturedObjects(h.t, sha, "check-suites", "check_suites")...)
+	h.github.setStatuses(capturedRepository, sha, capturedObjects(h.t, sha, "statuses", "")...)
+	h.github.setWorkflowRuns(capturedRepository, sha, capturedObjects(h.t, sha, "actions-runs", "workflow_runs")...)
+	h.github.setPulls(capturedRepository, sha, capturedObjects(h.t, sha, "pulls", "")...)
+}
+
+// grantStatuses grants the App's installation Commit statuses, so a read takes each head's
+// statuses list.
+func (h *harness) grantStatuses() {
+	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+}
+
+// evidenceBucket is the evidence bucket as D16 reviews it, for a test: history one, on one copy
+// in memory.
+func evidenceBucket() jetstream.KeyValueConfig {
+	return jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, History: 1, Storage: jetstream.MemoryStorage}
+}
+
+// newEvidenceHarness is newHarness with the CI evidence store: the test makes the evidence bucket
+// with bucket's settings, as no serving process makes it, and the listener's store and every writer
+// the Reconciler binds open it (harness.evidence).
+func newEvidenceHarness(t *testing.T, bucket jetstream.KeyValueConfig) *harness {
+	t.Helper()
+	h := newHarnessBeforeTheListener(t, verdictAppID)
+	if _, err := h.jetStream().CreateKeyValue(h.giveUp, bucket); err != nil {
+		t.Fatalf("make the evidence bucket: %v", err)
+	}
+	evidence, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatalf("open the evidence bucket: %v", err)
+	}
+	h.evidence = evidence
+	h.startListener()
+	return h
+}
+
+// jetStream is a JetStream handle of the harness's connection.
+func (h *harness) jetStream() jetstream.JetStream {
+	h.t.Helper()
+	js, err := jetstream.New(h.bus.Conn)
+	if err != nil {
+		h.t.Fatalf("jetstream: %v", err)
+	}
+	return js
+}
+
+// askRead writes the contract's read request of head into the CI bucket, as the fold or
+// dispatch://INFRA-7399's backfill writes it (kvask.Ask), and fails where one waits already.
+func (h *harness) askRead(head cievidence.Head) {
+	h.t.Helper()
+	kv, err := h.jetStream().KeyValue(h.giveUp, cievidence.BucketName)
+	if err != nil {
+		h.t.Fatalf("open the CI bucket: %v", err)
+	}
+	put, err := kvask.Ask(h.giveUp, kv, cievidence.ReadRequest{Head: head, Reason: "backfill of a head the reader holds no revision of", AskedAt: h.ciClock.Now()})
+	if err != nil || !put {
+		h.t.Fatalf("ask a read of %s: put %v, %v", head, put, err)
+	}
+}
+
+// asked reports whether the CI bucket still holds head's read request of the contract.
+func (h *harness) asked(head cievidence.Head) bool {
+	h.t.Helper()
+	_, err := h.ci.Get(cievidence.AskKey(head))
+	return err == nil
+}
+
+// answeredLines is each `ci read answered` line the Reconciler logged for head.
+func (h *harness) answeredLines(head cievidence.Head) []map[string]any {
+	h.t.Helper()
+	var found []map[string]any
+	for _, line := range h.lines(answeredMessage) {
+		if line["repo"] == head.Owner+"/"+head.Repo && line["sha"] == head.SHA {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// answeredLine is the one `ci read answered` line of head, which the test fails without.
+func (h *harness) answeredLine(head cievidence.Head) map[string]any {
+	h.t.Helper()
+	lines := h.answeredLines(head)
+	if len(lines) != 1 {
+		h.t.Fatalf("%d %q lines of %s, want one:\n%s", len(lines), answeredMessage, head, h.logs.String())
+	}
+	return lines[0]
+}
+
+// recordSeq is the committed record sequence a `ci read answered` line names, which fails the test
+// where the line names none.
+func recordSeq(t *testing.T, line map[string]any) uint64 {
+	t.Helper()
+	seq, ok := line["record_seq"].(float64)
+	if !ok || seq <= 0 {
+		t.Fatalf("the %q line names no committed record sequence: %v", answeredMessage, line)
+	}
+	return uint64(seq)
+}
+
+// evidenceSource is what a test reads of a head's evidence record: the fields of its source
+// series (D3, at head.<owner>.<repository>.<sha>.src.<series> of the evidence bucket) that a read
+// answer sets, and its ledger's counts.
+type evidenceSource struct {
+	Series      string                `json:"series"`
+	Seq         uint64                `json:"seq"`
+	LowestSeq   uint64                `json:"lowest_seq"`
+	Complete    bool                  `json:"complete"`
+	AnswersRead bool                  `json:"answers_read"`
+	Unreadable  string                `json:"unreadable"`
+	Record      cievidence.Record     `json:"record"`
+	Read        *cievidence.ReadPoint `json:"read"`
+	Ledger      struct {
+		Changes uint64 `json:"changes"`
+		Joined  uint64 `json:"joined"`
+		Expired uint64 `json:"expired"`
+	} `json:"ledger"`
+}
+
+// evidenceOf is head's current source series as the evidence bucket's stream holds it, and false
+// where it holds none.
+func (h *harness) evidenceOf(head cievidence.Head) (evidenceSource, bool) {
+	h.t.Helper()
+	stream, err := h.jetStream().Stream(h.giveUp, "KV_"+cievidence.EvidenceBucketName)
+	if err != nil {
+		h.t.Fatalf("the evidence bucket's stream: %v", err)
+	}
+	subject := "$KV." + cievidence.EvidenceBucketName + ".head." + cievidence.Segment(head.Owner) + "." +
+		cievidence.Segment(head.Repo) + "." + cievidence.Segment(head.SHA) + ".src.>"
+	msg, err := stream.GetLastMsgForSubject(h.giveUp, subject)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return evidenceSource{}, false
+	}
+	if err != nil {
+		h.t.Fatalf("read the evidence of %s: %v", head, err)
+	}
+	var source evidenceSource
+	if err := json.Unmarshal(msg.Data, &source); err != nil {
+		h.t.Fatalf("decode the evidence of %s: %v", head, err)
+	}
+	return source, true
+}
+
+// mustEvidenceOf is evidenceOf of a head whose record the bucket must hold.
+func (h *harness) mustEvidenceOf(head cievidence.Head) evidenceSource {
+	h.t.Helper()
+	source, ok := h.evidenceOf(head)
+	if !ok {
+		h.t.Fatalf("the evidence bucket holds no record of %s", head)
+	}
+	return source
+}
+
+// revisions is the revisions stream with Dispatch's durable on it, and a listener's revision loop
+// sending on it, with its logs.
+type revisions struct {
+	durable jetstream.Consumer
+	logs    *syncBuffer
+}
+
+// startRevisions makes the revisions stream as INFRA-7052 declares it and Dispatch's durable on it,
+// as no serving process makes either, and starts the revision loop of a listener's store of the
+// harness's buckets, sending (cistore.StartRevisionLoop). The loop's store runs on the real clock,
+// apart from the summary loop's ciClock, which only a test moves. The test's end stops the loop.
+func (h *harness) startRevisions() revisions {
+	h.t.Helper()
+	js := h.jetStream()
+	if _, err := js.CreateStream(h.giveUp, jetstream.StreamConfig{Name: cievidence.RevisionsStream, Subjects: []string{cievidence.RevisionsSubjects},
+		Retention: jetstream.InterestPolicy, Discard: jetstream.DiscardNew, Duplicates: 2 * time.Minute, MaxBytes: 8 << 20,
+		Storage: jetstream.MemoryStorage}); err != nil {
+		h.t.Fatalf("make the revisions stream: %v", err)
+	}
+	durable, err := js.CreateOrUpdateConsumer(h.giveUp, cievidence.RevisionsStream, jetstream.ConsumerConfig{
+		Durable: cievidence.DispatchDurable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: cievidence.RevisionsSubjects,
+	})
+	if err != nil {
+		h.t.Fatalf("make Dispatch's durable: %v", err)
+	}
+	logs := &syncBuffer{}
+	store, err := cistore.Open(h.ctx, h.bus.Conn, logging.NewWithWriter("revisions", logs), cistore.WithReplicas(1),
+		cistore.WithTTL(time.Hour), cistore.WithEvidenceBucket(h.evidence))
+	if err != nil {
+		h.t.Fatalf("open the revision loop's store: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	loop, err := cistore.StartRevisionLoop(ctx, store, cistore.RevisionLoopConfig{Revisions: js, Send: true})
+	if err != nil {
+		cancel()
+		h.t.Fatalf("start the revision loop: %v", err)
+	}
+	h.t.Cleanup(func() {
+		cancel()
+		testwait.Receive(h.t, "the revision loop to stop", loop.Done())
+	})
+	return revisions{durable: durable, logs: logs}
+}
+
+// receive takes the next n revisions Dispatch's durable delivers, each acknowledged once the stream
+// answered the acknowledgement, and decoded as a reader decodes it (cievidence.DecodeRevision).
+func (r revisions) receive(t *testing.T, n int) []cievidence.Revision {
+	t.Helper()
+	var got []cievidence.Revision
+	for len(got) < n {
+		batch, err := r.durable.Fetch(n-len(got), jetstream.FetchContext(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("pull Dispatch's durable: %v", err)
+		}
+		for msg := range batch.Messages() {
+			revision, err := cievidence.DecodeRevision(msg.Subject(), msg.Data())
+			if err != nil {
+				t.Fatalf("the durable took a message that is no revision: %v", err)
+			}
+			if err := msg.DoubleAck(testwait.Context(t)); err != nil {
+				t.Fatalf("acknowledge %s: %v", msg.Subject(), err)
+			}
+			got = append(got, revision)
+		}
+		if err := batch.Error(); err != nil {
+			t.Fatalf("pull Dispatch's durable: %v", err)
+		}
+	}
+	return got
+}
+
+// acknowledged waits for the listener's `ci revision acknowledged` line of each of n revisions, and
+// answers them.
+func (r revisions) acknowledged(t *testing.T, n int) []map[string]any {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("%d acknowledged-revision lines", n), func() ([]map[string]any, bool) {
+		var lines []map[string]any
+		for _, text := range strings.Split(strings.TrimSpace(r.logs.String()), "\n") {
+			var fields map[string]any
+			if json.Unmarshal([]byte(text), &fields) == nil && fields["msg"] == "ci revision acknowledged" {
+				lines = append(lines, fields)
+			}
+		}
+		return lines, len(lines) >= n
+	})
+}
+
+// fullRun is a check run of sha of repository as GitHub's list and its webhook carry it, with every
+// field a revision's check run carries: its App and slug, its suite, its URL and its times.
+func fullRun(repository, sha string, id int64, name, status, conclusion, at string) object {
+	run := object{
+		"id": id, "name": name, "status": status, "head_sha": sha, "started_at": at,
+		"html_url":    fmt.Sprintf("https://github.com/%s/runs/%d", repository, id),
+		"app":         object{"id": otherApp, "slug": "ci-app"},
+		"check_suite": object{"id": 900 + id},
+		"output":      object{"title": name, "summary": "ran " + name},
+	}
+	if status == "completed" {
+		run["conclusion"], run["completed_at"] = conclusion, at
+	}
+	return run
+}
+
+// capturedRuns is each check run the capture holds for sha, by id, with the event of its suite's
+// workflow run where the capture's workflow runs name the suite.
+func capturedRuns(t *testing.T, sha string) map[int64]cievidence.CheckRun {
+	t.Helper()
+	events := map[string]string{}
+	for _, run := range capturedObjects(t, sha, "actions-runs", "workflow_runs") {
+		events[fmt.Sprint(run["check_suite_id"])] = fmt.Sprint(run["event"])
+	}
+	runs := map[int64]cievidence.CheckRun{}
+	for _, raw := range capturedObjects(t, sha, "check-runs", "check_runs") {
+		id, _ := raw["id"].(json.Number).Int64()
+		app := raw["app"].(object)
+		appID, _ := app["id"].(json.Number).Int64()
+		suite := raw["check_suite"].(object)
+		suiteID, _ := suite["id"].(json.Number).Int64()
+		runs[id] = cievidence.CheckRun{ID: id, AppID: appID, AppSlug: fmt.Sprint(app["slug"]), Name: fmt.Sprint(raw["name"]),
+			Status: cievidence.RunStatus(fmt.Sprint(raw["status"])), Conclusion: cievidence.Conclusion(fmt.Sprint(raw["conclusion"])),
+			URL: fmt.Sprint(raw["html_url"]), CheckSuiteID: suiteID, WorkflowEvent: events[fmt.Sprint(suite["id"])]}
+	}
+	return runs
+}
+
+// requireCapturedRuns fails unless record holds exactly the check runs captured for sha, each with
+// GitHub's App, slug, name, status, conclusion, URL, suite and workflow event.
+func requireCapturedRuns(t *testing.T, sha string, record cievidence.Record) {
+	t.Helper()
+	want := capturedRuns(t, sha)
+	if len(record.CheckRuns) != len(want) {
+		t.Fatalf("the record holds %d check runs, want the %d GitHub lists", len(record.CheckRuns), len(want))
+	}
+	for _, run := range record.CheckRuns {
+		w, ok := want[run.ID]
+		if !ok || run.Held || run.AppID != w.AppID || run.AppSlug != w.AppSlug || run.Name != w.Name || run.Status != w.Status ||
+			run.Conclusion != w.Conclusion || run.URL != w.URL || run.CheckSuiteID != w.CheckSuiteID || run.WorkflowEvent != w.WorkflowEvent || w.WorkflowEvent == "" {
+			t.Fatalf("the record's run %d is %+v, want GitHub's %+v", run.ID, run, w)
+		}
+	}
+}
+
+// A read request of the contract of the head of a merged pull request is answered, though
+// Dispatch's row of the pull request says merged, which deletes a read request unread (openHead):
+// the verify loop reads the head from GitHub whole -- its check runs, its suites, its statuses
+// list and its workflow runs -- and writes them through the writer as one read answer. The head's
+// evidence record then holds every captured run with its App, slug, suite and its suite's workflow
+// event, is complete and answers the read, at the boundary and the read time of the read. The
+// request is deleted, and the answer's line names the head merged by its row: a row that names the
+// head needs no read of GitHub's pull requests of the commit.
+func TestDispatchAnswersAContractReadOfAMergedHead(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grantStatuses()
+	h.serveCaptured(mergedHead)
+	h.seedHead(capturedRepository, mergedNumber, mergedHead, "merged", longAgo)
+	head := capturedHead(mergedHead)
+	h.askRead(head)
+
+	h.verifyPass()
+
+	source := h.mustEvidenceOf(head)
+	requireCapturedRuns(t, mergedHead, source.Record)
+	if !source.Complete || !source.AnswersRead || source.Read == nil || source.Read.Boundary != 0 || !source.Read.ReadAt.Equal(h.ciClock.Now()) {
+		t.Fatalf("the evidence record is complete %v, answers the read %v, read at %+v; want complete, answering, at boundary 0 and %s",
+			source.Complete, source.AnswersRead, source.Read, h.ciClock.Now())
+	}
+	line := h.answeredLine(head)
+	if line["state"] != "merged" || line["complete"] != true || recordSeq(t, line) != source.Seq || line["cause"] != nil {
+		t.Fatalf("the answer's line is %v, want the head merged, complete, at the record's sequence %d", line, source.Seq)
+	}
+	for _, path := range []string{"check-runs", "check-suites", "statuses"} {
+		if asked := h.github.sincePath(0, "/repos/"+capturedRepository+"/commits/"+mergedHead+"/"+path); len(asked) != 1 {
+			t.Fatalf("the answer read the head's %s %d times, want once", path, len(asked))
+		}
+	}
+	if asked := h.github.byRoute()[workflowRunsRoute]; asked != 1 {
+		t.Fatalf("the answer read the head's workflow runs %d times, want once", asked)
+	}
+	if asked := h.github.byRoute()[pullsRoute]; asked != 0 {
+		t.Fatalf("the answer read GitHub's pull requests of a head a row names %d times, want none", asked)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+}
+
+// A read request of the contract of a head thirty days old that no row of Dispatch's names -- a
+// head GitHub alone knows -- is answered as any other: the verify loop reads it whole at the read
+// time, its record holds every run GitHub lists and is complete, and the head's state on the line
+// is the newest pull request GitHub names for the commit, merged, from one read of that list.
+func TestDispatchAnswersAContractReadOfAnOldUnknownHead(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.clockAt(oldHeadReadAt)
+	h.serveCaptured(mergedHead)
+	head := capturedHead(mergedHead)
+	h.askRead(head)
+
+	h.verifyPass()
+
+	source := h.mustEvidenceOf(head)
+	requireCapturedRuns(t, mergedHead, source.Record)
+	if !source.Complete || source.Read == nil || !source.Read.ReadAt.Equal(oldHeadReadAt) {
+		t.Fatalf("the old head's record is complete %v, read at %+v; want complete at %s", source.Complete, source.Read, oldHeadReadAt)
+	}
+	for _, run := range source.Record.CheckRuns {
+		if age := oldHeadReadAt.Sub(run.CompletedAt); age < 30*24*time.Hour {
+			t.Fatalf("the run %d completed %s before the read, want a head at least thirty days old", run.ID, age)
+		}
+	}
+	line := h.answeredLine(head)
+	if line["state"] != "merged" || line["complete"] != true || recordSeq(t, line) != source.Seq {
+		t.Fatalf("the answer's line is %v, want the head merged by GitHub's list, complete, at %d", line, source.Seq)
+	}
+	if asked := h.github.byRoute()[pullsRoute]; asked != 1 {
+		t.Fatalf("the answer read GitHub's pull requests of the commit %d times, want once", asked)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+}
+
+// The revision a read answer makes is published marked complete and answering the read: the
+// listener's revision loop sends it, and Dispatch's durable takes one revision of the head, which
+// covers the sequence the answer's line names and carries every run GitHub lists; the listener's
+// acknowledged-revision line says the same.
+func TestAReadRequestIsAnsweredByARevisionMarkedComplete(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.serveCaptured(mergedHead)
+	sent := h.startRevisions()
+	head := capturedHead(mergedHead)
+	h.askRead(head)
+
+	h.verifyPass()
+
+	seq := recordSeq(t, h.answeredLine(head))
+	revision := sent.receive(t, 1)[0]
+	if revision.Head() != head || !revision.Covers(head, seq) || !revision.Complete || !revision.AnswersRead {
+		t.Fatalf("the durable took the revision %d..%d of %s, complete %v, answering %v; want one of %s covering %d, complete and answering the read",
+			revision.LowestSeq, revision.Seq, revision.Head(), revision.Complete, revision.AnswersRead, head, seq)
+	}
+	requireCapturedRuns(t, mergedHead, revision.Record)
+	ack := sent.acknowledged(t, 1)[0]
+	if ack["sha"] != head.SHA || ack["complete"] != true || ack["answers_read"] != true || ack["seq"] != float64(revision.Seq) {
+		t.Fatalf("the acknowledged-revision line is %v, want the revision %d, complete and answering the read", ack, revision.Seq)
+	}
+}
+
+// Each answered read logs one line, `ci read answered`, naming the head's repository and SHA, its
+// state, the sequence its write committed and whether the answer is complete: a head whose row
+// says open, one whose row says closed (a closed unmerged pull request, which GitHub's list names
+// none of), one known only to GitHub's list of the commit's pull requests (merged), and one neither
+// names (none), whose pending commit status the answer carries.
+func TestEachAnsweredReadLogsItsHeadAndState(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grantStatuses()
+	open := fmt.Sprintf("%040x", 7101)
+	h.github.setRepository(capturedRepository, capturedRepository, capturedRepositoryID)
+	h.github.setCheckRuns(capturedRepository, open, fullRun(capturedRepository, open, 71, "build", "in_progress", "", "2026-11-05T02:00:00Z"))
+	h.seedHead(capturedRepository, 7101, open, "open", longAgo)
+	h.serveCaptured(closedHead)
+	h.seedHead(capturedRepository, closedNumber, closedHead, "closed", longAgo)
+	h.serveCaptured(mergedHead)
+	h.serveCaptured(unnamedHead)
+	rows := []struct {
+		sha, state string
+	}{{open, "open"}, {closedHead, "closed"}, {mergedHead, "merged"}, {unnamedHead, "none"}}
+	for _, row := range rows {
+		h.askRead(capturedHead(row.sha))
+	}
+
+	h.verifyPass()
+
+	for _, row := range rows {
+		head := capturedHead(row.sha)
+		source := h.mustEvidenceOf(head)
+		line := h.answeredLine(head)
+		if line["state"] != row.state || line["complete"] != true || recordSeq(t, line) != source.Seq {
+			t.Fatalf("the line of %s is %v, want state %s, complete, at the record's sequence %d", head, line, row.state, source.Seq)
+		}
+	}
+	if statuses := h.mustEvidenceOf(capturedHead(unnamedHead)).Record.Statuses; len(statuses) != 1 || statuses[0].State != cievidence.StatePending ||
+		statuses[0].Context != "scratch-proof-gate" || statuses[0].CreatorLogin == "" {
+		t.Fatalf("the unnamed head's record holds statuses %+v, want its pending scratch-proof-gate with its creator", statuses)
+	}
+}
+
+// A head with no check run is answered by an evidence record with no check, complete: a whole read
+// that found nothing is GitHub's whole answer.
+func TestAReadOfAHeadWithNoRunIsAnsweredComplete(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.askRead(head)
+
+	h.verifyPass()
+
+	source := h.mustEvidenceOf(head)
+	if len(source.Record.CheckRuns) != 0 || len(source.Record.Statuses) != 0 || !source.Complete || !source.AnswersRead || source.Read == nil {
+		t.Fatalf("the record of a head with no run is %+v, want no check, complete and answering the read", source)
+	}
+	if line := h.answeredLine(head); line["complete"] != true || recordSeq(t, line) != source.Seq || line["state"] != "none" {
+		t.Fatalf("the answer's line is %v, want complete at %d, state none", line, source.Seq)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+}
+
+// A head the App cannot read is answered by a revision of its record as it stands, not complete,
+// and a line naming why, so no reader asks for it for ever: GitHub's answer where the App cannot
+// read it (404, 410, the App not installed, 403) and the limit the read reached where it can (a
+// listing past maxPages, a page past the client's response limit). A read that took the head's
+// check runs but gave up its statuses list (GitHub refusing it) or its workflow runs (GitHub's 502)
+// is no whole read either: its answer holds the run it read, not complete, and its line names the
+// list it gave up. Each request is deleted.
+func TestAReadOfAHeadTheAppCannotReadIsAnsweredNotComplete(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grantStatuses()
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	const partial = gitHubOwner + "/Partial"
+	h.github.setRepository(partial, partial, repositoryID+1)
+	sent := h.startRevisions()
+	tooMany := make([]object, 0, maxPages*100)
+	for i := range maxPages * 100 {
+		tooMany = append(tooMany, checkRun(int64(1000+i), fmt.Sprintf("job-%d", i), "completed", "success", otherApp, "2026-11-22T00:05:00Z"))
+	}
+	huge := checkRun(1, "huge", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	huge["output"] = object{"summary": strings.Repeat("x", githubapp.PollResponseLimit)}
+	rows := []struct {
+		name, repo, cause string
+		serve             func(sha string)
+		// runs is how many check runs the answer read and its record and revision hold.
+		runs int
+	}{
+		{"GitHub's 404", gitHubName, "GitHub answered 404", func(sha string) {
+			h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+sha+"/check-runs", http.StatusNotFound)
+		}, 0},
+		{"GitHub's 410", gitHubName, "status 410", func(sha string) {
+			h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+sha+"/check-runs", http.StatusGone)
+		}, 0},
+		{"the App not installed", "Uninstalled", githubapp.ErrNoInstallation.Error(), func(string) {}, 0},
+		{"GitHub's 403, the repository unreadable", gitHubName, "GitHub answered 403", func(sha string) {
+			h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+sha+"/check-runs", http.StatusForbidden)
+		}, 0},
+		{"a listing past maxPages", gitHubName, fmt.Sprintf("did not end within %d pages", maxPages), func(sha string) {
+			h.github.setCheckRuns(gitHubRepository, sha, tooMany...)
+		}, 0},
+		{"a page past the response limit", gitHubName, fmt.Sprintf("exceeds the %d-byte limit", githubapp.PollResponseLimit), func(sha string) {
+			h.github.setCheckRuns(gitHubRepository, sha, huge)
+		}, 0},
+		{"the statuses list refused", gitHubName, "the head's statuses list was not read", func(sha string) {
+			h.github.setCheckRuns(gitHubRepository, sha, fullRun(gitHubRepository, sha, 61, "build", "completed", "success", "2026-11-05T02:00:00Z"))
+			h.github.refuseStatuses(gitHubRepository, sha)
+		}, 1},
+		{"the workflow runs not answered", "Partial", "the head's workflow runs were not read", func(sha string) {
+			h.github.setCheckRuns(partial, sha, fullRun(partial, sha, 62, "build", "completed", "success", "2026-11-05T02:00:00Z"))
+			h.github.answerStatus("/repos/"+partial+"/actions/runs", http.StatusBadGateway)
+		}, 1},
+	}
+	heads := make([]cievidence.Head, len(rows))
+	for i, row := range rows {
+		heads[i] = cievidence.Head{Owner: gitHubOwner, Repo: row.repo, SHA: fmt.Sprintf("%040x", 4100+i)}
+		row.serve(heads[i].SHA)
+		h.askRead(heads[i])
+	}
+
+	h.verifyPass()
+
+	got := map[cievidence.Head]cievidence.Revision{}
+	for _, revision := range sent.receive(t, len(rows)) {
+		got[revision.Head()] = revision
+	}
+	for i, row := range rows {
+		head := heads[i]
+		line := h.answeredLine(head)
+		cause, _ := line["cause"].(string)
+		if line["complete"] != false || !strings.Contains(cause, row.cause) {
+			t.Fatalf("%s: the answer's line is %v, want not complete, its cause naming %q", row.name, line, row.cause)
+		}
+		revision, ok := got[head]
+		if !ok || revision.Complete || !revision.AnswersRead || !revision.Covers(head, recordSeq(t, line)) || len(revision.Record.CheckRuns) != row.runs {
+			t.Fatalf("%s: the revision of %s is %+v (present %v), want one not complete, answering the read, covering %v and carrying %d runs",
+				row.name, head, revision, ok, line["record_seq"], row.runs)
+		}
+		if source := h.mustEvidenceOf(head); source.Complete || source.Unreadable == "" || len(source.Record.CheckRuns) != row.runs {
+			t.Fatalf("%s: the evidence record is complete %v with the cause %q and %d runs, want not complete with its cause and %d runs",
+				row.name, source.Complete, source.Unreadable, len(source.Record.CheckRuns), row.runs)
+		}
+		if h.asked(head) {
+			t.Fatalf("%s: the answered read request is still in the CI bucket", row.name)
+		}
+	}
+}
+
+// coveringLines is each acknowledged-revision line whose revision answers line, the read answer's:
+// a revision of the same repository and head whose inclusive range, from lowest_seq to seq, holds
+// the sequence the answer's write committed (cievidence.Revision.Covers, spec 20, R4).
+func coveringLines(t *testing.T, line map[string]any, acknowledged []map[string]any) []map[string]any {
+	t.Helper()
+	seq := recordSeq(t, line)
+	head := cievidence.Head{SHA: fmt.Sprint(line["sha"])}
+	head.Owner, head.Repo, _ = strings.Cut(fmt.Sprint(line["repo"]), "/")
+	var covering []map[string]any
+	for _, ack := range acknowledged {
+		of := cievidence.Head{SHA: fmt.Sprint(ack["sha"])}
+		of.Owner, of.Repo, _ = strings.Cut(fmt.Sprint(ack["repo"]), "/")
+		revision := cievidence.Revision{Seq: uint64(ack["seq"].(float64)), LowestSeq: uint64(ack["lowest_seq"].(float64)), Record: cievidence.Record{Head: of}}
+		if revision.Covers(head, seq) {
+			covering = append(covering, ack)
+		}
+	}
+	return covering
+}
+
+// A read answer matches the acknowledged revision whose inclusive range holds the sequence its
+// write committed, of the same repository and head: the answer's change starts a revision that two
+// later changes of the head join before the head's first send, so the revision's sequence is the
+// last change's, not the answer's, and another head's revision, whose one change took the same
+// sequence, is no match. Matching by sequence alone, a range that drops its first change, or a
+// match to another head's revision fails.
+func TestAReadAnswerMatchesTheRevisionWhoseRangeContainsItsCommit(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.github.setCheckRuns(gitHubRepository, headSHA, fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z"))
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.askRead(head)
+	h.verifyPass()
+	line := h.answeredLine(head)
+	seq := recordSeq(t, line)
+
+	// Two later changes of the head join the revision the answer started, and another head's first
+	// change takes the answer's sequence: the store's clock stands still between them.
+	h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 2, "test", "queued", "", "2026-11-05T02:01:00Z")), "d1")
+	h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 2, "test", "completed", "success", "2026-11-05T02:02:00Z")), "d2")
+	other := head
+	other.SHA = fmt.Sprintf("%040x", 8)
+	h.post("check_run", webhookFor("check_run", fullRun(gitHubRepository, other.SHA, 3, "build", "queued", "", "2026-11-05T02:01:00Z"), 8), "d3")
+	if joined := h.mustEvidenceOf(head); joined.LowestSeq != seq || joined.Seq <= seq || joined.Ledger.Joined != 2 {
+		t.Fatalf("the head's revision covers %d..%d with %d joined, want the answer's change %d first and two joined", joined.LowestSeq, joined.Seq, joined.Ledger.Joined, seq)
+	}
+	if first := h.mustEvidenceOf(other); first.Seq != seq {
+		t.Fatalf("the other head's change took the sequence %d, want the answer's %d, which a match by sequence alone takes for the answer's", first.Seq, seq)
+	}
+
+	sent := h.startRevisions()
+	sent.receive(t, 2)
+	acknowledged := sent.acknowledged(t, 2)
+
+	covering := coveringLines(t, line, acknowledged)
+	if len(covering) != 1 || covering[0]["sha"] != head.SHA {
+		t.Fatalf("the answer at %d matches the acknowledged revisions %v of %v, want exactly the head's own", seq, covering, acknowledged)
+	}
+	if ack := covering[0]; ack["lowest_seq"] != float64(seq) || ack["seq"] == float64(seq) {
+		t.Fatalf("the matching revision covers %v..%v, want it to start at the answer's change %d and end at a later one", ack["lowest_seq"], ack["seq"], seq)
+	}
+}
+
+// A read reconstructs the head's state now, not the history its record lost: the head's record
+// expires with three changes in one revision, never sent, and a read of the head made again starts
+// a new series whose one change is the answer's, at a sequence above every earlier one, carrying
+// GitHub's state now. Its revision covers that change alone, and its ledger counts one change, no
+// join and no expiry: no intermediate change is recovered, and no expiry is inferred from the
+// record's absence or the current answer.
+func TestAReadReconstructsCurrentStateNotExpiredHistory(t *testing.T) {
+	t.Parallel()
+	bucket := evidenceBucket()
+	bucket.TTL = 2 * time.Second
+	h := newEvidenceHarness(t, bucket)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 1, "build", "queued", "", "2026-11-05T02:00:00Z")), "d1")
+	h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 1, "build", "in_progress", "", "2026-11-05T02:01:00Z")), "d2")
+	h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 2, "test", "queued", "", "2026-11-05T02:01:00Z")), "d3")
+	old := h.mustEvidenceOf(head)
+	if old.Ledger.Changes != 3 || old.Ledger.Joined != 2 {
+		t.Fatalf("the history is %+v, want three changes, two joined", old.Ledger)
+	}
+	testwait.Until(t, "the head's evidence record to expire", func() (evidenceSource, bool) {
+		source, ok := h.evidenceOf(head)
+		return source, !ok
+	})
+	advance := h.clockAt(harnessStart)
+	advance(time.Hour)
+	h.reconciler.Open = h.openWriter(func() time.Time { return h.reconciler.clock() })
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:30:00Z"),
+		fullRun(gitHubRepository, headSHA, 2, "test", "completed", "failure", "2026-11-05T02:31:00Z"))
+	h.askRead(head)
+
+	h.verifyPass()
+
+	seq := recordSeq(t, h.answeredLine(head))
+	now := h.mustEvidenceOf(head)
+	if now.Series == old.Series || now.Seq != seq || now.LowestSeq != seq || seq <= old.Seq {
+		t.Fatalf("the read made the head again as series %s covering %d..%d at %d, after %s ending at %d; want a new series whose range is its one change, above the old",
+			now.Series, now.LowestSeq, now.Seq, seq, old.Series, old.Seq)
+	}
+	if now.Ledger.Changes != 1 || now.Ledger.Joined != 0 || now.Ledger.Expired != 0 {
+		t.Fatalf("the new series counts %+v, want one change, no join and no expiry", now.Ledger)
+	}
+	for _, run := range now.Record.CheckRuns {
+		if run.Status != cievidence.RunCompleted {
+			t.Fatalf("the reconstructed record holds run %d %s, want GitHub's state now, completed", run.ID, run.Status)
+		}
+	}
+	if len(now.Record.CheckRuns) != 2 || !now.Complete {
+		t.Fatalf("the reconstructed record holds %d runs, complete %v; want GitHub's two, complete", len(now.Record.CheckRuns), now.Complete)
+	}
+	sent := h.startRevisions()
+	revision := sent.receive(t, 1)[0]
+	if revision.LowestSeq != seq || revision.Seq != seq || slices.ContainsFunc([]uint64{old.LowestSeq, old.Seq}, func(lost uint64) bool { return revision.Covers(head, lost) }) {
+		t.Fatalf("the revision after the expiry covers %d..%d, want the answer's change %d alone and none of the expired %d..%d", revision.LowestSeq, revision.Seq, seq, old.LowestSeq, old.Seq)
+	}
+}

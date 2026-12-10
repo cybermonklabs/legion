@@ -599,7 +599,7 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 		value.LowestSeq = next
 	}
 	value.Seq = next
-	value.Complete = value.Read != nil && !value.holdsForRead()
+	value.Complete = value.Read != nil && !value.holdsForRead() && value.Unreadable == ""
 	delta := ledgerDelta{Kind: transitionChange, Seq: next, Op: op}
 	if slot == slotJoin {
 		delta.Kind = transitionJoin

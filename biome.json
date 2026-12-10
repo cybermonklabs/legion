@@ -36,6 +36,7 @@
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/internal/cistore/testdata/main-build",
       "!!packages/envoy/internal/contracts/testdata/github",
+      "!!packages/envoy/internal/dispatch/cireconcile/testdata/github",
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",

@@ -94,7 +94,7 @@ func observeEvidence(t *testing.T, s *Store, o contracts.CIObservation) {
 
 func answerEvidence(t *testing.T, w *Writer, o contracts.CIObservation, boundary uint64, at time.Time) {
 	t.Helper()
-	_, err := w.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{Boundary: boundary, ReadAt: at}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}})
+	_, _, err := w.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{Boundary: boundary, ReadAt: at}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,13 +708,13 @@ func TestAnEmptyReadAnswerIsCompleteAndAlwaysCommits(t *testing.T) {
 	s, w, _ := evidenceRig(t)
 	o := capturedEvidenceRun(t)
 	answer := cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}}
-	first, err := w.RecordAnswer(t.Context(), answer)
+	first, _, err := w.RecordAnswer(t.Context(), answer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	answer.Read.Boundary = first
 	answer.Read.ReadAt = answer.Read.ReadAt.Add(time.Second)
-	next, err := w.RecordAnswer(t.Context(), answer)
+	next, _, err := w.RecordAnswer(t.Context(), answer)
 	if err != nil {
 		t.Fatal(err)
 	}
