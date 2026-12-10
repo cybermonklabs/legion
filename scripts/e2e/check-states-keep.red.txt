@@ -42,5 +42,3 @@ cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2
 cmd . bazel-select bazel/bazel-select.test.sh -- bash bazel/bazel-select.test.sh
 cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh
 e2e scripts/e2e/dispatch-broker.sh TestARoleWritesEveryKindWithItsOwnToken scripts/e2e/dispatch-broker.sh packages/daemon/internal/daemon/dispatch_broker_live_test.go
-go packages/daemon/internal/store ^TestTheWayBackOfDoneByChecks$ packages/daemon/internal/store/migration_20261201223437_test.go packages/daemon/internal/store/migration_20261207134403_test.go packages/daemon/internal/store/migration_20261207134402_test.go
-go packages/daemon/internal/store ^TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses$ packages/daemon/internal/store/migration_20261127171352_test.go packages/daemon/internal/store/migration_20261207134403_test.go packages/daemon/internal/store/migration_20261207134402_test.go packages/daemon/internal/store/migration_20261201223437_test.go
