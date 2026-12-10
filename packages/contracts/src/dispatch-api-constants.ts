@@ -482,7 +482,8 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
- * 5xx, a 408 or a 429, none of which Dispatch stores, `IDEMPOTENCY_KEY_HEADER`), or
+ * 5xx, a 408 or a 429, which Dispatch does not store, except a Define's 5xx after its model call,
+ * `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
  * the same key would be answered with it again. The page and the `dispatch` command both retry by

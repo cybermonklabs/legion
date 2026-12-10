@@ -46,8 +46,7 @@ const DEFINE_REFUSALS: ReadonlySet<string> = new Set(["INTERNAL", "DEFINE_NO_MOD
 
 /** One attempt of a Define of `words` at `place`. A 5xx carrying one of Dispatch's own refusal
  *  codes (`DEFINE_REFUSALS`) is Dispatch's refusal, and ends the Define with Dispatch's words for
- *  it: a send after one asks the model again, since Dispatch keeps nothing under the key of a
- *  5xx. Any other 5xx - no code, or one Dispatch does not refuse a Define with, such as what a
+ *  it. Any other 5xx - no code, or one Dispatch does not refuse a Define with, such as what a
  *  proxy answers when the Dispatch process it sent the Define to went away - is no refusal: that
  *  process may have committed the definition before its answer was lost. Like every other answer
  *  it is the store's to read, which sends again under the key after it, no answer at all, a 408,

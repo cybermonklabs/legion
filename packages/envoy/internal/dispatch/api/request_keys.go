@@ -76,8 +76,9 @@ import (
 //     and a panic release the key, so the next attempt runs the handler again - unless the request
 //     committed a write (below), or its run kept its failure (keepKeyedFailure): a run that has done
 //     what a repeat must not do again and no commit records, a Define's model call, keeps a 5xx it
-//     answers from there as its key's answer, stored as a 4xx is, so a repeat is answered that 5xx
-//     and the handler does not run again. Its 401, 408 and 429 still release the key.
+//     answers from there as its key's answer, stored as a 4xx is, so a repeat is answered that 5xx,
+//     or from its recovery point where the run committed one, and the handler does not run again.
+//     Its 401, 408 and 429 still release the key.
 //   - Every transaction the handler commits marks the key committed in that same transaction, when
 //     it wrote anything (markRequestKeyCommitted, through the pool's store.WithBeforeCommit). A row
 //     whose holder never answered - its process died - can be taken over by a repeat past the
@@ -376,11 +377,12 @@ type keepKeyedFailureKey struct{}
 
 // keepKeyedFailure marks the keyed run ctx carries as one whose 5xx is its key's answer: from here
 // on a 5xx the run answers is stored as a 2xx or a 4xx is, and a repeat under the key is answered
-// it (storedStatus), where the key would otherwise be released for the next attempt to run the
-// request again. A handler calls it once its run has done what a repeat must not do again and no
-// commit records, so neither the committed mark nor a recovery point would stop a second run: a
-// Define's model call. A 401, a 408 and a 429 the run answers still release the key. A request
-// without a key carries no flag, and is left as it is.
+// it (storedStatus), or from the recovery point where the run committed one, where the key would
+// otherwise be released for the next attempt to run the request again. A handler calls it once
+// its run has done what a repeat must not do again and no commit records, so neither the
+// committed mark nor a recovery point would stop a second run: a Define's model call. A 401, a
+// 408 and a 429 the run answers still release the key. A request without a key carries no flag,
+// and is left as it is.
 func keepKeyedFailure(ctx context.Context) {
 	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
 		keep.Store(true)
