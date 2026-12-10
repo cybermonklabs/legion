@@ -2004,9 +2004,13 @@ function act(
   // withdrawn attempt asks Dispatch.
   if (attempt.frameHolds || attempt.commandAnswered || attempt.confirmed) return false;
   // Claude Code's pass refuses a retry a Stop withdrew before its frame's prepare, which it never
-  // handled and holds no reservation of, once the withdrawal's answer is owed: the Stop's error
-  // reply under the attempt's owner, then its record of the refusal. It asks Dispatch to recover
-  // or accept nothing of that attempt, so Dispatch never holds it accepted
+  // handled and holds no reservation of, once the withdrawal's answer is owed: the window of the
+  // Stop's answer naming it has passed (`beginOrderSettlement`), which no restart shortens.
+  // Under the attempt's owner it reads the message's thread (`getMessageThread`), which shows the
+  // attempt as Dispatch holds it. An attempt Dispatch holds an outcome of, its record of that
+  // answer's withdrawal or any reply or error, confirms the refusal with no post; one it holds
+  // none of gets the Stop's error reply, then the record of the refusal. It asks Dispatch to
+  // recover or accept nothing of that attempt, so Dispatch never holds it accepted
   // (`createUserTurnRouter`'s `recover`).
   if (
     variant.host === "claude" &&
@@ -2016,6 +2020,10 @@ function act(
     attempt.withdrawn &&
     attempt.stopDue
   ) {
+    if (attempt.stored !== "none") {
+      attempt.confirmed = true;
+      return false;
+    }
     addRequest(state, attempt, "reply", "receipt", "stop-error");
     return true;
   }
@@ -2224,8 +2232,9 @@ function walkStep(state: OrderModelState, attempt: AttemptModel, variant: OrderV
  * attempt's receipt on its own (`NativeWriteReceipts.flush`). Claude Code and Codex walk the
  * attempts in order and await a step that started at once (`recoverReservations`), so the retry's
  * attempt waits for that step on attempt 1. Claude Code's pass also walks a retry a Stop withdrew
- * before its frame's prepare once the withdrawal's answer is owed: it refuses that attempt with the
- * Stop's error reply under its owner, and accepts nothing of it (`act`, `createUserTurnRouter`'s
+ * before its frame's prepare once the withdrawal's answer is owed: it reads the message's thread
+ * under that attempt's owner and refuses the attempt, with the Stop's error reply only where
+ * Dispatch holds no outcome of it, and accepts nothing of it (`act`, `createUserTurnRouter`'s
  * `recover`).
  */
 function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
@@ -2610,6 +2619,11 @@ function restartProcess(state: OrderModelState, variant: OrderVariant): void {
   if (state.retry !== null) {
     state.retry.behind = 0;
     state.retry.walkPending = false;
+    // Claude Code saved when its Stop withdrew a retry it never handled and holds no reservation
+    // of, so a restarted process still waits out that Stop's own answer window
+    // (`beginOrderSettlement`) before the refusal's answer is owed; every other withdrawal's
+    // answer is owed at once (`restartAttempt`).
+    if (variant.host === "claude" && !state.retry.asked) state.retry.stopDue = false;
   }
   // Oh My Pi's `session_start` restores, then at once runs the work its heartbeat runs: one
   // pass's walk that is the restart's own effect, not one of the bounded passes.
@@ -2891,9 +2905,9 @@ function attemptSettled(attempt: AttemptModel, variant: OrderVariant): boolean {
 }
 /** Whether settlement leaves nothing for `attempt` (`attemptSettled`), and the host's heartbeat
  *  nothing either. Claude Code's walks a retry a Stop withdrew before its frame's prepare, whose
- *  answer is owed, until the answer to its refusal confirms it, whatever Dispatch stored
- *  (`recoveryPass`). Oh My Pi's walks a refused attempt's owed withdrawal until its own refusal
- *  finishes it (`piWithdrawalOwed`). */
+ *  answer is owed, until it confirms its refusal: by the answer to its error reply, or by the
+ *  thread that shows Dispatch holds an outcome of the attempt (`recoveryPass`). Oh My Pi's walks
+ *  a refused attempt's owed withdrawal until its own refusal finishes it (`piWithdrawalOwed`). */
 function settledFor(state: OrderModelState, attempt: AttemptModel, variant: OrderVariant): boolean {
   const retry = state.retry;
   const walked =
@@ -3858,6 +3872,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
         [1, 0],
       ],
     ],
+    [["none", true], ["stop-error", false], [[0, 1]]],
     [["none", true], ["withdrawn", false], [[0, 0]]],
     [
       ["stop-error", true],
@@ -3867,8 +3882,10 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
         [1, 1],
       ],
     ],
+    [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [["withdrawn", false], ["answered", true], [[0, 1]]],
     [["withdrawn", false], ["none", true], [[0, 0]]],
+    [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
     [["withdrawn", true], ["answered", false], [[1, 1]]],
     [["withdrawn", true], ["none", false], [[1, 0]]],
@@ -3908,6 +3925,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
         [1, 0],
       ],
     ],
+    [["none", true], ["stop-error", false], [[0, 1]]],
     [["none", true], ["withdrawn", false], [[0, 0]]],
     [
       ["stop-error", true],
@@ -3917,8 +3935,10 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
         [1, 1],
       ],
     ],
+    [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [["withdrawn", false], ["answered", true], [[0, 1]]],
     [["withdrawn", false], ["none", true], [[0, 0]]],
+    [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
     [["withdrawn", true], ["answered", false], [[1, 1]]],
     [["withdrawn", true], ["none", false], [[1, 0]]],
@@ -3983,6 +4003,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
         [1, 1],
       ],
     ],
+    [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [
       ["unknown", true],
       ["none", false],
@@ -3994,6 +4015,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     [["withdrawn", false], ["not-sent", true], [[0, 1]]],
     [["withdrawn", false], ["ran", true], [[0, 1]]],
     [["withdrawn", false], ["unknown", true], [[0, 1]]],
+    [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
     [["withdrawn", true], ["none", false], [[1, 0]]],
     [["withdrawn", true], ["withdrawn", false], [[0, 0]]],
@@ -4057,6 +4079,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
         [1, 1],
       ],
     ],
+    [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [
       ["unknown", true],
       ["none", false],
@@ -4068,6 +4091,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     [["withdrawn", false], ["not-sent", true], [[0, 1]]],
     [["withdrawn", false], ["ran", true], [[0, 1]]],
     [["withdrawn", false], ["unknown", true], [[0, 1]]],
+    [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
     [["withdrawn", true], ["none", false], [[1, 0]]],
     [["withdrawn", true], ["withdrawn", false], [[0, 0]]],

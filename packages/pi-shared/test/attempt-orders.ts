@@ -376,7 +376,8 @@ export function legacyReplyOutcome(
  * entry that names none (`recordWithdrawals`).
  * The retry's requests, and the agent's own (`agentFetch`), are answered at arrival. The
  * session's answers list (`GET /api/v1/agents/{session}/answers`) reads the message's command
- * outcome as `itemRows` in sessionanswers.go does.
+ * outcome as `itemRows` in sessionanswers.go does, and the message's conversation
+ * (`GET /api/v1/messages/{id}`) shows each attempt as Dispatch holds it (`readableThreadAs`).
  */
 export class FakeDispatch {
   readonly messageID: string;
@@ -1096,8 +1097,11 @@ export class FakeDispatch {
     return "not_known";
   }
 
-  /** `GET /api/v1/agents/{session}/answers`: the session's answers list, which holds the message. */
+  /** The two reads this Dispatch serves: the message's conversation (`#threadRead`) and the
+   *  session's answers list, `GET /api/v1/agents/{session}/answers`, which holds the message. */
   #read(url: URL): Response {
+    const thread = /^\/api\/v1\/messages\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (thread !== undefined) return this.#threadRead(decodeURIComponent(thread), url);
     if (url.pathname !== `/api/v1/agents/${encodeURIComponent(this.sessionID)}/answers`)
       return Response.json({ code: "NOT_FOUND", error: "Unknown read route" }, { status: 404 });
     const outcome =
@@ -1122,14 +1126,75 @@ export class FakeDispatch {
       total: 1,
     });
   }
+
+  /**
+   * `GET /api/v1/messages/{id}?session=` (`readableThreadAs`): the conversation that message
+   * `id` belongs to, read as the session the query names. It is the person's direct message
+   * with each of its attempts as Dispatch holds it now, and every reply Dispatch stored in the
+   * conversation, first replies and follow-ups, oldest first. As for any credential without the
+   * person scope, a read that names no session is refused (400 SESSION_REQUIRED), and so is a
+   * session that is not in the conversation: the message targets another session, and it
+   * replied in none of it (403 THREAD_FORBIDDEN).
+   */
+  #threadRead(id: string, url: URL): Response {
+    const replies = this.#attempts
+      .flatMap((record) =>
+        record.reply === undefined ? [] : [record.reply, ...record.followUps.values()]
+      )
+      .sort((first, second) => String(first.id).localeCompare(String(second.id)));
+    if (id !== this.messageID && !replies.some((reply) => reply.id === id))
+      return Response.json(
+        { code: "MESSAGE_NOT_FOUND", error: "message not found" },
+        { status: 404 }
+      );
+    const session = url.searchParams.get("session")?.trim() ?? "";
+    if (session === "")
+      return Response.json(
+        {
+          code: "SESSION_REQUIRED",
+          error: "a direct conversation is read as a session in it: name yours in ?session=",
+        },
+        { status: 400 }
+      );
+    const replied = this.#attempts.some(
+      (record) => record.reply !== undefined && record.sessionID === session
+    );
+    if (session !== this.sessionID && !replied)
+      return Response.json(
+        {
+          code: "THREAD_FORBIDDEN",
+          error: `session ${session} is not in this direct conversation`,
+        },
+        { status: 403 }
+      );
+    return Response.json({
+      message: {
+        author: { kind: "user", id: "person" },
+        body: this.body,
+        broadcast_id: null,
+        created_at: timestamp,
+        deleted_at: null,
+        deleted_by: null,
+        deliveries: this.#attempts.map((record) => this.#attemptJson(record)),
+        edited_at: null,
+        id: this.messageID,
+        in_reply_to: null,
+        issue_key: null,
+        reply_block: null,
+        target: `session:${this.sessionID}`,
+      },
+      replies,
+    });
+  }
 }
 
 /**
  * The agent's `dispatch message --in-reply-to <message>` from the session's shell, as the
  * `dispatch` command runs it (`executeDispatchTool`, `messageCommand`), on `dispatch.agentFetch`.
- * The fake serves no thread read, so the command names attempt 1, its fallback, as a follow-up
- * (`follow_up=true`), and Dispatch decides which attempt the reply lands on
- * (`answerMessageDelivery`).
+ * The command reads the message's conversation first (`GET /api/v1/messages/{id}`, which this
+ * Dispatch answers from its attempt records), names the attempt its own rule picks from this
+ * session's deliveries there, and posts as a follow-up (`follow_up=true`); Dispatch then decides
+ * which attempt the reply lands on (`answerMessageDelivery`).
  */
 export async function agentReplyThrough(dispatch: FakeDispatch, host: AttemptHost): Promise<void> {
   await executeDispatchTool({

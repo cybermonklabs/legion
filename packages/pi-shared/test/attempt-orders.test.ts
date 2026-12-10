@@ -1519,6 +1519,49 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       expect([1, 2, 3].map((attempt) => dispatch.observation(attempt).stored)).toEqual(stored);
     }
   });
+
+  test("the conversation read shows each attempt as Dispatch holds it, to a session in the conversation only", async () => {
+    const dispatch = new FakeDispatch();
+    dispatch.openRetry();
+    dispatch.pressStop();
+    dispatch.answerStop(
+      dispatch.holdStopAnswer({
+        v: 1,
+        outcome: "stopped",
+        withdrawn: [ATTEMPT_MESSAGE_ID],
+        withdrawn_attempts: [2],
+      })
+    );
+    const answered = await post(dispatch, "reply", { body: "the answer" }, dispatch.agentFetch);
+    expect(answered.status).toBe(201);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(fixtureToken),
+      dispatch.fetch
+    );
+    const thread = await client.getMessageThread(ATTEMPT_MESSAGE_ID, actor.id);
+    expect(
+      thread.message.deliveries?.map((delivery) => [
+        delivery.attempt,
+        delivery.session_id,
+        delivery.withdrawn_at ?? null,
+      ])
+    ).toEqual([
+      [1, actor.id, null],
+      [2, actor.id, "2026-09-30T00:00:00Z"],
+    ]);
+    expect(thread.replies?.map((reply) => [reply.body, reply.in_reply_to])).toEqual([
+      ["the answer", ATTEMPT_MESSAGE_ID],
+    ]);
+    await expect(client.getMessageThread(ATTEMPT_MESSAGE_ID)).rejects.toMatchObject({
+      status: 400,
+      code: "SESSION_REQUIRED",
+    });
+    await expect(client.getMessageThread(ATTEMPT_MESSAGE_ID, "ses_other")).rejects.toMatchObject({
+      status: 403,
+      code: "THREAD_FORBIDDEN",
+    });
+  });
 });
 
 test("runOrder rejects an early or extra HTTP request at the step after which it arrives", async () => {
@@ -1544,6 +1587,84 @@ test("runOrder rejects an early or extra HTTP request at the step after which it
   await expect(runOrder(order, new ReferenceDriver(variant, "extra-recover"))).rejects.toThrow(
     /event handoff-complete@0\.1;[\s\S]*arrived/
   );
+});
+
+describe("Claude Code's refusal of a retry a Stop withdrew before its frame's prepare", () => {
+  // The retry's error reply posts only where Dispatch never recorded the Stop's answer naming
+  // it. The witness orders distinguish each first-attempt outcome and each Stop-answer outcome.
+  for (const kind of ATTEMPT_KINDS) {
+    const handed = ["frame@0.1", "restart@0.1", "redeliver@1.1", "pass@1.1", "pass@1.2"];
+    const effect = kind === "plain" ? "write@1.1" : "command-start@1.1";
+    const written = [
+      "frame@0.1",
+      "redeliver@0.1",
+      "pass@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "write@0.1",
+      ...handed.slice(1),
+    ];
+    // Each group's prefix before the retry and its Stop, the outcome where the Stop's answer is
+    // lost, and the outcome where Dispatch recorded it.
+    const groups: [string[], string, string][] = [
+      [
+        [...handed, effect],
+        "none-false/stop-error-false/0/1",
+        "withdrawn-false/withdrawn-false/0/0",
+      ],
+      [
+        [...handed, effect, "accept(0/accept/1)"],
+        "stop-error-true/stop-error-false/0/2",
+        "withdrawn-true/withdrawn-false/0/0",
+      ],
+    ];
+    if (kind === "plain")
+      groups.push([written, "none-true/stop-error-false/0/1", "none-true/withdrawn-false/0/0"]);
+    test(`the census witnesses settle on their exact rows (${kind})`, async () => {
+      const variant = { host: "claude", kind, mode: "bridge" } as const;
+      for (const [prefix, lost, recorded] of groups) {
+        for (const [answer, outcome] of [
+          [[], lost],
+          [["stop-answer@1.1"], recorded],
+        ] as const) {
+          const order = labelledOrder(variant, [...prefix, "retry@1.1", "stop@1.1", ...answer]);
+          expect((await runOrder(order, new ReferenceDriver(variant))).key).toBe(
+            `claude/${kind}/bridge/retry/${outcome}`
+          );
+        }
+      }
+    });
+
+    for (const mode of handoffModesFor("claude")) {
+      const variant = { host: "claude", kind, mode } as const;
+      test(`a restarted process waits out the Stop's answer window and posts the error reply only where Dispatch recorded no withdrawal (${kind}/${mode})`, () => {
+        for (const recorded of [false, true]) {
+          const order = labelledOrder(variant, [
+            "frame@0.1",
+            "retry@0.1",
+            "stop@0.1",
+            ...(recorded ? ["stop-answer@0.1"] : []),
+            "restart@0.1",
+            "pass@1.1",
+          ]);
+          const restarted = modelAfter(order, "claude", kind, mode);
+          expect(restarted.retry).toMatchObject({
+            withdrawn: true,
+            stopDue: false,
+            confirmed: false,
+          });
+          expect(restarted.replyPosts).toBe(0);
+          const settled = settleOrderState(restarted, variant);
+          expect(settled.retry).toMatchObject({
+            stored: recorded ? "withdrawn" : "stop-error",
+            accepted: false,
+            confirmed: true,
+          });
+          expect(settled.replyPosts).toBe(recorded ? 0 : 1);
+        }
+      });
+    }
+  }
 });
 
 describe("attempt-order oracle negative controls", () => {
