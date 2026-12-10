@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,7 +59,7 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.ClaimsTx(ctx, tx)
+	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -109,6 +110,11 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 		Daemon: DaemonInfo{Project: testProject},
 		Issues: issues,
 	}, claims, nil
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
 }
 
 func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
@@ -683,6 +689,14 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound/clear": {
 			notRead: "operator P0 bound clear; returns only the bound",
 		},
+
+		// The confirmation of the release of an issue pod that no path can read, and the reads of an
+		// issue's records: each answers that issue's records alone.
+		"POST /legion/v1/issues/pod-release-confirmation":          {notRead: "records a person's confirmation of an issue pod's release and returns only that issue's pod release records, which read no claim or check"},
+		"GET /legion/v1/issues/pod-release-records":                {notRead: "returns only an issue's pod release records, which read no claim or check"},
+		"POST /legion/v1/operator/issues/pod-release-confirmation": {notRead: "operator confirmation of an issue pod's release; returns only the issue's pod release records"},
+		"GET /legion/v1/operator/issues/pod-release-records":       {notRead: "operator read of an issue's pod release records; reads no claim or check"},
+
 		"/": {notRead: "catch-all 404 handler answering a static 'no route' refusal"},
 	}
 

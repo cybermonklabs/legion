@@ -12,7 +12,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   githubDefaultBranchWorkflowSubject,
@@ -76,8 +76,9 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
 import {
+  memoryRoot,
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
@@ -85,6 +86,7 @@ import {
   versionControlEnvironment,
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
+import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
@@ -412,8 +414,8 @@ const controllerStateDirectory = temporaryDirectories("legion-controller");
 const paneWorkspaceDirectory = temporaryDirectories("legion-pane-workspace");
 
 /** The home every jj of this suite runs under, so no configuration of the developer's decides
- * what a jj reads, and the working directory of each jj child this file starts: a directory under
- * `tmpdir()`, in no checkout, so no repository above it is the one jj opens. */
+ * what a jj reads. It is outside any checkout, and is the working directory of the binary probe
+ * and template initialization. Repository config commands run in the fixture's workspace. */
 const jjHomeDirectory = temporaryDirectory("legion-jj-home");
 
 /** The environment every jj of this file runs in: `versionControlEnvironment` over the jj home,
@@ -423,43 +425,40 @@ let jjEnvironment: Record<string, string> = {};
 
 /** The repository every workspace in this file is a copy of: one `jj git init` before the tests.
  * A copy spawns no process, so a test's workspace costs none of bun's 5 s test timeout, which a
- * `jj` process, whose run time is the machine's load, would otherwise spend. The fixture's own
- * `beforeAll`, registered here above the one below, makes the directory, so `jj git init` writes
- * into an empty directory that exists. */
-const jjTemplate = temporaryDirectory("legion-omp-extension-template-");
+ * `jj` process, whose run time is the machine's load, would otherwise spend. The template and its
+ * copies use the memory root so repeated copies do not spend the row's guard on disk I/O.
+ * The shared fixture creates the template before the initialization hook below runs. */
+const jjWorkspaceRoot = memoryRoot();
+const jjTemplate = temporaryDirectory("legion-omp-extension-template", { root: jjWorkspaceRoot });
+const jjWorkspaceDirectory = temporaryDirectories("legion-omp-extension", {
+  root: jjWorkspaceRoot,
+});
+
+/** The jj binary this host's `jj` runs (`jjBinary`), which every jj of this file's own runs: the
+ * first `jj` on PATH can be a wrapper that finds its jj from the HOME and PATH it is given, which
+ * here are the test's, and may change what jj does. */
+let jjProgram = "";
+
+/** A directory holding `jj` as a link to `jjProgram`, which each row puts first on this process's
+ * PATH (the `beforeEach` below; `restoreEnvironment` puts the caller's PATH back after each row).
+ * The code under test starts `jj` by name under the isolated HOME and environment. */
+const jjBinDirectory = temporaryDirectory("legion-jj-bin");
 
 // The template the beforeAll below builds is `jj git init`'s, and every workspace a row here runs
 // in is a copy of it, so a host with no jj builds nothing and runs none of them. Read once, at
 // module scope: a call per row would print the warning per row.
 const skip = skipWithout("jj");
 
-/** The jj each jj child of this file runs: the program itself, never a mise shim, which under a
- * HOME of the test's own refuses the real home's configuration or finds no version
- * (`hostTool`). Read once, at module scope, before the Envoy entry, which the `beforeAll` above
- * loads, puts its own `bin/` first on PATH. */
-const jjProgram = hostTool("jj");
-
 beforeAll(async () => {
   if (skip) return;
+  jjProgram = await jjBinary(jjHomeDirectory);
+  await symlink(jjProgram, path.join(jjBinDirectory, "jj"));
   jjEnvironment = versionControlEnvironment(jjHomeDirectory);
-  // In the jj home, which is in no checkout: jj reads the configuration of the repository above
-  // the directory it runs in, whatever its arguments name.
-  const child = Bun.spawn([jjProgram ?? "jj", "git", "init", jjTemplate], {
-    cwd: jjHomeDirectory,
-    stdout: "ignore",
-    stderr: "pipe",
-    env: { PATH: process.env.PATH ?? "", ...jjEnvironment },
-  });
-  const exitCode = await child.exited;
-  if (exitCode !== 0) {
-    // A spawn killed under the runner exits non-zero with nothing on stderr, so name the code and
-    // signal too: the empty stderr alone reads as jj refusing the command (LEGION-243).
-    const stderr = (await new Response(child.stderr as ReadableStream<Uint8Array>).text()).trim();
-    const signal = child.signalCode === null ? "" : `, signal ${child.signalCode}`;
-    throw new Error(
-      `jj git init exited ${exitCode}${signal}: ${stderr === "" ? "no stderr" : stderr}`
-    );
-  }
+  await runTool(jjProgram, jjHomeDirectory, { PATH: process.env.PATH ?? "", ...jjEnvironment }, [
+    "git",
+    "init",
+    jjTemplate,
+  ]);
 }, COLD_LOAD_GUARD_MS);
 
 afterAll(() => {
@@ -476,6 +475,7 @@ beforeEach(() => {
   // The jj home's version-control names go on this process, since the code under test starts jj
   // with this process's own environment (`handoff_complete`).
   for (const key of environmentKeys) delete process.env[key];
+  if (!skip) process.env.PATH = `${jjBinDirectory}:${process.env.PATH ?? ""}`;
   Object.assign(process.env, jjEnvironment);
   const dispatchState = scratchDirectory("dispatch-state");
   process.env.DISPATCH_STATE_DIR = dispatchState;
@@ -794,49 +794,37 @@ async function createSubagentTranscriptPaths(): Promise<{
   return { parentFile, childFile };
 }
 async function createJjWorkspace(): Promise<string> {
-  const directory = scratchDirectory("omp-extension");
+  const directory = jjWorkspaceDirectory();
   await cp(jjTemplate, directory, { recursive: true });
   return directory;
 }
 
 /** `key` at repository scope for the repo `directory` belongs to, as `jj config list` prints it
  * (`user.name = "…"`), or `""` when the repository scope does not set it. `--repo` is the scope;
- * `-R` names the repo. `--include-overridden` (its `# ` marker stripped) keeps the repository's
- * value in the answer, though the jj home's environment carries `JJ_USER`/`JJ_EMAIL`, which
- * override it and would otherwise hide it. */
+ * `-R` names the repo, which is also where it runs. `--include-overridden` (its `# ` marker
+ * stripped) keeps the repository's value in the answer, though the isolated environment carries
+ * `JJ_USER`/`JJ_EMAIL`, which override it and would otherwise hide it. The explicit environment
+ * keeps the child off the pod's live repository and configuration. */
 async function jjRepoConfig(directory: string, key: string): Promise<string> {
-  const child = Bun.spawn(
-    [jjProgram ?? "jj", "config", "list", "--repo", "--include-overridden", "-R", directory, key],
-    {
-      cwd: jjHomeDirectory,
-      env: { PATH: process.env.PATH ?? "", ...jjEnvironment },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
+  const listed = await runTool(
+    jjProgram,
+    directory,
+    { PATH: process.env.PATH ?? "", ...jjEnvironment },
+    ["config", "list", "--repo", "--include-overridden", "-R", directory, key]
   );
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout as ReadableStream<Uint8Array>).text(),
-    new Response(child.stderr as ReadableStream<Uint8Array>).text(),
-  ]);
-  if (exitCode !== 0) throw new Error(`jj config list failed: ${stderr}`);
-  return stdout.trim().replace(/^# /, "");
+  return listed.replace(/^# /, "");
 }
 
 async function setJjRepoConfig(directory: string, key: string, value: string): Promise<void> {
-  const child = Bun.spawn(
-    [jjProgram ?? "jj", "config", "set", "--repo", "-R", directory, key, JSON.stringify(value)],
-    {
-      cwd: jjHomeDirectory,
-      env: { PATH: process.env.PATH ?? "", ...jjEnvironment },
-      stdout: "ignore",
-      stderr: "pipe",
-    }
-  );
-  if ((await child.exited) !== 0) {
-    const stderr = await new Response(child.stderr as ReadableStream<Uint8Array>).text();
-    throw new Error(`jj config set failed: ${stderr}`);
-  }
+  await runTool(jjProgram, directory, { PATH: process.env.PATH ?? "", ...jjEnvironment }, [
+    "config",
+    "set",
+    "--repo",
+    "-R",
+    directory,
+    key,
+    JSON.stringify(value),
+  ]);
 }
 
 interface DaemonRequest {
