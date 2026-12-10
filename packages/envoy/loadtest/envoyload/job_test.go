@@ -22,6 +22,25 @@ seed: 1
 builds:
   - program: listener
     commit: 0123456789abcdef0123456789abcdef01234567
+  - program: dispatch
+    commit: 0123456789abcdef0123456789abcdef01234567
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: dispatch
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 1
 phases:
   - name: one
     profile: provisional-measure-2026-12-01
@@ -29,6 +48,7 @@ phases:
     ramp: 2m
     duration: 30m
   - name: two
+    profile: provisional-measure-2026-12-01
     ramp: 1m
     duration: 10m
 settle:

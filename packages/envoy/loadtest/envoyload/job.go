@@ -16,7 +16,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"text/template"
 	"time"
 
@@ -56,28 +55,6 @@ var (
 	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io"}
 )
 
-var observerRegistry = struct {
-	sync.RWMutex
-	m map[string]bool
-}{m: map[string]bool{"core": true}}
-
-// RegisterObserver adds an observer a run file or -observers may name; core is side A's. It
-// panics on an empty or taken name, as a registration at init does.
-func RegisterObserver(name string) {
-	observerRegistry.Lock()
-	defer observerRegistry.Unlock()
-	if name == "" || observerRegistry.m[name] {
-		panic("envoyload: observer " + name + " is empty or registered twice")
-	}
-	observerRegistry.m[name] = true
-}
-
-func knownObserver(name string) bool {
-	observerRegistry.RLock()
-	defer observerRegistry.RUnlock()
-	return observerRegistry.m[name]
-}
-
 // JobRenderOptions are the render's inputs. Every private value is one of them, never a default.
 // The harness source is HarnessRepo, or the git bundle BundleObject at BundleGeneration with
 // BundleSHA256 that `loadgen envoy-stage bundle` staged. Observers, where not nil, overrides the
@@ -102,146 +79,16 @@ type JobRenderOptions struct {
 	Observers        []string
 }
 
-// jobRunFile is the part of a run file the render reads; the driver reads the rest.
-type jobRunFile struct {
-	Checks       []string            `yaml:"checks"`
-	Driver       string              `yaml:"driver"`
-	Executor     string              `yaml:"executor"`
-	ExternalTest *jobRunExternalTest `yaml:"external_test"`
-	Observers    []string            `yaml:"observers"`
-	Phases       []jobRunPhase       `yaml:"phases"`
-	Settle       jobRunSettle        `yaml:"settle"`
-}
-
-type jobRunSettle struct {
-	Bound string `yaml:"bound"`
-}
-
-type jobRunExternalTest struct {
-	SourceCommit      string            `yaml:"source_commit"`
-	Argv              []string          `yaml:"argv"`
-	Env               map[string]string `yaml:"env"`
-	MaxDuration       string            `yaml:"max_duration"`
-	ExpectedArtifacts []string          `yaml:"expected_artifacts"`
-	Mode              string            `yaml:"mode"`
-}
-
-type jobRunPhase struct {
-	Name     string `yaml:"name"`
-	Ramp     string `yaml:"ramp"`
-	Duration string `yaml:"duration"`
-}
-
-// jobPlan is what the render takes from the run file: its executor, its observers and the
-// duration its deadlines hold.
-type jobPlan struct {
-	Executor  string
-	Observers []string
-	Duration  time.Duration
-}
-
-// planJob reads and checks the run file's executor, observers and duration. A non-load executor
-// runs its external_test descriptor, whose max_duration is its duration; a load run's is
-// DefaultLoadBuildAllowance, each phase's ramp and duration, and the settle bound.
-func planJob(data []byte, harnessCommit string, override []string) (jobPlan, error) {
-	var rf jobRunFile
-	if err := yaml.Unmarshal(data, &rf); err != nil {
-		return jobPlan{}, fmt.Errorf("run file: %w", err)
-	}
-	var errs []error
-	if len(rf.Checks) == 0 {
-		errs = append(errs, errors.New("checks is required"))
-	}
-	if rf.Driver != "" && rf.Driver != "listener" {
-		errs = append(errs, fmt.Errorf("driver %q is refused: only listener is a session driver", rf.Driver))
-	}
-	plan := jobPlan{Executor: rf.Executor, Observers: rf.Observers}
-	if plan.Executor == "" {
-		plan.Executor = ExecutorLoad
-	}
-	if _, ok := LookupExecutor(plan.Executor); !ok {
-		errs = append(errs, fmt.Errorf("executor %q is not registered", plan.Executor))
-	}
-	if override != nil {
-		plan.Observers = override
-	}
-	if len(plan.Observers) == 0 {
-		plan.Observers = []string{"core"}
-	}
-	for i, o := range plan.Observers {
-		if !knownObserver(o) {
-			errs = append(errs, fmt.Errorf("observer %q is not registered", o))
-		} else if slices.Contains(plan.Observers[:i], o) {
-			errs = append(errs, fmt.Errorf("observer %q is named twice", o))
-		}
-	}
-	if plan.Executor == ExecutorLoad {
-		if rf.ExternalTest != nil {
-			errs = append(errs, errors.New("external_test is refused beside executor load"))
-		}
-		d, err := loadRunDuration(rf)
-		errs = append(errs, err)
-		plan.Duration = d
-	} else {
-		d, err := externalTestDuration(rf.ExternalTest, harnessCommit)
-		errs = append(errs, err)
-		plan.Duration = d
-	}
-	if err := errors.Join(errs...); err != nil {
-		return jobPlan{}, fmt.Errorf("run file: %w", err)
-	}
-	return plan, nil
-}
-
-func loadRunDuration(rf jobRunFile) (time.Duration, error) {
-	if len(rf.Phases) == 0 {
-		return 0, errors.New("phases is required for executor load")
-	}
-	total := DefaultLoadBuildAllowance
-	settle, err := positiveDuration("settle.bound", rf.Settle.Bound)
+// planJob reads and checks the run file as the driver will apply it, with the render's
+// -harness-commit and -observers: every rule of README "The run file", and the executor, the
+// observers and the duration the Job's deadlines hold.
+func planJob(data []byte, harnessCommit string, override []string) (*EffectiveRun, error) {
+	rf, err := ParseRunFile(data)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	total += settle
-	for i, p := range rf.Phases {
-		d, err := positiveDuration(fmt.Sprintf("phases[%d].duration", i), p.Duration)
-		if err != nil {
-			return 0, err
-		}
-		total += d
-		if p.Ramp != "" {
-			r, err := time.ParseDuration(p.Ramp)
-			if err != nil || r < 0 {
-				return 0, fmt.Errorf("phases[%d].ramp %q is not a duration", i, p.Ramp)
-			}
-			total += r
-		}
-	}
-	return total, nil
-}
-
-func externalTestDuration(et *jobRunExternalTest, harnessCommit string) (time.Duration, error) {
-	if et == nil {
-		return 0, errors.New("external_test is required for an executor other than load")
-	}
-	d, err := positiveDuration("external_test.max_duration", et.MaxDuration)
-	if err != nil {
-		return 0, err
-	}
-	commit := et.SourceCommit
-	if commit == "head" {
-		commit = harnessCommit
-	}
-	spec := ExternalTestSpec{SourceCommit: commit, Argv: et.Argv, Env: et.Env, MaxDurationS: d.Seconds(), ExpectedArtifacts: et.ExpectedArtifacts, Mode: et.Mode}
-	return d, spec.Validate()
-}
-
-func positiveDuration(field, value string) (time.Duration, error) {
-	d, err := time.ParseDuration(value)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%s %q is not a positive duration", field, value)
-	}
-	return d, nil
+	rf.Harness.Commit = harnessCommit
+	return ValidateRunFile(rf, override)
 }
 
 // jobDeadlines are the pod's and the Job's activeDeadlineSeconds of a run of duration d: the pod's

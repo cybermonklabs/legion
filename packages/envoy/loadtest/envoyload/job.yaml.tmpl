@@ -126,7 +126,7 @@ spec:
               cd /work/src/harness/packages/envoy
               go build -o /work/bin/loadgen ./loadtest
               set +e
-              /work/bin/loadgen envoy-run -run-file /work/run.yaml &
+              /work/bin/loadgen envoy-run -run /work/run.yaml &
               driver=$!
               trap 'kill -TERM "$driver" 2>/dev/null' TERM
               while :; do

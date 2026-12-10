@@ -107,6 +107,10 @@ commands:
   envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
                    -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, refusing
                    an unset private input; prints the run id (envoyload/job.go)
+  envoy-run        -run <run file> [-dry-run] [-observers <a,b>] ...: the driver of one attempt of a run
+                   in its Job: check the run file, write started.json, prepare the observers, fetch or
+                   build each program, run the executor and write the one end record; -dry-run prints
+                   the run as the driver applies it (envoyload/run.go)
   envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
                    harness Job's cluster and answer the driver's control requests (envoyload/node.go)
   envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>: stage
@@ -212,6 +216,8 @@ func main() {
 		err = envoyload.RunProfilesCommand(os.Args[2:])
 	case "envoy-job":
 		err = envoyload.RunJobCommand(os.Args[2:])
+	case "envoy-run":
+		err = envoyload.RunCommand(os.Args[2:])
 	case "envoy-node":
 		err = envoyload.RunNodeCommand(os.Args[2:])
 	case "envoy-stage":
