@@ -105,7 +105,7 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 	}{
 		{"an approval recorded before the hand-back, applied after it", config.DesignGateRootIssues,
 			intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3,
-				Mark: record.EventMark{Seq: 4, At: approvedAt}},
+				Mark: record.EventMark{Seq: 4, At: approvedAt}, Actor: alice},
 			"was approved"},
 		{"a registration that reads an approval", config.DesignGateRootIssues,
 			intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3, ApprovedVersion: 3,
@@ -258,8 +258,13 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 	t.Parallel()
 	at := fixedNow.Add(-30 * time.Second)
 	review := func(kind intake.DispatchArtifactKind, seq int64, reason string) intake.DispatchArtifact {
-		return intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: kind, Version: 3, Reason: reason,
+		fact := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: kind, Version: 3, Reason: reason,
 			Mark: record.EventMark{Seq: seq, At: at.Add(time.Duration(seq) * time.Second)}}
+		if kind == intake.DispatchArtifactApproved {
+			// Only a person's approval answers.
+			fact.Actor = alice
+		}
+		return fact
 	}
 	for _, tc := range []struct {
 		name     string
