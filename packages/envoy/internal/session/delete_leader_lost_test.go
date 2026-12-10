@@ -90,7 +90,9 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 // deleted it at its revision, where a read that answered the key absent deletes nothing.
 func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 	t.Helper()
-	if leader, err := registry.watcher.KV().ReadFromLeader(testwait.Context(t), sessionID); err != nil || leader.Kind != bus.LeaderMarker {
+	ctx, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
+	defer cancel()
+	if leader, err := registry.watcher.KV().ReadFromLeader(ctx, sessionID); err != nil || leader.Kind != bus.LeaderMarker {
 		t.Fatalf("the leader's newest message for %s after the delete made again = kind %d, %v; want the delete marker (kind %d)", sessionID, leader.Kind, err, bus.LeaderMarker)
 	}
 }
