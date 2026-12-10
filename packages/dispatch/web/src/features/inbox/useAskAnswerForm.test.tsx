@@ -1326,6 +1326,41 @@ test("clearing the box lets a held pick go, and Ask back over the empty box is r
   }
 });
 
+// A refused edit that leaves no option and an empty box is no held answer: there are no words to
+// hold, so the card is as any ask with options and nothing picked, the same as a card drawn again
+// for that edit: Ask back, refused over the empty box, and nothing is sent.
+test("an answer refused because the question dropped its pick, over an empty box, asks back and is refused", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship now" }, { label: "Hold" }],
+  };
+  const answerAsk = answerAskAnswers().mockRejectedValueOnce(
+    new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+  );
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  const { view } = editedCard(open, edited, client);
+  try {
+    const user = userEvent.setup();
+    const card = within(view.container);
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
+    expect(card.getByLabelText(ASK_FORM_WORDS.placeholder.ask_back)).toHaveValue("");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.ask_back });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    await user.click(action);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
 // An answer that lands once a host has drawn its form for another ask is no unsent draft: the
 // answered ask's draft goes, its words and its pick, so the tab keeps nothing of it.
 test("an answer that lands after its form moved to another ask lets the answered ask's draft go, words and pick", async () => {

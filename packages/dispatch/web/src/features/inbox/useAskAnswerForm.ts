@@ -383,19 +383,10 @@ export function useAskAnswerForm({
     fromKept: boolean
   ): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
-      if (isCurrent) {
-        setAskChanged(true);
-        // The question changed under the pick. The pick stays as the reader made it, for the
-        // re-read question to keep only what it still offers (below), and Other stays only while
-        // the box holds their words. Where nothing survives, the action holds until the reader
-        // picks or edits again, so the edit never sends their words in one press.
-        const words = ownWords(answerText).trim() !== "";
-        setPick((current) => ({
-          held: true,
-          other: current.other && words,
-          selected: current.selected,
-        }));
-      }
+      // The question changed under the pick: the card reads the ask afresh, and the pick's trim
+      // to the options the re-read question offers decides what stays and whether the action
+      // holds (below).
+      if (isCurrent) setAskChanged(true);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
     }
     if (
