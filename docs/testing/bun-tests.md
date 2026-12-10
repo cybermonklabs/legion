@@ -69,6 +69,17 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   The Dispatch e2e harness is the same rule at the scale of a run:
   a port variable left unset is port 0, one that is set is used as given, and two variables naming one port are refused where the ports resolve rather than by whichever listener loses the race (`harnessPort` and `harnessPorts` in `packages/dispatch/e2e/harness-ports.ts`).
 
+- A unix socket a suite binds, or hands a program to bind (a tmux server's `-S` path, an inbox, a server's own socket under a directory the suite names), goes in a directory made where its path fits, never under a bare `tmpdir()`.
+  A socket path holds 107 bytes on Linux and 103 on macOS (see [Unix sockets in Go tests](unix-sockets-in-go-tests.md#unix-sockets-in-go-tests)), and a long `TMPDIR` passes that: a dev box's on a data disk, a Legion pod's, a macOS `/var/folders` one.
+  Bun 1.4.4's own `node:net` binds and dials a longer path on Linux (a 146-byte one, measured), and Node 22 cuts it short, but tmux refuses it ("File name too long"), Go and Postgres refuse it too, and Claude Code's mod host takes "near 100 B at most" (`packages/claude-envoy/hooks/mod-protocol.ts`).
+  A suite's socket stands in for one such a program serves or dials, so the rule holds for every socket.
+  Take the root from `socketRoot(what, refusal)` (`@legion/test-fixtures/socket-root`): it answers `tmpdir()` when the suite's longest socket path fits under a directory made there, and `/tmp` otherwise, which it says once on stderr; `refusal` measures that path, `mkdtemp`'s six random characters included, and `socketPathRefusal(path)` is the refusal for a socket with no bound of its own.
+  A directory per test is `temporaryDirectories(prefix, { root })`, which names it `<prefix>-XXXXXX` (`packages/claude-envoy/tests/legion-inbox.test.ts`, `packages/pi-envoy/extensions/tmux-place-omp.test.ts`).
+  `temporaryTmpdir` takes no `root`, and `temporaryDirectory`'s name holds eight random characters where the refusal counts `mkdtemp`'s six, so a socket goes under neither.
+  claude-envoy's mod socket has a smaller bound, 100 bytes (`MOD_SOCKET_PATH_MAX_BYTES`): take its base from `modSocketScratch(prefix)` (`packages/claude-envoy/tests/mod-socket-scratch.ts`), which measures it with the product's own `resolveModSocketPath`, and read the session's socket through `sessionModSocket`, whose error carries the reason a session has none.
+  `modSocketScratch` is an exception to the first rule, an `mkdtemp` its caller removes, because suites call it from a shared server start (`reopen-server.ts`) and from a `beforeAll` (`mod.test.ts`), where a maker of `temporaryDirectories`, made at a test file's own module scope and never called from a `beforeAll`, cannot serve.
+  Before you call such a suite done, run it under a `TMPDIR` of about 100 bytes, which leaves no socket path under a directory made there inside 107 bytes, so the suite runs on `socketRoot`'s fallback to `/tmp`.
+
 - A row whose verdict rests on a connection's backpressure bounds what the connection may hold itself.
   On loopback the connection's buffers are the kernel's, and the TCP receive buffer grows to `net.ipv4.tcp_rmem`'s maximum:
   4 MiB in a gVisor pod, 6 MiB on a Kubernetes node's Linux 6.12 and 32 MiB by Linux 7.0's default, which CI's runner has.
@@ -132,7 +143,6 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
   The Go build and module caches of the `go run` and the `go test -c` in `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) stay for the same reason:
   CI's `pi-legion` job restores `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before it runs that scenario (`.github/workflows/ci-job-pi-legion.yaml`).
-  Those of `scripts/e2e/lib/held-port.test.ts` stay there too, although the `test` job that runs it restores no Go cache now that the daemon's Go suite is `daemon-go`'s.
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
   Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).
