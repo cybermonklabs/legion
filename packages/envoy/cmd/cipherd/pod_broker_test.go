@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podBroker speaks HTTP to a running broker binary at base as a service and its pods do: a
@@ -197,11 +198,12 @@ func (b podBroker) enrolmentProof(p pod, path string) map[string]string {
 	return map[string]string{"Proof": proofHeader}
 }
 
-// post POSTs body as JSON to path with the auth headers, logs the exchange and returns the
-// status and response body. A request that gets no whole answer fails t.
+// post POSTs body as JSON to path with the auth headers, within the test binary's deadline
+// (testwait.Context), logs the exchange and returns the status and response body. A request that
+// gets no whole answer fails t.
 func (b podBroker) post(path string, auth map[string]string, body any) (int, []byte) {
 	b.t.Helper()
-	status, answer, err := b.send(context.Background(), path, auth, body)
+	status, answer, err := b.send(testwait.Context(b.t), path, auth, body)
 	if err != nil {
 		b.t.Fatalf("POST %s: %v", path, err)
 	}
@@ -227,7 +229,7 @@ func (b podBroker) send(ctx context.Context, path string, auth map[string]string
 	for name, value := range auth {
 		request.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		return 0, nil, err
 	}

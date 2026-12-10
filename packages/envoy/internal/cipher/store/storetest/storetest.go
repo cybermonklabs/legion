@@ -193,6 +193,13 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	ctx := context.Background()
+	// The once result is shared by all callers, so its statement deadline belongs to the test
+	// process, not the subtest that first asks for the template.
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
 	if err != nil {
 		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
@@ -268,13 +275,8 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 	// binary's deadline less the margin (testwait.MainGiveUpAt), and a build a client never stops
 	// reconnecting to fails the test that asked for the template, naming its backends, before go
 	// test's alarm. Under -timeout 0 they have no end, as that wait has none.
-	sweep, cancel := ctx, func() {}
-	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		sweep, cancel = context.WithDeadline(ctx, end)
-	}
-	defer cancel()
 	for _, leftover := range leftovers {
-		if err := testdb.Drop(sweep, conn, leftover); err != nil {
+		if err := testdb.Drop(ctx, conn, leftover); err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
@@ -452,7 +454,7 @@ func OpenOn(t testing.TB, server url.URL) *store.Store {
 // openStore is store.Open on databaseURL, closed when t ends.
 func openStore(t testing.TB, databaseURL string) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), databaseURL)
+	st, err := store.Open(testwait.Context(t), databaseURL)
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
@@ -541,8 +543,14 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 // waits for its waiters through testwait.Until until the shared wait's bound.
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	t.Helper()
+	ctx := t.Context()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	var waiting []int32
-	if err := q.QueryRow(context.Background(), `with recursive waiting(pid) as (
+	if err := q.QueryRow(ctx, `with recursive waiting(pid) as (
 			select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
 			union
 			select a.pid from pg_stat_activity a, waiting w where w.pid = any(pg_blocking_pids(a.pid))

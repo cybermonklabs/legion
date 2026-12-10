@@ -36,12 +36,16 @@ var migrationFiles embed.FS
 type Store struct {
 	Pool *pgxpool.Pool
 
-	// locking is the lock discipline migrate applies the broker's migrations under
-	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, and the clock its
-	// pause between attempts and its lock watch run on. Its zero value is production's,
-	// pgmigrate.LockTimeout on clock.Real(), and Open leaves it zero. A test of this package sets
-	// it on the Store it opened: a shorter Timeout, which Postgres counts as it counts
-	// production's, and a fake clock it moves past each pause.
+	// locking is the lock discipline migrate and migrateAll apply the broker's migrations under
+	// (pgmigrate.Locking), each run on a copy of its own (ForRun): the lock_timeout each of its
+	// lock waits runs under, the budget its run's timed-out attempts (at its steps on the version
+	// table, and migrateAll's at each non-transactional migration) and the pauses between them may
+	// spend, and the clock its pause between attempts, that budget and its lock watch run on. Its
+	// zero value is production's, pgmigrate.LockTimeout retried within
+	// pgmigrate.LockTimeoutRetryBudget on clock.Real(), and Open leaves it zero. A test of this
+	// package sets it on the Store it opened: a shorter Timeout, which Postgres counts as it counts
+	// production's, a shorter RetryBudget, so a holder that stays fails the boot within the test,
+	// and a fake clock it moves past each pause.
 	locking pgmigrate.Locking
 	// mu guards the lazily opened listener and work pools, and closed.
 	mu     sync.Mutex
@@ -266,7 +270,9 @@ func MigrationsDigest() (string, error) {
 const versionTable = "broker_schema_migrations"
 
 // migrate is the serving boot: it never starts a non-transactional file and never
-// applies a later file ahead of one that remains pending.
+// applies a later file ahead of one that remains pending. Its transactions run as one
+// run of the Store's Locking (pgmigrate.Locking.ForRun), whose retry budget they share
+// (migrateTransactional).
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
