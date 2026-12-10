@@ -1,6 +1,5 @@
 import { expect, jest, test } from "bun:test"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import {
@@ -14,6 +13,8 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import {
   competingReminderEntry,
   rateLimitedReminderEntry,
@@ -101,6 +102,11 @@ interface Harness {
   readonly close: () => Promise<void>
 }
 
+/** The directory of one harness, which holds its state file and its session's Dispatch state:
+ * one per harness, removed when the case ends, after the case's own `close()` has stopped the
+ * endpoint. */
+const harnessDirectory = temporaryDirectories("claude-envoy-phase-hook-")
+
 async function harness(
   options: {
     readonly record?: string
@@ -124,7 +130,7 @@ async function harness(
     readonly scheduler?: Pick<PhaseHookDeps, "now" | "armTimer">
   } = {},
 ): Promise<Harness> {
-  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
+  const directory = harnessDirectory()
   const file = phaseStallFile(directory, SESSION)
   const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
@@ -211,7 +217,6 @@ async function harness(
     close: async () => {
       // As the server's own `stop` does: no armed timer outlives the case that armed it.
       endpoint.stop()
-      await rm(directory, { recursive: true, force: true })
     },
   }
 }
@@ -1422,7 +1427,7 @@ test("the architect notice a resumed worker's reminder earns names what the work
   let persisted: string
   try {
     deferred.boot()
-    await waitFor(async () => timers.length === 1, "the restored worker's armed reminder")
+    await until("the restored worker's armed reminder", () => timers.length === 1)
     await timers[0]?.()
     expect(deferred.inbox).toEqual([REMINDER])
     expect(deferred.published).toEqual([])
@@ -1446,7 +1451,7 @@ test("the architect notice a resumed worker's reminder earns names what the work
   })
   try {
     ready.boot()
-    await waitFor(async () => timers.length === 1, "the eligible worker's armed reminder")
+    await until("the eligible worker's armed reminder", () => timers.length === 1)
     await timers[0]?.()
     expect(ready.inbox).toEqual([REMINDER])
     expect(ready.published).toHaveLength(1)
@@ -1478,7 +1483,7 @@ test("a relaunch from the state file keeps a 429 wait of 400 digits: the worker 
   })
   try {
     relaunched.boot()
-    await waitFor(async () => timers.length === 1, "the relaunched worker's armed reminder")
+    await until("the relaunched worker's armed reminder", () => timers.length === 1)
     await timers[0]?.()
     expect(relaunched.published).toEqual([])
     expect(relaunched.inbox).toEqual([REMINDER])

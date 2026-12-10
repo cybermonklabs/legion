@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
 // The import below is this file's merge-base check: on the merge base there is no
@@ -26,6 +26,14 @@ const spawned: Bun.Subprocess[] = [];
 afterEach(() => {
   for (const child of spawned.splice(0)) child.kill("SIGKILL");
 });
+
+/** The directory a case's child writes its own record of its start in, removed when the case
+ * ends. */
+const startedScratch = temporaryDirectories("stall-started-");
+
+/** The directory a case names a `/proc` under and never makes one in, removed when the case
+ * ends. */
+const procScratch = temporaryDirectories("stall-proc-");
 
 /** One real child of this process, with the environment the case needs, left running until the
  * case ends. `sh -c` is what makes a process of its own: a command Oh My Pi runs in its own shell
@@ -76,90 +84,82 @@ async function child(environment: Record<string, string>, startedFile?: string):
 
 test("the tree names every process of the agent, read from this pod's own /proc", async () => {
   const claimSecret = fixtureSecret("claim");
-  const scratch = mkdtempSync(path.join(tmpdir(), "stall-started-"));
+  const scratch = startedScratch();
   const startedFile = path.join(scratch, "started");
-  try {
-    const pid = await child(
-      {
-        PI_TOOL_CALL_ID: "toolu_stuck",
-        // A credential of the kind an environment routinely holds: the reader keeps two names
-        // and this is not one of them, so nothing downstream can write it anywhere.
-        LEGION_CLAIM_SECRET: claimSecret,
-      },
-      startedFile
-    );
-    const ownRecord = await until("the child's own record of a moment after it started", () => {
-      try {
-        return Number(readFileSync(startedFile, "utf8"));
-      } catch {
-        return 0;
-      }
-    });
+  const pid = await child(
+    {
+      PI_TOOL_CALL_ID: "toolu_stuck",
+      // A credential of the kind an environment routinely holds: the reader keeps two names
+      // and this is not one of them, so nothing downstream can write it anywhere.
+      LEGION_CLAIM_SECRET: claimSecret,
+    },
+    startedFile
+  );
+  const ownRecord = await until("the child's own record of a moment after it started", () => {
+    try {
+      return Number(readFileSync(startedFile, "utf8"));
+    } catch {
+      return 0;
+    }
+  });
 
-    const scan = await readStallProcesses();
-    if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
-    const agent = scan.processes[0];
-    expect(agent?.pid).toBe(process.pid);
-    // Measurement 1: the agent's own environment is the one `/proc` will not hand it here, so the
-    // reader reads other pids only.
-    expect(agent?.environment).toEqual({});
+  const scan = await readStallProcesses();
+  if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
+  const agent = scan.processes[0];
+  expect(agent?.pid).toBe(process.pid);
+  // Measurement 1: the agent's own environment is the one `/proc` will not hand it here, so the
+  // reader reads other pids only.
+  expect(agent?.environment).toEqual({});
 
-    const found = scan.processes.find((candidate) => candidate.pid === pid);
-    expect(found).toBeDefined();
-    expect(found?.ppid).toBe(process.pid);
-    expect(found?.command).toContain("sleep 300");
-    // The identifier, the start time, the state and the processor time, as the kernel reports
-    // them. The start time is placed by the records of the two processes, not by a clock this
-    // case reads: the child started after this process recorded its own start
-    // (`performance.timeOrigin`), less the second the kernel's boot moment drops (`/proc/stat`'s
-    // `btime` is whole seconds), and no later than the moment the child read the clock itself.
-    expect(found?.startedAt).toBeGreaterThanOrEqual(performance.timeOrigin - SECOND);
-    expect(found?.startedAt).toBeLessThanOrEqual(ownRecord);
-    expect(found?.state).toMatch(/^[A-Za-z]$/);
-    expect(found?.cpuMs).toBeGreaterThanOrEqual(0);
-    // The call its environment names, which is exactly the frame's `toolCallId` (measured).
-    expect(found?.toolCallId).toBe("toolu_stuck");
-    // And nothing else of that environment is kept, whatever else the process inherited.
-    expect(
-      Object.keys(found?.environment ?? {}).filter(
-        (name) => !STALL_READ_ENVIRONMENT.some((wanted) => wanted === name)
-      )
-    ).toEqual([]);
+  const found = scan.processes.find((candidate) => candidate.pid === pid);
+  expect(found).toBeDefined();
+  expect(found?.ppid).toBe(process.pid);
+  expect(found?.command).toContain("sleep 300");
+  // The identifier, the start time, the state and the processor time, as the kernel reports
+  // them. The start time is placed by the records of the two processes, not by a clock this
+  // case reads: the child started after this process recorded its own start
+  // (`performance.timeOrigin`), less the second the kernel's boot moment drops (`/proc/stat`'s
+  // `btime` is whole seconds), and no later than the moment the child read the clock itself.
+  expect(found?.startedAt).toBeGreaterThanOrEqual(performance.timeOrigin - SECOND);
+  expect(found?.startedAt).toBeLessThanOrEqual(ownRecord);
+  expect(found?.state).toMatch(/^[A-Za-z]$/);
+  expect(found?.cpuMs).toBeGreaterThanOrEqual(0);
+  // The call its environment names, which is exactly the frame's `toolCallId` (measured).
+  expect(found?.toolCallId).toBe("toolu_stuck");
+  // And nothing else of that environment is kept, whatever else the process inherited.
+  expect(
+    Object.keys(found?.environment ?? {}).filter(
+      (name) => !STALL_READ_ENVIRONMENT.some((wanted) => wanted === name)
+    )
+  ).toEqual([]);
 
-    // What the evidence carries: the same processes, with no environment and no parent.
-    const tree = stallProcessTree(scan);
-    if (!tree.read) throw new Error("the tree was read and then reported unread");
-    expect(JSON.stringify(tree)).not.toContain(claimSecret);
-    expect(tree.processes.find((candidate) => candidate.pid === pid)).toEqual({
-      pid,
-      command: found?.command as string,
-      startedAt: found?.startedAt as number,
-      state: found?.state as string,
-      cpuMs: found?.cpuMs as number,
-      toolCallId: "toolu_stuck",
-    });
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  // What the evidence carries: the same processes, with no environment and no parent.
+  const tree = stallProcessTree(scan);
+  if (!tree.read) throw new Error("the tree was read and then reported unread");
+  expect(JSON.stringify(tree)).not.toContain(claimSecret);
+  expect(tree.processes.find((candidate) => candidate.pid === pid)).toEqual({
+    pid,
+    command: found?.command as string,
+    startedAt: found?.startedAt as number,
+    state: found?.state as string,
+    cpuMs: found?.cpuMs as number,
+    toolCallId: "toolu_stuck",
+  });
 });
 
 test("a machine whose /proc cannot be read records that, never an empty tree", async () => {
-  const absent = path.join(mkdtempSync(path.join(tmpdir(), "stall-proc-")), "proc");
-  try {
-    const scan = await readStallProcesses({ procRoot: absent });
-    expect(scan.read).toBe(false);
-    if (scan.read) throw new Error("a /proc that is not there was read");
-    expect(scan.reason).toContain(absent);
-    // And the evidence says the same thing, rather than carrying no process at all.
-    expect(stallProcessTree(scan)).toEqual({ read: false, reason: scan.reason });
-    const record = stallEvidenceRecord(evidenceOf({ tree: stallProcessTree(scan) }), START, {
-      session: { kind: "phase-worker", role: "tester", tree: "ACME-1000", issue: "ACME-1274" },
-      claim: claimOf(),
-    });
-    expect(record.tree).toEqual({ read: false, reason: scan.reason });
-  } finally {
-    rmSync(path.dirname(absent), { recursive: true, force: true });
-  }
+  const absent = path.join(procScratch(), "proc");
+  const scan = await readStallProcesses({ procRoot: absent });
+  expect(scan.read).toBe(false);
+  if (scan.read) throw new Error("a /proc that is not there was read");
+  expect(scan.reason).toContain(absent);
+  // And the evidence says the same thing, rather than carrying no process at all.
+  expect(stallProcessTree(scan)).toEqual({ read: false, reason: scan.reason });
+  const record = stallEvidenceRecord(evidenceOf({ tree: stallProcessTree(scan) }), START, {
+    session: { kind: "phase-worker", role: "tester", tree: "ACME-1000", issue: "ACME-1274" },
+    claim: claimOf(),
+  });
+  expect(record.tree).toEqual({ read: false, reason: scan.reason });
 });
 
 // ---------------------------------------------------------------------------------------------

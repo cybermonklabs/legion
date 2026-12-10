@@ -664,8 +664,8 @@ export default function legionExtension(pi: PiApi): void {
   // below already hands the watch, and `turnEnded` closes what an aborted message would close and
   // clears what it would clear — so a call to `assistantMessage` here would be a second name for
   // the same close in the log and nothing else. A subagent's turn is not this session's and
-  // closes none of its calls, the `task` call that is running it least of all; the case "the
-  // turn's end closes every call it held open" holds this line.
+  // closes none of its calls, the `task` call that is running it least of all; the case "a turn
+  // that merely ended closes the calls it held open" holds this line.
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.turnEnded();

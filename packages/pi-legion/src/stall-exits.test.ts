@@ -1,6 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -14,6 +13,7 @@ import {
   type StallWatchdogLog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { LegionSessionKind } from "./classify";
 // The import below is this file's merge-base check: on the merge base there is no `./stall-exits`,
 // so every test here fails to resolve rather than passing vacuously.
@@ -31,19 +31,8 @@ const WORKER: LegionSessionKind = {
   issue: "INFRA-1274",
 };
 
-const directories: string[] = [];
-
-afterEach(() => {
-  for (const directory of directories.splice(0))
-    rmSync(directory, { recursive: true, force: true });
-});
-
 /** One pod's `LEGION_STATE_DIR`, removed when the case ends. */
-function stateDir(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), "legion-stall-exits-"));
-  directories.push(directory);
-  return directory;
-}
+const stateDir = temporaryDirectories("legion-stall-exits-");
 
 interface Warnings extends StallWatchdogLog {
   readonly lines: string[];

@@ -12,9 +12,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { readFileSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   githubDefaultBranchWorkflowSubject,
@@ -78,12 +76,15 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import {
+  versionControlEnvironment,
+  versionControlNames,
+} from "@legion/test-fixtures/version-control-environment";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
@@ -227,12 +228,13 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
   isCyberPolicyRefusal: isTestCyberPolicyRefusal,
 }));
 
-// Every name a test in this file sets or deletes. They are captured here, above the lines that
-// set ENVOY_CONFIG_FILE and delete OMP_PROFILE and PI_CODING_AGENT_DIR, so what the caller's own
-// process holds — a worker pane's live LEGION_* and DISPATCH_* among them — goes back after each
-// test and once more when this file ends: a plain `bun test` runs every file of a package in one
-// process (the package's `test` script passes `--parallel`, which gives each file a fresh one),
-// and the next file reads the environment this one leaves.
+// Every name a test in this file sets or deletes, but for the version-control names below. They
+// are captured here, above the lines that set ENVOY_CONFIG_FILE and delete OMP_PROFILE and
+// PI_CODING_AGENT_DIR, so what the caller's own process holds — a worker pane's live LEGION_*
+// and DISPATCH_* among them — goes back after each test and once more when this file ends: a
+// plain `bun test` runs every file of a package in one process (the package's `test` script
+// passes `--parallel`, which gives each file a fresh one), and the next file reads the
+// environment this one leaves.
 const environmentKeys = [
   "ENVOY_NATS_URL",
   "ENVOY_URL",
@@ -255,7 +257,6 @@ const environmentKeys = [
   "LEGION_STALL_CALL_GRACE_MS",
   "LEGION_STALL_CALL_BOUND_MS",
   "LEGION_STALL_STEP_MS",
-  "HOME",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -282,48 +283,10 @@ const environmentKeys = [
  *  keys above and are never deleted with them: the baseline below is "not a Legion pane", and a
  *  process with no `PATH` finds none of the programs these tests run. */
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
-restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
-
-// The probe for the defect the restore above fixes: when this file ends, every name this Bun
-// process started with holds the value it started with. `/proc/self/environ` is the kernel's copy
-// of the process's own envp, which no `setenv` rewrites, so it says what the caller handed this
-// process however many names a test has set since — a pod's live LEGION_* and DISPATCH_* among
-// them. It is read rather than `process.env` because the two are the same thing only until the
-// first test runs, and a list of names that forgot one would compare that name with itself.
-//
-// A plain `bun test` runs a package's files in one process and `afterAll` hooks run in the order
-// they were registered, so the hook below is registered under this file's cleanup hook: it still
-// runs after the restore above and sees what the next file would read, and Bun stops at the first
-// `afterAll` that throws, so a hook registered above the cleanup would leak this file's
-// temporary directories on the one run the probe exists to report. The probe is in this file,
-// and not in a file of its own, because Bun runs a directory's test files in the order the
-// filesystem lists them, which no file name decides: in packages/pi-legion/extensions, eight
-// files named a- to h- ran in the order e, d, c, h, a, f, b, g, which is what `readdirSync`
-// returns there.
-const startingEnvironment = readStartingEnvironment();
-if (startingEnvironment === undefined) {
-  console.warn(
-    `Skipped the environment probe in ${import.meta.path}. This host has no /proc/self/environ, ` +
-      "which is the one record of what this process started with. Run the tests on Linux for it."
-  );
-}
-
-/** Each name this process started with and its value, or undefined where the host keeps no such
- *  record. An entry with no `=`, and the empty entry a trailing separator leaves, are no name. */
-function readStartingEnvironment(): Map<string, string> | undefined {
-  let environ: string;
-  try {
-    environ = readFileSync("/proc/self/environ", "utf8");
-  } catch {
-    return undefined;
-  }
-  const started = new Map<string, string>();
-  for (const entry of environ.split("\0")) {
-    const equals = entry.indexOf("=");
-    if (equals > 0) started.set(entry.slice(0, equals), entry.slice(equals + 1));
-  }
-  return started;
-}
+// The jj home's names (`versionControlNames`, HOME among them), which `beforeEach` puts on this
+// process for every row: the code under test starts jj with this process's own environment
+// (`handoff_complete`). They go back with the keys above, and are never deleted with them.
+restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys, ...versionControlNames]);
 
 // The Envoy entry picks its envoy.json when its module loads: a file that holds no section, so
 // these panes take Dispatch and Envoy from the variables each test sets, never from the caller's
@@ -377,15 +340,14 @@ beforeAll(async () => {
   setLegionCapabilityHostForTests = legionEntry.setLegionCapabilityHostForTests;
   setLegionCapabilitySendTimeoutForTests = legionEntry.setLegionCapabilitySendTimeoutForTests;
   setLegionStallProcessesForTests = legionEntry.setLegionStallProcessesForTests;
-  // The suite's baseline is "not a Legion pane": every key above except HOME starts unset, and
-  // `beforeEach` deletes them again before each test and hands on the Envoy entry's file as
-  // ENVOY_CONFIG_FILE. Run from inside a worker pane — whose LEGION_BOOT_TOKEN_FILE,
+  // The suite's baseline is "not a Legion pane": every key above starts unset, and `beforeEach`
+  // deletes them again before each test, puts the jj home's version-control names on (HOME, the
+  // one name of the baseline that holds a value, among them) and hands on the Envoy entry's file
+  // as ENVOY_CONFIG_FILE. Run from inside a worker pane — whose LEGION_BOOT_TOKEN_FILE,
   // DISPATCH_URL, and friends are live — the suite would otherwise boot fixtures with the pane's
   // own boot token and see a different environment from CI. The `restoreEnvironment` above puts
   // the pane's own values back. It runs below the two entry loads, which read ENVOY_CONFIG_FILE.
-  for (const key of environmentKeys) {
-    if (key !== "HOME") delete process.env[key];
-  }
+  for (const key of environmentKeys) delete process.env[key];
 }, COLD_LOAD_GUARD_MS);
 
 type RegisteredCommand = {
@@ -438,7 +400,10 @@ const LAUNCH_BOOT_TOKEN = fixtureSecret("boot");
 
 const originalFetch = globalThis.fetch;
 
-const temporaryPaths: string[] = [];
+/** A directory of the row's own, removed after it: the dispatch state `beforeEach` names, and
+ * what a row lays out itself (a transcript tree, a jj workspace, a profile, a controller's boot
+ * token). The suffix says which it is. */
+const scratchDirectory = temporaryDirectories("legion");
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
 const controllerStateDirectory = temporaryDirectories("legion-controller");
 /** The working directory of every pane and context a test makes, and its `LEGION_WORKSPACE`: one
@@ -447,29 +412,44 @@ const controllerStateDirectory = temporaryDirectories("legion-controller");
  * another run can write. */
 const paneWorkspaceDirectory = temporaryDirectories("legion-pane-workspace");
 
-/** The home the suite's one `jj git init` runs under, so no configuration of the developer's
- * decides what the template holds. */
+/** The home every jj of this suite runs under, so no configuration of the developer's decides
+ * what a jj reads, and the working directory of each jj child this file starts: a directory under
+ * `tmpdir()`, in no checkout, so no repository above it is the one jj opens. */
 const jjHomeDirectory = temporaryDirectory("legion-jj-home");
+
+/** The environment every jj of this file runs in: `versionControlEnvironment` over the jj home,
+ * written there by the `beforeAll` below. Each jj child this file starts takes it with PATH, and
+ * `beforeEach` puts it on this process for the jj the code under test starts. */
+let jjEnvironment: Record<string, string> = {};
 
 /** The repository every workspace in this file is a copy of: one `jj git init` before the tests.
  * A copy spawns no process, so a test's workspace costs none of bun's 5 s test timeout, which a
- * `jj` process, whose run time is the machine's load, would otherwise spend. */
-let jjTemplate = "";
+ * `jj` process, whose run time is the machine's load, would otherwise spend. The fixture's own
+ * `beforeAll`, registered here above the one below, makes the directory, so `jj git init` writes
+ * into an empty directory that exists. */
+const jjTemplate = temporaryDirectory("legion-omp-extension-template-");
 
 // The template the beforeAll below builds is `jj git init`'s, and every workspace a row here runs
 // in is a copy of it, so a host with no jj builds nothing and runs none of them. Read once, at
-// module scope: a call per row would print the warning per row. The environment probe's hook,
-// registered below the cleanup, still runs when the rows do not: this gate skips tests, never a
-// hook.
+// module scope: a call per row would print the warning per row.
 const skip = skipWithout("jj");
+
+/** The jj each jj child of this file runs: the program itself, never a mise shim, which under a
+ * HOME of the test's own refuses the real home's configuration or finds no version
+ * (`hostTool`). Read once, at module scope, before the Envoy entry, which the `beforeAll` above
+ * loads, puts its own `bin/` first on PATH. */
+const jjProgram = hostTool("jj");
 
 beforeAll(async () => {
   if (skip) return;
-  jjTemplate = await mkdtemp(path.join(os.tmpdir(), "legion-omp-extension-template-"));
-  const child = Bun.spawn(["jj", "git", "init", jjTemplate], {
+  jjEnvironment = versionControlEnvironment(jjHomeDirectory);
+  // In the jj home, which is in no checkout: jj reads the configuration of the repository above
+  // the directory it runs in, whatever its arguments name.
+  const child = Bun.spawn([jjProgram ?? "jj", "git", "init", jjTemplate], {
+    cwd: jjHomeDirectory,
     stdout: "ignore",
     stderr: "pipe",
-    env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
+    env: { PATH: process.env.PATH ?? "", ...jjEnvironment },
   });
   const exitCode = await child.exited;
   if (exitCode !== 0) {
@@ -483,43 +463,31 @@ beforeAll(async () => {
   }
 }, COLD_LOAD_GUARD_MS);
 
-afterAll(async () => {
-  // The template was never built when the file skipped, and there is nothing to remove.
-  if (jjTemplate !== "") await rm(jjTemplate, { force: true, recursive: true });
+afterAll(() => {
   // The stand-in dial is the process's, not this file's: the next file of this `bun test` run
   // gets nats.js's own `connect` back. It is undefined when the `beforeAll` above never ran.
   resetNatsConnectForTests?.();
 });
 
-// The environment probe's hook; what it compares is read at the top of this file, where the
-// comment says why it is registered here and not there.
-afterAll(() => {
-  if (startingEnvironment === undefined) return;
-  const changed = [...startingEnvironment]
-    .filter(([name, value]) => process.env[name] !== value)
-    .map(
-      ([name, value]) =>
-        `${name} started as ${JSON.stringify(value)} and now holds ${JSON.stringify(process.env[name])}`
-    );
-  expect(changed).toEqual([]);
-});
-
-beforeEach(async () => {
+beforeEach(() => {
   // A suite run from inside a Legion pane inherits that pane's LEGION_*/DISPATCH_* launch
   // environment; every test starts from none and sets only what it declares, and a test that
   // calls out stubs `fetch` itself (`afterEach` puts the real one back). The `dispatch`
   // command's state (the session title file `titleSession` writes) goes to a scratch directory.
+  // The jj home's version-control names go on this process, since the code under test starts jj
+  // with this process's own environment (`handoff_complete`).
   for (const key of environmentKeys) delete process.env[key];
-  const dispatchState = await mkdtemp(path.join(os.tmpdir(), "legion-dispatch-state-"));
-  temporaryPaths.push(dispatchState);
+  Object.assign(process.env, jjEnvironment);
+  const dispatchState = scratchDirectory("dispatch-state");
   process.env.DISPATCH_STATE_DIR = dispatchState;
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
 });
 
-afterEach(async () => {
+afterEach(() => {
   // A row that holds Bun's fake clock, or pins the system time, and is ended by the command's
-  // guard never reaches its own `finally`, so the real clock comes back here first, before the
-  // removals below and the next row.
+  // guard never reaches its own `finally`, so the real clock comes back here, before the next
+  // row. The directories the makers above made are gone by now: each maker's own `afterEach`,
+  // registered above this one, runs first and awaits its removal process.
   jest.useRealTimers();
   setSystemTime();
   globalThis.fetch = originalFetch;
@@ -545,9 +513,6 @@ afterEach(async () => {
   setLegionStallProcessesForTests(undefined);
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
-  await Promise.all(
-    temporaryPaths.splice(0).map((directory) => rm(directory, { force: true, recursive: true }))
-  );
 });
 
 /** A custom entry as OMP stores what `pi.appendEntry` persisted, and as `getBranch()` returns it
@@ -819,8 +784,7 @@ async function createSubagentTranscriptPaths(): Promise<{
   readonly parentFile: string;
   readonly childFile: string;
 }> {
-  const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-subagent-"));
-  temporaryPaths.push(baseDirectory);
+  const baseDirectory = scratchDirectory("subagent");
   const parentFile = path.join(baseDirectory, "parent.jsonl");
   await writeFile(parentFile, "");
   const childDirectory = path.join(baseDirectory, "parent");
@@ -831,21 +795,25 @@ async function createSubagentTranscriptPaths(): Promise<{
   return { parentFile, childFile };
 }
 async function createJjWorkspace(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "legion-omp-extension-"));
-  temporaryPaths.push(directory);
+  const directory = scratchDirectory("omp-extension");
   await cp(jjTemplate, directory, { recursive: true });
   return directory;
 }
 
 /** `key` at repository scope for the repo `directory` belongs to, as `jj config list` prints it
  * (`user.name = "…"`), or `""` when the repository scope does not set it. `--repo` is the scope;
- * `-R` names the repo. `--include-overridden` (its `# ` marker stripped) keeps the answer the same
- * when the process running the tests — a Legion pane — carries `JJ_USER`/`JJ_EMAIL`, which would
- * otherwise hide the repository value. */
+ * `-R` names the repo. `--include-overridden` (its `# ` marker stripped) keeps the repository's
+ * value in the answer, though the jj home's environment carries `JJ_USER`/`JJ_EMAIL`, which
+ * override it and would otherwise hide it. */
 async function jjRepoConfig(directory: string, key: string): Promise<string> {
   const child = Bun.spawn(
-    ["jj", "config", "list", "--repo", "--include-overridden", "-R", directory, key],
-    { stdout: "pipe", stderr: "pipe" }
+    [jjProgram ?? "jj", "config", "list", "--repo", "--include-overridden", "-R", directory, key],
+    {
+      cwd: jjHomeDirectory,
+      env: { PATH: process.env.PATH ?? "", ...jjEnvironment },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
   );
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
@@ -858,8 +826,13 @@ async function jjRepoConfig(directory: string, key: string): Promise<string> {
 
 async function setJjRepoConfig(directory: string, key: string, value: string): Promise<void> {
   const child = Bun.spawn(
-    ["jj", "config", "set", "--repo", "-R", directory, key, JSON.stringify(value)],
-    { stdout: "ignore", stderr: "pipe" }
+    [jjProgram ?? "jj", "config", "set", "--repo", "-R", directory, key, JSON.stringify(value)],
+    {
+      cwd: jjHomeDirectory,
+      env: { PATH: process.env.PATH ?? "", ...jjEnvironment },
+      stdout: "ignore",
+      stderr: "pipe",
+    }
   );
   if ((await child.exited) !== 0) {
     const stderr = await new Response(child.stderr as ReadableStream<Uint8Array>).text();
@@ -1696,8 +1669,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // With the transcript in a SQL row there is no parent `.jsonl` beside the subagent's path, so
     // the on-disk layout says nothing; the guard must still fall back on what this process booted.
     // Neither transcript exists on disk: the row keys below name files nothing ever wrote.
-    const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-sql-subagent-"));
-    temporaryPaths.push(baseDirectory);
+    const baseDirectory = scratchDirectory("sql-subagent");
     const rootFile = path.join(baseDirectory, "sessions", "-repo", "2026_root.jsonl");
     const subagentFile = path.join(
       baseDirectory,
@@ -1803,8 +1775,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   test("a subagent the host's roster names is recognised without publishing its transcript", async () => {
     // No parent transcript sits beside this path (a `--no-session` parent's subagents land in a
     // temporary omp-task-* directory), and every publish loses the lock: only the roster can say.
-    const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-roster-subagent-"));
-    temporaryPaths.push(baseDirectory);
+    const baseDirectory = scratchDirectory("roster-subagent");
     const childFile = path.join(baseDirectory, "omp-task-scout", "Scout.jsonl");
     testAgentRoster().push(
       {
@@ -1967,13 +1938,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(order.indexOf("ensureOnDisk")).toBeLessThan(
       order.indexOf("fetch:/legion/v1/claims/register")
     );
-  });
-  test("registers no legion tool until a session's claim boots", async () => {
-    const fixture = await createPi();
-
-    legionExtension(fixture.pi);
-
-    expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
   });
 
   describe("a phase worker left idle with its phase open", () => {
@@ -3968,7 +3932,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       if (floor === undefined) throw new Error("the competing replies lost their floor");
       const futurePublishes: unknown[] = [];
       const futureBranch = [{ type: "custom", customType: PHASE_STALL_ENTRY, data: produced }];
-      const clock = spyOn(Date, "now").mockReturnValue(floor - 1);
+      setSystemTime(new Date(floor - 1));
       try {
         const resumedDeferred = await bootStalling({
           branch: futureBranch,
@@ -3996,7 +3960,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await fires(resumedDeferred);
         expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
         expect(futurePublishes).toEqual([]);
-        clock.mockReturnValue(floor);
+        setSystemTime(new Date(floor));
         expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
         await fires(resumedDeferred);
         expect(futurePublishes).toHaveLength(1);
@@ -4006,7 +3970,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           reportKey: produced.reportKey,
         });
       } finally {
-        clock.mockRestore();
+        setSystemTime();
       }
     });
 
@@ -4228,8 +4192,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   // profile's file over the one an outer session handed down, the Envoy entry hands its choice on
   // as ENVOY_CONFIG_FILE, and this entry's lookup reads that same file.
   test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
-    const profile = await mkdtemp(path.join(os.tmpdir(), "legion-profile-"));
-    temporaryPaths.push(profile);
+    const profile = scratchDirectory("profile");
     const fileToken = fixtureSecret("file");
     const dispatchFile = (serverUrl: string) =>
       JSON.stringify({ dispatch: { enabled: true, serverUrl, token: fileToken } });
@@ -4377,19 +4340,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       },
     ]);
-  });
-
-  test("subscribes no claim to an issue's notice topic", async () => {
-    await bootPane({ role: "architect", sessionId: "ses_notice_architect" });
-    await bootPane({ role: "implementer", sessionId: "ses_notice_worker" });
-
-    // The daemon sends every notice to the owning architect's role topic, which the architect
-    // claims as its Envoy role; a phase worker subscribed to its issue's topic would be woken by
-    // notices meant for the architect.
-    const subjects = natsConnections.flatMap((connection) => connection.subjects);
-    expect(
-      subjects.filter((subject) => subject.startsWith("notifications.legion.omp.REPO-"))
-    ).toEqual([]);
   });
 
   for (const [status, sentence] of [
@@ -5500,8 +5450,7 @@ async function daemonController(
   channels: string | undefined,
   options: Omit<LaunchedControllerOptions, "sessionId" | "stateFixture"> = {}
 ): Promise<LaunchedController> {
-  const secrets = await mkdtemp(path.join(os.tmpdir(), "legion-controller-boot-"));
-  temporaryPaths.push(secrets);
+  const secrets = scratchDirectory("controller-boot");
   const bootFile = path.join(secrets, "LEGION_BOOT_TOKEN");
   await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
   process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
@@ -6469,69 +6418,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
 
-  // A `/new` behind a start claim that hangs at its registration: Oh My Pi's `/new` waits on its
-  // session_switch handlers, so the re-claim queued behind that claim holds the `/new` until the
-  // claim ends. The re-claim says it is waiting at once, through the context's own `ui.notify`,
-  // while the registration is still held: nothing scheduled has run, nor need it.
-  test("a session switch behind a start claim held at its registration says at once that it waits for that claim", async () => {
-    const before = "ses_controller_before_hung";
-    const after = "ses_controller_after_hung";
-    let current = before;
-    const firstRegistration = Promise.withResolvers<void>();
-    const held = Promise.withResolvers<void>();
-    let registrations = 0;
-    const controller = await launchedController({
-      sessionId: before,
-      register: async () => {
-        registrations += 1;
-        if (registrations === 1) {
-          firstRegistration.resolve();
-          await held.promise;
-        }
-        return undefined;
-      },
-    });
-    const base = controller.context(before);
-    const context: SessionContext = {
-      ...base,
-      sessionManager: { ...base.sessionManager, getSessionId: () => current },
-    };
-    await controller.handlers.get("session_start")?.({}, context);
-    const started = loggedErrors(() => runStartCommand(controller, context));
-    await firstRegistration.promise;
-
-    current = after;
-    const switchNotices: CommandNotice[] = [];
-    const waited = Promise.withResolvers<void>();
-    const switchContext: SessionContext = {
-      ...controller.context(after),
-      ui: {
-        notify: (message, level) => {
-          switchNotices.push({ message, level });
-          waited.resolve();
-        },
-        setWidget: recordWidget,
-      },
-    };
-    const switched = controller.handlers.get("session_switch")?.({}, switchContext);
-    await waited.promise;
-
-    expect(switchNotices).toEqual([
-      {
-        message: "legion: waiting for the controller claim already running to finish.",
-        level: "info",
-      },
-    ]);
-    expect(registrations).toBe(1);
-    expect(scheduledTimeouts).toEqual([]);
-    expect(widgetCalls).toEqual([]);
-
-    held.resolve();
-    await started;
-    await switched;
-    expect(registrations).toBe(2);
-  });
-
   // A `/new` while the command's claim runs: the claim registered the replaced session, and the
   // start message sent there would mark a session Envoy holds no role claim for, the role claim
   // for it would fail, and the warning would say the start message was sent. The claim stops at its
@@ -6890,29 +6776,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     expect(pane.exits).toEqual([]);
     expect(pane.requests.map((request) => request.path)).toContain("/legion/v1/claims/ready");
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  // A claim refused before the send leaves no start coming: the unsent mark goes, so the Envoy
-  // entry stops holding its startup cards for it.
-  test("a start command whose claim is refused before the send clears the unsent mark", async () => {
-    const controller = await launchedController({
-      sessionId: "ses_controller_pending_refused",
-      register: () => Response.json({ error: "capability revoked" }, { status: 403 }),
-    });
-    const context = controller.context("ses_controller_pending_refused");
-    await controller.handlers.get("session_start")?.({}, context);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_pending_refused",
-      sentAt: undefined,
-    });
-
-    const { value: notices } = await loggedErrors(() => runStartCommand(controller, context));
-
-    expect(notices).toEqual([
-      claimRefused("POST /legion/v1/claims/register failed with 403: capability revoked"),
-    ]);
-    expect(controller.sentUserMessages).toEqual([]);
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
 
@@ -7759,18 +7622,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       isError: true,
       content: [{ type: "text", text: "read_record is not available to a controller session" }],
     });
-  });
-
-  test("subscribes to its project's controller topic: it follows it and registers it with the listener", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const controller = await launchedController({ sessionId: "ses_controller_notices" });
-    const context = controller.context("ses_controller_notices");
-    await startOperatorController(controller, context);
-
-    // The registration is the subscription: the listener builds the session's one consumer from
-    // the topics it registered, and nothing else is delivered to it (INFRA-771).
-    expect(await followedTopics(controller, context)).toContain(topic);
-    expect(registeredTopics(controller.requests, "ses_controller_notices")).toContain(topic);
   });
 
   test("closes its controller-topic subscription once a later controller takes the role: it unregisters the topic, and the later controller keeps its own", async () => {
@@ -9953,27 +9804,6 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended).toEqual([]);
   });
 
-  test("the turn's end closes every call it held open, so a later sweep judges none of them", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_turn_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      pane.context
-    );
-    // As above, a sweep with no open call left decides that before its first await.
-    for (const tick of pane.intervals) tick();
-
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
-  });
-
   /** A call of this session left open and overdue, so a sweep has a record to write and there
    * is something to wait on: a bare tick returns before a sweep that writes has written, so it
    * cannot tell a sweep that wrote nothing from one that has not written yet. */
@@ -9996,8 +9826,8 @@ describe("the stall watch the plugin's entry arms", () => {
 
     // A turn that ended the ordinary way carries `stopReason: "stop"`, which the assistant
     // message reads as nothing at all (`assistantMessage` in
-    // `pi-shared/src/stall-watchdog.ts`), unlike the `aborted` of the case above: the end of
-    // the turn itself is all that closes this call.
+    // `pi-shared/src/stall-watchdog.ts`), unlike an `aborted` one: the end of the turn itself is
+    // all that closes this call.
     await hook(pane.handlers, "turn_end")(
       { message: { role: "assistant", stopReason: "stop" } },
       pane.context

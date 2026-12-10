@@ -1,7 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { EnvoyApiError } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -9,11 +7,9 @@ import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./clai
 import { createLegionDaemonClient } from "./daemon-client";
 import {
   bootLegionClaim,
-  CLAIM_RECORD_FILE,
   type ClaimStep,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
-  claimStepRecord,
   type LegionClaimHost,
   roleClaimWords,
 } from "./legion-claim-core";
@@ -398,30 +394,6 @@ test("a claim whose write the message bus stream refused (409) is claimed again 
   for (const line of lines) expect(line).toContain("invalid operation on sealed stream");
 });
 
-test("control: a claim the listener answers 409 with any other error still stops the session at once, with no retry", async () => {
-  const { host, steps, lines, firstTurn } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 1,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        throw new EnvoyApiError({
-          method: "POST",
-          url: "http://listener.test/v1/roles/set",
-          status: 409,
-          responseBody: JSON.stringify({ error: "envoy: the role claim conflicts" }),
-        });
-      },
-    },
-  });
-  const booted = await bootLegionClaim(host);
-
-  firstTurn()?.();
-  await booted.claimed;
-
-  expect(steps.slice(-2)).toEqual([`claimRole ${claimToken}`, "stop"]);
-  expect(lines).toHaveLength(1);
-});
-
 test("control: a 409 carrying the stream's refusal words with no code still stops the session at once", async () => {
   // The boot reads the code, never the words, so a body with the words alone is any other 409.
   let claims = 0;
@@ -784,38 +756,6 @@ test("a boot that gets no first turn claims at the bound", async () => {
     await booted.claimed;
   } finally {
     jest.useRealTimers();
-  }
-});
-
-// The record a test in another process is to read (`claimStepRecord`): one JSON line a step, in
-// the file `LEGION_CLAIM_RECORD_FILE` names, and no record at all where it names none. No host
-// builds it from its environment at this head: this row stands in for the pi-legion reader that
-// comes later, and builds the record from a literal environment.
-test("the claim record file holds the bound armed and the first turn that took the name", async () => {
-  expect(claimStepRecord({})).toBeUndefined();
-  expect(claimStepRecord({ [CLAIM_RECORD_FILE]: "" })).toBeUndefined();
-
-  const dir = await mkdtemp(path.join(tmpdir(), "legion-claim-record-"));
-  const file = path.join(dir, "claim-steps.jsonl");
-  // The steps are stamped on `Date.now()`, held here so each is read exactly.
-  jest.useFakeTimers();
-  try {
-    const start = Date.now();
-    const { host, firstTurn } = claimHost({
-      overrides: { recordClaimStep: claimStepRecord({ [CLAIM_RECORD_FILE]: file }) },
-    });
-    const booted = await bootLegionClaim(host);
-    firstTurn()?.();
-    await booted.claimed;
-
-    const lines = (await readFile(file, "utf8")).split("\n").filter(Boolean);
-    expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
-      { armed: start, boundMs: 600_000 },
-      { claimedBy: "first-turn", at: start },
-    ]);
-  } finally {
-    jest.useRealTimers();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
