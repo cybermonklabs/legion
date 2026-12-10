@@ -17,7 +17,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MessageRead, ReferenceTarget } from "../../api/types";
+import type { AskRead, CommentRead, MessageRead, ReferenceTarget } from "../../api/types";
 import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { askQuery, commentQuery, EVENT_FRESH } from "../refs/reference-target";
@@ -51,7 +51,7 @@ import {
 } from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
 import { useLineRefusals } from "./useLineRefusals";
-import type { ViewReads } from "./view-reads";
+import type { AddressedItems, ViewReads } from "./view-reads";
 
 /** The issue's tree, and how far the reads it is built from have got. */
 export interface IssueTreeView {
@@ -489,6 +489,171 @@ function checkAnswers(answers: readonly { readonly data: IssueTreeReads["results
   return answers.map((answer) => answer.data);
 }
 
+/** What each item the address names beside the view's own reads answers (`ViewReads.items`),
+ *  read whole under its own route's key: the ask with its thread, the comment with the replies
+ *  under it, the comment at the head of the thread a reply is in, and the message's whole
+ *  thread. Each undefined until its read has answered, and where the address names none. */
+export interface AddressedAnswers {
+  readonly ask: AskRead | undefined;
+  readonly comment: CommentRead | undefined;
+  readonly head: CommentRead | undefined;
+  readonly message: MessageRead | undefined;
+}
+
+/** The answers of an address that names no item, as a press's address names none
+ *  (`view-reads.ts`'s `useViewPress`). */
+export const NO_ADDRESSED_ANSWERS: AddressedAnswers = {
+  ask: undefined,
+  comment: undefined,
+  head: undefined,
+  message: undefined,
+};
+
+/**
+ * What the address names beside the view's own reads (`ViewReads.items`), each read whole under
+ * its own route's key, which the address's landing and Threads' lookups read it by too: the ask,
+ * the comment with the replies under it and, for a reply, the thread it is in, read by the head
+ * its `reply_to` names, and the message's whole thread. `pending` while one of them has not given
+ * its first answer.
+ *
+ * An item's read waits on its first answer alone, a failure among them: one that failed - an id
+ * no record holds answers 404 - holds the tree back no more while another observer of its key
+ * reads it again (the address's landing, `useItemLanding`), which TanStack puts back in
+ * `pending`. Waiting on that refetch would let the landing it serves go, and come back, and read
+ * it again, for ever.
+ */
+export function useAddressedItems(
+  key: string,
+  items: AddressedItems
+): { readonly answers: AddressedAnswers; readonly pending: boolean } {
+  const addressedAsk = useQuery({
+    ...askQuery(items.ask),
+    ...EVENT_FRESH,
+    enabled: items.ask !== undefined,
+  });
+  const addressedComment = useQuery({
+    ...commentQuery(items.comment),
+    ...EVENT_FRESH,
+    enabled: items.comment !== undefined,
+  });
+  const threadHead =
+    items.comment === undefined
+      ? undefined
+      : (addressedComment.data?.comment.reply_to ?? undefined);
+  const addressedHead = useQuery({
+    ...commentQuery(threadHead),
+    ...EVENT_FRESH,
+    enabled: threadHead !== undefined,
+  });
+  const addressedMessage = useQuery({
+    ...messageThreadQuery(key, items.message),
+    ...EVENT_FRESH,
+    enabled: items.message !== undefined,
+  });
+  const firstAnswerOut = (read: {
+    readonly errorUpdateCount: number;
+    readonly isPending: boolean;
+  }) => read.isPending && read.errorUpdateCount === 0;
+  return {
+    answers: {
+      ask: addressedAsk.data,
+      comment: addressedComment.data,
+      head: addressedHead.data,
+      message: addressedMessage.data,
+    },
+    pending:
+      (items.ask !== undefined && firstAnswerOut(addressedAsk)) ||
+      (items.comment !== undefined && firstAnswerOut(addressedComment)) ||
+      (threadHead !== undefined && firstAnswerOut(addressedHead)) ||
+      (items.message !== undefined && firstAnswerOut(addressedMessage)),
+  };
+}
+
+/** Each answer the tree of a view is built from (`unnamedTree`), as the view's own observers
+ *  hold it (`useIssueTree`) or as the cache does (`view-reads.ts`'s `useViewPress`): each
+ *  undefined while its read holds none. A read the view does not send is given as the cache
+ *  holds it under its key, and the tree takes nothing of it (`sends`). */
+export interface TreeAnswers {
+  readonly asks: IssueTreeReads["asks"];
+  /** The whole results of each check whose result rows an act drew (`act-reads.tsx`), in the
+   *  acts' order. */
+  readonly checks: readonly IssueTreeReads["results"][];
+  readonly comments: IssueTreeReads["comments"];
+  readonly coverage: IssueTreeReads["coverage"];
+  readonly decisions: IssueTreeReads["decisions"];
+  /** The blocks of each document the tree reads (`treeDocumentIds`), none for one whose read
+   *  holds none. */
+  readonly documents: readonly DocumentBlocks[];
+  readonly items: AddressedAnswers;
+  readonly messages: IssueTreeReads["messages"];
+  readonly results: IssueTreeReads["results"];
+  readonly viewer: string | undefined;
+}
+
+/** The tree of a view before its names (`unnamedTree`): the reads it is built from, the
+ *  conversation's among them as the tree took them in, and the set of addresses its batched
+ *  names read is given. */
+export interface UnnamedTree {
+  readonly conversation: IssueTreeView["conversation"];
+  readonly reads: IssueTreeReads;
+  readonly refs: readonly string[];
+  readonly root: TreeNode;
+}
+
+/**
+ * The tree of `view` of `issue` from `answers`, before its names, and the set of addresses its
+ * batched names read is given (`viewReferences`). The one place both build it: the tree's own hook
+ * from its observers once every read its gate waits on has answered (`useIssueTree`), and a press
+ * of a view from the cache as soon as those reads have answered there, before React draws any of
+ * them (`view-reads.ts`'s `useViewPress`). So the press and the tree it turns on ask the names
+ * read under one key, and the press's request is the only one.
+ *
+ * The conversation's reads are the view's own, each with what the address names read whole in
+ * place of the view's row of it (`withItems`), and the results the view's own, with each check an
+ * act read whole in place of the view's row of it (`withWholeChecks`).
+ */
+export function unnamedTree(issue: PageIssue, view: ViewReads, answers: TreeAnswers): UnnamedTree {
+  const key = issue.key;
+  const { ask, comment, head, message } = answers.items;
+  const askItem = ask?.ask;
+  const conversation: IssueTreeView["conversation"] = {
+    asks: withItems(
+      sends(view.asks) ? answers.asks : undefined,
+      askItem?.issue_key === key ? [askItem] : [],
+      (row) => row.id
+    ),
+    comments: withItems(
+      sends(view.comments) ? answers.comments : undefined,
+      [head, comment].flatMap((thread) =>
+        thread === undefined
+          ? []
+          : [thread.comment, ...(thread.replies ?? [])].filter((row) => row.issue_key === key)
+      ),
+      (row) => row.id
+    ),
+    messages: withItems(
+      sends(view.messages) ? answers.messages : undefined,
+      message?.message.issue_key === key ? [message] : [],
+      (thread: MessageRead) => thread.message.id
+    ),
+  };
+  const reads: IssueTreeReads = {
+    ...conversation,
+    coverage: answers.coverage,
+    decisions: answers.decisions,
+    documents: answers.documents,
+    issue,
+    results: withWholeChecks<ViewCheck, NonNullable<IssueTreeReads["results"]>>(
+      answers.results,
+      answers.checks
+    ),
+    viewer: answers.viewer,
+  };
+  const root = sharedIssueTree(reads);
+  const refs = viewReferences(root, view, primarySpec(issue)?.slug ?? "", conversation.asks);
+  return { conversation, reads, refs, root };
+}
+
 /**
  * The issue's tree, from the reads its view makes (`reads`, `view-reads.ts`'s `viewReads`). This
  * hook is where the reads are; `buildIssueTree` is pure and holds none of them, so the model is
@@ -523,7 +688,10 @@ function checkAnswers(answers: readonly { readonly data: IssueTreeReads["results
  * answer changes no node's words. Until the names answer the tree draws, with a chip naming its
  * target's address and a block of a document carrying no words yet; on every read after the
  * first the names already in hand stand while the new set loads, and after its read fails
- * (`IssueTreeView.namesFailure`). A view that draws no row of the tree asks for no name.
+ * (`IssueTreeView.namesFailure`). A view that draws no row of the tree asks for no name. Where a
+ * press turned the view on, the press has asked the batched read already, from the cache as its
+ * reads answered and under the set this tree is given (`unnamedTree`), so this tree's own query
+ * finds it out or answered and sends nothing.
  */
 export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   const key = issue.key;
@@ -598,49 +766,9 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
     [actNameReads]
   );
   const actNames = useQueries({ combine: combineActNames, queries: actNameReads.queries });
-  // What the address names beside the view's own reads (`ViewReads.items`), each read whole
-  // under its own route's key, which the address's landing and Threads' lookups read it by too:
-  // the ask, the comment with the replies under it and, for a reply, the thread it is in, read by
-  // the head its `reply_to` names, and the message's whole thread.
-  const items = view.items;
-  const addressedAsk = useQuery({
-    ...askQuery(items.ask),
-    ...EVENT_FRESH,
-    enabled: items.ask !== undefined,
-  });
-  const addressedComment = useQuery({
-    ...commentQuery(items.comment),
-    ...EVENT_FRESH,
-    enabled: items.comment !== undefined,
-  });
-  const threadHead =
-    items.comment === undefined
-      ? undefined
-      : (addressedComment.data?.comment.reply_to ?? undefined);
-  const addressedHead = useQuery({
-    ...commentQuery(threadHead),
-    ...EVENT_FRESH,
-    enabled: threadHead !== undefined,
-  });
-  const addressedMessage = useQuery({
-    ...messageThreadQuery(key, items.message),
-    ...EVENT_FRESH,
-    enabled: items.message !== undefined,
-  });
-  // An item's read waits on its first answer alone, a failure among them: one that failed - an
-  // id no record holds answers 404 - holds the tree back no more while another observer of its
-  // key reads it again (the address's landing, `useItemLanding`), which TanStack puts back in
-  // `pending`. Waiting on that refetch would let the landing it serves go, and come back, and read
-  // it again, for ever.
-  const firstAnswerOut = (read: {
-    readonly errorUpdateCount: number;
-    readonly isPending: boolean;
-  }) => read.isPending && read.errorUpdateCount === 0;
-  const itemsPending =
-    (items.ask !== undefined && firstAnswerOut(addressedAsk)) ||
-    (items.comment !== undefined && firstAnswerOut(addressedComment)) ||
-    (threadHead !== undefined && firstAnswerOut(addressedHead)) ||
-    (items.message !== undefined && firstAnswerOut(addressedMessage));
+  // What the address names beside the view's own reads (`ViewReads.items`), each read whole.
+  const items = useAddressedItems(key, view.items);
+  const itemsPending = items.pending;
   // The reader, whose own turn an open question may be (`IssueTreeReads.viewer`): the shell's
   // one read of who is signed in, so it costs no request of its own.
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -666,66 +794,61 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
     }),
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
-  // The conversation's reads as the tree takes them in: the view's own, and what the address
-  // names read whole in place of the row the view's read holds of it.
-  const asksSent = sends(view.asks);
-  const commentsSent = sends(view.comments);
-  const messagesSent = sends(view.messages);
-  const asksData = asksSent ? asks.data : undefined;
-  const commentsData = commentsSent ? comments.data : undefined;
-  const messagesData = messagesSent ? messages.data : undefined;
-  const askItem = addressedAsk.data?.ask;
-  const commentItem = addressedComment.data;
-  const headItem = addressedHead.data;
-  const messageItem = addressedMessage.data;
+  // The tree before its names, and the set of addresses its names read is given, built from the
+  // view's reads by the one function a press builds them by from the cache (`unnamedTree`), so
+  // the press that turned this view on has already asked the names read this tree asks for, under
+  // the same key. One value for as long as every answer it is built from is the same.
+  const {
+    ask: askAnswer,
+    comment: commentAnswer,
+    head: headAnswer,
+    message: messageAnswer,
+  } = items.answers;
+  const built = useMemo(
+    () =>
+      unnamedTree(issue, view, {
+        asks: asks.data,
+        checks: wholeChecks,
+        comments: comments.data,
+        coverage: coverage.data,
+        decisions: decisions.data,
+        documents: documents.blocks,
+        items: { ask: askAnswer, comment: commentAnswer, head: headAnswer, message: messageAnswer },
+        messages: messages.data,
+        results: results.data,
+        viewer,
+      }),
+    [
+      askAnswer,
+      asks.data,
+      commentAnswer,
+      comments.data,
+      coverage.data,
+      decisions.data,
+      documents.blocks,
+      headAnswer,
+      issue,
+      messageAnswer,
+      messages.data,
+      results.data,
+      view,
+      viewer,
+      wholeChecks,
+    ]
+  );
+  const { reads, refs, root: unnamed } = built;
+  // The conversation's reads as the tree took them in, one value for as long as each of them is
+  // the same, whatever other read answered.
+  const { asks: heldAsks, comments: heldComments, messages: heldMessages } = built.conversation;
   const conversation = useMemo(
     (): IssueTreeView["conversation"] => ({
-      asks: withItems(asksData, askItem?.issue_key === key ? [askItem] : [], (ask) => ask.id),
-      comments: withItems(
-        commentsData,
-        [headItem, commentItem].flatMap((thread) =>
-          thread === undefined
-            ? []
-            : [thread.comment, ...(thread.replies ?? [])].filter(
-                (comment) => comment.issue_key === key
-              )
-        ),
-        (comment) => comment.id
-      ),
-      messages: withItems(
-        messagesData,
-        messageItem?.message.issue_key === key ? [messageItem] : [],
-        (thread: MessageRead) => thread.message.id
-      ),
+      asks: heldAsks,
+      comments: heldComments,
+      messages: heldMessages,
     }),
-    [askItem, asksData, commentItem, commentsData, headItem, key, messageItem, messagesData]
-  );
-  // The results as the tree takes them: the view's own, with each check an act read whole taken
-  // in place of the view's row of it.
-  const resultsRead = useMemo(
-    () =>
-      withWholeChecks<ViewCheck, NonNullable<IssueTreeReads["results"]>>(results.data, wholeChecks),
-    [results.data, wholeChecks]
-  );
-  // One value, so the model is given the reads and nothing else.
-  const reads = useMemo<IssueTreeReads>(
-    () => ({
-      ...conversation,
-      coverage: coverage.data,
-      decisions: decisions.data,
-      documents: documents.blocks,
-      issue,
-      results: resultsRead,
-      viewer,
-    }),
-    [conversation, coverage.data, decisions.data, documents.blocks, issue, resultsRead, viewer]
+    [heldAsks, heldComments, heldMessages]
   );
   const specSlug = primarySpec(issue)?.slug ?? "";
-  const unnamed = useMemo(() => sharedIssueTree(reads), [reads]);
-  const refs = useMemo(
-    () => viewReferences(unnamed, view, specSlug, conversation.asks),
-    [conversation.asks, specSlug, unnamed, view]
-  );
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
@@ -737,11 +860,11 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // names for good; a read it does not send is no part of the gate. Nothing waits on the names:
   // until they land the tree draws with each chip naming its target's address.
   const treeRead =
-    !(asksSent && asks.isPending) &&
-    !(commentsSent && comments.isPending) &&
+    !(sends(view.asks) && asks.isPending) &&
+    !(sends(view.comments) && comments.isPending) &&
     !(sends(view.coverage) && coverage.isPending) &&
     !decisions.isPending &&
-    !(messagesSent && messages.isPending) &&
+    !(sends(view.messages) && messages.isPending) &&
     !(sends(view.results) && results.isPending) &&
     !itemsPending &&
     !who.isPending &&

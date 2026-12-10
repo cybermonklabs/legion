@@ -14,24 +14,28 @@ import {
   artifactBlocksQuery,
   issueAsksQuery,
   issueAsksWithoutWordsQuery,
+  issueCheckResultsQuery,
   issueCoverageQuery,
   issueCoverageWithoutWordsQuery,
   issueHeadMarkQuery,
   issueResultsQuery,
   issueResultsViewQuery,
   myRepliesOwnerQuery,
+  referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
+import { afterComponents } from "../../components/after-components";
 import { isHuman } from "../../hooks/useIsHuman";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import type { IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { useActReads } from "./act-reads";
 import { outlineItemRoute } from "./address-target";
 import { changeDocumentIds } from "./decision-review";
 import type { AddressTarget, IssueAddress } from "./issue-address";
-import { type IssueTreeReads, sharedIssueTree, type ViewAsk } from "./issue-tree";
+import type { IssueTreeReads, ViewAsk } from "./issue-tree";
 import { useFocusBranch, useOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
 import type { Preset } from "./page-words";
@@ -42,9 +46,12 @@ import {
   initialDrawing,
   issueCommentsQuery,
   issueMessagesOutlineQuery,
+  NO_ADDRESSED_ANSWERS,
   readsWhole,
   sends,
+  type TreeAnswers,
   treeDocumentIds,
+  unnamedTree,
 } from "./useIssueTree";
 
 /**
@@ -390,17 +397,13 @@ function useChangeDocuments(
   return useMemo(() => (named === "" ? [] : named.split(" ")), [named]);
 }
 
-/** The reads of `address`'s view of `issue` (`viewReads`), one value for as long as the address
- *  and the decisions read say the same of them, so the tree's reads keep their options from one
- *  render to the next. The documents whose comments the view reads are the ones the decisions
- *  read names (`useChangeDocuments`); until that read answers the view sends no comments read, as
- *  the header's list sends none. */
-export function useViewReads(
-  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">,
-  address: ReadsAddress
-): ViewReads {
-  const key = issue.key;
-  const changeDocuments = useChangeDocuments(issue);
+/** `address` as one value for as long as it says the same: its words filter, its view, the item
+ *  it names by kind and id, and the node it names by kind, id and document. So the reads built
+ *  from it keep their options from one render to the next, and a part that draws the tree of the
+ *  address it drew before until the new one's is built can defer it (`useDeferredValue`, in
+ *  `slots/view-row.tsx`, `slots/foot.tsx` and `slots/contents.tsx`): an address made anew on
+ *  every render would be a new value to defer on every render. */
+export function useStableReadsAddress(address: ReadsAddress): ReadsAddress {
   const { filter, preset } = address;
   const itemKind = address.item?.kind;
   const itemId = address.item?.id;
@@ -416,29 +419,29 @@ export function useViewReads(
           : targetKind === "children"
             ? { id: targetId, kind: "children" }
             : { id: targetId, kind: "item" };
-    return viewReads(
-      { changeDocuments, key },
-      {
-        filter,
-        item:
-          itemKind === undefined || itemId === undefined
-            ? undefined
-            : { id: itemId, kind: itemKind },
-        preset,
-        target,
-      }
-    );
-  }, [
-    changeDocuments,
-    filter,
-    itemId,
-    itemKind,
-    key,
-    preset,
-    targetDocument,
-    targetId,
-    targetKind,
-  ]);
+    return {
+      filter,
+      item:
+        itemKind === undefined || itemId === undefined ? undefined : { id: itemId, kind: itemKind },
+      preset,
+      target,
+    };
+  }, [filter, itemId, itemKind, preset, targetDocument, targetId, targetKind]);
+}
+
+/** The reads of `address`'s view of `issue` (`viewReads`), one value for as long as the address
+ *  (`useStableReadsAddress`) and the decisions read say the same of them, so the tree's reads keep
+ *  their options from one render to the next. The documents whose comments the view reads are
+ *  the ones the decisions read names (`useChangeDocuments`); until that read answers the view
+ *  sends no comments read, as the header's list sends none. */
+export function useViewReads(
+  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">,
+  address: ReadsAddress
+): ViewReads {
+  const key = issue.key;
+  const changeDocuments = useChangeDocuments(issue);
+  const kept = useStableReadsAddress(address);
+  return useMemo(() => viewReads({ changeDocuments, key }, kept), [changeDocuments, key, kept]);
 }
 
 /**
@@ -449,60 +452,69 @@ export function useViewReads(
  * second time and the tree that mounts finds each read out or answered, never sends it again. A
  * read the view does not send is not sent here either. The documents whose comments the view
  * reads are the ones the decisions read names, as `useViewReads` reads them.
+ *
+ * The reads that need those answers go out from the press too, chained on the answers and not
+ * on a render of them: once the cache holds an answer or a failure of every read the view's tree
+ * waits on before it asks for its names (`answeredView`), the press builds that tree from the
+ * cache by the function the tree builds it by (`unnamedTree`) and asks its names read under the
+ * key the tree then asks it under, so the tree that mounts sends none. A press that finds every
+ * one of those reads answered already builds no tree in its own task, which would hold back the
+ * paint of its acknowledgment: it builds once the components have had their turn with the press
+ * (`afterComponents`), registered in the handler before the press moves the address, so ahead of
+ * the wait the destination's mount registers in that commit's effects. A press a newer one
+ * replaced, or one made before the issue changed, sends nothing more. On Conversation and
+ * Decisions the same tree says whether a thread mark is drawn, which reads the owner's replies.
  */
 export function useViewPress(issue: PageIssue): (to: Preset) => void {
   const queryClient = useQueryClient();
   const key = issue.key;
   const changeDocuments = useChangeDocuments(issue);
+  const actChecks = useActReads().checks;
   const [focusBranch] = useFocusBranch();
   const request = useOutlineRequest();
   const branch = focusBranch ? request?.id : undefined;
   const press = useRef(0);
+  // What cancels the wait of a press that found its reads answered (`afterComponents`).
+  const later = useRef<(() => void) | undefined>(undefined);
   useEffect(
     () => () => {
       press.current += 1;
+      later.current?.();
     },
     [key]
   );
   return useCallback(
     (to: Preset) => {
       const pressed = ++press.current;
-      const reads = VIEW_READS[to]({ changeDocuments, key });
-      const pending = [
-        sendRead(queryClient, reads.results),
-        sendRead(queryClient, reads.coverage),
-        sendRead(queryClient, reads.asks),
-        sendRead(queryClient, reads.comments),
-        sendRead(queryClient, reads.messages),
-      ];
+      const current = () => pressed === press.current;
+      later.current?.();
+      later.current = undefined;
+      const address: ReadsAddress = { filter: "", item: undefined, preset: to, target: undefined };
+      const reads = viewReads({ changeDocuments, key }, address);
+      void sendRead(queryClient, reads.results);
+      void sendRead(queryClient, reads.coverage);
+      void sendRead(queryClient, reads.asks);
+      void sendRead(queryClient, reads.comments);
+      void sendRead(queryClient, reads.messages);
       if (to === "conversation") {
         void queryClient.prefetchQuery({ ...issueHeadMarkQuery(key), ...EVENT_FRESH });
       }
-      if (to !== "conversation" && to !== "decisions") return;
-      // Only a drawn thread mark reads the owner's replies. Wait for this view's answers,
-      // not for its React render, and use the same initial fold that mounts those marks.
-      void Promise.all(pending).then(() => {
-        if (pressed !== press.current) return;
-        const viewer = queryClient.getQueryData(whoAmIQuery().queryKey);
-        if (!isHuman(viewer)) return;
-        const root = sharedIssueTree({
-          asks: queryClient.getQueryData<IssueTreeReads["asks"]>(reads.asks.queryKey),
-          comments: sends(reads.comments)
-            ? queryClient.getQueryData<IssueTreeReads["comments"]>(reads.comments.queryKey)
-            : undefined,
-          coverage: queryClient.getQueryData<IssueTreeReads["coverage"]>(reads.coverage.queryKey),
-          decisions: queryClient.getQueryData(issueDecisionsOutlineQuery(key, true).queryKey),
-          documents: treeDocumentIds(issue).map((artifactId) => ({
-            artifactId,
-            blocks: queryClient.getQueryData(artifactBlocksQuery(artifactId).queryKey) ?? [],
-          })),
+      // A view that draws no row of the tree asks for no name and draws no thread mark.
+      if (reads.names === "none") return;
+      const build = (view: ViewReads | undefined): void => {
+        if (view === undefined || !current()) return;
+        const { refs, root } = unnamedTree(
           issue,
-          messages: sends(reads.messages)
-            ? queryClient.getQueryData<IssueTreeReads["messages"]>(reads.messages.queryKey)
-            : undefined,
-          results: queryClient.getQueryData<IssueTreeReads["results"]>(reads.results.queryKey),
-          viewer: viewer?.login,
-        });
+          view,
+          cachedAnswers(queryClient, issue, view, actChecks)
+        );
+        if (refs.length > 0) {
+          void queryClient.prefetchQuery({ ...referenceTargetsQuery(refs), ...EVENT_FRESH });
+        }
+        if (to !== "conversation" && to !== "decisions") return;
+        // Only a drawn thread mark reads the owner's replies, with the same initial fold that
+        // mounts those marks.
+        if (!isHuman(queryClient.getQueryData(whoAmIQuery().queryKey))) return;
         const marks = threadMarks(root);
         const specSlug = primarySpec(issue)?.slug ?? "";
         const drawing =
@@ -527,9 +539,19 @@ export function useViewPress(issue: PageIssue): (to: Preset) => void {
             ...EVENT_FRESH,
           });
         }
-      });
+      };
+      const answered = () => answeredView(queryClient, issue, address, current).then(build);
+      const { out } = pressWaits(queryClient, issue, address);
+      if (out.length === 0) {
+        // Every read the tree waits on is answered: the build waits for the acknowledgment's
+        // paint rather than run in the press's own task.
+        later.current = afterComponents(() => void answered());
+      } else {
+        // The build follows the last answer as it lands, before React draws it.
+        void Promise.race(out).then(answered);
+      }
     },
-    [branch, changeDocuments, issue, key, queryClient]
+    [actChecks, branch, changeDocuments, issue, key, queryClient]
   );
 }
 
@@ -538,4 +560,109 @@ export function useViewPress(issue: PageIssue): (to: Preset) => void {
 function sendRead<T>(client: QueryClient, read: ViewRead<T>): Promise<void> | undefined {
   if (sends(read)) return client.prefetchQuery({ ...read, ...EVENT_FRESH });
   return undefined;
+}
+
+/** Whether `client` holds neither an answer nor a failure under `queryKey`: a read the tree's
+ *  gate waits on while it is so (`useIssueTree`'s `treeRead`, which waits while a read is
+ *  pending). */
+function unanswered(client: QueryClient, queryKey: QueryKey): boolean {
+  const status = client.getQueryState(queryKey)?.status;
+  return status === undefined || status === "pending";
+}
+
+/** What a press waits on of `read`, where its view sends it and `client` holds neither its
+ *  answer nor its failure: its request out, joined, or sent now where none is, with the
+ *  freshness its tree reads it by (`EVENT_FRESH`). Nothing where the cache holds either. */
+function awaitedRead<T>(client: QueryClient, read: ViewRead<T>): Promise<void> | undefined {
+  if (!sends(read) || !unanswered(client, read.queryKey)) return undefined;
+  return client.prefetchQuery({ ...read, ...EVENT_FRESH });
+}
+
+/**
+ * What a press of the view at `address` waits on before its tree may be built from `client`, as
+ * that tree waits before it asks for its names (`useIssueTree`'s `treeRead`): each of the view's
+ * own reads that it sends, the decisions, the reader and each document's blocks that the cache
+ * holds neither an answer nor a failure of. A read that is out is joined, and one the cache holds
+ * nothing of is sent, as the tree's own observer would send it. A press's address names no item,
+ * so no item's read is among them. The view's reads are made from the cache's decisions
+ * (`changeDocumentIds`), as the tree makes them (`useViewReads`), so once the decisions answer,
+ * the comments of a document they name are among them. `out` is empty where nothing is waited on.
+ */
+function pressWaits(
+  client: QueryClient,
+  issue: PageIssue,
+  address: ReadsAddress
+): { readonly out: readonly Promise<void>[]; readonly view: ViewReads } {
+  const key = issue.key;
+  const decisions = issueDecisionsOutlineQuery(key, true);
+  const reader = whoAmIQuery();
+  const decided = client.getQueryData<IssueTreeReads["decisions"]>(decisions.queryKey);
+  const changeDocuments = [...changeDocumentIds(issue, decided)];
+  const view = viewReads({ changeDocuments, key }, address);
+  const out = [
+    awaitedRead(client, view.asks),
+    awaitedRead(client, view.comments),
+    awaitedRead(client, view.coverage),
+    awaitedRead(client, view.messages),
+    awaitedRead(client, view.results),
+    unanswered(client, decisions.queryKey)
+      ? client.prefetchQuery({ ...decisions, ...EVENT_FRESH })
+      : undefined,
+    unanswered(client, reader.queryKey)
+      ? client.prefetchQuery({ ...reader, ...EVENT_FRESH })
+      : undefined,
+    ...treeDocumentIds(issue).map((id) => {
+      const blocks = artifactBlocksQuery(id);
+      return unanswered(client, blocks.queryKey)
+        ? client.prefetchQuery({ ...blocks, ...EVENT_FRESH })
+        : undefined;
+    }),
+  ].filter((answer) => answer !== undefined);
+  return { out, view };
+}
+
+/** The reads of the view at `address` once `client` holds an answer or a failure of every read
+ *  its press waits on (`pressWaits`), the view's reads made again after each answer. Undefined
+ *  where `current` turns false meanwhile: a newer press replaced this one. */
+function answeredView(
+  client: QueryClient,
+  issue: PageIssue,
+  address: ReadsAddress,
+  current: () => boolean
+): Promise<ViewReads | undefined> {
+  if (!current()) return Promise.resolve(undefined);
+  const { out, view } = pressWaits(client, issue, address);
+  if (out.length === 0) return Promise.resolve(view);
+  return Promise.race(out).then(() => answeredView(client, issue, address, current));
+}
+
+/** Each answer the tree of `view` of `issue` is built from, as `client` holds it now
+ *  (`TreeAnswers`), the whole results of each check of `checks` an act drew among them: what a
+ *  press builds that tree from (`unnamedTree`). A press's address names no item. */
+function cachedAnswers(
+  client: QueryClient,
+  issue: PageIssue,
+  view: ViewReads,
+  checks: readonly string[]
+): TreeAnswers {
+  const key = issue.key;
+  return {
+    asks: client.getQueryData<IssueTreeReads["asks"]>(view.asks.queryKey),
+    checks: checks.map((check) =>
+      client.getQueryData(issueCheckResultsQuery(key, { check }).queryKey)
+    ),
+    comments: client.getQueryData<IssueTreeReads["comments"]>(view.comments.queryKey),
+    coverage: client.getQueryData<IssueTreeReads["coverage"]>(view.coverage.queryKey),
+    decisions: client.getQueryData<IssueTreeReads["decisions"]>(
+      issueDecisionsOutlineQuery(key, true).queryKey
+    ),
+    documents: treeDocumentIds(issue).map((artifactId) => ({
+      artifactId,
+      blocks: client.getQueryData(artifactBlocksQuery(artifactId).queryKey) ?? [],
+    })),
+    items: NO_ADDRESSED_ANSWERS,
+    messages: client.getQueryData<IssueTreeReads["messages"]>(view.messages.queryKey),
+    results: client.getQueryData<IssueTreeReads["results"]>(view.results.queryKey),
+    viewer: client.getQueryData(whoAmIQuery().queryKey)?.login,
+  };
 }

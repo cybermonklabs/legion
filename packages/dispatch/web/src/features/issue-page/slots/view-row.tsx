@@ -1,5 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useDeferredValue,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -11,12 +18,12 @@ import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import { useOutlineReads } from "../outline-reads";
+import { useOutlineReads, useReadsSettled } from "../outline-reads";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { readsAddress, useViewPress } from "../view-reads";
+import { readsAddress, useStableReadsAddress, useViewPress } from "../view-reads";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -38,8 +45,12 @@ import { readsAddress, useViewPress } from "../view-reads";
  * names of every node, so a filtered address keeps every count.
  *
  * A press on a view sends that view's reads from its handler (`useViewPress`), and its control
- * stays busy until those reads settle (`readsSettled`): a failure answers the press too, while
- * the signals still wait for held answers.
+ * stays busy until those reads settle: a failure answers the press too, while the signals still
+ * wait for held answers. The press's own render draws the pressed control current and busy and
+ * builds no tree, so it reaches the screen at once: the busy mark is read off the states of the
+ * pressed view's reads alone (`useReadsSettled`), and the signals keep the tree of the address the
+ * row drew before until the new address's tree is built, in a render React makes after the
+ * press's own (`useDeferredValue`). The signals follow the new view's tree from then on.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
  * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
@@ -57,19 +68,21 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { namesHeld, readsHeld, readsSettled, root } = useOutlineReads(
-    issue,
-    readsAddress(address, route, search)
-  );
+  const reads = useStableReadsAddress(readsAddress(address, route, search));
+  // The address whose tree the signals are drawn from: the one drawn before, until React has
+  // drawn the new one's control, and built the new one's tree in a render after it.
+  const drawn = useDeferredValue(reads);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue, drawn);
+  const readsSettled = useReadsSettled(issue, reads);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
   const signals = useMemo(
     () =>
-      readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
-        ? filterSignals(root, address.filter)
+      readsHeld && viewer !== undefined && (namesHeld || drawn.filter === "")
+        ? filterSignals(root, drawn.filter)
         : undefined,
-    [address.filter, namesHeld, readsHeld, root, viewer]
+    [drawn.filter, namesHeld, readsHeld, root, viewer]
   );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);

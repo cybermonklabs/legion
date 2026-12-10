@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useDeferredValue, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -8,7 +8,7 @@ import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import type { SlotProps } from "../slot-props";
-import { readsAddress } from "../view-reads";
+import { readsAddress, useStableReadsAddress } from "../view-reads";
 
 /**
  * The foot of the new issue page: the end of the outline, which reads the issue once the
@@ -54,11 +54,12 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   // as the view row does), so it costs no request: the box reads off it which entries and
   // statements a draft it keeps can go back to. Until every read the tree is built from holds
   // its answer and its names are held, the tree may lack a row that is there, so the box is
-  // handed none and draws no draft as gone meanwhile.
-  const { namesHeld, readsHeld, root } = useOutlineReads(
-    issue,
-    readsAddress(address, route, search)
-  );
+  // handed none and draws no draft as gone meanwhile. As the view row does, the foot keeps the
+  // tree of the address it drew before until the new address's tree is built, in a render React
+  // makes after the one that moved the address (`useDeferredValue`), so a press of a view builds
+  // no tree in its own render.
+  const drawn = useDeferredValue(useStableReadsAddress(readsAddress(address, route, search)));
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue, drawn);
   const shown = useComposerShown(place);
   // Threads draws neither the box nor the issue's read mark, at rest or with a held target
   // (dispatch://INFRA-5704/spec#b-r-joins, R16): a record opened there has a box of its own, and

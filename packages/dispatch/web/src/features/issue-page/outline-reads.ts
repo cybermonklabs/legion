@@ -10,7 +10,13 @@ import { useActReads } from "./act-reads";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
 import type { PageIssue } from "./slot-props";
-import { type NamesFailure, sends, treeDocumentIds, useIssueTree } from "./useIssueTree";
+import {
+  type NamesFailure,
+  sends,
+  treeDocumentIds,
+  useAddressedItems,
+  useIssueTree,
+} from "./useIssueTree";
 import { type ReadsAddress, useViewReads, type ViewReads } from "./view-reads";
 
 /** One line the outline draws over the tree (`FailedReadLine`), with a Retry. A read the rows
@@ -264,6 +270,65 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
 }
 
 /**
+ * The states of the reads the tree of `view` is built from that the outline waits on, read off
+ * those reads alone and never off the tree: each document's blocks (`treeDocumentIds`) and the six
+ * reads (`sixReads`), each under the key and with the freshness `useIssueTree` reads it by, so
+ * they cost no request of their own. For each, the line of each read that stands failed
+ * (`failedLines`) and whether each has answered, with its data or its failure (`settled`); for
+ * the six, whether each the view sends holds its answer (`held`).
+ */
+function useReadStates(issue: PageIssue, view: ViewReads) {
+  const documentIds = treeDocumentIds(issue);
+  const documents = useQueries({
+    combine: (answers): { failed: readonly FailedRead[]; settled: boolean } => ({
+      failed: failedLines(answers, (index) => {
+        const id = documentIds[index] ?? "";
+        return {
+          bringsQuestions: false,
+          key: blocksKey(id),
+          message: blocksUnreadable(issue, id),
+        };
+      }),
+      settled: answers.every((answer) => !answer.isPending),
+    }),
+    queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
+  });
+  const six = sixReads(issue.key, view);
+  const own = useQueries({
+    combine: (answers): { failed: readonly FailedRead[]; held: boolean; settled: boolean } => ({
+      failed: failedLines(answers, (index) =>
+        six[index].sent
+          ? {
+              bringsQuestions: six[index].bringsQuestions,
+              key: six[index].line,
+              message: six[index].message,
+            }
+          : undefined
+      ),
+      held: answers.every((answer, index) => !six[index].sent || answer.data !== undefined),
+      settled: answers.every((answer, index) => !six[index].sent || !answer.isPending),
+    }),
+    queries: queriesOf(six),
+  });
+  return { documents, own };
+}
+
+/**
+ * Whether every read the tree of `address`'s view is built from has answered, with its data or
+ * with its failure (`OutlineReads.readsSettled`): read off the states of those reads and of what
+ * the address names beside them (`useAddressedItems`), and never off the tree, which this builds
+ * none of. The view row reads it of the view a press turned on, in the press's own render, so
+ * the pressed control draws its busy mark there while that view's tree is built only in a later
+ * render (`slots/view-row.tsx`).
+ */
+export function useReadsSettled(issue: PageIssue, address: ReadsAddress): boolean {
+  const view = useViewReads(issue, address);
+  const { documents, own } = useReadStates(issue, view);
+  const items = useAddressedItems(issue.key, view.items);
+  return own.settled && !items.pending && documents.settled;
+}
+
+/**
  * The issue's tree as the view `address` opens reads it, the reads the outline waits on, and the
  * line of each that stands failed, the names' as the tree says it (`failed`): for whatever draws
  * or lands on the outline, and for the view row, which counts each view's nodes once every read
@@ -298,40 +363,7 @@ export function useOutlineReads(issue: PageIssue, address: ReadsAddress): Outlin
   const { blocksHeld, conversation, itemsSettled, namesFailure, namesHeld, published, root } =
     useIssueTree(issue, view);
   const key = issue.key;
-  const documentIds = treeDocumentIds(issue);
-  const documents = useQueries({
-    combine: (answers): { failed: readonly FailedRead[]; settled: boolean } => ({
-      failed: failedLines(answers, (index) => {
-        const id = documentIds[index] ?? "";
-        return {
-          bringsQuestions: false,
-          key: blocksKey(id),
-          message: blocksUnreadable(issue, id),
-        };
-      }),
-      settled: answers.every((answer) => !answer.isPending),
-    }),
-    // The keys and the freshness `useIssueTree` reads each document's blocks under, so these
-    // cost no request of their own.
-    queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
-  });
-  const six = sixReads(key, view);
-  const own = useQueries({
-    combine: (answers): { failed: readonly FailedRead[]; held: boolean; settled: boolean } => ({
-      failed: failedLines(answers, (index) =>
-        six[index].sent
-          ? {
-              bringsQuestions: six[index].bringsQuestions,
-              key: six[index].line,
-              message: six[index].message,
-            }
-          : undefined
-      ),
-      held: answers.every((answer, index) => !six[index].sent || answer.data !== undefined),
-      settled: answers.every((answer, index) => !six[index].sent || !answer.isPending),
-    }),
-    queries: queriesOf(six),
-  });
+  const { documents, own } = useReadStates(issue, view);
   // The line of each check's own results read an act of the reader's sent (`act-reads.tsx`) that
   // stands failed, last: under the key and with the freshness `useIssueTree` reads it by, so it
   // costs no request of its own. It places no row the page opens on (`placesRows`): the read

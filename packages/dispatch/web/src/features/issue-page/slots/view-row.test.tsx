@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press case reads what the press drew and sent in the press's own task, before any answer resolves, which user-event's awaited click lets pass
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
@@ -28,11 +28,13 @@ import type {
 import { dashboardRepliesQuery, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueAsk } from "../../inbox/inbox-fixture";
+import { MarginProvider } from "../../margin/margin-context";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
-import { parseIssuePath } from "../../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
+import { IssueContentsPane } from "../contents-frame";
 import {
   artifact,
   decisionsRead,
@@ -45,14 +47,20 @@ import {
   specRef,
 } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
+import * as issueTree from "../issue-tree";
 import { TWO_THREADS } from "../outline-fixtures";
 import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
 import type { Filter } from "../presets";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { briefIssue, sentTreeReads, spyTreeReads } from "../view-reads-fixtures";
+import { FootSlot } from "./foot";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
 import { ViewRowSlot } from "./view-row";
+
+// The tree builder as its module defines it, read before a case's spy stands in for the
+// module's export, which every import of it reads from then on.
+const sharedIssueTreeItself = issueTree.sharedIssueTree;
 
 /**
  * The view row's counts. Each is read off the issue's tree, which lacks the nodes of a read
@@ -803,6 +811,107 @@ test("a press from Plan on Spec, Verification, Decisions or Conversation sends t
     } finally {
       view.unmount();
       restoreMatchMedia();
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    }
+  }
+});
+
+/** Counts the commits it is drawn in: its layout effect runs once after each, the one a press's
+ *  own render makes among them. */
+function Commits({ count }: { readonly count: { value: number } }): null {
+  useLayoutEffect(() => {
+    count.value += 1;
+  });
+  return null;
+}
+
+/** The presses whose own render the case reads, each from where it starts: from Plan on Spec,
+ *  with the Contents pane drawn on neither side; from Plan on Conversation, the pane drawn with
+ *  the press; and from a comment's own address on Conversation, the pane drawn on both sides, a
+ *  press that finds every read answered. The pressed control is busy in that render where its
+ *  reads are out, and not where the cache holds them all. */
+const PRESS_RENDERS: readonly {
+  readonly busy: string | null;
+  readonly from: string;
+  readonly to: Preset;
+}[] = [
+  { busy: "true", from: presetPath(KEY, "plan"), to: "spec" },
+  { busy: "true", from: presetPath(KEY, "plan"), to: "conversation" },
+  {
+    busy: null,
+    from: buildIssuePath({ id: "head-a", key: KEY, kind: "comment" }),
+    to: "conversation",
+  },
+];
+
+// The act table's press on a view draws its control current and busy within 200 ms of the press,
+// so the press's own render builds no tree: the view row, the Contents pane and the foot keep
+// drawing from the tree of the address they drew before, and build the new address's only in a
+// render React makes after the press's own (`useDeferredValue`); a pane the press draws builds
+// its tree in that later render too. The busy mark is read off the pressed view's reads alone
+// (`useReadsSettled`). Each build of a tree from the press on records how many commits came
+// after the press before it: one in the press's own render comes before that render's commit.
+test("a press draws its control current and busy in a render that builds no tree: the view row's, the Contents pane's and the foot's trees are built after it", async () => {
+  for (const { busy, from, to } of PRESS_RENDERS) {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const client = newClient();
+    const reads = answerReads();
+    // The reader's state, which the read mark at Conversation's end reads (`IssueReadMark`).
+    const state = spyOn(api, "getMyState").mockResolvedValue({});
+    // One issue for the whole case, as the page's read holds one: a new one on every render
+    // would build the tree again on every render.
+    const issue = issueDetails();
+    const commits = { value: 0 };
+    function Page(): ReactNode {
+      const route = parseIssuePath(useLocation().pathname) ?? { key: issue.key, kind: "issue" };
+      return (
+        <ProvidersSlot issue={issue} route={route}>
+          <Commits count={commits} />
+          <ViewRowSlot issue={issue} route={route} />
+          <IssueContentsPane issue={issue} route={route} />
+          <FootSlot issue={issue} route={route} />
+        </ProvidersSlot>
+      );
+    }
+    const view = render(
+      <MemoryRouter initialEntries={[from]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <MarginProvider>
+              <Page />
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const control = () => view.getByRole("button", { name: PRESET_NAMES[to] });
+    const builds = spyOn(issueTree, "sharedIssueTree");
+    try {
+      await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const pressedAt = commits.value;
+      const commitsBefore: number[] = [];
+      builds.mockImplementation((treeReads) => {
+        commitsBefore.push(commits.value - pressedAt);
+        return sharedIssueTreeItself(treeReads);
+      });
+      // fireEvent, not user-event: the case reads what the press drew before any read answers,
+      // and an awaited user-event click lets the stubbed answers through first.
+      fireEvent.click(control());
+      const pressed = control();
+      expect(pressed.getAttribute("aria-pressed"), `${to} not current, from ${from}`).toBe("true");
+      expect(pressed.getAttribute("aria-busy"), `${to}'s busy mark, from ${from}`).toBe(busy);
+      expect(commitsBefore.length, `no tree built after it, from ${from}`).toBeGreaterThan(0);
+      expect(commitsBefore, `a tree built in the press's render, from ${from}`).not.toContain(0);
+      await waitFor(() => expect(control().getAttribute("aria-busy")).toBeNull());
+      await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    } finally {
+      builds.mockRestore();
+      view.unmount();
+      client.clear();
+      restoreMatchMedia();
+      state.mockRestore();
       for (const spy of Object.values(reads)) spy.mockRestore();
     }
   }
