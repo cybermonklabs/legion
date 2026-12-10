@@ -104,7 +104,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 	for name, setup := range map[string]func(t *testing.T, conn *natsgo.Conn){
 		"no bucket": func(*testing.T, *natsgo.Conn) {},
 		"no sentinel": func(t *testing.T, conn *natsgo.Conn) {
-			js, _ := jetstream.New(conn)
+			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 			if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +123,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 			if _, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
-			js, _ := jetstream.New(conn)
+			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 			kv, err := js.KeyValue(context.Background(), consumernames.SessionBucket)
 			if err != nil {
 				t.Fatal(err)
@@ -549,7 +549,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			t.Cleanup(conn.Close)
 			ctx := context.Background()
 			if tc.bucket {
-				js, _ := jetstream.New(conn)
+				js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
 					t.Fatal(err)
 				}
@@ -650,7 +650,7 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 	ctx := context.Background()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

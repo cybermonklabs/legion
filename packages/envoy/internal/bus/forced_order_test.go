@@ -254,7 +254,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	name := "s-" + session
 	subject := contracts.LegacyAgentSubject(session)
 	seqs := r.publish(t, subject, forcedMessages)
-	js, err := r.conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	r.awaitNewerWrites(t, mark, held.Stores)
 	r.ReleaseAndLand(t, held)
 	r.restart(t)
-	if js, err = r.conn.JetStream(natsgo.MaxWait(30 * time.Second)); err != nil {
+	if js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
 	sub, err := js.PullSubscribe(subject, name, natsgo.Bind(Stream, name))
@@ -523,7 +523,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		js, err := r.conn.JetStream()
+		js, err := r.conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}

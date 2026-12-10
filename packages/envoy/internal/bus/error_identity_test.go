@@ -13,7 +13,7 @@ func storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

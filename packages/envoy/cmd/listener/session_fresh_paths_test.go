@@ -57,7 +57,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	const sessionID = "ses_fresh_relay_floor"
 	subject := contracts.LegacyAgentSubject(sessionID)
 	first := registerFresh(t, admin, register, sessionID)
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	ctx := context.Background()
 	const sessionID = "ses_fresh_sweep_live"
 	current := registerFresh(t, admin, register, sessionID)
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -78,7 +78,7 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 // until the cluster answers that the consumer is gone, within removalApplied.
 func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ const removalApplied = 10 * time.Second
 // streamConsumerNames is every consumer name of the stream.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 			t.Fatalf("the registration did not retire %s and reserve a fresh candidate within %s (candidate %q, retired %v)", held, forcedLed, candidate, retired)
 		}
 	}
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,7 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 			if err != nil {
 				t.Fatalf("control: the registration before the loss: %v", err)
 			}
-			js, err := jetstream.New(r.conn)
+			js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -577,7 +577,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo, WithKeepInterval(time.Hour))
 	ctx := context.Background()
 	s := r.pendingSession(t, "ses_forced_full_cap")
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +697,7 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 		t.Fatal(err)
 	}
 	later := r.publish(t, agent, 4)
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
