@@ -36,6 +36,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../issue/badge-select";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { Timestamp } from "../refs/Timestamp";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
@@ -218,7 +219,13 @@ function HandOnControl({
   const queryClient = useQueryClient();
   const usersRead = usersQuery();
   const [wanted, reachPeople] = useReadOnReach(usersRead.queryKey);
-  const people = useQuery({ ...usersRead, enabled: wanted });
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) follows the people list no
+  // more than it reads it, until it comes near.
+  const people = useQuery({
+    ...usersRead,
+    enabled: wanted,
+    subscribed: !useContext(ReferenceReadsHeld),
+  });
   const [open, setOpen] = useState(false);
   const readCheck = useRef<(() => boolean) | null>(null);
   const page = usePageWords();

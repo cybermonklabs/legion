@@ -16,9 +16,8 @@
  */
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 
-import { isNotOfferedYet } from "../../../api/client";
 import { type EventPages, mergeEventPages } from "../../../api/event-feed";
-import { queryRetry } from "../../../api/query-client";
+import { pageRetry } from "../../../api/query-client";
 import { readerOf } from "../../../api/read-purpose";
 import { EVENT_FRESH } from "../../refs/reference-target";
 
@@ -29,14 +28,6 @@ export const THREADS_PAGE = 20;
 /** How many events the first page of the events read holds, as the server answers it at most
  *  (R7's newest 200). */
 export const EVENTS_PAGE = 200;
-
-/** A page read is retried as every read of the page is (`queryRetry`), but where the build that
- *  answered serves no page (`isNotOfferedYet`): one from before the pages answers the route's
- *  bare list while a release rolls out, which `queryRetry` would read twice more as a `404`, and
- *  a read again would reach the same build as likely as not. */
-function pageRetry(failureCount: number, error: unknown): boolean {
-  return !isNotOfferedYet(error) && queryRetry(failureCount, error);
-}
 
 /** The comment pages of All, or of Mine with `author` the reader's login (R3, R4): each page's
  *  parameter is the `before` of the page above it. */

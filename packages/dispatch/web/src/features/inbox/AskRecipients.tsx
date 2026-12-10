@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 
 import {
   api,
@@ -24,6 +24,7 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -264,8 +265,11 @@ export function AskRecipients({
   const subscription = ownerSubscription(owner);
   // The subscribers endpoints need the `person` scope, which a signed-in browser holds; the card
   // only asks once the sign-in read says the principal is a user, so nothing without the scope
-  // cycles on a 403.
-  const human = useIsHuman();
+  // cycles on a 403. A card far off the screen in a long list (`ReferenceReadsHeld`) reads both
+  // as the cache holds them and follows neither until it comes near: every ask of the largest
+  // issue's Conversation would observe them.
+  const subscribed = !useContext(ReferenceReadsHeld);
+  const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
   // Same key as the issue header (`IssueHeader`) and the project document page
   // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
@@ -283,6 +287,7 @@ export function AskRecipients({
       return subscription.list(readerOf(context));
     },
     staleTime: 30_000,
+    subscribed,
   });
   const subscribersRetry = useReadRetry(subscribersQuery, subscribersKey);
   const subscribersFailed = drawsFailure(subscribersQuery);
