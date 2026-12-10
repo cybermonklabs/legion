@@ -18,7 +18,7 @@ package api
 //   - Nested objects carry it too, each for its own text: a comment thread's replies, an ask
 //     thread's replies, a message thread's replies, a broadcast recipient's message and replies,
 //     the newest reply of a row of GET /me/replies (`reply`, model.MyReplyReply) and the reply of
-//     a row of GET /me/answers (`reply`, model.MyAnswerReply).
+//     a row of GET /me/answers (`reply`, displaymodel.MyAnswerReply).
 //   - A row that stands for a text without being its object carries it on the row, for the text
 //     the row names: a /me/replies row for its thread's root (`kind`, `thread_id`; `agent` rows
 //     are message threads), a /me/answers row for its ask (`ask_id`), a search hit, a person-page
@@ -116,9 +116,9 @@ const scopedReadAskField = answertreetest.AskQuestionDocument
 
 // scopedReadHolder is the id field of a scopedTextAt whose objects name the text that holds them
 // by a dispatch:// reference, `ref` (or `node`), as kind and id: a reply's reply_block by its
-// block's, the text whose block the reply answers, and a decision in model.Decision's shape (the
-// Decisions read's `decisions`, its /api/v2 page's `items`) by its node's: an answered ask's row
-// is that ask, and a `decision` block's, whose reference names a document, is none.
+// block's, the text whose block the reply answers, and a decision in displaymodel.Decision's shape
+// (the Decisions read's `decisions`, its /api/v2 page's `items`) by its node's: an answered ask's
+// row is that ask, and a `decision` block's, whose reference names a document, is none.
 const scopedReadHolder = "holder"
 
 // scopedReadNode is the id field of a scopedTextAt whose objects name the node that holds them as

@@ -1,0 +1,113 @@
+package displaymodel
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// SearchAsk is where an ask hit stands, read when the search ran, so a reader of the hit knows
+// whether the question still waits on a human and, once it does not, how it was settled.
+// Answer is the ask's current answer when it is answered; on a resolved ask it is the last
+// answer its ask.answered events recorded, the only place the answer survives on a row that
+// document settlement retracted while it was answered, and nil when nobody answered.
+// Answer.Selected is an empty list, never null, when the answer chose no option.
+type SearchAsk struct {
+	// State is "open", "answered" or "resolved": it is the asks row's own state, which
+	// asks_state_check holds to those three (migration 0007_ask_resolution).
+	State      string               `json:"state" enum:"open,answered,resolved"`
+	Answer     *AskAnswerWithTree   `json:"answer,omitempty"`
+	Resolution *model.AskResolution `json:"resolution,omitempty"`
+}
+
+// AskAnswerWithTree is an answer a read gives with the trees of its texts: its own text, and the
+// label of each option it chose. It is the read's own shape rather than fields on model.AskAnswer
+// itself: the answer is an event payload's shape, and no payload gains a tree field. A search
+// hit's ask, a person's answer history, an ask's thread and the ask itself all answer with it.
+type AskAnswerWithTree struct {
+	model.AskAnswer
+	// TextTree is the ProseMirror tree Text is shown as, present only for a caller that sent
+	// `Dispatch-Trees: 1`.
+	TextTree DisplayTree `json:"text_tree,omitempty"`
+	// SelectedTrees is the ProseMirror tree each label of Selected is shown as, at that label's
+	// own index, present only for a caller that sent `Dispatch-Trees: 1` and only where Selected
+	// holds a label. A label is the label of an option the ask held when it was answered, which
+	// the ask's write stored the tree of; it may be one the ask has since renamed or removed.
+	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
+}
+
+// SearchResult is one ranked Dispatch search hit.
+type SearchResult struct {
+	Kind  string            `json:"kind"`
+	Owner model.SearchOwner `json:"owner"`
+	// Issue mirrors Owner for issue-owned hits so agent clients built before the owner-only
+	// shape keep rendering; remove once no installed pi-legion-envoy /
+	// opencode-legion-envoy / claude-envoy (or a legacy claude-envoy-bridge install) predates it.
+	Issue    *model.SearchIssue    `json:"issue,omitempty"`
+	Artifact *model.SearchArtifact `json:"artifact,omitempty"`
+	ID       string                `json:"id"`
+	// BlockID is the block of the hit whose own text matched, among the blocks the window the
+	// meaning leg found covers: for a document a block of the document, for a comment or a message
+	// a block of its body, for an ask the part of its question, options or answer. It is nil on an
+	// issue hit, which has no blocks, and on a hit only the keyword list found, which matched the
+	// item's whole text rather than one of its windows.
+	BlockID *string `json:"block_id,omitempty"`
+	Snippet string  `json:"snippet"`
+	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
+	// (pmdoc.DisplaySnippetJSON): present only for a caller that sent `Dispatch-Trees: 1`.
+	SnippetTree DisplayTree `json:"snippet_tree,omitempty"`
+	Rank        float64     `json:"rank"`
+	Href        string      `json:"href"`
+	// EditedAt is the time a comment's or a message's author last edited it, absent on a hit of
+	// another kind and on a post never edited.
+	EditedAt *time.Time `json:"edited_at,omitempty"`
+	// DeletedAt and DeletedBy are the mark of a comment or a message its author deleted, as the
+	// reads of the post itself carry them (model.Comment, model.Message), absent on a hit of another kind and
+	// on a post that stands. The delete clears the body and drops the post's windows in the same
+	// transaction (api's clearDeletedPostBody, refs.TombstoneItem), so neither arm finds the
+	// post once it commits. The mark is the backstop for a hit that reaches a deleted post all
+	// the same, which no path of this build produces: such a hit's Snippet is empty, and the mark
+	// is what tells its reader the post is deleted rather than blank.
+	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	// Ask is set on ask hits and nil on every other kind; an ask removed between the search and
+	// the read of its state keeps it nil too.
+	Ask *SearchAsk `json:"ask,omitempty"`
+	// Author is who wrote a comment, a message or an ask hit, read from the item's row once
+	// GET /api/v1/search or GET /api/v2/search-results ran (api.attachAskStates,
+	// api.attachItemAuthors), so a reader of the hit alone can say who said it. It is nil on an
+	// issue hit and a document hit, and on an item removed after the search ran.
+	Author *model.Actor `json:"author,omitempty"`
+	// NamedDocument names, for the reader of the search, the document a `#id` in the snippet
+	// resolves against: for a comment, an ask or a message hit its scope (api's
+	// attachItemAuthors), null where its text resolves against none for that reader; for a
+	// document hit the document itself; and null on every hit of another kind.
+	model.NamedDocument
+}
+
+// SearchResponse is one page of the fused search result list.
+type SearchResponse struct {
+	Results []SearchResult `json:"results"`
+	// Total counts every match of every kind. Reachable is how many of them the pages can return,
+	// since each kind lists only its best contracts.SearchKindDepth; an offset at or past it
+	// returns no results.
+	Total     int   `json:"total"`
+	Reachable int   `json:"reachable"`
+	Limit     int   `json:"limit"`
+	Offset    int   `json:"offset"`
+	TookMS    int64 `json:"took_ms"`
+	// Degraded names why search returned keyword-only results: "embedder_unavailable"
+	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
+	// statement timed out. Empty for a normal answer, including an explicit keyword search.
+	Degraded string `json:"degraded,omitempty"`
+	// Query is how the words were read and Filters what the search narrowed every leg by: the
+	// route answers both on every path, so a caller never has to guess which of its chips the
+	// search applied (api's searchReading, api.searchAppliedFilters).
+	Query   model.SearchQueryReading `json:"query"`
+	Filters model.SearchFilters      `json:"filters"`
+	// SearchID is the id of the search's record, made when the route took the search
+	// and before it ran, so the command bar can name the search a person opened a hit of. It is
+	// optional and additive: a client built before it ignores it, and an answer of a build before
+	// it carries none. Set by the search routes alone (api's searchAnswer).
+	SearchID string `json:"search_id,omitempty"`
+}

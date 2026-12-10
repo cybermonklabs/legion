@@ -543,7 +543,12 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	var event model.Event
 	var actor, payload []byte
 	var scope, askScope *string
@@ -564,13 +569,10 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
 	}
 	for rows.Next() {
-		// json.Unmarshal merges into what it decodes into, so each row starts from a zero event.
+		// Scope and QuotedAskScope are set on some rows alone, so each row starts from a zero event.
 		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
-		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
 		event.Payload = json.RawMessage(payload)
 		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
@@ -580,9 +582,15 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 			event.QuotedAskScope = model.ScopeNamed(askScope)
 		}
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
 		return nil, err
