@@ -17,8 +17,10 @@ package main
 //
 // TestCIParityOnTheServer proves the results read's comparison of its CI answer from GitHub with
 // that copy (internal/dispatch/api's results_ci_parity.go), beside the base commit's build, which
-// has no copy, on recorded revisions and GitHub's answers for the same heads. It shortens the CI
-// head backfill's period from five minutes (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
+// has no copy, on recorded revisions and GitHub's answers for the same heads. The revisions are the
+// messages intake published, each a subject and a payload whose bytes the test publishes unchanged,
+// whichever text of the contract they hold. It shortens the CI head backfill's period from five
+// minutes (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
 
 import (
 	"bytes"
@@ -679,9 +681,13 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 const ciParityBaseBinEnv = "CI_PARITY_E2E_BASE_BIN"
 
 // The fixture TestCIParityOnTheServer reads, from this package's directory, recorded as the spec's
-// "Fixtures" section says: intake's revisions, each line one message's payload as `nats consumer
-// next --raw` prints it, and GitHub's check runs (<sha>.json) and statuses (<sha>-statuses.json) of
-// each head they carry, read when the revisions were recorded.
+// "Fixtures" section says: intake's revisions, each line one message as the recorder beside the
+// file (internal/dispatch/delivery/testdata/ci-revisions-recorder) pulled it from a durable on the
+// stream, the JSON object {"subject":…,"data":…} whose data is the standard base64 of the exact
+// payload, and GitHub's check runs (<sha>.json) and statuses (<sha>-statuses.json) of each head
+// they carry, read when the revisions were recorded. A payload can hold any byte, a newline among
+// them, since a revision's text can be compressed, so the file keeps no payload as a line of its
+// own.
 const (
 	ciParityRevisionsFile = "../../internal/dispatch/delivery/testdata/ci-revisions.jsonl"
 	ciParityGitHubDir     = "../../internal/dispatch/api/testdata/ci-parity"
@@ -729,15 +735,16 @@ const ciParityMismatchLine = "ci_parity_mismatch"
 // database of its own and the rig's NATS server as the Dispatch user under natsgrant.Dispatch's
 // grant, beside the base commit's envoy-dispatch on a database of its own and no NATS. Both read
 // one fake GitHub that answers each head of the fixture as GitHub answered it (ciParityGitHub). The
-// test plays intake: it publishes the fixture's revisions on the stream, but holds back those of
-// the head it seeds as merged 30 days ago (ciParityMergedHead) until the backfill asks for that
-// head. It seeds the same issues on both servers, one for each head, and reads each with `dispatch
-// results --json`, which must answer alike on both, three times: with that head absent from the
-// copy, which counts head_absent and every other comparison match; once the backfill has brought
-// it, when every comparison counts match; and once the fake has moved one run's conclusion to
-// another that proves nothing (plantCIParityRun), which counts one mismatch, logs one line
-// ci_parity_mismatch and records one row, each with both values. Last, the copy's statuses of each
-// head are the fixture's, the newest of each context.
+// test plays intake: it publishes each of the fixture's messages on the stream, its payload
+// unchanged on its subject, but holds back those of the head it seeds as merged 30 days ago
+// (ciParityMergedHead) until the backfill asks for that head. It seeds the same issues on both
+// servers, one for each head, and reads each with `dispatch results --json`, which must answer
+// alike on both, three times: with that head absent from the copy, which counts head_absent and
+// every other comparison match; once the backfill has brought it, when every comparison counts
+// match; and once the fake has moved one run's conclusion to another that proves nothing
+// (plantCIParityRun), which counts one mismatch, logs one line ci_parity_mismatch and records one
+// row, each with both values. Last, the copy's statuses of each head are the fixture's, the newest
+// of each context.
 func TestCIParityOnTheServer(t *testing.T) {
 	t.Parallel()
 	heads := loadCIParityHeads(t)
@@ -869,9 +876,10 @@ type ciParityHead struct {
 	names []string
 }
 
-// ciParityRecorded is one line of the revisions file: the payload intake published, and the
-// revision the contract reads it as (cievidence.DecodeRevision).
+// ciParityRecorded is one line of the revisions file: the subject and the payload intake published
+// on it, and the revision the contract reads the payload as (cievidence.DecodeRevision).
 type ciParityRecorded struct {
+	subject  string
 	data     []byte
 	revision cievidence.Revision
 }
@@ -912,32 +920,28 @@ func (h *ciParityHead) newest() int64 {
 
 // loadCIParityHeads reads the fixture: each head its revisions carry, in the order of the head's
 // first revision, with GitHub's check runs and statuses of it. A file that is missing fails the
-// test at once, naming it, and so does a fixture that holds no context with two statuses, the
-// newer of which the last step reads in the copy.
+// test at once, naming it, and so does a line of the revisions file that readCIParityLine refuses,
+// naming the file and the line, and a fixture that holds no context with two statuses, the newer
+// of which the last step reads in the copy.
 func loadCIParityHeads(t *testing.T) []*ciParityHead {
 	t.Helper()
 	byHead := map[cievidence.Head]*ciParityHead{}
 	var heads []*ciParityHead
-	for number, line := range bytes.Split(bytes.TrimSpace(readCIParityFixture(t, ciParityRevisionsFile)), []byte("\n")) {
-		var named struct {
-			Record struct {
-				Head cievidence.Head `json:"head"`
-			} `json:"record"`
+	for number, line := range bytes.Split(readCIParityFixture(t, ciParityRevisionsFile), []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
 		}
-		if err := json.Unmarshal(line, &named); err != nil {
-			t.Fatalf("%s:%d holds no revision: %v", ciParityRevisionsFile, number+1, err)
-		}
-		revision, err := cievidence.DecodeRevision(cievidence.HeadSubject(named.Record.Head), line)
+		recorded, err := readCIParityLine(line)
 		if err != nil {
 			t.Fatalf("%s:%d: %v", ciParityRevisionsFile, number+1, err)
 		}
-		head := byHead[revision.Head()]
+		head := byHead[recorded.revision.Head()]
 		if head == nil {
-			head = loadCIParityGitHub(t, revision.Head())
-			byHead[revision.Head()] = head
+			head = loadCIParityGitHub(t, recorded.revision.Head())
+			byHead[recorded.revision.Head()] = head
 			heads = append(heads, head)
 		}
-		head.revisions = append(head.revisions, ciParityRecorded{data: line, revision: revision})
+		head.revisions = append(head.revisions, recorded)
 	}
 	if len(heads) < 2 {
 		t.Fatalf("%s carries %d heads, want one the test seeds merged 30 days ago and one at least it seeds open (the spec's \"Fixtures\" section)",
@@ -947,6 +951,39 @@ func loadCIParityHeads(t *testing.T) []*ciParityHead {
 		t.Fatalf("no head of the fixture holds two statuses of one context, the newer of which the copy keeps: record the fixture again (the spec's \"Fixtures\" section)")
 	}
 	return heads
+}
+
+// readCIParityLine reads one line of the revisions file, the JSON object {"subject":…,"data":…}
+// the recorder writes: strictly, with both members, no other and nothing after the object, data
+// the standard base64 of the payload. It takes the payload as the bytes intake published and reads
+// it as a revision of the head the line's subject names (cievidence.DecodeRevision), whichever text
+// of the contract it holds. DecodeRevision refuses a payload that is no revision of the head its
+// subject names, so the replay, which publishes each payload on its line's subject, replays no
+// message intake could not have sent.
+func readCIParityLine(line []byte) (ciParityRecorded, error) {
+	var given struct {
+		Subject *string `json:"subject"`
+		Data    *[]byte `json:"data"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&given); err != nil {
+		return ciParityRecorded{}, fmt.Errorf("is no line {subject, data}: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return ciParityRecorded{}, errors.New("holds more than the one object {subject, data}")
+	}
+	switch {
+	case given.Subject == nil:
+		return ciParityRecorded{}, errors.New("holds no member subject")
+	case given.Data == nil:
+		return ciParityRecorded{}, errors.New("holds no member data")
+	}
+	revision, err := cievidence.DecodeRevision(*given.Subject, *given.Data)
+	if err != nil {
+		return ciParityRecorded{}, err
+	}
+	return ciParityRecorded{subject: *given.Subject, data: *given.Data, revision: revision}, nil
 }
 
 // loadCIParityGitHub is head as GitHub lists it: its check runs, every one of them, and its
@@ -1261,12 +1298,12 @@ func (rig *revisionsRig) makeCIStore(t *testing.T) natsgo.KeyValue {
 	return bucket
 }
 
-// publishRecorded publishes a recorded revision as intake published it: its payload, unchanged, on
-// its head's subject.
+// publishRecorded publishes a recorded revision as intake published it: its line's payload,
+// unchanged, on its line's subject.
 func (rig *revisionsRig) publishRecorded(t *testing.T, recorded ciParityRecorded) {
 	t.Helper()
-	if _, err := rig.admin.Publish(cievidence.HeadSubject(recorded.revision.Head()), recorded.data); err != nil {
-		t.Fatalf("publish revision %d of %s: %v", recorded.revision.Seq, recorded.revision.Head(), err)
+	if _, err := rig.admin.Publish(recorded.subject, recorded.data); err != nil {
+		t.Fatalf("publish revision %d of %s on %s: %v", recorded.revision.Seq, recorded.revision.Head(), recorded.subject, err)
 	}
 }
 
