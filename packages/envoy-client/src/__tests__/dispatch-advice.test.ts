@@ -431,10 +431,12 @@ describe("Dispatch write advice", () => {
   });
 
   // Dispatch counts a session's writes up to SESSION_WRITES_COUNTED_UP_TO and sends that number
-  // for any count at or above it, so the line says "or more" there and nowhere below it.
+  // for any count at or above it, so the line says "or more" there; a server from before the cap
+  // sends an exact count above it, which the line prints as it is.
   test.each([
     [SESSION_WRITES_COUNTED_UP_TO - 1, `${SESSION_WRITES_COUNTED_UP_TO - 1} messages`],
     [SESSION_WRITES_COUNTED_UP_TO, `${SESSION_WRITES_COUNTED_UP_TO} or more messages`],
+    [SESSION_WRITES_COUNTED_UP_TO + 918, `${SESSION_WRITES_COUNTED_UP_TO + 918} messages`],
   ])("says how many writes at %i as Dispatch counted them", async (count, sent) => {
     const result = await executeWrite(
       "dispatch_message",

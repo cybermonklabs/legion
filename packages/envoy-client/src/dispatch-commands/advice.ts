@@ -260,7 +260,8 @@ export function renderAdvice(
       cadence >= 6
         ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
-    const sent = cadence >= SESSION_WRITES_COUNTED_UP_TO ? `${cadence} or more` : `${cadence}`;
+    // Only the cap itself can stand for more: a server from before the cap sends exact counts above it.
+    const sent = cadence === SESSION_WRITES_COUNTED_UP_TO ? `${cadence} or more` : `${cadence}`;
     lines.push(
       `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`dispatch\` skill, "Structure over stream".`
     );
