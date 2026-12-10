@@ -4323,16 +4323,6 @@ Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_pas
 It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
 A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
 
-Migrations `20261207200400_merge_bot_groups`, `20261207200415_merge_bot_outcomes` and `20261207200433_merge_bot_queue_reads` create the merge bot's storage (`mergebot.Store`).
-`merge_bot_groups` stores proposals keyed by repository and group id, with a database-issued `judgement` and database decision time.
-The groups migration also creates `merge_window_judgements`, the sequence the evaluator allocates on its lease connection; `merge_bot_judgements`, the accepted judgement marker locked while recording each repository; and `merge_bot_outcome_claims`, the database-clock read-rate claim that holds no connection during GitHub reads.
-An unchanged proposal advances the accepted marker without adding a group row.
-A changed recheck retains that judgement and takes fresh database time, so it cannot backdate a changed decision.
-`merge_bot_outcomes` stores how each pull-request head ended, keyed by repository, number and head, with `kind` held to `landed`, `left_own_failure` and `left_other`.
-`merge_bot_queue_reads` stores each queue read's entries by merge group, keyed by repository and the read's database start time.
-The migration headers and definitions describe their columns and indexes.
-These are new objects: nothing existing is read, locked or rewritten, the release before neither reads nor writes them, so the two roll side by side, and rolling back past them is an image rollback alone; each census answers `0`.
-
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
 It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
 It sorts before the stored fields' migrations so that every twin exists by the commit of `20261206010101`, which creates the first triggers that take the lock shared.
@@ -5120,25 +5110,6 @@ Older builds can serve on this additive schema, but their facts writes cannot ce
 The columns have no defaults or constraints, so the migration changes only the catalog and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 Its census answers `0`.
-
-Migration `20261207204505_pull_request_window_facts_mergeable_head` adds the nullable `mergeable_head` and `mergeable_base_ref` columns.
-The window records the head and base branch of a `MERGEABLE` answer under the same event fence as its other facts, as it records those of a `CONFLICTING` one.
-A `CONFLICTING`, `UNKNOWN`, null or absent answer clears both affirmative columns.
-An `UNKNOWN`, null or absent answer still preserves the separate conflicting pair.
-The recorded answer applies only while both match the head row's current head and base branch, so the window answers one of `MergeableConflicting`, `MergeableYes` and `MergeableUnknown` for that pair.
-The migration adds no default or check and rewrites no rows.
-The runner bounds acquisition of the table lock.
-The migration holds it through commit.
-Older builds ignore the columns, so a head only an older build read has no mergeable answer and the merge bot leaves its pull request out of the group it prints until a read of this release answers.
-Its census answers `0`.
-
-Migration `20261208014858_merge_bot_run_causes` creates `merge_bot_run_causes`, one cause record per `(repo, run, attempt)`, independently of pull-request head outcomes.
-It stores the merge-group commit, completion time, verdict, named pull requests, failed test targets and whether required work was cancelled.
-Only `leaves` and `splits` verdicts may name pull requests; other verdicts require an empty `named` array.
-The `(repo, at)` index serves the shadow report's time-range reads.
-A new table and index: no existing rows are read, locked or rewritten, and older builds neither read nor write them, so both builds can serve together.
-Its census answers `0`.
-An image rollback leaves the table intact.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
 From this release the reconcile's head pass reads an open row only while no read has decided it (`delivery.ListStalePullRequestHeads`), where it read every open row again once its read was 4.5 minutes old.
