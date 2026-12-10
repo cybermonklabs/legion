@@ -500,22 +500,21 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 // real socket.
 func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command(buildBroker(t))
-	cmd.Env = append(append(os.Environ(), productionEnv(t, nil)...),
+	env := append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 	)
-	out, err := cmd.CombinedOutput()
-	exitErr, isExit := err.(*exec.ExitError)
-	if err == nil || !isExit || exitErr.ExitCode() == 0 {
-		t.Fatalf("broker BROKER_PUBLIC_URL=http://127.0.0.1:0 in production: want a nonzero exit, got err=%v output=%s", err, out)
+	ran := runAtStart(t, "broker", buildBroker(t), env)
+	out := ran.output()
+	if ran.exit == 0 {
+		t.Fatalf("broker BROKER_PUBLIC_URL=http://127.0.0.1:0 in production: want a nonzero exit, got exit=%d output=%s", ran.exit, out)
 	}
 	const wantSubstring = `port 0 is never dialable in production`
-	if !strings.Contains(string(out), wantSubstring) {
+	if !strings.Contains(out, wantSubstring) {
 		t.Fatalf("broker refused to boot (exit %d) but its output didn't name the reason: %s\nwant it to contain: %s",
-			exitErr.ExitCode(), out, wantSubstring)
+			ran.exit, out, wantSubstring)
 	}
-	if strings.Contains(string(out), "broker listening") {
+	if strings.Contains(out, "broker listening") {
 		t.Fatalf(`broker refused to boot but still logged "broker listening" first — the guard ran after binding: %s`, out)
 	}
 }
@@ -529,8 +528,7 @@ func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
 // on to dial the unreachable database instead of naming the refusal.
 func TestMainRefusesAnHTTPEdgeURLInProduction(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command(buildBroker(t))
-	cmd.Env = append(append(os.Environ(), productionEnv(t, nil)...),
+	env := append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 		"BROKER_PUBLIC_URL=https://broker.invalid",
 		"BROKER_MACHINE_LOGIN_URL=https://dispatch.invalid/credentials/machine",
@@ -538,17 +536,17 @@ func TestMainRefusesAnHTTPEdgeURLInProduction(t *testing.T) {
 		"BROKER_EDGE_URL=http://edge.invalid",
 		"BROKER_EDGE_MACHINE_LOGIN_URL=https://dispatch.edge.invalid/credentials/machine",
 	)
-	out, err := cmd.CombinedOutput()
-	exitErr, isExit := err.(*exec.ExitError)
-	if err == nil || !isExit || exitErr.ExitCode() == 0 {
-		t.Fatalf("broker BROKER_EDGE_URL=http://edge.invalid in production: want a nonzero exit, got err=%v output=%s", err, out)
+	ran := runAtStart(t, "broker", buildBroker(t), env)
+	out := ran.output()
+	if ran.exit == 0 {
+		t.Fatalf("broker BROKER_EDGE_URL=http://edge.invalid in production: want a nonzero exit, got exit=%d output=%s", ran.exit, out)
 	}
 	const wantSubstring = `must be https in production`
-	if !strings.Contains(string(out), wantSubstring) {
+	if !strings.Contains(out, wantSubstring) {
 		t.Fatalf("broker refused to boot (exit %d) but its output didn't name the reason: %s\nwant it to contain: %s",
-			exitErr.ExitCode(), out, wantSubstring)
+			ran.exit, out, wantSubstring)
 	}
-	if strings.Contains(string(out), "broker listening") || strings.Contains(string(out), "broker edge listening") {
+	if strings.Contains(out, "broker listening") || strings.Contains(out, "broker edge listening") {
 		t.Fatalf(`broker refused to boot but still logged that it was listening first: %s`, out)
 	}
 }
@@ -608,17 +606,14 @@ func refusedBrokerEnv(t *testing.T, env []string) []string {
 // failing t unless it exits non-zero without ever logging "broker listening".
 func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
 	t.Helper()
-	cmd := exec.Command(binPath)
-	cmd.Env = refusedBrokerEnv(t, env)
-	out, err := cmd.CombinedOutput()
-	exitErr, isExit := err.(*exec.ExitError)
-	if err == nil || !isExit || exitErr.ExitCode() == 0 {
-		t.Fatalf("broker: want a nonzero exit, got err=%v output=%s", err, out)
+	exit, out := startRefusedBroker(t, binPath, env)
+	if exit == 0 {
+		t.Fatalf("broker: want a nonzero exit, got exit=%d output=%s", exit, out)
 	}
-	if strings.Contains(string(out), "broker listening") {
+	if strings.Contains(out, "broker listening") {
 		t.Fatalf(`broker refused to boot but logged "broker listening" first: %s`, out)
 	}
-	return string(out)
+	return out
 }
 
 // TestMainRefusesAnIAMURLThatDoesNotVerifyItsHost drives the real binary with an IAM-form
@@ -781,12 +776,20 @@ func TestTheBrokerRefusesABadSessionAccountPair(t *testing.T) {
 	}
 }
 
-// stopGrace is how long a broker gets to exit after the SIGTERM its test's cleanup sends. It is
-// the whole stop budget the process logs at boot — its drain plus its shutdown — so a broker
-// that honours that budget is never killed mid-drain. It is a span the cleanup holds open, not a
-// wait: a broker still running at the end of it is killed by cmdtest's own cleanup, and the row
-// that was about its stop is the one that says so (AwaitExit).
+// stopGrace is the broker's full drain and shutdown budget after cleanup sends SIGTERM, when
+// the test binary's deadline leaves that long. cmdtest's cleanup kills a broker still running
+// after stopWait; a test about graceful stop checks the exit itself through AwaitExit.
 const stopGrace = 90 * time.Second
+
+// stopWait leaves cmdtest's exact-child kill and join a cleanup share before the binary's
+// deadline. Under -timeout 0 the broker gets its full graceful-stop budget.
+func stopWait(t *testing.T) time.Duration {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return stopGrace
+	}
+	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare)
+}
 
 // brokerOptions varies how startBroker starts a broker.
 type brokerOptions struct {
@@ -832,7 +835,7 @@ const drainEnv = "BROKER_DRAIN_SECONDS=0"
 
 // startBroker starts the broker binary with productionEnv, metricsListenEnv, drainEnv and
 // options.Env, waits for its "broker listening" line unless options.NoWaitForListening says not
-// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopGrace.
+// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopWait.
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
 	binary := options.Binary
@@ -843,16 +846,14 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv, drainEnv), options.Env...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
 	// Cleanups run last-registered-first, so this one — registered after cmdtest.Start's own —
-	// asks the broker to stop and waits for it to exit, for at most its whole stop budget, before
-	// cmdtest's cleanup kills the child. The signal's own error is dropped because a process that
-	// has already exited is nothing for a teardown to fail on. The wait is a plain select rather
-	// than the shared wait because a broker that will not stop is this teardown's to kill, never
-	// this row's to fail: a row about the stop itself asks AwaitExit for it.
+	// asks the broker to stop and waits at most stopWait before cmdtest kills and joins it.
+	// A process that already exited is nothing for teardown to fail on, so drop Signal's error.
+	// This is a cleanup allowance, not a product assertion: a test about stop uses AwaitExit.
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-p.Exited:
-		case <-time.After(stopGrace):
+		case <-time.After(stopWait(t)):
 		}
 	})
 	if !options.NoWaitForListening {
@@ -939,7 +940,13 @@ func (p *brokerProcess) MetricsAddr(t *testing.T) string {
 // Prometheus text format writes it. It fails t unless the port answers 200.
 func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	t.Helper()
-	resp, err := http.Get("http://" + addr + "/metrics")
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("GET http://%s/metrics: %v", addr, err)
 	}
@@ -1290,11 +1297,11 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 		{"the scrape on the API's port", http.MethodGet, "http://" + broker.Addr + "/metrics", http.StatusNotFound},
 		{"the liveness on the API's port", http.MethodGet, "http://" + broker.Addr + "/livez", http.StatusNotFound},
 	} {
-		req, err := http.NewRequest(row.method, row.url, nil)
+		req, err := http.NewRequestWithContext(testwait.Context(t), row.method, row.url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := brokerHTTP.Do(req)
 		if err != nil {
 			t.Fatalf("%s: %s %s: %v", row.name, row.method, row.url, err)
 		}

@@ -107,7 +107,7 @@ jobs:
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs: [changes, app, image, lint]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Judge every job of this run
@@ -338,9 +338,12 @@ YAML
 results_refused "a third workflow that calls ci-results.yaml at main, inheriting the secrets" \
   "::error file=.github/workflows/other-call.yaml::.github/workflows/other-call.yaml job results calls \`cybermonklabs/legion/.github/workflows/ci-results.yaml@main\`, where no workflow but .github/workflows/ci-results-push.yaml calls .github/workflows/ci-results.yaml: rule 19 (p)"
 rm "$root/.github/workflows/other-call.yaml"
-# (q) In either file: a read of the secrets context, in a step's env and in the caller's, and in
-# another spelling in a step's name; `id-token: write` in a job and in the file's permissions of
-# each file, and write-all in a job; and a step of the Tailscale action and of the results action.
+# (q) In either file: a read of the secrets context, in a step's env and in the caller's, in
+# another spelling in a step's name, and after a `}}` inside a quoted string that holds a quote
+# written twice, which ends no expression; and, with (d), vars and secrets as a quoted string's
+# text, which reads no context and passes; `id-token: write` in a job and in the file's
+# permissions of each file, and write-all in a job; and a step of the Tailscale action and of the
+# results action.
 results_refused "a secrets. expression in ci-results.yaml" \
   "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`secrets.CONFIG\`: rule 19 (q)" \
   '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ secrets.CONFIG }}\n        run: go -C "$dir" test'
@@ -350,6 +353,15 @@ caller_refused "a secrets. expression in the caller" \
 results_refused "the secrets context in another spelling, in a step's name" \
   "$refused_at job go-checks step checks's name reads the secrets context in \`toJSON(SECRETS)\`: rule 19 (q)" \
   $'      - id: checks\n' $'      - id: checks\n        name: Checks ${{ toJSON(SECRETS) }}\n'
+results_refused "a secrets read after a }} inside a quoted string that holds a quote written twice" \
+  "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`format('it''s }}', secrets.CONFIG)\`: rule 19 (q)" \
+  '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ format(\'it\'\'s }}\', secrets.CONFIG) }}\n        run: go -C "$dir" test'
+printf '%s\n' "$results_passing" > "$results"
+printf '%s\n' "$caller_passing" > "$caller"
+replace "$results" "$(results_step checks)" \
+  "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ \'no vars.LEVEL\' }}\n          CONFIG: ${{ \'no secrets.CONFIG\' }}'
+run_check "$root"
+check "passes with vars and secrets only as a quoted string's text" "$(is "$status" 0)"
 results_refused "id-token: write in a job of ci-results.yaml" \
   "$refused_at job go-checks's permissions grant \`id-token: write\`: rule 19 (q)" \
   $'      contents: read\n' $'      contents: read\n      id-token: write\n'

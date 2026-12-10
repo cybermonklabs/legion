@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,7 +137,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	first := serve()
 	broker := podBroker{t: t, base: front.url, issuer: issuer, key: podKey, audience: podAudience}
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 	// leaseOf answers an enrollment's lease_expires_at and the database's now(), so every
 	// comparison of the two is on Postgres's clock, the one the broker's liveness reads.
@@ -207,12 +206,26 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		if err := command.Start(); err != nil {
 			t.Fatalf("start the survivor's fetch %s: %v", when, err)
 		}
-		// A fetch the wait below gives up on is killed as the row ends; one that has exited
-		// is no process to kill, and the kill's error says only that.
-		defer func() { _ = command.Process.Kill() }()
 		ran := make(chan error, 1)
 		go func() { ran <- command.Wait() }()
+		waited := false
+		// Join the one Wait owner even when Receive fails the test. Only read the captured
+		// builders after that owner has finished the output copiers.
+		defer func() {
+			if waited {
+				return
+			}
+			_ = command.Process.Kill()
+			timer := time.NewTimer(testwait.CleanupShare)
+			defer timer.Stop()
+			select {
+			case <-ran:
+			case <-timer.C:
+				t.Errorf("the survivor's fetch %s did not exit after cleanup killed it", when)
+			}
+		}()
 		err := testwait.Receive(t, "the survivor's fetch "+when+" to finish", ran)
+		waited = true
 		took := time.Since(started)
 		if err != nil || stdout.String() != secretValue {
 			t.Fatalf("the survivor's fetch %s = %v, stdout %q, want %q; its stderr:\n%s\nits renewer's:\n%s",
@@ -428,6 +441,7 @@ type leaseWrite struct{ expires, at time.Time }
 // one other.
 func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	for _, statement := range []string{
 		`create table outage_test_lease_writes (enrollment_id uuid not null, lease_expires_at timestamptz not null,
 			xact xid8 not null default pg_current_xact_id(), written_at timestamptz not null default clock_timestamp())`,
@@ -441,7 +455,7 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 		`create trigger outage_test_beat after insert or update on broker_serving
 			for each row execute function outage_test_beat()`,
 	} {
-		if _, err := db.Exec(context.Background(), statement); err != nil {
+		if _, err := db.Exec(ctx, statement); err != nil {
 			t.Fatalf("record the writes of the enrollments' leases: %v", err)
 		}
 	}
@@ -452,7 +466,9 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 // the serving clock's give-backs.
 func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	t.Helper()
-	rows, err := db.Query(context.Background(), `select lease_expires_at, written_at from outage_test_lease_writes w
+	ctx, cancel := callContext(t)
+	defer cancel()
+	rows, err := db.Query(ctx, `select lease_expires_at, written_at from outage_test_lease_writes w
 		where enrollment_id = $1 and not exists (select from outage_test_beats b where b.xact = w.xact)
 		order by written_at`, enrollmentID)
 	if err != nil {
@@ -482,8 +498,10 @@ type servingBeat struct {
 // with the lease it wrote for enrollmentID, and false while no such beat has committed.
 func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.Time) (servingBeat, bool) {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var beat servingBeat
-	err := db.QueryRow(context.Background(), `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
+	err := db.QueryRow(ctx, `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
 		left join outage_test_lease_writes w on w.xact = b.xact and w.enrollment_id = $1
 		where b.last_serving_at > $2 order by b.last_serving_at, b.xact limit 1`, enrollmentID, since).
 		Scan(&beat.process, &beat.at, &beat.expires)
@@ -579,12 +597,12 @@ func deleteEnrollment(t *testing.T, base string, by launcher, enrollmentID strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodDelete, base+path, nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodDelete, base+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Proof", signed)
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatalf("DELETE %s: %v", path, err)
 	}

@@ -25,8 +25,11 @@ mkdir -p "$work/bin" "$work/calls"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 # Record each call and refuse the first calls the fixture names, then return its page.
+# \`gh api rate_limit\` is recorded under \`rate-calls\`, not \`calls\`, so it counts as no attempt.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
+  n=\$(find "$work/rate-calls" -maxdepth 1 -type f | wc -l)
+  printf '%s\n' "\$*" > "$work/rate-calls/call.\$n"
   cat "$work/reset"
   exit 0
 fi
@@ -211,8 +214,8 @@ happy_page() {
 
 # fixture <refused calls> [<stderr>]: reset the call and wait records and restore the same page.
 fixture() {
-  rm -rf "$work/calls" "$work/out.json" "$work/sleep-calls"
-  mkdir -p "$work/calls" "$work/sleep-calls"
+  rm -rf "$work/calls" "$work/out.json" "$work/sleep-calls" "$work/rate-calls"
+  mkdir -p "$work/calls" "$work/sleep-calls" "$work/rate-calls"
   printf '%s\n' "${1:-0}" > "$work/refuse"
   printf '%s\n' "${2:-HTTP 502}" > "$work/stderr"
   printf '0\n' > "$work/reset"
@@ -231,6 +234,7 @@ drive() {
 }
 
 calls() { find "$work/calls" -maxdepth 1 -type f | wc -l | tr -d ' '; }
+rate_calls() { find "$work/rate-calls" -maxdepth 1 -type f | wc -l | tr -d ' '; }
 job_records() { jq -cS 'sort_by(.id)' "$work/out.json"; }
 field() { jq -r --argjson id "$1" ".[] | select(.id == \$id) | $2" "$work/out.json"; }
 errors() { grep -c '::error::' <<<"$out" || true; }
@@ -296,6 +300,19 @@ check "every attempt's gh output still reaches the log" \
   "$(is "$(grep -c '^HTTP 502$' <<<"$out" || true)" 3)"
 check "and the ladder waited 1 s and then 2 s" "$(is "$(sleeps)" "1|2")"
 
+for capture in api-404 pages-json-404-slurp; do
+  echo "case: permanent browser read emits one failure with no output ($capture)"
+  fixture 1
+  # Route-pairing variant: unchanged captured SDK bytes answer the counted consumer command.
+  # A second command would receive happy_page.
+  cp "$script_dir/testdata/gh-read/$capture.stderr" "$work/stderr"
+  drive jobs "$work/out.json" "$caller"
+  check "reader normalizes its result to 1" "$(is "$status" 1)"
+  check "one command and no budget probe or pause" "$(is "$(calls)|$(rate_calls)|$(sleeps)" '1|0|')"
+  check "no output file" "$(is "$(wrote_out_file)" no)"
+  check "one contextual error" "$(is "$(errors)" 1)"
+  check "failure context names this attempt's jobs route" "$(contains "$(error_line)" 'of GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30, attempt 1')"
+done
 echo "case: refused once, answered on the second attempt"
 fixture 1
 retry_seconds=1
