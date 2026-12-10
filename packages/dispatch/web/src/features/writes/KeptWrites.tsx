@@ -6,7 +6,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
-import { useWriteSelection, useWrites, type Write } from "./write-store";
+import { EVERY_WRITE, useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that
@@ -25,7 +25,7 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
  */
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
-  const rows = useWriteSelection("kept-while-signed-out", keptWrites);
+  const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
   if (rows.length === 0) return null;
   const logins = [...new Set(rows.map((row) => row.login))];
   return (

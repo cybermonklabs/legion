@@ -255,7 +255,7 @@ function SessionQueueBlocker({
   const writes = useWrites();
   const name = hashKey(sendKey);
   const target = `session:${sessionId}`;
-  const late = useWriteSelection(`compose-blocker:${target}:${name}`, (rows) => {
+  const late = useWriteSelection(`compose-blocker:${target}:${name}`, [{ target }], (rows) => {
     let first: Write | undefined;
     let waiting: Write | undefined;
     for (const row of rows) {

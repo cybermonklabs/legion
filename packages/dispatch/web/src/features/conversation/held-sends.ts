@@ -584,6 +584,9 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   keptInIndicator: savesHeldEdit,
   landed: refreshAfter,
   name: "composer",
+  // The store holds each send by its name and under each prefix of it, which the composers read
+  // their sends by (`useHeldSend`, `useHeldSendsUnder`).
+  named: (send) => send.mutationKey,
   recoverInIndicator: isInboxComposeIssueComment,
   // A server of this build refuses a save of a comment's body that sends no `If-Match`
   // (`400 PRECONDITION_REQUIRED`), and this build sends one with every save of an edit held to the
@@ -816,19 +819,14 @@ export class HeldSends {
   }
 
   get(mutationKey: MutationKey, address?: Address): HeldSend | undefined {
-    return heldUnder(this.#writes.rows(), mutationKey, address);
+    return heldUnder(this.#writes.picked({ named: sendName(mutationKey) }), mutationKey, address);
   }
 
   /** Closes one dialog's recovery surface. Explicit Discard drops only its own sends. */
   closeCompose(prefix: MutationKey, action: "close" | "discard"): void {
-    for (const row of this.#writes.rows()) {
+    for (const row of this.#writes.picked({ under: prefix })) {
       const write = ofKind(row, composerSend);
-      if (
-        write?.presentation !== "composer" ||
-        !partialMatchKey(write.detail.mutationKey, prefix)
-      ) {
-        continue;
-      }
+      if (write?.presentation !== "composer") continue;
       if (action === "discard") {
         this.#writes.discard(write.id);
         continue;
@@ -849,7 +847,7 @@ export class HeldSends {
     next: SentRequest,
     visibleDraft: SentDraft
   ): RefusedComposeWrite | undefined {
-    const rows = this.#writes.rows();
+    const rows = this.#writes.picked({ named: mutationKey });
     const name = hashKey(mutationKey);
     const now = Date.now();
     let retry: RefusedComposeWrite | undefined;
@@ -1147,8 +1145,10 @@ export function useHeldSend(
     mutationKey === undefined
       ? ""
       : hashKey(address === undefined ? mutationKey : [mutationKey, address]);
-  const held = useWriteSelection(key, (rows) =>
-    mutationKey === undefined ? undefined : heldUnder(rows, mutationKey, address)
+  const held = useWriteSelection(
+    key,
+    mutationKey === undefined ? [] : [{ named: sendName(mutationKey) }],
+    (rows) => (mutationKey === undefined ? undefined : heldUnder(rows, mutationKey, address))
   );
   return useMemo(() => {
     if (held?.status !== "refused" || address === undefined || sameAddress(held.request, address)) {
@@ -1169,7 +1169,8 @@ export function useComposeAdditionalSends(
   mutationKey: MutationKey,
   address: Address | undefined
 ): readonly RefusedSend[] {
-  return useWriteSelection(hashKey([mutationKey, address]), (rows) => {
+  const picks = address === undefined ? [] : [{ named: sendName(mutationKey) }];
+  return useWriteSelection(hashKey([mutationKey, address]), picks, (rows) => {
     const additional: RefusedSend[] = [];
     if (address !== undefined) heldUnder(rows, mutationKey, address, additional);
     return additional;
@@ -1178,15 +1179,13 @@ export function useComposeAdditionalSends(
 
 /** Every held send whose name starts with `prefix`, re-rendering only when one of them changes. */
 export function useHeldSendsUnder(prefix: MutationKey): readonly HeldSend[] {
-  return useWriteSelection(hashKey(prefix), (rows) =>
-    heldIn(rows).filter((held) => partialMatchKey(held.mutationKey, prefix))
-  );
+  return useWriteSelection(hashKey(prefix), [{ under: prefix }], heldIn);
 }
 
 /** Every held send to session `sessionId`, from any of its composers - the live view's presses,
  *  its Agents row's - in press order, re-rendering only when one of them changes. */
 export function useHeldSendsTo(sessionId: string): readonly HeldSend[] {
-  return useWriteSelection(`session:${sessionId}`, (rows) =>
+  return useWriteSelection(`session:${sessionId}`, [{ kind: composerSend.name }], (rows) =>
     heldIn(rows).filter(
       ({ mutationKey, request, status }) =>
         isSessionSend(request) &&
