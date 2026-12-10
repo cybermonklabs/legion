@@ -35,6 +35,18 @@ type workerRequest interface {
 	fetchToken() string
 }
 
+// workerRequestError keeps the scrubbed diagnostic and only a standard context sentinel.
+// It retains neither the source error nor a caller-supplied context cause.
+type workerRequestError struct {
+	message    string
+	contextErr error
+}
+
+func (e workerRequestError) Error() string { return e.message }
+func (e workerRequestError) Is(target error) bool {
+	return e.contextErr != nil && target == e.contextErr
+}
+
 func (c *Client) post(ctx context.Context, path string, request workerRequest, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -52,9 +64,24 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		}
 		return strings.ReplaceAll(text, fetchToken, "[redacted]")
 	}
+	failure := func(prefix string, err error) error {
+		end := ctx.Err()
+		if end != nil {
+			// A custom cause may contain secrets unrelated to the fetch token. Compare it only;
+			// never retain or print it. Standard context ends keep the scrubbed diagnostic.
+			if context.Cause(ctx) != end {
+				err = end
+			}
+		} else if errors.Is(err, context.Canceled) {
+			end = context.Canceled
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			end = context.DeadlineExceeded
+		}
+		return workerRequestError{message: prefix + scrub(err.Error()), contextErr: end}
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("call the conflict worker: %s", scrub(err.Error()))
+		return failure("call the conflict worker: ", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -84,7 +111,7 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
-		return fmt.Errorf("read the conflict worker's answer: %s", scrub(err.Error()))
+		return failure("read the conflict worker's answer: ", err)
 	}
 	return nil
 }
@@ -128,9 +155,9 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		}
 	}
 	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {
-		if ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
 			rest := req.Pairs[len(res.Answers):]
-			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), context.Cause(ctx)))
+			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), err))
 			break
 		}
 		part := req

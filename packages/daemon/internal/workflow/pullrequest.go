@@ -337,6 +337,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
 	}
+	if s.plan != nil {
+		// Queued reads need the same branch-derived task that the store's scanner assigns.
+		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+	}
 	if err := e.logOpenedBeside(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
