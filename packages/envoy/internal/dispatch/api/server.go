@@ -194,6 +194,9 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// CanonicalWorkflowsEnabled permits new canonical bindings, selections, reservations
+	// and transitions. The server setting is false by default.
+	CanonicalWorkflowsEnabled bool
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -455,6 +458,9 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// CanonicalWorkflowsEnabled is DISPATCH_CANONICAL_WORKFLOWS_ENABLED.
+	// See Deps.CanonicalWorkflowsEnabled.
+	CanonicalWorkflowsEnabled bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -566,51 +572,52 @@ func NewDeps(input DepsInput) (Deps, error) {
 		heartbeat = defaultStreamHeartbeat
 	}
 	deps := Deps{
-		Store:                  input.Store,
-		Identity:               input.Identity,
-		AgentTokens:            input.AgentTokens,
-		NewIssueLabel:          newIssue.Label,
-		NewIssueSession:        newIssue.Session,
-		SpecForm:               *specForm,
-		Origins:                origins,
-		WhoamiOrigins:          input.WhoamiOrigins,
-		Docs:                   input.Docs,
-		Embedder:               input.Embedder,
-		Answerer:               input.Answerer,
-		RewriteDefine:          input.RewriteDefine,
-		TestModels:             input.TestModels,
-		Envoy:                  envoyClient,
-		Events:                 input.Events,
-		GitHub:                 github,
-		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                input.Renames,
-		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:       input.MergeWindowRepos,
-		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
-		OIDC:                   input.OIDC,
-		BrokerTokens:           input.BrokerTokens,
-		AgentStream:            input.AgentStream,
-		AgentPublisher:         input.AgentPublisher,
-		AgentSecrets:           agentSecretsClient,
-		LegionStatusScope:      input.LegionStatusScope,
-		SearchHedgeAfter:       input.SearchHedgeAfter,
-		Files:                  input.Files,
-		TestHooksEnabled:       input.TestHooksEnabled,
-		StreamHeartbeat:        heartbeat,
-		RouteRosterTTL:         input.RouteRosterTTL,
-		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
-		HorizonStallAfter:      input.HorizonStallAfter,
-		HorizonWarnEvery:       input.HorizonWarnEvery,
-		ListenerRosterUncached: input.ListenerRosterUncached,
-		OutboxPublishes:        input.OutboxPublishes,
-		Metrics:                input.Metrics,
-		AnswersLatency:         input.AnswersLatency,
-		DashboardEntry:         input.DashboardEntry,
-		BuildCommit:            input.BuildCommit,
-		QuestionMapETagKeys:    input.QuestionMapETagKeys,
-		DashboardAssets:        input.DashboardAssets,
-		Clock:                  input.Clock,
-		ParentStatusRule:       input.ParentStatusRule,
+		Store:                     input.Store,
+		Identity:                  input.Identity,
+		AgentTokens:               input.AgentTokens,
+		NewIssueLabel:             newIssue.Label,
+		NewIssueSession:           newIssue.Session,
+		SpecForm:                  *specForm,
+		Origins:                   origins,
+		WhoamiOrigins:             input.WhoamiOrigins,
+		Docs:                      input.Docs,
+		Embedder:                  input.Embedder,
+		Answerer:                  input.Answerer,
+		RewriteDefine:             input.RewriteDefine,
+		TestModels:                input.TestModels,
+		Envoy:                     envoyClient,
+		Events:                    input.Events,
+		GitHub:                    github,
+		Architecture:              architecture.NewImporter(input.Store, github, input.Events),
+		Renames:                   input.Renames,
+		Attributor:                delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:          input.MergeWindowRepos,
+		MergeWindowQueueCaps:      input.MergeWindowQueueCaps,
+		OIDC:                      input.OIDC,
+		BrokerTokens:              input.BrokerTokens,
+		AgentStream:               input.AgentStream,
+		AgentPublisher:            input.AgentPublisher,
+		AgentSecrets:              agentSecretsClient,
+		LegionStatusScope:         input.LegionStatusScope,
+		CanonicalWorkflowsEnabled: input.CanonicalWorkflowsEnabled,
+		SearchHedgeAfter:          input.SearchHedgeAfter,
+		Files:                     input.Files,
+		TestHooksEnabled:          input.TestHooksEnabled,
+		StreamHeartbeat:           heartbeat,
+		RouteRosterTTL:            input.RouteRosterTTL,
+		ListenerTakeoverWindow:    input.ListenerTakeoverWindow,
+		HorizonStallAfter:         input.HorizonStallAfter,
+		HorizonWarnEvery:          input.HorizonWarnEvery,
+		ListenerRosterUncached:    input.ListenerRosterUncached,
+		OutboxPublishes:           input.OutboxPublishes,
+		Metrics:                   input.Metrics,
+		AnswersLatency:            input.AnswersLatency,
+		DashboardEntry:            input.DashboardEntry,
+		BuildCommit:               input.BuildCommit,
+		QuestionMapETagKeys:       input.QuestionMapETagKeys,
+		DashboardAssets:           input.DashboardAssets,
+		Clock:                     input.Clock,
+		ParentStatusRule:          input.ParentStatusRule,
 	}
 	return deps, nil
 }

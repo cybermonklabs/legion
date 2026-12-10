@@ -28,8 +28,42 @@ func TaskSlug(id string) string {
 	if claim.IsTaskSlug(id) && !hashShaped(id) {
 		return id
 	}
+	return hashedSlug(id)
+}
+
+// hashedSlug is the slug of id's hash (TaskSlug): `t-` and the first 12 lower-case hexadecimal
+// characters of the SHA-256 of the id.
+func hashedSlug(id string) string {
 	sum := sha256.Sum256([]byte(id))
 	return hashedPrefix + hex.EncodeToString(sum[:hashedBytes])
+}
+
+// subOwnerPrefix begins the name of each sub-owner's agent (SubOwnerAgent): the claim role of a
+// sub-owner and a dash. IsSubOwnerAgent tells such a name by it.
+const subOwnerPrefix = string(claim.RoleSubOwner) + "-"
+
+// SubOwnerAgent is the name of the agent of task's sub-owner, the last part of its claim token
+// (claim.AgentToken) and so its slot (claim.Token.Slot): subOwnerPrefix and the task's slug
+// (TaskSlug) where that is at most MostKeyBytes, the most an agent's name holds, so a slug of at
+// most 22 bytes, else subOwnerPrefix and the slug of the id's hash (hashedSlug), 24 bytes. The
+// slug's length is measured before the name is built, so no name past the bound is ever made. The
+// name is derived from the id, never stored, so the sub-owner of one task has one name for every
+// version and generation of its issue. Two ids give one name only by a collision of the hash,
+// which no slug kept whole can take, since TaskSlug hashes an id of the hash's shape.
+func SubOwnerAgent(task string) claim.Agent {
+	slug := TaskSlug(task)
+	if len(slug) > MostKeyBytes-len(subOwnerPrefix) {
+		slug = hashedSlug(task)
+	}
+	return claim.Agent(subOwnerPrefix + slug)
+}
+
+// IsSubOwnerAgent reports whether agent is named as the agent of a task's sub-owner
+// (SubOwnerAgent): a name that starts with subOwnerPrefix. A step's agent takes its role's name
+// (claim.RoleAgentName), so the configuration refuses a role of the deployment that starts with
+// subOwnerPrefix (config's readRoles), as it refuses one named `sub-owner`.
+func IsSubOwnerAgent(agent claim.Agent) bool {
+	return strings.HasPrefix(string(agent), subOwnerPrefix)
 }
 
 // hashShaped reports whether slug has the shape of a slug TaskSlug makes from a hash: `t-` and

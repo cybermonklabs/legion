@@ -19,11 +19,14 @@
 #   - K4, TestARoleWritesEveryKindWithItsOwnToken: with a role's token of its project, every write
 #     kind a role makes, through the dispatch command and through the plugin's client, three
 #     writes of the command on another project's issue, and with the daemon's token every method
-#     of the daemon's client, each answered 2xx; with a token of another project every write on
-#     the first project's objects is accepted too, but the daemon script's step record, its rating,
-#     its experiment, its commits and its plan are refused 403 STEP_WRITER and its role holders 403
-#     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, and an upload into another
-#     session's conversation 403 SESSION_SCOPE.
+#     of the daemon's client, each answered 2xx, its canonical-work capability read, view read,
+#     selection, reservation, transition and operation read among them, which the rig's Dispatch
+#     serves with DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true; with a token of another project every
+#     write on the first project's objects is accepted too, but the daemon script's step record,
+#     its rating, its experiment, its commits and its plan are refused 403 STEP_WRITER, its role
+#     holders 403 ROLE_HOLDER_FORBIDDEN and its canonical-work selection, reservation and
+#     transition 403 WORK_UNAUTHORIZED, since that token's session is no daemon's, and an upload
+#     into another session's conversation 403 SESSION_SCOPE.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
 #     the two above: the three long-lived clients write over three lifetimes of a 420 s token,
 #     renewing it with no restart, and stop with the broker's refusal once their pod's token is

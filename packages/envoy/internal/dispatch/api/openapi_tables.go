@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -272,6 +273,11 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// of the wrong shape or type is refused naming its position rather than failing the whole body
 	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
 	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
+	// canonicalSelectionInput.agreedChecks (work_types.go) reads agreed_verification strictly, so a
+	// null, a value that is no list and an entry of another shape are refused 400 WORK_INPUT rather
+	// than failing the whole body as INVALID_JSON; the bytes are the list of checks, and an absent
+	// list adds none.
+	{reflect.TypeOf(canonicalSelectionInput{}), "agreed_verification"}: rawField{GoType: []workgraph.CanonicalAgreedCheck{}},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},

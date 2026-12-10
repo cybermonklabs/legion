@@ -874,6 +874,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// no sign-in setting, and after the origins it moves none of the variables above it.
 	// DISPATCH_LEGION_STATUS_SCOPE=on comes after it, or in its place without parentStatusRule,
 	// only with legionStatusScope and in every mode, for the same reasons.
+	// DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true comes after those two, or in their place without
+	// them, only with canonicalWorkflowsEnabled and in every mode, for the same reasons; its value
+	// is true, not on, since Dispatch refuses to start on any value but true, false or unset.
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
@@ -913,6 +916,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.legionStatusScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATUS_SCOPE", "on"))
+	}
+	if s.canonicalWorkflowsEnabled {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CANONICAL_WORKFLOWS_ENABLED", "true"))
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)

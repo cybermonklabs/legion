@@ -835,8 +835,9 @@ func valueTupleOf(node Node, attribute, value string) Tuple {
 // of its own tuples (Node), so every writer that carries an attribute on a node's row states its
 // value as a tuple of the node in the same write, which the history and the as-of reads answer:
 // the going POST's run (InteractionFacts, which states its own in the order its type declares
-// them), the catalogue's kinds (AddLensKind) and the reasoning nodes a request writes (api's
-// writeReasoningNodes). What the row carries is the object its typed attributes encode to
+// them), the catalogue's kinds (AddLensKind), the reasoning nodes a request writes (api's
+// writeReasoningNodes) and canonical work and its operations (workgraph's ensureWork and
+// writeOperationGraph). What the row carries is the object its typed attributes encode to
 // (encodeAttributes), so an attribute its struct leaves out of that object states nothing, and
 // attributes that do not declare the node's supertag are refused. Every such attribute is a string
 // attribute of its type, and a value that is no string is refused (carriedValues), so its value is

@@ -89,6 +89,15 @@ const UPLOAD_FORM = exclusions(
   ["upload_source", "source marker whose one accepted value is file-picker"]
 );
 
+// The canonical work writes carry records, sessions, claims, allocations and enum choices; a
+// disposition's reason is its owner's prose, which the judge reads (dispatch-routes.ts).
+// Dispatch stores prepared_state and archival_refs as sent, so only the members its callers
+// write are named: any other member stays unclassified.
+const WORK_SOURCE = "block definition_document issue";
+const WORK_MANAGER = "manager_claim manager_claim_issue manager_session";
+const WORK_HOLDER = "holder_claim holder_claim_issue holder_session";
+const ARCHIVAL_REFS = under("archival_refs.[]", "head repository tag");
+
 const SCOPED_BODY = [
   {
     match: routes([
@@ -264,6 +273,69 @@ const SCOPED_BODY = [
         "words.[]",
         "the person's selection of words already in that ask or document, addressing the passage to define",
       ]
+    ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/work-selections"],
+      ["POST", "/api/v2/work/{id}/reservations"],
+      ["POST", "/api/v2/work/{id}/transitions"],
+    ]),
+    fields: exclusions([
+      "operation_id prepared_state.reference",
+      "the operation's opaque key and its immutable source preparation reference",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v2/work-selections"]]),
+    fields: exclusions(
+      [
+        "agreed_verification.[].check agreed_verification.[].issue bindings.[].containing_workflow_id bindings.[].view_issue composition_issue dispositions.[].destination_work_id dispositions.[].work_id reservations.[].work_id selected_versions.[].document selected_versions.[].issue",
+        "references to other records",
+      ],
+      [under("composition", WORK_SOURCE), "references to other records"],
+      [under("bindings.[].source", WORK_SOURCE), "references to other records"],
+      [
+        under("bindings.[]", `${WORK_MANAGER} source_writer`),
+        "the sessions and claims that write, manage or hold the work",
+      ],
+      [
+        under("reservations.[]", WORK_HOLDER),
+        "the sessions and claims that write, manage or hold the work",
+      ],
+      ["bindings.[].assigned_allocation reservations.[].allocation", "allocation handles"],
+      ["reservations.[].step_ref", "the consumed step's reference"],
+      [
+        "bindings.[].source.kind composition.kind dispositions.[].kind reservations.[].action reservations.[].kind",
+        "state or routing tags",
+      ],
+      [under("dispositions.[]", ARCHIVAL_REFS), "references to code, deployments or attachments"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/work/{id}/reservations"]]),
+    fields: exclusions(
+      ["digest", "the pending operation's intent digest, which an acknowledgement names"],
+      [WORK_HOLDER, "the sessions and claims that write, manage or hold the work"],
+      ["allocation", "allocation handles"],
+      ["step_ref", "the consumed step's reference"],
+      ["action", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/work/{id}/transitions"]]),
+    fields: exclusions(
+      [
+        "composition_issue disposition.destination_work_id disposition.work_id parent_change.containing_workflow_id parent_change.expected_containing_workflow_id",
+        "references to other records",
+      ],
+      [WORK_MANAGER, "the sessions and claims that write, manage or hold the work"],
+      [
+        "allocation_change.assigned_allocation allocation_change.expected_assigned_allocation",
+        "allocation handles",
+      ],
+      ["disposition.kind parent_change.kind", "state or routing tags"],
+      [under("disposition", ARCHIVAL_REFS), "references to code, deployments or attachments"]
     ),
   },
 ];

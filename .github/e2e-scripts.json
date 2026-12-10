@@ -178,6 +178,18 @@
       "jj": true
     },
     {
+      "script": "composed-workflows.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "jj": true,
+      "dispatch_only": true,
+      "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs the readers and index cases and needs no pg_dump. The index case runs two Dispatch processes of the build under test on one database with canonical-work entry on, the real secrets broker with its store on the same PostgreSQL server, transaction barriers on Dispatch's owner locks, a SIGKILL of one process before and one after a commit, and the previous release's Dispatch over the canonical store. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route intentionally requires workflow_dispatch on the exact branch head instead of a synthetic merge. Label and nightly runs exclude it. No model, OMP process, live session database, cluster or external GitHub service is used."
+    },
+    {
       "script": "owner-steps-client.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

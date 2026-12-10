@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "archival_refs": {},
+    "committed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "destination_work_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "selection_issue": {
+      "type": "string"
+    },
+    "selection_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "work_id",
+    "selection_issue",
+    "selection_revision",
+    "kind",
+    "reason",
+    "archival_refs",
+    "destination_work_id",
+    "committed_at"
+  ],
+  "type": "object"
+}

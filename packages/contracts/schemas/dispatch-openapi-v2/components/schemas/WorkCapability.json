@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "protocol_version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "enabled"
+  ],
+  "type": "object"
+}

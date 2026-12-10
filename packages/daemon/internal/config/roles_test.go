@@ -224,6 +224,38 @@ func TestARoleNamedAsAnotherRolesNumberedAgentIsRefused(t *testing.T) {
 	}
 }
 
+// A role of the deployment never takes a name that starts with `sub-owner-`, as the agent of a
+// task's sub-owner is named (plan.SubOwnerAgent): a step of a role takes the role's name as its
+// agent's (claim.RoleAgentName), so a role named `sub-owner-x` would take the claim of the
+// sub-owner of task x. The loader refuses such a role naming its key, `roles.sub-owner-x`, and
+// loads names beside it that do not start with that prefix. The control is readRoles with no check
+// of the prefix, under which `roles.sub-owner-x` loads.
+func TestARoleNamedAsASubOwnersAgentIsRefused(t *testing.T) {
+	t.Parallel()
+	role := func(name string) string { return name + ": {type: testing, prompt_file: checker.md}" }
+	_, err := Load(rolesFile(t, "roles: {"+role("sub-owner-x")+"}\n"), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "roles.sub-owner-x") {
+		t.Fatalf("Load of the role sub-owner-x = %v, want a refusal naming roles.sub-owner-x", err)
+	}
+
+	names := []string{"sub-ownerx", "subowner-x", "x-sub-owner-x"}
+	blocks := make([]string, len(names))
+	for i, name := range names {
+		blocks[i] = role(name)
+	}
+	cfg, err := Load(rolesFile(t, "roles: {"+strings.Join(blocks, ", ")+"}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("Load of names that do not start with sub-owner-: %v", err)
+	}
+	got := make([]string, len(cfg.Roles))
+	for i, r := range cfg.Roles {
+		got[i] = string(r.Name)
+	}
+	if !reflect.DeepEqual(got, names) {
+		t.Errorf("Roles = %v, want %v", got, names)
+	}
+}
+
 // Boot reads a role's prompt_file (ReadRolePrompt) with the reader of a hook's (readPromptFile)
 // and refuses one that is missing or blank as it refuses a hook's, naming the key
 // `roles.<name>.prompt_file`, with the path and the read's error where the file writes

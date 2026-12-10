@@ -55,7 +55,9 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 
 // projectFixture is one project with an object of every addressing kind the check resolves. A
 // check result is recorded only by seedCheckResult, since recording one takes a Verification
-// document that no other test of a fixture needs, so result is empty until then.
+// document that no other test of a fixture needs, so result is empty until then. A canonical work
+// is registered only by seedOriginalWork, since no other test of a fixture writes one, so work is
+// empty until then.
 type projectFixture struct {
 	key      string
 	issue    string
@@ -64,6 +66,7 @@ type projectFixture struct {
 	comment  string
 	message  string
 	result   string
+	work     string
 }
 
 // asPerson serves a request signed in as the test's person, the credential that carries no
@@ -148,6 +151,17 @@ func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) 
 	return fixture
 }
 
+// seedOriginalWork registers the original workflow of the fixture's issue as canonical work, and
+// answers the fixture holding its WorkID, the one work the registering selection names. The work's
+// project is its issue's (canonical_works.origin_project), which the check reads for a write under
+// /api/v2/work/{id} (projectOfCanonicalWork). See commitOriginalWorkflow's doc for why this rig's
+// registering write uses workgraph's writers instead of POST /api/v2/work-selections.
+func seedOriginalWork(t *testing.T, rig *brokerTokenRig, fixture projectFixture) projectFixture {
+	t.Helper()
+	fixture.work = commitOriginalWorkflow(t, rig.database, fixture.issue, 0, brokerTestPerson).WorkIDs[0]
+	return fixture
+}
+
 // addressedWrite is one write of one addressing kind, built against whichever project's objects
 // it is pointed at, each id written in whichever spelling the matrix is running.
 type addressedWrite struct {
@@ -163,8 +177,10 @@ type addressedWrite struct {
 	// through, in the token's own project and in any other. 0 means any answer that is not this
 	// check's refusal.
 	handlerAnswer int
-	// uuidAddressed is whether the path names its object by uuid, which is what gives the
-	// matrix a second spelling to run (uuidSpellings).
+	// uuidAddressed is whether the path names its object by a uuid in any spelling Postgres reads,
+	// which is what gives the matrix a second spelling to run (uuidSpellings). A canonical work is
+	// named by one spelling alone, the canonical one, which the check and the handler both hold
+	// its id to before Postgres reads it (workgraph.CheckID).
 	uuidAddressed bool
 }
 
@@ -232,21 +248,70 @@ func addressedWrites() []addressedWrite {
 			handlerAnswer: http.StatusCreated,
 			uuidAddressed: true,
 		},
+		{
+			// A reservation change on the project's canonical work (seedOriginalWork). The rig's
+			// server leaves canonical entry off, as a deployment does by default, so the handler's
+			// own 409 CANONICAL_WORKFLOWS_DISABLED proves the request reached it, where the project
+			// check's refusal is a 403. A WorkID has one spelling: any other names no work to the
+			// check and to the handler alike (workgraph.CheckID), so the matrix has no second
+			// spelling of it to run.
+			kind: "canonical work id (reservation)", method: http.MethodPost, prefix: "/api/v2/work/{id}",
+			path: func(p projectFixture, _ func(string) string) string {
+				return "/api/v2/work/" + p.work + "/reservations"
+			},
+			body: map[string]any{
+				"operation_id": "scoped-token-reservation", "prepared_state": map[string]any{"reference": "scoped-token"},
+				"kind": "management", "action": "release",
+			},
+			handlerAnswer: http.StatusConflict,
+		},
+		{
+			// A transition of the same work, answered as its reservation change is.
+			kind: "canonical work id (transition)", method: http.MethodPost, prefix: "/api/v2/work/{id}",
+			path: func(p projectFixture, _ func(string) string) string {
+				return "/api/v2/work/" + p.work + "/transitions"
+			},
+			body: map[string]any{
+				"operation_id": "scoped-token-transition", "prepared_state": map[string]any{"reference": "scoped-token"},
+				"allocation_change": map[string]any{"assigned_allocation": "allocation-a"},
+			},
+			handlerAnswer: http.StatusConflict,
+		},
 	}
+}
+
+// addressedObject is the object prefix names, which the check resolves a write's project through:
+// the object a /api/v1 prefix names by its shape (projectPathOf), and, for an address /api/v2
+// alone serves, which that function does not read, the object the project writes mounted at it or
+// under it state themselves (routeRow.ProjectOf), as the canonical work of /api/v2/work/{id} is.
+func addressedObject(routes []apiRoute, prefix string) projectPath {
+	if object := projectPathOf(prefix); object != projectPathNone {
+		return object
+	}
+	for _, route := range routes {
+		if route.Method != http.MethodGet && route.Scope == scopeProject && addresses(route.Pattern, prefix) {
+			return route.ProjectOf
+		}
+	}
+	return projectPathNone
 }
 
 // unexercisedProjectAddresses names every mounted project write, a mutating row classed
 // scopeProject, whose pattern addresses no prefix one of writes names: an address the check
 // resolves a project through that no write drives.
 func unexercisedProjectAddresses(routes []apiRoute, writes []addressedWrite) []string {
+	exercised := make(map[projectPath]bool, len(writes))
+	for _, write := range writes {
+		if write.prefix != "" {
+			exercised[addressedObject(routes, write.prefix)] = true
+		}
+	}
 	var unexercised []string
 	for _, route := range routes {
 		if route.Method == http.MethodGet || route.Scope != scopeProject {
 			continue
 		}
-		if !slices.ContainsFunc(writes, func(write addressedWrite) bool {
-			return write.prefix != "" && projectPathOf(write.prefix) == route.ProjectOf
-		}) {
+		if !exercised[route.ProjectOf] {
 			unexercised = append(unexercised, route.Method+" "+route.Pattern)
 		}
 	}
@@ -264,10 +329,10 @@ func TestEveryProjectAddressHasAnAddressedWrite(t *testing.T) {
 	served := &server{deps: Deps{TestHooksEnabled: true}}
 	routes := served.routes()
 	probe := projectFixture{
-		key: "KEY", issue: "KEY-1", document: "document", ask: "ask", comment: "comment", message: "message", result: "result",
+		key: "KEY", issue: "KEY-1", document: "document", ask: "ask", comment: "comment", message: "message", result: "result", work: "work",
 	}
 	for _, write := range addressedWrites() {
-		if _, resolved := served.resolverOf(projectPathOf(write.prefix)); !resolved {
+		if _, resolved := served.resolverOf(addressedObject(routes, write.prefix)); !resolved {
 			t.Errorf("the %s write names the prefix %q, which the project check resolves no project through", write.kind, write.prefix)
 		}
 		literal, _, _ := strings.Cut(write.prefix, "{")
@@ -338,16 +403,18 @@ func hyphenatedEveryFour(id string) string {
 // that names one project writes another project's objects as a credential that names none does
 // (INFRA-4799), so every addressing kind the check resolves reaches the handler in the other
 // project and gets the handler's own answer, the one the same write gets in the token's own
-// project, and never the project check's refusal. Each id-addressed kind runs under both
-// spellings of its uuid, since the check and the handler have to read a path the same way.
+// project, and never the project check's refusal. Each kind addressed by a uuid in any spelling
+// Postgres reads runs under both spellings of it, since the check and the handler have to read a
+// path the same way; a canonical work's id has the one spelling both take
+// (addressedWrite.uuidAddressed).
 func TestAProjectScopedTokenWritesAnotherProjectsObjects(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-scoped-to-one-project"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
-	own := seedCheckResult(t, rig, seedProject(t, rig, brokerTestProject, "Broker"))
-	other := seedCheckResult(t, rig, seedProject(t, rig, "OTH", "Other"))
+	own := seedOriginalWork(t, rig, seedCheckResult(t, rig, seedProject(t, rig, brokerTestProject, "Broker")))
+	other := seedOriginalWork(t, rig, seedCheckResult(t, rig, seedProject(t, rig, "OTH", "Other")))
 
 	for _, write := range addressedWrites() {
 		for _, spelling := range uuidSpellings(write) {

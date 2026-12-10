@@ -11,6 +11,7 @@
     "includes": [
       "**",
       "!!packages/contracts/fixtures/classification",
+      "!!packages/contracts/fixtures/composed-workflows",
       "!!packages/contracts/fixtures/daemon-api",
       "!!packages/contracts/fixtures/dispatch-results",
       "!!packages/contracts/fixtures/hash-gate",

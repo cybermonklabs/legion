@@ -159,6 +159,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
+## [composed-workflows.sh](docs/composed-workflows.md)
+
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)

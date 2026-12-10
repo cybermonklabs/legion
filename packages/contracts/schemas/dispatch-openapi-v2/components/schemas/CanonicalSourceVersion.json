@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "document": {
+      "type": "string"
+    },
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issue",
+    "generation",
+    "document",
+    "version"
+  ],
+  "type": "object"
+}

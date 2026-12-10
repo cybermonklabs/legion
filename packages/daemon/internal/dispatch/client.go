@@ -424,7 +424,7 @@ func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string
 // 2xx that names no key back is answered as an *Error whose verdict is Unsettled.
 func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error) {
 	var response issueResponse
-	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
+	if _, err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
 		Status:                    write.Status,
 		ExpectedSequence:          write.Sequence,
 		RefuseOpenForeignChildren: true,
@@ -447,7 +447,7 @@ func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWr
 // handler's too.
 func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error) {
 	var response issueResponse
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
+	if _, err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
 		statusWriteKey(writeID, issue.LastSeq, keyRound), markedStatusWrite{
 			Status:           status,
 			ExpectedSequence: issue.LastSeq,
@@ -846,7 +846,7 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: an event id is 1 or more", id, key)
 	}
 	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
+	if _, err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -888,7 +888,7 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
 	}
 	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
+	if _, err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -1297,30 +1297,33 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 }
 
 func (c *HTTPClient) request(ctx context.Context, method, path string, body, into any) error {
-	return c.requestKeyed(ctx, method, path, "", body, into)
+	_, err := c.requestKeyed(ctx, method, path, "", body, into)
+	return err
 }
 
-// requestKeyed is request under key (IdempotencyKeyHeader), "" for none. A keyed answer's *Error
-// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), and a 2xx
-// that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
-// not decoded. Where into is not nil, a stored file's bytes answer ErrStoredFile (callKeyed).
-func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
+// requestKeyed is request under key (IdempotencyKeyHeader), "" for none, and answers the status of
+// its 2xx answer, 0 beside an error. A keyed answer's *Error says whether it named the key back
+// (Error.Echoed) and was replayed (Error.Replayed), and a 2xx that names no key back is no answer
+// of Dispatch's keyed layer: it is answered as such an *Error, not decoded. Where into is not nil,
+// a stored file's bytes answer ErrStoredFile (callKeyed). The status is what tells a canonical
+// write's 202, an operation Dispatch holds pending, from its 200, one it committed (workAnswer).
+func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) (int, error) {
 	return c.requestThrough(ctx, c.httpClient, method, path, key, body, into)
 }
 
 // requestThrough is requestKeyed sent through client, one of the HTTPClient's own.
-func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
-	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
+func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) (int, error) {
+	status, payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if into == nil {
-		return nil
+		return status, nil
 	}
 	if err := json.Unmarshal(payload, into); err != nil {
-		return fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
+		return 0, fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 	}
-	return nil
+	return status, nil
 }
 
 // call makes one request, bounded by the client's timeout, and answers the body Dispatch sent with
@@ -1328,20 +1331,23 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 // own body beside it for a caller that reads more of it than its code (UploadArtifactOver), or a
 // failure of the transport, with no body.
 func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([]byte, error) {
-	return c.callKeyed(ctx, method, path, "", body, false)
+	_, payload, err := c.callKeyed(ctx, method, path, "", body, false)
+	return payload, err
 }
 
-// callKeyed is call under key (IdempotencyKeyHeader), "" for none. A refusal of a keyed request
-// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), beside its
-// body as call answers it, and a 2xx that names no key back is answered as an *Error with no body.
-// decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): a stored file's
-// bytes then answer ErrStoredFile. call reads every 2xx as it came.
-func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
+// callKeyed is call under key (IdempotencyKeyHeader), "" for none, and answers the status of the 2xx
+// it returns with a nil error, 0 beside any error: a refusal's own status is its *Error's. A refusal
+// of a keyed request says whether it named the key back (Error.Echoed) and was replayed
+// (Error.Replayed), beside its body as call answers it, and a 2xx that names no key back is
+// answered as an *Error with no body. decoded says the caller decodes a 2xx's body as Dispatch's
+// JSON (requestKeyed): a stored file's bytes then answer ErrStoredFile. call reads every 2xx as it
+// came.
+func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) (int, []byte, error) {
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
 // callThrough is callKeyed sent through client, one of the HTTPClient's own.
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) (int, []byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -1350,13 +1356,13 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	if body != nil {
 		encoded, err = json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
+			return 0, nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
 		}
 	}
 	route := c.baseURL + path
 	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
+		return 0, nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
@@ -1373,7 +1379,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+		return 0, nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
 	defer response.Body.Close()
 	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
@@ -1383,21 +1389,21 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	// saved as JSON from Dispatch's answer. A keyed 2xx that names no key back keeps its own answer
 	// below, as it is decoded by nobody.
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
-		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
+		return 0, nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+		return 0, nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
 	if response.StatusCode/100 != 2 {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
 		refusal.Echoed, refusal.Replayed = echoed, replayed
-		return payload, refusal
+		return 0, payload, refusal
 	}
 	if key != "" && !echoed {
-		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
+		return 0, nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
 	}
-	return payload, nil
+	return response.StatusCode, payload, nil
 }
 
 // ErrStoredFile is a read of Dispatch's JSON that Dispatch answered with a stored file's bytes: a

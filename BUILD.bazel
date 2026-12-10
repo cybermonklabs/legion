@@ -1051,6 +1051,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
+        "//packages/envoy/internal/dispatch/workgraph:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
         "//packages/envoy/internal/docnumbers:all_files",
         "//packages/envoy/internal/dpopproof:all_files",

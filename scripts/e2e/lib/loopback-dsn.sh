@@ -35,6 +35,14 @@
 # require_loopback_env, or through run_database_url or run_database_url_env, which begin with this
 # guard's own check. The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md lists the call sites.
 #
+# A shared harness reads the DSN for every proof that makes its run, whether or not that proof read
+# it first, as lib/live-daemon-proof.sh's prerequisites (require_test_pg_dsn) and
+# lib/two-builds.sh's two_builds_prerequisites do. An entry script that builds, extracts or installs
+# anything before that run reads the DSN with this guard itself before that work, as
+# approved-version-news.sh's arguments check and busy-relaunch-delivery.sh's negative control do,
+# so a DSN the harness would refuse is refused first, with the same guard, and nothing is built for
+# a run that cannot start.
+#
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
 # inside it, so it reads the host of `postgres://u@localhost:5432@10.1.2.3/db` as localhost,
@@ -54,13 +62,17 @@
 # verification-results.sh and dispatch-claimant-delivery.sh. Dispatch opens its pool with
 # pgxpool.ParseConfig (packages/envoy/internal/dispatch/store/store.go).
 # These calls require pgx to read the same host as libpq, rather than a URL parser's different
-# interpretation. All four also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
-# again with pgx and refuses one that is not loopback
-# (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
+# interpretation. The pinned pgx does: its own pgconn/parse_url.go is written to match libpq's URI
+# parser and says so in its first comment. All four also run Dispatch with
+# DISPATCH_DEV_SIGNIN=1. Its boot reads the host again with pgx and refuses one that is not
+# loopback (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
 # packages/envoy/go.mod and packages/daemon/go.mod are the sources for the pinned pgx version,
-# with checksums in their go.sum files. A pin change affects the parser-compatibility assumption
-# of these raw-DSN proofs and the binary's rewrite check described below.
+# with checksums in their go.sum files. Nothing enforces that pin: .github/dependabot.yml covers
+# the github-actions ecosystem alone, so no automation raises pgx, and no CI job checks which pgx
+# version is in use. A raise is a deliberate edit of those files. A pin change affects the
+# parser-compatibility assumption of these raw-DSN proofs and the binary's rewrite check described
+# below.
 # Whoever changes the pin must exercise the URI and loopback cases in lib/loopback-dsn.test.ts
 # and packages/daemon/internal/testpg/testdb/testdb_test.go again.
 # The shell cases cover libpq's host reading and connection-string rebuilds.
@@ -90,7 +102,8 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md names its
+# the variable's name alone. A caller whose DSN is the whole value of an environment variable
+# calls it. The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md names its
 # callers.
 require_loopback_env() {
   local -

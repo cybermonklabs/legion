@@ -66,10 +66,14 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 }
 
 // A role the plan defines is never named as a second or later agent of another role
-// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, and its own such agent
-// is never named as a role of the deployment: an agent of each role would hold one claim. Each
-// cause is refused once, naming the role the plan defines. The control is a plan whose roles only
-// look numbered or hold another role's name, which Validate takes.
+// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, nor as the role of a
+// task's sub-owner's claim (claim.RoleSubOwner) or the agent of a task's sub-owner (SubOwnerAgent),
+// and its own such agent is never named as a role of the deployment: an agent of each role would
+// hold one claim. Each cause is refused once, naming the role the plan defines. The control is a
+// plan whose roles only look numbered, hold another role's name or hold the sub-owner's words in
+// another form, `sub-owners` among them, which Validate takes; and for the row of the role named
+// `sub-owner`, a numberedRoleRefusals that refuses only a name that starts with `sub-owner-`,
+// under which Validate takes that plan and the row fails.
 func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 	t.Parallel()
 	withBlocks := func(blocks ...string) Plan {
@@ -96,6 +100,10 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 			"the plan defines the role prober-3, the name Legion gives a second or later agent of the role prober" + held},
 		{"a role of the deployment named as a second agent of the plan's role", withBlocks("prober"), withRole("prober-2", TypeTesting),
 			"the plan defines the role prober, whose second or later agent Legion would name prober-2, the deployment's role" + held},
+		{"a role named as the agent of task f's sub-owner", withBlocks("sub-owner-f"), builtin,
+			"the plan defines the role sub-owner-f, which starts with sub-owner- as the agent of a task's sub-owner is named" + held},
+		{"a role named as the role of a task's sub-owner's claim", withBlocks("sub-owner"), builtin,
+			"the plan defines the role sub-owner, the role of a task's sub-owner's claim, whose second or later agent Legion would name sub-owner-2, as the agent of a task's sub-owner is named" + held},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if r, want := Validate(tc.plan, tc.d), []Refusal{{Reason: tc.want}}; !reflect.DeepEqual(r, want) {
@@ -103,7 +111,7 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 			}
 		})
 	}
-	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02")
+	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02", "subowner-f", "f-sub-owner", "sub-owners")
 	if r := Validate(control, withRole("checker", TypeTesting)); len(r) != 0 {
 		t.Fatalf("Validate(roles no agent of another role takes) = %+v, want none", r)
 	}
@@ -292,10 +300,10 @@ func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
 }
 
 // Legion does not carry out an element, so Validate refuses an element that names what only a task
-// carries out, `steps`, `owner` or `merges`, and a task that needs an element. It refuses a task
+// carries out, `steps`, `owner`, `merges` or `issue`, and a task that needs an element. It refuses a task
 // block whose Parent names an id that no typed block of the version holds. Each reason names the
 // block and the cause, and none says "yet": no release carries any of them out. An element that
-// names none of the three is taken, and so is a part that needs a part of its own task, a sibling.
+// names none of those attributes is taken, and so is a part that needs a part of its own task, a sibling.
 //
 // The faults are an element with steps taken, whose steps Legion never runs though the block
 // names them, and a task that waits for an element, which never ends. The controls: Places with
@@ -314,7 +322,7 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 	a := block("a", "", "steps", "implementer")
 	element := func(id, names string) string {
 		return "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
-			"Legion does not carry out an element, so an element names no steps, owner or merges, and " + id + " names " + names + "."
+			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names " + names + "."
 	}
 	for _, tc := range []struct {
 		name   string
@@ -325,17 +333,17 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 			want: []Refusal{{Task: "e1", Reason: element("e1", "steps")}}},
 		{name: "an element under an element that names owner", blocks: []Block{a, block("e1", "a"), block("e2", "e1", "owner", "architect")},
 			want: []Refusal{{Task: "e2", Reason: "task block e2 is an element of task a: it stands under e1, an element of a. " +
-				"Legion does not carry out an element, so an element names no steps, owner or merges, and e2 names owner."}}},
+				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and e2 names owner."}}},
 		{name: "an element that names merges", blocks: []Block{a, block("e1", "a", "merges", "false")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "merges")}}},
-		{name: "an element that names all three", blocks: []Block{a, block("e1", "a", "steps", "tester", "owner", "architect", "merges", "true")},
+		{name: "an element that names steps, owner and merges", blocks: []Block{a, block("e1", "a", "steps", "tester", "owner", "architect", "merges", "true")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "steps, owner and merges")}}},
 		{name: "a task that needs an element", blocks: []Block{a, block("e1", "a"), block("h", "", "steps", "implementer", "needs", needWord("a")+" "+needWord("e1"))},
 			want: []Refusal{{Task: "h", Reason: "task h needs " + needWord("e1") + ", which is an element of task a. Legion does not carry out an element, so a task cannot need one."}}},
 		{name: "a parent that names an id the version does not hold", blocks: []Block{a, block("b", "gone", "steps", "implementer", "needs", needWord("a"))},
 			want: []Refusal{{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 1 of the plan holds. " +
 				"Name a typed block of this version in parent, or leave parent out."}}},
-		{name: "an element that names none of the three", blocks: []Block{a, block("e1", "a", "needs", needWord("a"))}},
+		{name: "an element that names no task-only attribute", blocks: []Block{a, block("e1", "a", "needs", needWord("a"))}},
 		{name: "a part that needs a sibling part", blocks: []Block{block("f", "", "owner", "architect"), block("f1", "f", "steps", "implementer"),
 			block("f2", "f", "steps", "implementer", "needs", needWord("f1"))}},
 	} {

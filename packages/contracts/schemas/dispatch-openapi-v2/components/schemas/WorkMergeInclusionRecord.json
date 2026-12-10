@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "inclusion_id": {
+      "type": "string"
+    },
+    "merge_commit": {
+      "type": "string"
+    },
+    "pull_request_number": {
+      "type": "integer"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "source_heads": {},
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "inclusion_id",
+    "work_id",
+    "repository",
+    "source_heads",
+    "pull_request_number",
+    "merge_commit",
+    "recorded_at"
+  ],
+  "type": "object"
+}

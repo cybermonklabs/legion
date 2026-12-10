@@ -346,6 +346,7 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	projectPathCanonicalWork
 )
 
 // documentOwnerKind is whose documents a route's path looks a document up among by its slug or

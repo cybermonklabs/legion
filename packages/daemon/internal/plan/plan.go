@@ -141,6 +141,9 @@ type Task struct {
 	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
 	// version is compared with it (sameParent), so a running task's parent does not change.
 	ParentRef string
+	// IssueRef is the canonical issue reference a declaration binds to, kept as qualified source
+	// information, not a stored execution handle. Supported refuses it until selection is built.
+	IssueRef string
 	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
 	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
 	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
@@ -159,14 +162,15 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
-// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
-// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
+// Sinks returns the sorted IDs of the tasks of the top level that no task needs. A need is a task
+// ID (FromBlocks). Use Merging to find which tasks merge. A needed task that says it merges is in
+// Merging but not in Sinks. A part is no sink, whether or not a task needs it: the task it is a
+// part of merges its work, and a task outside that task needs the whole task, never a part of it.
 func Sinks(tasks []Task) []string {
 	needed := neededIDs(tasks)
 	var sinks []string
 	for _, task := range tasks {
-		if !needed[task.ID] {
+		if task.PartOf == "" && !needed[task.ID] {
 			sinks = append(sinks, task.ID)
 		}
 	}
@@ -231,13 +235,15 @@ type Giver string
 
 // Element is a `plan_task` block that stands under a task with no sub-owner, or under an element
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
-// out, so it names no `steps`, `owner` or `merges` (Validate).
+// out, so it names no `steps`, `owner`, `merges` or `issue` (Validate).
 type Element struct {
 	// ID is the block's id, Of the task it is an element of, and Under the block it stands
 	// directly under: Of, or an element of Of.
 	ID, Of, Under string
+	// IssueRef keeps the source even when a non-executable element names it; Validate refuses it.
+	IssueRef string
 	// Names are the attributes the block names that only a task carries out, in the order
-	// steps, owner, merges.
+	// steps, owner, merges, issue.
 	Names []string
 }
 

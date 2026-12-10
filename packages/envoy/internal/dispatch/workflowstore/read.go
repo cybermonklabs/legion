@@ -148,6 +148,31 @@ func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, erro
 	return &newest.Plan, nil
 }
 
+// PlanWriter answers the newest plan node's recorded writer at this generation,
+// or an empty session when the issue has no plan at that generation. It reads the
+// `part_of` tuples into the issue as NewestPlan does, so it costs the issue's own plans alone.
+func PlanWriter(ctx context.Context, q store.Queryer, issue string, generation int64) (string, error) {
+	rows, err := q.Query(ctx, `
+		select coalesce(n.made_by->>'id', '')
+		from workflow_tuples t
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
+			and t.from_kind = '`+KindPlan+`' and t.asserted and n.attributes->>'generation' = $2
+		order by n.made_at desc, n.id desc limit 1
+	`, issue, fmt.Sprint(generation))
+	if err != nil {
+		return "", fmt.Errorf("read the plan writer of %s at generation %d: %w", issue, generation, err)
+	}
+	writer, err := pgx.CollectOneRow(rows, pgx.RowTo[string])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the plan writer of %s at generation %d: %w", issue, generation, err)
+	}
+	return writer, nil
+}
+
 // compareRuns is the order the runs of an issue happened in: by generation, then by start, a run
 // whose start never arrived first, then by id.
 func compareRuns(left, right Step) int {

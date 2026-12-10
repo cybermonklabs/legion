@@ -170,4 +170,25 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
 	// as every row that can create no such row is (noObject).
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// A selection writes canonical work's own records: rows of canonical_works, of their bindings,
+	// reservations, selections and dispositions, and of canonical_work_operations, and the nodes of
+	// kind canonical_work and canonical_work_operation with their facts (workgraph). None is a row
+	// of a project-owned kind: the census's completeness read holds an issue, a document, an ask, a
+	// message, a comment and a block to a node in its project (graphcensus's projectKinds), and
+	// reads no canonical record. The route is served on /api/v2 alone, so no /api/v1 row answers
+	// for it: it is called with the empty body, as every row that can create no such row is
+	// (noObject). This rig's server leaves canonical entry off, as a deployment does by default,
+	// so it answers the call 409 CANONICAL_WORKFLOWS_DISABLED.
+	"POST /api/v2/work-selections": {postCall: noObject},
+	// A reservation change writes the work's row of canonical_work_reservations, the binding's
+	// manager where it is a management reservation, and its operation's row; an acknowledgement
+	// writes the pending operation's row. Each writes its facts on the canonical_work and
+	// canonical_work_operation nodes: canonical records, none a row of a project-owned kind. It
+	// is called and answered as the selection above is.
+	"POST /api/v2/work/{id}/reservations": {postCall: noObject},
+	// A transition writes its operation's row and, once every consent it needs is given, the
+	// work's binding and the management reservation that follows it, with their facts on those
+	// two kinds of node: canonical records, none a row of a project-owned kind. It is called and
+	// answered as the selection above is.
+	"POST /api/v2/work/{id}/transitions": {postCall: noObject},
 }

@@ -50,7 +50,7 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	for _, tc := range []struct {
 		block, attribute string
 		version          int
-	}{{"plan_task", "merges", 10}, {"plan_task", "parent", 6}, {"ask", "shaped", 11}, {"check", "ci_repo", 13}} {
+	}{{"plan_task", "merges", 10}, {"plan_task", "parent", 6}, {"ask", "shaped", 11}, {"check", "ci_repo", 13}, {"plan_task", "issue", 16}} {
 		t.Run(tc.block+"."+tc.attribute, func(t *testing.T) {
 			attribute := Element{Kind: AttributeElement, Block: tc.block, Name: tc.attribute}
 			if versions, declared := attribute.Versions(); !declared || versions.Since != tc.version+1 {

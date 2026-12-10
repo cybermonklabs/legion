@@ -6,6 +6,7 @@ Every entry script that sources this file differs from the others only in what i
 `busy-relaunch-delivery.sh --base-commit <rev>` makes it once over a `git archive` of that commit instead, in a subshell whose `root` is that tree, so the run's exit trap is the subshell's and the script goes on to read the run's `proof.log`.
 `left-session-claims.sh --base-commit <rev>` and `production-check-look-id.sh --base-commit <rev>` make it the same way.
 [`merger-queued-conflict.sh`](../merger-queued-conflict.md#merger-queued-conflictsh) makes it once, under the label `merger queued conflict runs`, in a subshell rather than as its last command, and hands it the driver its `plan` check built, since it reads the run's outcome and the driver's output to count the runs and judge each scenario's control.
+[`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) makes it once in a subshell rather than as its last command, under the label `composed workflows` or, for a pinned writer capture, `composed workflow writer capture`, since it then reads each named case's or form's line in the driver's output and its completion record.
 [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh) sources this file too, and makes a run of its own rather than this one: it takes this file's `begin`, `note`, `pass`, `refuse` and `fail`, `build_daemon_driver`, `require_test_pg_dsn` and `require_nats_server` (below), and the helpers this file sources (`transcript_to`, `run_verdict`, `run_end` and `go_tests_passed`).
 
 ```sh

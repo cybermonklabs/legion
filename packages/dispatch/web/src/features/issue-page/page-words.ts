@@ -1289,6 +1289,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   from_ask: "from question",
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
   invalid: "problem",
+  /** The workflow supplying the task, not the issue whose page the reader has open. */
+  issue: "source workflow",
   /** The person who kept the decision as it reads; the server writes it. */
   kept_by: "kept by",
   /** The sum of the words that person kept, which the server compares with the words now. */

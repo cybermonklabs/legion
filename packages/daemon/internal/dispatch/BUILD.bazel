@@ -8,6 +8,7 @@ go_library(
         "keyed_generated.go",
         "types.go",
         "wire.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/dispatch",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -24,10 +25,12 @@ go_test(
     srcs = [
         "artifact_changes_test.go",
         "broker_test.go",
+        "client_issue_test.go",
         "client_plan_test.go",
         "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
+        "composed_previous_reader_test.go",
         "credential_tail_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",
@@ -39,6 +42,7 @@ go_test(
         "resolved_test.go",
         "review_kind_test.go",
         "unreachable_test.go",
+        "work_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep

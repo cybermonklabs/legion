@@ -580,6 +580,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -675,6 +676,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
+            - '**/packages/envoy/internal/dispatch/workgraph/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
@@ -819,6 +821,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1078,6 +1081,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1239,6 +1243,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1382,6 +1387,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1582,6 +1588,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1734,6 +1741,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1891,6 +1899,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/workgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -2084,6 +2093,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
+            - '**/packages/envoy/internal/dispatch/workgraph/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
@@ -2229,6 +2239,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
+            - '**/packages/envoy/internal/dispatch/workgraph/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'

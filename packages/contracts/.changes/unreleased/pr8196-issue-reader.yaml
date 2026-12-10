@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Block schema 17 adds the scalar kind `issue` and its generated `BlockAttributeIssue` constant. `plan_task.issue` preserves exactly one canonical `dispatch://<KEY>`, including another issue, and stays uncreatable until schema 18. A document declaration creates no execution assignment.
+time: 2026-12-08T12:31:15Z
+custom:
+    Issue: pr8196

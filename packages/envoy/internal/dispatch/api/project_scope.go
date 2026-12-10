@@ -174,6 +174,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathCanonicalWork:
+		return s.projectOfCanonicalWork, true
 	}
 	return nil, false
 }

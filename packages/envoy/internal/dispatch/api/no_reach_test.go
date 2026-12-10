@@ -838,8 +838,9 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue, and the read of a
-// source map the one map threeBadRequests' store of the dashboard builds' files holds.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue, the read of a
+// source map the one map threeBadRequests' store of the dashboard builds' files holds, and the
+// read of a canonical work operation the selection that registered the issue's original workflow.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -857,6 +858,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
+		{"/work-operations/{operation}", "/work-operations/" + owned.workOperation},
 		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
@@ -951,6 +953,9 @@ type crossProject struct {
 	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
 	// repository the read of deploys is sent, so that read answers a row.
 	deployRepo string
+	// workOperation is the id of the canonical work operation seedTwoProjects commits on the
+	// project's issue: the operation the read of one by its id is sent, so that read answers a row.
+	workOperation string
 	// The nodes of the reasoning kinds under the project's issue, each by its
 	// dispatch:// address and its store id: a trade-off analysis on the spec, at proposed; a
 	// pre-mortem on the spec; and a constraint under the issue.
@@ -966,13 +971,14 @@ func (node lensOrConstraint) storeAddress() string {
 }
 
 // seedTwoProjects writes one project with an issue, a document of the issue (design.md), a
-// comment, an ask, a message, a run of a step of the issue and a run of its retro, a project
-// document at two versions and a block of each document, a lens of each of two kinds and a
-// constraint, an architecture source, a spec source, and the Legion daemon it names with a read of
-// it; a second project with an issue, which the cross-project probe addresses them under; one
-// priority, which belongs to neither project and is read at its own id; and one deploy of a
-// repository, which belongs to no project and is read by its repository. Under the second
-// project's key the probe sends each route the object of the first its path names
+// comment, an ask, a message, a run of a step of the issue and a run of its retro, a plan and the
+// canonical work operation that registers the issue's original workflow at that plan's
+// generation, a project document at two versions and a block of each document, a lens of each of
+// two kinds and a constraint, an architecture source, a spec source, and the Legion daemon it
+// names with a read of it; a second project with an issue, which the cross-project probe addresses
+// them under; one priority, which belongs to neither project and is read at its own id; and one
+// deploy of a repository, which belongs to no project and is read by its repository. Under the
+// second project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write, the
 // retro's run to the rating write, the architecture source's repository to the source's removal
@@ -1024,9 +1030,16 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	// another project's key the refusal of an id outside that key.
 	owned.retro = uuid.NewString()
 	putStepOK(t, handler, issue.Key, owned.retro, withFields(retroIdentity(daemonSessionOf("TEST"), 1), map[string]any{"started_at": stepStart}))
-	// The plan of a run of the issue, written the same way (putPlanRecordOK).
+	// The plan of a run of the issue, written the same way (putPlanRecordOK), at generation 1.
 	owned.plan = uuid.NewString()
 	putPlanRecordOK(t, handler, issue.Key, owned.plan, defaultPlanBody(daemonSessionOf("TEST"), 1))
+	// A canonical work operation: the committed selection that registers the issue's original
+	// workflow, at that plan's generation, as the issue's own composition. Its writer is alice,
+	// whom the read of an operation by its id answers, as it answers each of the operation's
+	// participants; at a placeholder id that read answers 404, and its traversal probe would read
+	// nothing. See commitOriginalWorkflow's doc for why this server's registering write uses
+	// workgraph's writers instead of POST /api/v2/work-selections.
+	owned.workOperation = commitOriginalWorkflow(t, database, issue.Key, 1, "alice").OperationID
 	document := createProjectDocument(t, handler, "TEST", "Notes", "# Notes\n\nA passage of the project's own document.\n")
 	owned.document, owned.documentSlug = document.ID, document.Slug
 	// A second version of the project document: what changed between two of its versions is a

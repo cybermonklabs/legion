@@ -86,15 +86,16 @@ func newRouteTour(t *testing.T) *routeTour {
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:       true,
-		envoyURL:        listenerURL,
-		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:   githubURL,
-		agentSecretsURL: secrets.server.URL,
-		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		agentStream:     agentStream,
-		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets: holdingSourceMap(tourSourceMap),
+		testHooks:                 true,
+		canonicalWorkflowsEnabled: true,
+		envoyURL:                  listenerURL,
+		app:                       &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		githubAPIBase:             githubURL,
+		agentSecretsURL:           secrets.server.URL,
+		brokerTokens:              stubBrokerTokens(t, brokerTokens),
+		agentStream:               agentStream,
+		rewriteDefine:             NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		dashboardAssets:           holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {

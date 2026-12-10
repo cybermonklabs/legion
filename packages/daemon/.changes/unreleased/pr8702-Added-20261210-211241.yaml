@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The daemon's plan package names the agent of a task's sub-owner from the task's id: `sub-owner-` and the task's slug, or `sub-owner-` and the 14-character hashed slug where the slug is longer than 22 bytes, so the name stays within the 32-byte bound of an agent's name.
+    The configuration loader refuses a role of `roles` whose name starts with `sub-owner-`: a step of that role would take the claim of a task's sub-owner agent.
+    The `roles` key's reference names that reserved prefix.
+    The plan package's Validate refuses a task that names both steps and a sub-owner, a sub-owner whose role neither the deployment nor the plan defines (the merger among them), and two tasks whose sub-owners' agents take one name, naming the second task in id order and the first.
+    Validate refuses a plan role named `sub-owner` or starting with `sub-owner-`: an agent of that role would take the name, and so the claim, of a task's sub-owner agent.
+    This release still refuses every plan with `owner`, so these reasons come beside that refusal, and no sub-owner runs yet.
+time: 2026-12-10T21:12:41Z
+custom:
+    Issue: pr8702

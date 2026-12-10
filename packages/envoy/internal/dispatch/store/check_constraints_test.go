@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -74,6 +75,12 @@ var checkKinds = map[string]checkClass{
 	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
 	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
+	"canonical_work_dispositions.canonical_work_dispositions_kind_check":       words("workgraph.DispositionKinds", goWords(&workgraph.DispositionKinds), false),
+	"canonical_work_operations.canonical_work_operations_operation_kind_check": words("workgraph.OperationKinds", goWords(&workgraph.OperationKinds), false),
+	"canonical_work_operations.canonical_work_operations_status_check":         words("workgraph.OperationStatuses", goWords(&workgraph.OperationStatuses), false),
+	"canonical_work_reservations.canonical_work_reservations_kind_check":       words("workgraph.ReservationKinds", goWords(&workgraph.ReservationKinds), false),
+	"canonical_work_reservations.canonical_work_reservations_state_check":      words("workgraph.ReservationStates", goWords(&workgraph.ReservationStates), false),
+	"canonical_works.canonical_works_kind_check":                               words("workgraph.WorkKinds", goWords(&workgraph.WorkKinds), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),

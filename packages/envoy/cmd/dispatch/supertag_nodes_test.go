@@ -99,9 +99,12 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 
 // closedSupertags is the root's closed list of types (R21 of the parent change's specification
 // and R6 of this change's): the twenty-seven this change creates, `lens_kind`, which the change
-// that moves lenses and lens kinds adds (migration 20261123174710), and `plan_role`, the typed
-// block of a role an owner's plan defines, which the type migration
-// 20261201075933_graph_supertags_plan_role adds, twenty-nine in all. `proposed` is a value of a
+// that moves lenses and lens kinds adds (migration 20261123174710), `plan_role`, the typed block
+// of a role an owner's plan defines, which the type migration
+// 20261201075933_graph_supertags_plan_role adds, and `canonical_work` and
+// `canonical_work_operation`, the types of a canonical work's node and of a canonical work
+// operation's node, neither a block type, which the type migration
+// 20261209063000_graph_supertags_canonical_work adds, thirty-one in all. `proposed` is a value of a
 // node's state and no type, and the role is the agent, so neither is a supertag. The store holds
 // one supertag node for each and no other. Each later change that creates a kind adds it to this
 // list in its own pull request: the change that moves issues and their documents adds `query` and
@@ -112,7 +115,8 @@ var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
+	"page", "interaction", "delivery_attempt", "component", "canonical_work",
+	"canonical_work_operation", "supertag", "attribute",
 }
 
 // TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt proves that a type is data: the seed

@@ -167,6 +167,13 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	default:
 		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
 	}
+	switch value := env.get("DISPATCH_CANONICAL_WORKFLOWS_ENABLED"); value {
+	case "", "false":
+	case "true":
+		boot.CanonicalWorkflowsEnabled = true
+	default:
+		return bootConfig{}, fmt.Errorf("DISPATCH_CANONICAL_WORKFLOWS_ENABLED=%q (expected true, false or unset)", value)
+	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	if err != nil {
 		return bootConfig{}, err

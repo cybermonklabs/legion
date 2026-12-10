@@ -419,9 +419,10 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
+// MergingTask is the task of p whose work is the issue's that merges: the one task of the top level
+// no task needs (plan.Sinks, which leaves each part out by its PartOf), whatever the plan's count
+// of tasks, and none (false) where the plan holds no task, or more than one task no task needs,
+// which plan.Supported refuses. It is the one rule by which
 // the record reads the task that merges: the read of an issue's merge pull request
 // (MergePullRequest), the task that takes the issue's branch before its start
 // (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
@@ -430,7 +431,7 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
-		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs, PartOf: row.PartOf}
 	}
 	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
 		return sinks[0], true

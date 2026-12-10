@@ -100,6 +100,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedCanonicalWork(t)
 	awaitSettledDocuments(t, world.raw)
 	// Every room the seed's writes opened, closed before the drive, once their settlements are
 	// done: the document service evicts an idle room a minute after its last write, on its own
@@ -128,11 +129,12 @@ func newDriveRig(t *testing.T) *driveWorld {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:         raw,
-		tracer:        world.tracer,
-		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: world.github.serve(t),
+		store:                     raw,
+		tracer:                    world.tracer,
+		testHooks:                 true,
+		canonicalWorkflowsEnabled: true,
+		app:                       &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase:             world.github.serve(t),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),

@@ -86,6 +86,39 @@ type InteractionAttributes struct {
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }
 
+// The kind and supertag of a canonical work's node and of a canonical work operation's node, as
+// migration 20261209063000 declares the two supertags (workgraph's KindNode and KindOperationNode).
+const (
+	KindCanonicalWork          = "canonical_work"
+	KindCanonicalWorkOperation = "canonical_work_operation"
+)
+
+// CanonicalWorkAttributes is what a canonical work's row carries (workgraph's ensureWork): the
+// kind and origin of the work and the definition document and version it was created with, as its
+// canonical_works row holds them. A workflow's origin block is the empty text. The generation and
+// the version are written as their decimal text, since every attribute a row carries is a string
+// attribute of its type (AttributeTuples).
+type CanonicalWorkAttributes struct {
+	WorkKind           string `json:"work_kind"`
+	OriginIssue        string `json:"origin_issue"`
+	OriginBlock        string `json:"origin_block"`
+	OriginGeneration   int64  `json:"origin_generation,string"`
+	DefinitionDocument string `json:"definition_document"`
+	DefinitionVersion  int    `json:"definition_version,string"`
+}
+
+func (CanonicalWorkAttributes) HasSupertag(name string) bool { return name == KindCanonicalWork }
+
+// CanonicalWorkOperationAttributes is what a canonical work operation's row carries (workgraph's
+// writeOperationGraph): the kind of decision the operation records.
+type CanonicalWorkOperationAttributes struct {
+	OperationKind string `json:"operation_kind"`
+}
+
+func (CanonicalWorkOperationAttributes) HasSupertag(name string) bool {
+	return name == KindCanonicalWorkOperation
+}
+
 // attributeShape is an attribute struct as a node read decodes a row into it: the supertags the
 // struct declares and the strict decode of a row into it (attributeShapeOf). A read picks the shape
 // for the supertag of each node it reads (shapePick) and decodes through it (decodeNodeAttributes).
@@ -118,6 +151,7 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
+	attributeShapeOf[CanonicalWorkAttributes]{}, attributeShapeOf[CanonicalWorkOperationAttributes]{},
 }
 
 // AttributeStructsDeclaring answers how many of this package's attribute structs declare supertag

@@ -367,6 +367,8 @@ type testServerOptions struct {
 	// the person scope nor the legion-status scope. False is the deployment that has not turned
 	// it on, which every test but legion_status_scope_test.go's runs as.
 	legionStatusScope bool
+	// canonicalWorkflowsEnabled is the explicit opt-in; the default fixture stays off.
+	canonicalWorkflowsEnabled bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -600,31 +602,32 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
 		// (horizontest.WaitInProcess).
-		HorizonStallAfter:      horizontest.StallWarning,
-		HorizonWarnEvery:       horizontest.StallWarning,
-		OIDC:                   options.oidc,
-		BrokerTokens:           brokerTokens,
-		AgentSecretsURL:        options.agentSecretsURL,
-		AgentSecretsTokenFile:  agentSecretsTokenFile,
-		AgentStream:            options.agentStream,
-		AgentPublisher:         agentPublisher,
-		Embedder:               options.embedder,
-		Answerer:               options.answerer,
-		Files:                  options.files,
-		DashboardEntry:         options.dashboardEntry,
-		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
-		BuildCommit:            options.buildCommit,
-		QuestionMapETagKeys:    questionMapKeys,
-		DashboardAssets:        options.dashboardAssets,
-		OutboxPublishes:        options.outboxPublishes,
-		Metrics:                options.metrics,
-		LegionStatusScope:      options.legionStatusScope,
-		SearchHedgeAfter:       options.searchHedgeAfter,
-		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
-		ListenerRosterUncached: options.listenerRosterUncached,
-		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
-		Clock:                  options.clock,
+		HorizonStallAfter:         horizontest.StallWarning,
+		HorizonWarnEvery:          horizontest.StallWarning,
+		OIDC:                      options.oidc,
+		BrokerTokens:              brokerTokens,
+		AgentSecretsURL:           options.agentSecretsURL,
+		AgentSecretsTokenFile:     agentSecretsTokenFile,
+		AgentStream:               options.agentStream,
+		AgentPublisher:            agentPublisher,
+		Embedder:                  options.embedder,
+		Answerer:                  options.answerer,
+		Files:                     options.files,
+		DashboardEntry:            options.dashboardEntry,
+		RewriteDefine:             options.rewriteDefine,
+		TestModels:                options.testModels,
+		BuildCommit:               options.buildCommit,
+		QuestionMapETagKeys:       questionMapKeys,
+		DashboardAssets:           options.dashboardAssets,
+		OutboxPublishes:           options.outboxPublishes,
+		Metrics:                   options.metrics,
+		LegionStatusScope:         options.legionStatusScope,
+		CanonicalWorkflowsEnabled: options.canonicalWorkflowsEnabled,
+		SearchHedgeAfter:          options.searchHedgeAfter,
+		ParentStatusRule:          ParentStatusRule{on: options.parentStatusRule},
+		ListenerRosterUncached:    options.listenerRosterUncached,
+		MergeWindowQueueCaps:      options.mergeWindowQueueCaps,
+		Clock:                     options.clock,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

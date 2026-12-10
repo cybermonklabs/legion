@@ -2816,9 +2816,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
   A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
   It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 and creates it from version 16, so it refuses a write that adds `plan_role` to a document not already holding it, as a build of version 13 or 14 does.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 16, so it refuses a write that adds `ci_repo` to a document that does not already hold it, as a build of version 14 does.
+  This build reads the typed block `plan_role` from version 13 but defers creation to version 18.
+  It refuses a write that adds `plan_role` to a document not already holding it, as versions 13 through 15 do.
+  It reads `check`'s `ci_repo` from version 14 but defers creation to version 18.
+  It refuses a write that adds `ci_repo` to a document not already holding it, as versions 14 and 15 do.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
+  Manifest version 17, this reader release, defers both from 16 to 18 rather than activating them.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -6211,9 +6214,25 @@ It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the 
 Migration `20261201081635` requires `20261201075933` to be applied first, for the order of the versions: it moves every block type from 13 to 14, writing on each type node the attributes `20261201075933` left on it but the version.
 It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same bounded shape.
 It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
-Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
+Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
+
+Migration `20261208121500_graph_supertags_plan_task_issue` adds `plan_task.issue` as the scalar kind `issue`, read from schema 17 and created from 18.
+Its only value form is canonical `dispatch://<KEY>`: no document, block, ask, tab, suffix or version pin.
+It may name a different child issue; document writing creates no execution assignment.
+Schema 16 is reserved by a separate writer release; schema versions need not be contiguous.
+This release activates neither `plan_role` nor `check.ci_repo`, and defers both to creation version 18.
+Each later unrelated schema raise must defer every still-unactivated element, including `issue`, to that raise's version plus one.
+The canonical execution writers have a separate release and are not enabled by this document attribute.
+
+The migration uses literal bounded inserts and primary-key updates and preserves `ask.waits_on_person`.
+It reads and rewrites no existing application row.
+`TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt` compares the new node with the file.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` applies it with every other migration after the backfill over a backfilled store, then checks the resulting schema and that the backfilled rows stand.
+The pre-backfill replay list stays unchanged: this new migration runs once.
+Roll back the image alone, leaving the additive nodes, tuples and migration record intact.
+An older build filters the unknown attribute before validating the schema and refuses stored documents that hold it with `409 DOC_NEWER_CONTENT`; never run an incapable writer over activated data.
 
 ### The view over the store
 
@@ -11117,7 +11136,8 @@ Each item below names a status and code, then its meaning.
   Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
   an edit elsewhere in a document never meets another writer's block.
   A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-  This build creates no `ci_repo`, which block schema version 16 creates, so it holds the rules of `ci_repo` in a document that already holds one.
+  This build creates no `ci_repo`, whose creation stays deferred to block schema version 18.
+  It applies the rules of `ci_repo` to a document that already holds one.
   A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`

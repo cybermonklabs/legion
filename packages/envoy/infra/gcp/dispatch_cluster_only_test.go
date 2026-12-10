@@ -177,6 +177,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
 		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
 		{"legionStatusScope", func(a *gcp.DispatchArgs) { a.LegionStatusScope = true }},
+		{"canonicalWorkflowsEnabled", func(a *gcp.DispatchArgs) { a.CanonicalWorkflowsEnabled = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},

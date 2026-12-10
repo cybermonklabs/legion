@@ -119,13 +119,13 @@ async function listDocumentBlocks(
         ? `anchored comments and asks ${leftOutWords(asOf)}`
         : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
     lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
-    // Every pointer a typed block holds, in the order its type declares them: a reader follows
-    // these between documents, and a `block[]` attribute a type declares later must not go
-    // silently unprinted. A pointer is what the schema declares `block[]`, never what reads like
-    // one: a check's `run` may quote a `dispatch://` URL, and it is a command, not a pointer.
-    // Every attribute of a block is in `dispatch read` of its reference.
+    // Every block[] pointer and issue scalar, in the order its type declares them, so a later
+    // reference attribute does not go silently unprinted. The kind comes from the schema, not
+    // from text that looks like a reference: a check's run may quote a dispatch:// URL, but is
+    // a command. An issue scalar names a source workflow, not a block or execution assignment.
+    // Every block attribute is also in dispatch read of the block's reference.
     for (const attribute of block.attributes ?? []) {
-      if (attribute.kind === "block[]" && attribute.value !== "") {
+      if ((attribute.kind === "block[]" || attribute.kind === "issue") && attribute.value !== "") {
         lines.push(`${indent}  ${attribute.name}: ${attribute.value}`);
       }
     }

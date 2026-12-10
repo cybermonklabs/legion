@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issue",
+    "check",
+    "version"
+  ],
+  "type": "object"
+}

@@ -262,7 +262,15 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					after := databaseFingerprint(t, tour.database)
+					if request.As.Broker != nil {
+						// A broker token spends its proof before any refusal: that insert is the
+						// credential's replay guard (read_classes.go's readWritesNothing), not a
+						// write of the refused request.
+						delete(before, "dpop_proofs")
+						delete(after, "dpop_proofs")
+					}
+					assertUnchanged(t, step.name()+" with an undeclared key", before, after)
 				}
 			})
 		}

@@ -835,7 +835,7 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 
 // stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
 // reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
+// out of listening (unlisten), unless the socket is closed already. It answers whether it
 // reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
 // true at once when d.command is nil: before a start set it, after a start whose server exited
 // before it was ready, and after a stop.
@@ -859,8 +859,18 @@ func (d *scratchDispatch) stop() bool {
 		d.t.Error("scratch Dispatch did not stop after SIGINT")
 		clean = false
 	}
-	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
-	// this one, and both calls below answer EBADF, which they ignore.
+	if !d.unlisten() {
+		clean = false
+	}
+	return clean
+}
+
+// unlisten clears SO_REUSEADDR on the port's socket and takes it out of listening (ownPort), and
+// answers whether it reported no error. At the test's end the socket is closed already, since
+// ownPortSocket's cleanup runs before the one that stops the server, and both calls answer EBADF,
+// which they ignore.
+func (d *scratchDispatch) unlisten() bool {
+	clean := true
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)

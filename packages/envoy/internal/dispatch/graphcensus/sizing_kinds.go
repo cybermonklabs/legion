@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,10 +33,12 @@ const (
 // write appends, and how many such writes the database's own history holds inside the window.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
-// Every term a table can count reads tables that exist before this branch's first migration, so
-// the sizing reads the same history on a database the store does not exist in yet, which is the
-// database R4 takes its readings from. Where a writer's tuples vary from one write to the next,
-// each fact is a term of its own, counted over the writes that state it: a comment states its
+// Historical terms read tables that predate the graph store, so sizing also runs
+// before that store exists. The canonical-work terms instead measure committed
+// creations and tuples in their own tables, only when those tables exist. An absent
+// table contributes zero, not an assumed rate; a failed read is an error.
+// Where a writer's tuples vary from one write to the next, each fact is a term of
+// its own, counted over the writes that state it: a comment states its
 // node and three base attributes always - its visibility, its state, and its project or the
 // parties it is between - and an authored_by, an anchored_to, an owned_by and its
 // author's aliases only where its row names each. A person, a session, a role and a role's page
@@ -68,6 +71,10 @@ type StoreKind struct {
 	// sizingWritesWith names, and empty for the term replayParents counts and for an assumed
 	// term.
 	count string
+	// table is the table count reads where a database the sizing runs on may not hold it yet, and
+	// empty where every such database holds what count reads. A term whose table the database
+	// does not hold counts zero (readStoreKinds).
+	table string
 }
 
 // movedParents is the name of the term no statement can count: a block's parent is the nesting
@@ -127,6 +134,26 @@ const movedParents = "block_parent_moved"
 // term counts already.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
+		Name: "canonical_work", MovedBy: movedHere, Tuples: 1,
+		Driver: "graph_tuples.at in the window, each canonical_work tuple actually appended; zero before the graph store exists",
+		table:  "graph_tuples",
+		count:  `(select count(*) from graph_tuples where from_kind = '` + graphstore.KindCanonicalWork + `' and at > ` + sizingWindow + `)`,
+	}, {
+		Name: "canonical_work_created", MovedBy: movedHere, Nodes: 1,
+		Driver: "canonical_works.created_at in the window, one node for each original work created; zero before canonical work exists",
+		table:  "canonical_works",
+		count:  `(select count(*) from canonical_works where created_at > ` + sizingWindow + `)`,
+	}, {
+		Name: "canonical_work_operation", MovedBy: movedHere, Tuples: 1,
+		Driver: "graph_tuples.at in the window, each canonical_work_operation tuple actually appended; zero before canonical work exists",
+		table:  "graph_tuples",
+		count:  `(select count(*) from graph_tuples where from_kind = '` + graphstore.KindCanonicalWorkOperation + `' and at > ` + sizingWindow + `)`,
+	}, {
+		Name: "canonical_work_operation_created", MovedBy: movedHere, Nodes: 1,
+		Driver: "canonical_work_operations.created_at in the window, one node for every durable operation, including a refused first selection",
+		table:  "canonical_work_operations",
+		count:  `(select count(*) from canonical_work_operations where created_at > ` + sizingWindow + `)`,
+	}, {
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
 		count:  `(select count(*) from sized_comments)`,
@@ -667,16 +694,28 @@ var sizingWritesWith = `
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, and an assumed term from the writes it is assumed at.
+// moved parents by replayParents, and an assumed term from the writes it is assumed at. A term
+// whose table the database does not hold yet keeps the zero writes it starts at.
 func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err
 	}
 	kinds := storeKinds()
+	tables := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		if kind.table != "" {
+			tables = append(tables, kind.table)
+		}
+	}
+	var missing []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(wanted.name), '{}') from unnest($1::text[]) wanted (name)
+		where to_regclass(wanted.name) is null`, tables).Scan(&missing); err != nil {
+		return nil, fmt.Errorf("read which tables the sizing's terms count are missing: %w", err)
+	}
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
 	for index := range kinds {
-		if kinds[index].count == "" {
+		if kinds[index].count == "" || slices.Contains(missing, kinds[index].table) {
 			continue
 		}
 		counts = append(counts, kinds[index].count)

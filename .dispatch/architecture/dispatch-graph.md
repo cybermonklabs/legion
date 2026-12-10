@@ -7,6 +7,7 @@ paths:
   - packages/envoy/internal/dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
+  - packages/envoy/internal/dispatch/workgraph
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
   - packages/envoy/internal/dispatch/decisionread
   - packages/envoy/dispatchwire/graph

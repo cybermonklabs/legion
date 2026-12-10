@@ -3946,9 +3946,9 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints a typed block's pointers, and not a value that reads like one", async () => {
+  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
     const task =
-      ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1"}\nSort the asks.\n:::';
+      ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
     // declares it a string, so the listing reads it as text: only what the schema declares
     // block[] is a pointer.
@@ -4002,6 +4002,7 @@ describe("executeDispatchTool", () => {
                   value: "dispatch://DSP-8/artifact/plan-md#b-t1",
                   kind: "block[]",
                 },
+                { name: "issue", value: "dispatch://DSP-9", kind: "issue" },
               ],
             },
             {
@@ -4041,6 +4042,7 @@ describe("executeDispatchTool", () => {
         't2 plan_task (sha256:t2; 0 comments, 0 asks): :::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="…',
         "  serves: dispatch://DSP-8/spec#b-r1",
         "  needs: dispatch://DSP-8/artifact/plan-md#b-t1",
+        "  issue: dispatch://DSP-9",
       ].join("\n")
     );
     // The check's own pointer is printed, and nothing else of it: the line after its serves is

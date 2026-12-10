@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Parts are excluded from a plan's merge endpoints, and stored merge selection preserves their parentage.
+time: 2026-12-10T20:12:51Z
+custom:
+    Issue: pr8702

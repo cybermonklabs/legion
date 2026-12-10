@@ -1157,6 +1157,385 @@ type Caller struct {
 	Owner   *string `json:"owner"`
 }
 
+// WorkProtocolVersion is the one canonical-work protocol this daemon speaks: the protocol_version
+// GET /api/v2/work-capability must answer for Dispatch to grant canonical entry
+// (HTTPClient.WorkCapability), Dispatch's own workgraph.ProtocolVersion. No mechanism shares a
+// value between this module and Dispatch's, so the two change together.
+const WorkProtocolVersion = 1
+
+// WorkEntry is canonical-work entry as one read of GET /api/v2/work-capability grants it
+// (HTTPClient.WorkCapability). Only that read grants entry: a WorkEntry made any other way,
+// the zero value among them, grants none. An unavailable read is no permission to activate work.
+type WorkEntry struct {
+	granted bool
+	// why is the reason a read that grants no entry met, zero where the read grants it.
+	why WorkUnavailable
+}
+
+// Granted says whether the read grants canonical entry: Dispatch answered 200 with the object
+// {"protocol_version": WorkProtocolVersion, "enabled": true}.
+func (e WorkEntry) Granted() bool { return e.granted }
+
+// Unavailable is why the read grants no entry, nil where it grants entry. A WorkEntry no read
+// made names WorkEntryNoAnswer.
+func (e WorkEntry) Unavailable() *WorkUnavailable {
+	if e.granted {
+		return nil
+	}
+	why := e.why
+	if why.Reason == "" {
+		why = WorkUnavailable{Reason: WorkEntryNoAnswer, Detail: "no read of Dispatch's canonical-work capability made this entry"}
+	}
+	return &why
+}
+
+// WorkUnavailable is why a read of Dispatch's canonical-work capability grants no entry: Reason
+// names its class, and Detail what the read met, as a log line names it. Detail never holds the
+// credential: a failure that got no answer is named through redact.RequestError, as every request
+// of the client names one, and an answer is named by its status, its code and Dispatch's message.
+// It is an error, so WorkGuard answers it in place of the write it did not send. A caller holds
+// it as a wait and ends that wait by reading the capability again: each reason is Dispatch's to
+// change, by its reachability, its release or its entry setting.
+type WorkUnavailable struct {
+	Reason WorkUnavailableReason
+	Detail string
+}
+
+func (u *WorkUnavailable) Error() string {
+	return "Dispatch grants no canonical-work entry (" + string(u.Reason) + "): " + u.Detail
+}
+
+// WorkUnavailableReason is the class of a WorkUnavailable.
+type WorkUnavailableReason string
+
+// The reasons a capability read grants no entry: no answer came back (a transport failure or the
+// read's timeout); Dispatch answered a status other than 200 (an outage, a refusal, or a
+// Dispatch that does not serve the route, whose router answers 404); the answer's body is not one
+// JSON object; the object has no protocol_version or no enabled member, or one that is null;
+// Dispatch speaks another protocol version than WorkProtocolVersion; and Dispatch's entry setting
+// is off (enabled false).
+const (
+	WorkEntryNoAnswer      WorkUnavailableReason = "no_answer"
+	WorkEntryNotOK         WorkUnavailableReason = "not_ok"
+	WorkEntryMalformed     WorkUnavailableReason = "malformed"
+	WorkEntryMissingMember WorkUnavailableReason = "missing_member"
+	WorkEntryIncompatible  WorkUnavailableReason = "incompatible"
+	WorkEntryDisabled      WorkUnavailableReason = "disabled"
+)
+
+// WorkSource names one original public workflow or task, as Dispatch's canonical-work writes take
+// it (its canonicalWorkSource): Kind is WorkKindWorkflow or WorkKindTask, Issue the issue it
+// originates on, Block the plan block a task is, Generation the issue's plan generation, and the
+// definition the document and version that plan was read from. It never names a daemon's private
+// task or run. A workflow names no block, and a workflow with no plan no definition. The types of
+// the canonical-work writes below are Dispatch's request shapes as they stand, field for field
+// (packages/envoy/internal/dispatch/api/work_types.go); no mechanism shares them between this
+// module and Dispatch's, so the spellings change together. None carries an actor: the credential
+// alone proves the session that writes.
+type WorkSource struct {
+	Kind               string `json:"kind"`
+	Issue              string `json:"issue"`
+	Block              string `json:"block"`
+	Generation         int64  `json:"generation"`
+	DefinitionDocument string `json:"definition_document"`
+	DefinitionVersion  int    `json:"definition_version"`
+}
+
+// The kinds of an original's WorkSource and its WorkRecord, as Dispatch spells them.
+const (
+	WorkKindWorkflow = "workflow"
+	WorkKindTask     = "task"
+)
+
+// WorkSourceVersion is one source version a selection selects: the issue, its plan generation,
+// and the document and version that plan was read from.
+type WorkSourceVersion struct {
+	Issue      string `json:"issue"`
+	Generation int64  `json:"generation"`
+	Document   string `json:"document"`
+	Version    int    `json:"version"`
+}
+
+// WorkAgreedCheck is one check a selection's participants agreed on: the issue it checks, the
+// check's block id there, and the check's version, 1 or more. Dispatch refuses an agreed check
+// with a blank issue or check, or a version below 1.
+type WorkAgreedCheck struct {
+	Issue   string `json:"issue"`
+	Check   string `json:"check"`
+	Version int    `json:"version"`
+}
+
+// WorkBindingInput binds one original to a contextual view issue: the source writer whose
+// consent the original's changes need, and its manager, a session with the claim it manages the
+// work by (a claim-owner issue and an opaque reference), or no manager at all.
+type WorkBindingInput struct {
+	Source               WorkSource `json:"source"`
+	ViewIssue            string     `json:"view_issue"`
+	ContainingWorkflowID *string    `json:"containing_workflow_id"`
+	SourceWriter         string     `json:"source_writer"`
+	ManagerSession       string     `json:"manager_session"`
+	ManagerClaim         string     `json:"manager_claim"`
+	ManagerClaimIssue    string     `json:"manager_claim_issue"`
+	AssignedAllocation   string     `json:"assigned_allocation"`
+}
+
+// WorkDispositionInput cancels a bound original or transfers it to a destination workflow, with
+// its owner's reason.
+type WorkDispositionInput struct {
+	WorkID            string          `json:"work_id"`
+	Kind              string          `json:"kind"`
+	Reason            string          `json:"reason"`
+	ArchivalRefs      json.RawMessage `json:"archival_refs"`
+	DestinationWorkID *string         `json:"destination_work_id"`
+}
+
+// WorkReservationChange is one reservation a selection acquires, consumes or releases, at its
+// exact expected revision.
+type WorkReservationChange struct {
+	WorkID           string `json:"work_id"`
+	Kind             string `json:"kind"`
+	Action           string `json:"action"`
+	ExpectedRevision int64  `json:"expected_revision"`
+	HolderSession    string `json:"holder_session"`
+	HolderClaim      string `json:"holder_claim"`
+	HolderClaimIssue string `json:"holder_claim_issue"`
+	Allocation       string `json:"allocation"`
+	StepRef          string `json:"step_ref"`
+}
+
+// WorkSelection is the body of POST /api/v2/work-selections (HTTPClient.PostWorkSelection): under
+// the durable operation OperationID and its prepared source state, the composition workflow's
+// selection of source versions, with the bindings, reservations and dispositions it commits
+// together, each at its expected revision, and the agreed checks it adds, none where it names
+// none. A nil SelectedVersions is sent as the empty selection it means, [], since Dispatch refuses
+// a null one.
+type WorkSelection struct {
+	OperationID                 string                  `json:"operation_id"`
+	PreparedState               json.RawMessage         `json:"prepared_state"`
+	Composition                 WorkSource              `json:"composition"`
+	CompositionIssue            string                  `json:"composition_issue"`
+	ExpectedCompositionRevision int64                   `json:"expected_composition_revision"`
+	SelectedVersions            []WorkSourceVersion     `json:"selected_versions"`
+	ExpectedManagementRevisions map[string]int64        `json:"expected_management_revisions"`
+	AgreedVerification          []WorkAgreedCheck       `json:"agreed_verification,omitempty"`
+	Bindings                    []WorkBindingInput      `json:"bindings"`
+	Reservations                []WorkReservationChange `json:"reservations"`
+	Dispositions                []WorkDispositionInput  `json:"dispositions"`
+}
+
+// WorkReservation is the body of POST /api/v2/work/{id}/reservations
+// (HTTPClient.PostWorkReservation): one reservation change of the original, or, with the action
+// acknowledge, the participant's consent to the pending operation OperationID whose intent digest
+// is Digest.
+type WorkReservation struct {
+	OperationID      string          `json:"operation_id"`
+	PreparedState    json.RawMessage `json:"prepared_state"`
+	Kind             string          `json:"kind"`
+	Action           string          `json:"action"`
+	ExpectedRevision int64           `json:"expected_revision"`
+	HolderSession    string          `json:"holder_session"`
+	HolderClaim      string          `json:"holder_claim"`
+	HolderClaimIssue string          `json:"holder_claim_issue"`
+	Allocation       string          `json:"allocation"`
+	StepRef          string          `json:"step_ref"`
+	Digest           string          `json:"digest"`
+}
+
+// WorkTransition is the body of POST /api/v2/work/{id}/transitions
+// (HTTPClient.PostWorkTransition): at its expected management revision, a change of the bound
+// original, each change one it names: a handover to the manager it names, ParentChange,
+// AllocationChange, or a disposition prepared for the selection writer. Dispatch keeps the stored
+// value of what it names no change of, so a nil ParentChange is no detach.
+type WorkTransition struct {
+	OperationID                 string                `json:"operation_id"`
+	PreparedState               json.RawMessage       `json:"prepared_state"`
+	ExpectedManagementRevision  int64                 `json:"expected_management_revision"`
+	ExpectedManagementRevisions map[string]int64      `json:"expected_management_revisions"`
+	CompositionIssue            string                `json:"composition_issue"`
+	ExpectedCompositionRevision *int64                `json:"expected_composition_revision"`
+	ManagerSession              string                `json:"manager_session"`
+	ManagerClaim                string                `json:"manager_claim"`
+	ManagerClaimIssue           string                `json:"manager_claim_issue"`
+	ParentChange                *WorkParentChange     `json:"parent_change"`
+	AllocationChange            *WorkAllocationChange `json:"allocation_change"`
+	Disposition                 *WorkDispositionInput `json:"disposition"`
+}
+
+// WorkParentChange moves the bound original from the containing workflow it names as current,
+// ExpectedContainingWorkflowID (nil for none): with the kind WorkParentReparent into
+// ContainingWorkflowID, or with WorkParentDetach out of it, naming no new one.
+type WorkParentChange struct {
+	Kind                         string  `json:"kind"`
+	ExpectedContainingWorkflowID *string `json:"expected_containing_workflow_id"`
+	ContainingWorkflowID         *string `json:"containing_workflow_id"`
+}
+
+// The kinds of a WorkParentChange, as Dispatch spells them.
+const (
+	WorkParentReparent = "reparent"
+	WorkParentDetach   = "detach"
+)
+
+// WorkAllocationChange replaces the bound original's assigned allocation, from the one it names
+// as current.
+type WorkAllocationChange struct {
+	ExpectedAssignedAllocation string `json:"expected_assigned_allocation"`
+	AssignedAllocation         string `json:"assigned_allocation"`
+}
+
+// WorkStatus is the state of a durable canonical-work operation as its receipt names it:
+// WorkPending, prepared and waiting on a participant's consent, with nothing structural changed;
+// WorkCommitted; or WorkRefused, a refusal Dispatch keeps for the operation.
+type WorkStatus string
+
+const (
+	WorkPending   WorkStatus = "pending"
+	WorkCommitted WorkStatus = "committed"
+	WorkRefused   WorkStatus = "refused"
+)
+
+// WorkReceipt is Dispatch's durable decision on one canonical-work operation, as its writes and
+// GET /api/v2/work-operations/{operation} answer it (its workgraph.WorkOperationReceipt): who
+// asked, the intent's digest, every participant whose consent it requires and those who gave it,
+// its Status and the HTTP status it was answered with, and Receipt, the public result less the
+// entries the reader cannot see. A write (HTTPClient.PostWorkSelection and the two beside it)
+// answers a receipt whose Status is the answer's own: WorkPending for a 202 and WorkCommitted for
+// a 200. The types below are Dispatch's answer shapes as they stand
+// (packages/envoy/internal/dispatch/workgraph/records.go), decoded as they come; no mechanism
+// shares them, so the spellings change together.
+type WorkReceipt struct {
+	OperationID       string          `json:"operation_id"`
+	ActorLogin        string          `json:"actor_login"`
+	ActorSession      string          `json:"actor_session"`
+	OperationKind     string          `json:"operation_kind"`
+	PayloadSHA256     string          `json:"payload_sha256"`
+	ExpectedRevisions json.RawMessage `json:"expected_revisions"`
+	PreparedState     json.RawMessage `json:"prepared_state"`
+	Intent            json.RawMessage `json:"intent"`
+	WorkIDs           []string        `json:"work_ids"`
+	ScopeIssues       []string        `json:"scope_issues"`
+	Required          []WorkConsent   `json:"required"`
+	Acknowledgements  []WorkConsent   `json:"acknowledgements"`
+	Status            WorkStatus      `json:"status"`
+	HTTPStatus        int             `json:"http_status"`
+	ErrorCode         string          `json:"error_code"`
+	Receipt           json.RawMessage `json:"receipt"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+}
+
+// WorkConsent is one exact participant of an operation: the work, its kind (source, manager,
+// management or execution), the session and the claim it consents by, and the revision it
+// consents at.
+type WorkConsent struct {
+	WorkID     string `json:"work_id"`
+	Kind       string `json:"kind"`
+	Session    string `json:"session"`
+	Claim      string `json:"claim"`
+	ClaimIssue string `json:"claim_issue"`
+	Revision   int64  `json:"revision"`
+}
+
+// IssueWork is an issue's canonical control state as GET /api/v2/issues/{key}/work answers it
+// (HTTPClient.IssueWork, Dispatch's workgraph.IssueWorkView): the originals on the issue or viewed
+// there, their active bindings and live reservations, the issue's selection (nil for none), its
+// dispositions and its merge inclusions. Progress and scheduling are no part of it: they stay the
+// source daemon's.
+type IssueWork struct {
+	Works           []WorkRecord               `json:"works"`
+	Bindings        []WorkBindingRecord        `json:"bindings"`
+	Reservations    []WorkReservationRecord    `json:"reservations"`
+	Selection       *WorkSelectionRecord       `json:"selection"`
+	Dispositions    []WorkDispositionRecord    `json:"dispositions"`
+	MergeInclusions []WorkMergeInclusionRecord `json:"merge_inclusions"`
+}
+
+// WorkRecord is one original as Dispatch records it, under its WorkID, a canonical UUID.
+type WorkRecord struct {
+	WorkID             string    `json:"work_id"`
+	Kind               string    `json:"kind"`
+	OriginProject      string    `json:"origin_project"`
+	OriginIssue        string    `json:"origin_issue"`
+	OriginBlock        string    `json:"origin_block"`
+	OriginGeneration   int64     `json:"origin_generation"`
+	DefinitionDocument string    `json:"definition_document"`
+	DefinitionVersion  int       `json:"definition_version"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// WorkBindingRecord is one binding of an original to its view, at its management revision.
+type WorkBindingRecord struct {
+	BindingID            string    `json:"binding_id"`
+	WorkID               string    `json:"work_id"`
+	ViewIssue            string    `json:"view_issue"`
+	ContainingWorkflowID *string   `json:"containing_workflow_id"`
+	DefinitionDocument   string    `json:"definition_document"`
+	DefinitionVersion    int       `json:"definition_version"`
+	SourceWriter         string    `json:"source_writer"`
+	ManagerSession       string    `json:"manager_session"`
+	ManagerClaim         string    `json:"manager_claim"`
+	ManagerClaimIssue    string    `json:"manager_claim_issue"`
+	ManagementRevision   int64     `json:"management_revision"`
+	AssignedAllocation   string    `json:"assigned_allocation"`
+	Active               bool      `json:"active"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
+}
+
+// WorkReservationRecord is one management or execution reservation of an original, at its
+// revision.
+type WorkReservationRecord struct {
+	ReservationID    string    `json:"reservation_id"`
+	WorkID           string    `json:"work_id"`
+	Kind             string    `json:"kind"`
+	HolderSession    string    `json:"holder_session"`
+	HolderClaim      string    `json:"holder_claim"`
+	HolderClaimIssue string    `json:"holder_claim_issue"`
+	Allocation       string    `json:"allocation"`
+	Revision         int64     `json:"revision"`
+	StepRef          string    `json:"step_ref"`
+	State            string    `json:"state"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// WorkSelectionRecord is a composition issue's selection at its revision: the source versions it
+// selected and the agreed checks every selection of it has added, public coordinates.
+type WorkSelectionRecord struct {
+	CompositionIssue    string                  `json:"composition_issue"`
+	CompositionWorkID   string                  `json:"composition_work_id"`
+	CompositionRevision int64                   `json:"composition_revision"`
+	SelectedVersions    []WorkSourceVersion     `json:"selected_versions"`
+	AgreedVerification  []WorkAgreedCheck       `json:"agreed_verification"`
+	Dispositions        []WorkDispositionRecord `json:"dispositions"`
+	OperationID         string                  `json:"operation_id"`
+	UpdatedAt           time.Time               `json:"updated_at"`
+}
+
+// WorkDispositionRecord is one committed cancel or transfer of an original.
+type WorkDispositionRecord struct {
+	WorkID            string          `json:"work_id"`
+	SelectionIssue    string          `json:"selection_issue"`
+	SelectionRevision int64           `json:"selection_revision"`
+	Kind              string          `json:"kind"`
+	Reason            string          `json:"reason"`
+	ArchivalRefs      json.RawMessage `json:"archival_refs"`
+	DestinationWorkID *string         `json:"destination_work_id"`
+	CommittedAt       time.Time       `json:"committed_at"`
+}
+
+// WorkMergeInclusionRecord is one merge that included an original's work: the repository, its
+// source heads, the pull request and the merge commit.
+type WorkMergeInclusionRecord struct {
+	InclusionID       string          `json:"inclusion_id"`
+	WorkID            string          `json:"work_id"`
+	Repository        string          `json:"repository"`
+	SourceHeads       json.RawMessage `json:"source_heads"`
+	PullRequestNumber int             `json:"pull_request_number"`
+	MergeCommit       string          `json:"merge_commit"`
+	RecordedAt        time.Time       `json:"recorded_at"`
+}
+
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
 // carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
 // names as holding it (ForeignChildrenOpen): each open child of another project of a

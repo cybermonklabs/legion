@@ -636,6 +636,14 @@ var indexPasses = map[string]string{
 	// node taken gone takes its whole part_of subtree gone in the same write, each node from its own
 	// row, which the write reads through the current part_of tuples (graphstore.WriteState).
 	"api/reasoning_write.go#writeNodeState": "the request's state, the node's own row, the rows of every node under a node it takes gone, and the issue it stands under",
+	// The one store writer of canonical work: a work's node and its attribute tuples, from the
+	// canonical_works row its caller inserted (ensureWork); the final value of each binding,
+	// reservation, selection and disposition fact, from the canonical row its caller wrote
+	// (writeFact, flushFacts); and an operation's node and its receipt's facts, from the operation
+	// record its caller wrote (writeOperationGraph). Each is a record of the caller's own
+	// transaction, and it reads no row of the store or of a projected table, so it mends neither
+	// side of a projection from the other.
+	"workgraph/write.go#writeCanonicalGraph": "the canonical records its caller wrote in the same transaction: a work's canonical_works row, each binding, reservation, selection and disposition its caller wrote, and an operation's receipt",
 	// An issue's own field write made for a run: the issue's node, restated from the write's own
 	// fields and the issue's row it locked, and caused by the issue's own event, so the run's change
 	// of the issue is named (changed_by_run). It reads no row of either side to decide what the

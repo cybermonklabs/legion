@@ -131,6 +131,8 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
   ["POST", "/api/v2/session-groups", "none", ["name"]],
   ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],
+  ["POST", "/api/v2/work-selections", "none", ["dispositions.[].reason"]],
+  ["POST", "/api/v2/work/{id}/transitions", "none", ["disposition.reason"]],
 ];
 
 // Project and agent documents can carry a credential ask, but are not documents of an issue.

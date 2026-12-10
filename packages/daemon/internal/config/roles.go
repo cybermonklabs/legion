@@ -107,9 +107,12 @@ var legionNames = func() []claim.Role {
 // readRoles is `roles`: a mapping of a role's name to its block, read in the file's order. A name
 // outside the role grammar (roleWordShape: one holding an upper-case letter, a "_" or a token's
 // run, or longer than Dispatch's step record takes) is refused by its line alone, since it can be
-// a credential pasted where a name goes; a name of Legion's own or named twice is refused naming
-// it. The block's type is held to the grammar as it is read (readRole), and to Legion's five and
-// `role_types` in resolveRoles, once `role_types` is read too, wherever the file names it. Once
+// a credential pasted where a name goes; a name of Legion's own, the name of a task's sub-owner's
+// agent (plan.IsSubOwnerAgent: one that starts with `sub-owner-`) or a name named twice is refused
+// naming it. A step of a role takes the role's name as its agent's (claim.RoleAgentName), so a role
+// named `sub-owner-f` would take the claim token of the sub-owner of task f. The block's type is
+// held to the grammar as it is read (readRole), and to Legion's five and `role_types` in
+// resolveRoles, once `role_types` is read too, wherever the file names it. Once
 // every name is read, a name that is the name Legion gives a second or later agent of another role
 // (claim.NumberedAgentRole), Legion's or one of `roles` before or after it, is refused naming
 // both: an agent of each role would hold one claim token, and so one slot and one session.
@@ -134,6 +137,8 @@ func readRoles(value *yaml.Node, key string) ([]Role, error) {
 		switch {
 		case slices.Contains(legionNames, claim.Role(name)):
 			return nil, fmt.Errorf("%s names a role of Legion's own: a deployment defines roles of its own names", field)
+		case plan.IsSubOwnerAgent(claim.Agent(name)):
+			return nil, fmt.Errorf("%s starts with %s-, as the agent of a task's sub-owner is named: a step of the role would take that agent's claim", field, claim.RoleSubOwner)
 		case slices.ContainsFunc(roles, func(r Role) bool { return string(r.Name) == name }):
 			return nil, fmt.Errorf("%s names %s twice", key, name)
 		}

@@ -2064,15 +2064,22 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable: TestEveryWriteNamesTheSessionItsClientWritesAs
 // holds each write of its table to the session its client writes as, so a write the client gains
 // and the table does not hold could name another session unseen. Every exported method of
-// *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
-// the two lists hold is a method the client has.
+// *HTTPClient is a row of that table, one of the reads below, which send no actor, or one of the
+// canonical-work writes below, whose body names no actor because the credential alone proves the
+// session (TestTheCanonicalWorkClientKeepsPendingApartFromCommitted holds each body to the members
+// of Dispatch's request), and each name the lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
-		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
+		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank",
+		"WorkCapability", "IssueWork", "WorkOperation"}
+	credentialWrites := []string{"PostWorkSelection", "PostWorkReservation", "PostWorkTransition"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"
+	}
+	for _, write := range credentialWrites {
+		listed[write] = "the list of canonical-work writes"
 	}
 	for _, write := range clientWrites() {
 		listed[write.method] = "the table of writes"
@@ -2083,7 +2090,7 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 		name := methods.Method(i).Name
 		exported[name] = true
 		if _, ok := listed[name]; !ok {
-			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads: a write is a row of that table, which holds it to the session its client writes as, and a read sends no actor", name)
+			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads or of canonical-work writes: a write is a row of that table, which holds it to the session its client writes as, a read sends no actor, and a canonical-work write names none", name)
 		}
 	}
 	for name, list := range listed {

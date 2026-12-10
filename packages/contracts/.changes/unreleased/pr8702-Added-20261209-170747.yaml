@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The Dispatch OpenAPI v2 schema and its generated types name the six canonical-work routes and their request and response bodies.
+    The transition body names each change it makes beside a handover's manager: `parent_change` (`CanonicalParentChange`, a `reparent` into `containing_workflow_id` or a `detach`, each from `expected_containing_workflow_id`) and `allocation_change` (`CanonicalAllocationChange`, an `assigned_allocation` from `expected_assigned_allocation`).
+time: 2026-12-09T17:07:47Z
+custom:
+    Issue: pr8702
