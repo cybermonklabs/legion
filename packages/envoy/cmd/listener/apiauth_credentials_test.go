@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -195,7 +194,7 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
@@ -675,7 +674,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 	t.Parallel()
 	cluster := newClusterIssuer(t)
-	keys, err := oidc.NewKeys(context.Background(), cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	keys, err := oidc.NewKeys(testwait.Context(t), cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}

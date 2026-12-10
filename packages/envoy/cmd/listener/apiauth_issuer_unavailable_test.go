@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -49,6 +50,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !keysServed {
 				issuer.issuer.FailKeys(http.StatusServiceUnavailable)
 			}
+			var statusesMu sync.Mutex
 			var statuses []int
 			listener := apiAuth(listenerAPIAuth{
 				token: rigSharedToken, verifier: issuer.verifier,
@@ -59,7 +61,9 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				listener.ServeHTTP(recorder, r)
 				if r.URL.Path == "/v1/messages/send" {
+					statusesMu.Lock()
 					statuses = append(statuses, recorder.Code)
+					statusesMu.Unlock()
 				}
 				for key, values := range recorder.Header() {
 					w.Header()[key] = values
@@ -98,8 +102,11 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !errors.Is(err, dispatchenvoy.ErrUnavailable) {
 				t.Fatalf("the send while the key set cannot be read = %+v, %v; want unavailable, to be retried", result, err)
 			}
-			if len(statuses) < 2 || slices.ContainsFunc(statuses, func(status int) bool { return status != http.StatusServiceUnavailable }) {
-				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", statuses)
+			statusesMu.Lock()
+			answers := slices.Clone(statuses)
+			statusesMu.Unlock()
+			if len(answers) < 2 || slices.ContainsFunc(answers, func(status int) bool { return status != http.StatusServiceUnavailable }) {
+				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", answers)
 			}
 			// A copy reaches a session's stand-in only from the stream's agent subject of that
 			// session, the one subject register has its consumer follow, and a copy for the role's

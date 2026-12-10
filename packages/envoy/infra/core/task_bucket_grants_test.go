@@ -19,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// taskKey is one claim's key in the task bucket.
-const taskKey = "legion-example-infra-1-implementer"
+// taskKey is one claim's key in the task bucket, and taskStream the bucket's stream.
+const (
+	taskKey    = "legion-example-infra-1-implementer"
+	taskStream = "KV_" + legiontasks.Bucket
+)
 
 // taskBucketConfig is the task bucket: one revision of each key, kept on file, with no TTL, on one
 // copy, this server's replica count.
@@ -30,13 +33,14 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 
 // On one server enforcing the users this module renders, a writer holding the calls a writer of
 // the task bucket makes (natsgrant.KVWrite) creates the bucket, updates its stream, reads its
-// epoch, writes, reads, watches and deletes a claim's value; the listener's grant reads the same
-// epoch and value and watches every write, and the server refuses its write, delete, create and
-// update of the bucket; and the session's grant is refused every call on the bucket, each refusal
-// read as the server's own permissions violation naming the subject, not taken from a timeout.
+// stream's creation time, writes, reads, watches and deletes a claim's value; the listener's grant
+// reads the same creation time and value and watches every write, and the server refuses its
+// write, delete, create and update of the bucket; and the session's grant is refused every call on
+// the bucket, each refusal read as the server's own permissions violation naming the subject, not
+// taken from a timeout.
 //
-// The writer stands in for the daemon, the bucket's one writer: DaemonPermissions holds no subject
-// of the bucket, and the daemon code that writes the bucket brings the daemon's grant.
+// The writer is a user of the test's own: no set this module renders writes the bucket, and
+// DaemonPermissions holds no subject of it.
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerKey := testnats.User(t)
@@ -69,15 +73,14 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err, "the writer's grant could not create the task bucket")
 	_, err = writerJS.UpdateKeyValue(taskContext(t), taskBucketConfig)
 	require.NoError(t, err, "the writer's grant could not update the task bucket's stream")
-	epoch := taskEpoch(t, writerJS)
+	created := taskStreamCreated(t, writerJS)
 
-	value, err := legiontasks.Value{Task: 1}.Encode()
-	require.NoError(t, err)
+	value := []byte(`{"task":1}`)
 	first, err := kv.Put(taskContext(t), taskKey, value)
 	require.NoError(t, err, "the writer's grant could not write a claim's value")
-	requireTaskValue(t, kv, writerLegacy, 1, first)
+	requireTaskValue(t, kv, writerLegacy, value, first)
 	writerWatch := watchTasks(t, kv)
-	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, 1, first)
+	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, first)
 	requireTaskUpdatesCaughtUp(t, writerWatch)
 
 	listener, listenerLegacy, listenerErrs := connectGranted(t, uri, listenerSeed, 10*time.Second)
@@ -85,18 +88,17 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	read, err := listenerJS.KeyValue(taskContext(t), legiontasks.Bucket)
 	require.NoError(t, err, "the listener's grant could not open the task bucket")
-	require.Equal(t, epoch, taskEpoch(t, listenerJS), "the listener reads another epoch than the writer")
-	requireTaskValue(t, read, listenerLegacy, 1, first)
+	require.True(t, created.Equal(taskStreamCreated(t, listenerJS)), "the listener reads another creation time of the bucket's stream than the writer")
+	requireTaskValue(t, read, listenerLegacy, value, first)
 	listenerWatch := watchTasks(t, read)
-	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, 1, first)
+	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, value, first)
 	requireTaskUpdatesCaughtUp(t, listenerWatch)
 
-	value, err = legiontasks.Value{Task: 2}.Encode()
-	require.NoError(t, err)
+	value = []byte(`{"task":2}`)
 	second, err := kv.Put(taskContext(t), taskKey, value)
 	require.NoError(t, err)
-	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, 2, second)
-	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, 2, second)
+	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, second)
+	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, value, second)
 
 	// The listener's writes are refused, each by the server naming the subject.
 	refused := func(call func(ctx context.Context) error) {
@@ -113,17 +115,17 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 		_, err := listenerJS.CreateKeyValue(ctx, taskBucketConfig)
 		return err
 	})
-	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.CREATE."+legiontasks.Stream)
+	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.CREATE."+taskStream)
 	refused(func(ctx context.Context) error {
 		_, err := listenerJS.UpdateKeyValue(ctx, taskBucketConfig)
 		return err
 	})
-	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.UPDATE."+legiontasks.Stream)
-	requireTaskValue(t, read, listenerLegacy, 2, second)
+	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.UPDATE."+taskStream)
+	requireTaskValue(t, read, listenerLegacy, value, second)
 
 	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the writer's grant could not delete a claim's value")
-	deleted := requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, 0, 0)
-	require.Equal(t, deleted, requireTaskUpdate(t, listenerWatch, jetstream.KeyValueDelete, 0, 0),
+	deleted := requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, nil, 0)
+	require.Equal(t, deleted, requireTaskUpdate(t, listenerWatch, jetstream.KeyValueDelete, nil, 0),
 		"the listener's watch saw the delete at another revision than the writer's")
 
 	// The session is refused the bucket's open, every subject a call on the bucket publishes, and
@@ -132,19 +134,19 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	sessionJS, err := jetstream.New(session)
 	require.NoError(t, err)
 	refused(func(ctx context.Context) error { _, err := sessionJS.KeyValue(ctx, legiontasks.Bucket); return err })
-	requirePublishRefused(t, sessionErrs, "$JS.API.STREAM.INFO."+legiontasks.Stream)
+	requirePublishRefused(t, sessionErrs, "$JS.API.STREAM.INFO."+taskStream)
 	for _, subject := range []string{
 		"$JS.API.INFO",
-		"$JS.API.STREAM.INFO." + legiontasks.Stream,
-		"$JS.API.STREAM.CREATE." + legiontasks.Stream,
-		"$JS.API.STREAM.UPDATE." + legiontasks.Stream,
-		"$JS.API.STREAM.PURGE." + legiontasks.Stream,
-		"$JS.API.DIRECT.GET." + legiontasks.Stream + ".$KV." + legiontasks.Bucket + "." + taskKey,
-		"$JS.API.STREAM.MSG.GET." + legiontasks.Stream,
+		"$JS.API.STREAM.INFO." + taskStream,
+		"$JS.API.STREAM.CREATE." + taskStream,
+		"$JS.API.STREAM.UPDATE." + taskStream,
+		"$JS.API.STREAM.PURGE." + taskStream,
+		"$JS.API.DIRECT.GET." + taskStream + ".$KV." + legiontasks.Bucket + "." + taskKey,
+		"$JS.API.STREAM.MSG.GET." + taskStream,
 		"$KV." + legiontasks.Bucket + "." + taskKey,
-		"$JS.API.CONSUMER.CREATE." + legiontasks.Stream + ".example.$KV." + legiontasks.Bucket + "." + taskKey,
-		"$JS.API.CONSUMER.DELETE." + legiontasks.Stream + ".example",
-		"$JS.FC." + legiontasks.Stream + ".example.1.2",
+		"$JS.API.CONSUMER.CREATE." + taskStream + ".example.$KV." + legiontasks.Bucket + "." + taskKey,
+		"$JS.API.CONSUMER.DELETE." + taskStream + ".example",
+		"$JS.FC." + taskStream + ".example.1.2",
 	} {
 		require.NoError(t, session.Publish(subject, nil))
 		require.NoError(t, session.Flush())
@@ -175,31 +177,25 @@ func taskContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// taskEpoch reads the task bucket's epoch through js, its stream's creation time.
-func taskEpoch(t *testing.T, js jetstream.JetStream) string {
+// taskStreamCreated reads the creation time of the task bucket's stream through js.
+func taskStreamCreated(t *testing.T, js jetstream.JetStream) time.Time {
 	t.Helper()
-	stream, err := js.Stream(taskContext(t), legiontasks.Stream)
+	stream, err := js.Stream(taskContext(t), taskStream)
 	require.NoError(t, err, "read the task bucket's stream")
 	created := stream.CachedInfo().Created
 	require.False(t, created.IsZero(), "the task bucket's stream names no creation time")
-	epoch := legiontasks.Epoch(created)
-	parsed, err := time.Parse(time.RFC3339Nano, epoch)
-	require.NoError(t, err)
-	require.True(t, parsed.Equal(created), "the epoch %q is not the stream's creation time %v", epoch, created)
-	return epoch
+	return created
 }
 
 // requireTaskValue reads the claim's value through kv's direct get and through legacy's stored
-// message get, which the stream's leader answers, and requires each to be task at revision.
-func requireTaskValue(t *testing.T, kv jetstream.KeyValue, legacy natsgo.JetStreamContext, task, revision uint64) {
+// message get, which the stream's leader answers, and requires each to be want at revision.
+func requireTaskValue(t *testing.T, kv jetstream.KeyValue, legacy natsgo.JetStreamContext, want []byte, revision uint64) {
 	t.Helper()
 	entry, err := kv.Get(taskContext(t), taskKey)
 	require.NoError(t, err, "read the claim's value")
 	require.Equal(t, revision, entry.Revision())
-	got, err := legiontasks.Decode(entry.Value())
-	require.NoError(t, err)
-	require.Equal(t, legiontasks.Value{Task: task}, got)
-	stored, err := legacy.GetLastMsg(legiontasks.Stream, "$KV."+legiontasks.Bucket+"."+taskKey)
+	require.Equal(t, want, entry.Value())
+	stored, err := legacy.GetLastMsg(taskStream, "$KV."+legiontasks.Bucket+"."+taskKey)
 	require.NoError(t, err, "read the claim's stored message")
 	require.Equal(t, revision, stored.Sequence)
 	require.Equal(t, entry.Value(), stored.Data)
@@ -237,9 +233,9 @@ func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyVal
 	})
 }
 
-// requireTaskUpdate requires the watcher's next update to be op on the claim's key, of task at
-// revision for a put, and returns its revision.
-func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, task, revision uint64) uint64 {
+// requireTaskUpdate requires the watcher's next update to be op on the claim's key, holding want
+// at revision for a put, and returns its revision.
+func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, want []byte, revision uint64) uint64 {
 	t.Helper()
 	entry := nextTaskUpdate(t, watcher)
 	require.NotNil(t, entry, "the watch caught up where it should deliver the claim's %s", op)
@@ -247,9 +243,7 @@ func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.
 	require.Equal(t, op, entry.Operation())
 	if op == jetstream.KeyValuePut {
 		require.Equal(t, revision, entry.Revision())
-		got, err := legiontasks.Decode(entry.Value())
-		require.NoError(t, err)
-		require.Equal(t, legiontasks.Value{Task: task}, got)
+		require.Equal(t, want, entry.Value())
 	}
 	return entry.Revision()
 }

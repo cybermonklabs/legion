@@ -55,7 +55,7 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 			http.Error(w, "no", http.StatusInternalServerError)
 		}))
 		defer down.Close()
-		check, err := CheckClient(ctx, down.URL, checkClientID, checkClientSecret)
+		check, err := CheckClient(ctx, down.URL, checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against an issuer that answers no discovery document = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
@@ -67,20 +67,28 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 		// must not invent one.
 		issuer.FailToken(http.StatusInternalServerError, "temporarily_unavailable")
 		defer issuer.FailToken(0, "")
-		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret)
+		before := len(issuer.TokenRequests())
+		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against a token endpoint answering 500 = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
+		}
+		if got := len(issuer.TokenRequests()); got <= before {
+			t.Fatal("the client check never reached the failing token endpoint")
 		}
 	})
 
 	t.Run("a token endpoint that answers nothing", func(t *testing.T) {
 		issuer.DropToken()
 		defer issuer.FailToken(0, "")
-		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret)
+		before := len(issuer.TokenRequests())
+		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against a token endpoint that drops the connection = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
+		}
+		if got := len(issuer.TokenRequests()); got <= before {
+			t.Fatal("the client check never reached the token endpoint that drops the connection")
 		}
 	})
 }

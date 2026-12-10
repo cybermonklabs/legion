@@ -16,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of the discovery document runs under discoveryAttemptTimeout from its start, or within
-// what a test's arm gives in its place (WithWaitArm). The read's own deadline is read against the
-// clock on both sides of the call, so the row holds on any machine.
+// Discovery uses its production bound unless an arm replaces it.
 func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	read := func(deadline *time.Time, bounded *bool) func(ctx context.Context) (int, error) {
 		return func(ctx context.Context) (int, error) {
@@ -26,7 +24,6 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 			return 0, errors.New("the read is not answered here")
 		}
 	}
-
 	var deadline time.Time
 	var bounded bool
 	product := newDiscovery("https://issuer.example", read(&deadline, &bounded), lazyOptionsOf(nil))
@@ -38,7 +35,6 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	if !bounded || deadline.Before(before.Add(discoveryAttemptTimeout)) || deadline.After(after.Add(discoveryAttemptTimeout)) {
 		t.Fatalf("the product's read: deadline %v (bounded %t), want discoveryAttemptTimeout (%s) from the call, between %v and %v", deadline, bounded, discoveryAttemptTimeout, before.Add(discoveryAttemptTimeout), after.Add(discoveryAttemptTimeout))
 	}
-
 	var arms recordingArm
 	tests := newDiscovery("https://issuer.example", read(&deadline, &bounded), lazyOptionsOf([]LazyOption{WithWaitArm(arms.arm)}))
 	if _, err := tests.discover(context.Background()); !errors.Is(err, ErrIssuerUnavailable) {
@@ -50,8 +46,7 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	}
 }
 
-// recordingArm is a WaitArm that arms a deadline an hour out and records each bound it was given
-// with the deadline it armed.
+// recordingArm records each bound and gives each call a deadline an hour out.
 type recordingArm struct {
 	mu    sync.Mutex
 	calls []armCall
@@ -76,7 +71,6 @@ func (r *recordingArm) recorded() []armCall {
 	return slices.Clone(r.calls)
 }
 
-// bounds is each bound the arm was given, in order.
 func (r *recordingArm) bounds() []time.Duration {
 	var bounds []time.Duration
 	for _, call := range r.recorded() {
@@ -85,14 +79,26 @@ func (r *recordingArm) bounds() []time.Duration {
 	return bounds
 }
 
-// A code flow waits for its issuer under this package's bounds until it is given an arm
-// (WithWaitArm): its exchange client's Timeout is TokenTimeout, its refresh client arms TokenTimeout
-// on the flow's clock, and its discovery and keys keep theirs. Given one, each call of a whole
-// sign-in runs within what the arm gives for that call's bound, in the order the calls are made:
-// the discovery read (discoveryAttemptTimeout), the code exchange (TokenTimeout), the read of the
-// key set its ID token is checked against (DefaultKeysFetchTimeout), a refresh (TokenTimeout) and a
-// revocation (TokenTimeout); the exchange client keeps no Timeout of its own, and a refresh the
-// issuer holds has armed nothing on the flow's clock.
+// newSilentServer starts a test HTTP server that holds every request until the request context
+// ends or the test finishes.
+func newSilentServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	return server
+}
+
+// Every stage of a sign-in uses its own production bound, or the supplied arm.
+// An armed refresh must not also arm a timeout on the flow's fake clock.
 func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
@@ -102,15 +108,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if got := product.http.Timeout; got != TokenTimeout {
 		t.Fatalf("a flow with no arm bounds a code exchange by %s, want TokenTimeout (%s)", got, TokenTimeout)
 	}
-	release := make(chan struct{})
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer silent.Close()
-	defer close(release)
+	silent := newSilentServer(t)
 	refreshed := make(chan error, 1)
 	go func() {
 		response, err := product.refreshClient.Get(silent.URL + "/token")
@@ -152,34 +150,47 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 		}
 	}))
 	defer holding.Close()
-	defer close(letGo)
+	var releaseOnce sync.Once
+	releaseHeld := func() { releaseOnce.Do(func() { close(letGo) }) }
+	defer releaseHeld()
+	finished := make(chan error, 1)
 	go func() {
 		response, err := flow.refreshClient.Get(holding.URL + "/token")
 		if err == nil {
 			response.Body.Close()
 		}
+		finished <- err
 	}()
 	testwait.Receive(t, "an armed flow's refresh request to reach the issuer that holds it", held)
 	if armed := fake.Armed(); len(armed) != 0 {
 		t.Fatalf("an armed flow's refresh request the issuer holds armed %v on the flow's clock, want nothing: the arm bounds it", armed)
 	}
+	releaseHeld()
+	testwait.Receive(t, "the released refresh request to finish", finished)
+
+	for _, options := range [][]LazyOption{{WithWaitArm(nil)}, {WithWaitArm(arms.arm), WithWaitArm(nil)}} {
+		flow := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake, options...)
+		if flow.discovery.arm != nil || flow.http.Timeout != TokenTimeout {
+			t.Fatal("a nil final arm did not restore the production discovery and exchange bounds")
+		}
+		ctx, cancel := flow.tokenArm(context.Background(), TokenTimeout)
+		if armed := fake.Armed(); !slices.Equal(armed, []time.Time{fake.Now().Add(TokenTimeout)}) {
+			t.Fatalf("a nil final arm armed %v, want the refresh bound on the flow's clock", armed)
+		}
+		cancel()
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatalf("released token arm = %v, want context.Canceled", ctx.Err())
+		}
+	}
 }
 
-// A call through a token client an arm bounds ends at what the arm gives when its issuer never
-// answers, and a call its issuer answers reads the whole answer.
+// The transport keeps its arm until body close, releases it on failure, and
+// preserves an earlier parent cancellation or deadline.
 func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	soon := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
 		return context.WithTimeout(ctx, 100*time.Millisecond)
 	}
-	release := make(chan struct{})
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer silent.Close()
-	defer close(release)
+	silent := newSilentServer(t)
 	response, err := armedTokenClient(soon).Get(silent.URL)
 	if err == nil {
 		response.Body.Close()
@@ -189,8 +200,11 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 		t.Fatalf("a call to an issuer that never answers: err = %v, want context.DeadlineExceeded", err)
 	}
 
+	var armed context.Context
 	later := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-		return context.WithTimeout(ctx, time.Hour)
+		var cancel context.CancelFunc
+		armed, cancel = context.WithTimeout(ctx, time.Hour)
+		return armed, cancel
 	}
 	answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "the whole answer")
@@ -200,15 +214,54 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a call to an issuer that answers: %v", err)
 	}
+	if err := armed.Err(); err != nil {
+		t.Fatalf("the arm ended at headers: %v", err)
+	}
 	body, err := io.ReadAll(response.Body)
+	if err := armed.Err(); err != nil {
+		t.Fatalf("the arm ended before body close: %v", err)
+	}
 	if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(body) != "the whole answer" {
 		t.Fatalf("the answer read %q (read error %v, close error %v), want the whole answer", body, err, closeErr)
 	}
+	if !errors.Is(armed.Err(), context.Canceled) {
+		t.Fatalf("body close left arm at %v, want context.Canceled", armed.Err())
+	}
+
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			var parent context.Context
+			var cancel context.CancelFunc
+			if cause == context.DeadlineExceeded {
+				parent, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			} else {
+				parent, cancel = context.WithCancel(context.Background())
+				cancel()
+			}
+			defer cancel()
+			request, err := http.NewRequestWithContext(parent, http.MethodGet, silent.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = armedTokenClient(later).Do(request)
+			if !errors.Is(err, cause) || !errors.Is(armed.Err(), cause) {
+				t.Fatalf("ended parent: request = %v, arm = %v; want %v", err, armed.Err(), cause)
+			}
+		})
+	}
+	// A transport failure also releases a still-live arm.
+	transport := tokenTimeoutTransport{base: bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.ErrUnexpectedEOF
+	}), arm: later}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, answering.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.RoundTrip(request); !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(armed.Err(), context.Canceled) {
+		t.Fatalf("failed transport = %v, arm = %v; want original error and released arm", err, armed.Err())
+	}
 }
 
-// A lazy verifier reads its issuer's discovery document under discoveryAttemptTimeout until it is
-// given an arm (WithWaitArm); given one, its own read (Discover) runs within what the arm gives for
-// that bound.
 func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if NewLazyVerifier("https://issuer.example", "dispatch").discovery.arm != nil {
 		t.Fatal("a lazy verifier with no arm has an arm, want discoveryAttemptTimeout")
@@ -230,10 +283,6 @@ func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
-// A lazy verifier given an arm (WithWaitArm) reads its key set within what the arm gives for
-// Keys.FetchTimeout, and its own Verify proves it: the arm is given discoveryAttemptTimeout for the
-// discovery read, then DefaultKeysFetchTimeout for the key-set read, and the verification passes.
-// Keys no test armed bound a read by FetchTimeout from its start.
 func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	unarmed := &Keys{FetchTimeout: DefaultKeysFetchTimeout}
 	before := time.Now()
@@ -244,7 +293,6 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if !bounded || deadline.Before(before.Add(DefaultKeysFetchTimeout)) || deadline.After(after.Add(DefaultKeysFetchTimeout)) {
 		t.Fatalf("keys no test armed: a read's deadline %v (bounded %t), want FetchTimeout (%s) from its start", deadline, bounded, DefaultKeysFetchTimeout)
 	}
-
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
 	var arms recordingArm
@@ -256,10 +304,8 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if got, want := arms.bounds(), []time.Duration{discoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
 		t.Fatalf("the arm was given %v, want %v: the discovery read, then the key-set read", got, want)
 	}
-
-	// Keys a caller builds itself (NewKeys) take the same option.
 	var keyArms recordingArm
-	keys, err := NewKeys(context.Background(), issuer.URL(), WithWaitArm(keyArms.arm))
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(keyArms.arm))
 	if err != nil {
 		t.Fatalf("NewKeys: %v", err)
 	}
@@ -271,9 +317,26 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
-// A caller's wait on a lazy verifier's issuer that the caller bounds on its clock (WaitWithin, the
-// listener's identityBudget on its auth's clock) is that bound armed on that clock, or what the
-// verifier's arm gives for it, which arms nothing on the clock.
+// An issuer set's reads and Boot's tries use their production bounds unless an arm replaces them.
+func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
+	if NewIssuerSet([]NamedIssuer{{URL: "https://issuer.example"}}, 0).entries[0].keys.arm != nil {
+		t.Fatal("an issuer set with no arm has an arm, want discoveryAttemptTimeout and FetchTimeout")
+	}
+	issuer := oidctest.New(t)
+	issuer.PublishKey(t, "signing-key")
+	var arms recordingArm
+	set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, 0, WithWaitArm(arms.arm))
+	if got, want := set.Boot(context.Background()), []IssuerRead{{Issuer: NamedIssuer{URL: issuer.URL()}, Read: true}}; !slices.Equal(got, want) {
+		t.Fatalf("Boot = %+v, want %+v", got, want)
+	}
+	if _, err := set.Key(context.Background(), issuer.URL(), "signing-key", testAlgorithm); err != nil {
+		t.Fatalf("Key: %v", err)
+	}
+	if got, want := arms.bounds(), []time.Duration{discoveryAttemptTimeout, discoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
+		t.Fatalf("the arm was given %v, want %v: Boot's try, the discovery read, then the key-set read", got, want)
+	}
+}
+
 func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	const bound = 4 * time.Second
 	fake := clocktest.New(time.Now())
@@ -283,7 +346,6 @@ func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	if !slices.Equal(armed, []time.Time{fake.Now().Add(bound)}) {
 		t.Fatalf("an unarmed verifier's wait armed %v on the caller's clock, want %s from its now, %v", armed, bound, fake.Now().Add(bound))
 	}
-
 	for name, armedVerifier := range map[string]func(WaitArm) *LazyVerifier{
 		"a lazy verifier": func(arm WaitArm) *LazyVerifier {
 			return NewLazyVerifier("https://issuer.example", testAudience, WithWaitArm(arm))
@@ -304,9 +366,6 @@ func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	}
 }
 
-// A client check waits for its issuer under TokenTimeout until it is given an arm (WithWaitArm).
-// Given one, its discovery read and its token request each run within what the arm gives for
-// TokenTimeout, through a client that keeps no Timeout of its own.
 func TestAClientCheckWaitsForItsIssuerUnderTokenTimeoutOrItsArm(t *testing.T) {
 	if got := tokenClient(nil).Timeout; got != TokenTimeout {
 		t.Fatalf("a check with no arm bounds its requests by %s, want TokenTimeout (%s)", got, TokenTimeout)

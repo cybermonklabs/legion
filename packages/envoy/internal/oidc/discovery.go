@@ -64,19 +64,15 @@ type discovery[T any] struct {
 	loggedAt   time.Time
 }
 
-// lazyOptions is what the LazyOptions a constructor is given set. spacing and retryFirst are when
-// a discovery reads its issuer's document again after a failed read: spacing is the least time
-// between two failed attempts (discoveryRetrySpacing), and retryFirst the background loop's first
-// wait after a failed one (discoveryRetryFirst), whichever kind of discovery they are given to.
-// arm is the arm a test gave in place of this package's bound on each call to the issuer
-// (WithWaitArm), nil for those bounds.
+// lazyOptions holds discovery retry timings and an optional arm for issuer IO.
+// An unset arm keeps the production bounds.
 type lazyOptions struct {
 	spacing    time.Duration
 	retryFirst time.Duration
 	arm        WaitArm
 }
 
-// lazyOptionsOf is this package's own timings and bounds, changed by options in their order.
+// lazyOptionsOf applies options in order to this package's own timings and bounds.
 func lazyOptionsOf(options []LazyOption) lazyOptions {
 	settings := lazyOptions{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst}
 	for _, option := range options {
@@ -85,14 +81,12 @@ func lazyOptionsOf(options []LazyOption) lazyOptions {
 	return settings
 }
 
-// newDiscovery is a discovery of issuer through read with settings (lazyOptionsOf), which are set
-// before any caller can use it.
+// newDiscovery sets the options before any caller can use the discovery.
 func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), settings lazyOptions) *discovery[T] {
 	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now}
 }
 
-// attemptContext is ctx bounded for one read of the discovery document: discoveryAttemptTimeout
-// from now, or what the arm a test gave gives for it (WithWaitArm).
+// attemptContext bounds one discovery read by discoveryAttemptTimeout, or by the test's arm.
 func (d *discovery[T]) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return d.arm.or(context.WithTimeout)(ctx, discoveryAttemptTimeout)
 }
@@ -216,8 +210,7 @@ type LazyVerifier struct {
 // NewLazyVerifier returns a verifier for tokens issuer issues to audience, and reads nothing: the
 // discovery document is read by Discover, by Run, or by the first Verify. options change when it
 // reads the document again after a failed read; with none it keeps this package's own timings.
-// WithWaitArm arms each read of the discovery document and of the key set, and each wait a caller
-// bounds through WaitWithin.
+// WithWaitArm arms discovery and key-set reads, and caller waits through WaitWithin.
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
 	settings := lazyOptionsOf(options)
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
@@ -229,11 +222,10 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 	}, settings)}
 }
 
-// LazyOption is one change to how this package calls an issuer. WithDiscoveryRetrySpacing and
-// WithDiscoveryRetryFirst change when a discovery reads its issuer's discovery document again after
-// a failed read: a LazyVerifier's (NewLazyVerifier) or a code flow's (NewCodeFlow, NewCodeFlowOn).
-// WithWaitArm puts a test's arm in place of the bounds on its calls, which NewKeys,
-// DiscoveredVerifier and CheckClient take too; the two timings change nothing there.
+// LazyOption changes discovery retry timings or the bounds on calls to an issuer.
+// NewIssuerSet takes both: the retry timings for each issuer's discovery, and WithWaitArm.
+// NewKeys, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
+// timings change nothing for those constructors.
 type LazyOption func(*lazyOptions)
 
 // WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in
@@ -265,13 +257,11 @@ func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
 	}
 }
 
-// WaitArm bounds one call to an issuer in place of the bound this package gives it: given the
-// call's context and that bound, it returns the context the call runs within and the function that
-// releases it (WithWaitArm).
+// WaitArm bounds one issuer call, given its context and the production bound.
+// The returned cancel function releases the call's context.
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
-// or is arm, or fallback where no test gave an arm (nil): the arm of this package's own bound, on
-// the wall clock (context.WithTimeout) or on a clock a caller keeps (clock.Clock's WithTimeout).
+// or uses fallback when no arm was supplied.
 func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	if arm == nil {
 		return fallback
@@ -279,17 +269,13 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	return arm
 }
 
-// WithWaitArm puts arm in place of this package's own bound on each call to the issuer that what
-// it is given to makes: a read of the discovery document (discoveryAttemptTimeout); a code flow's
-// code exchange, refresh request and revocation, and CheckClient's discovery read and token request
-// (TokenTimeout); a read of the key set (Keys.FetchTimeout), the keys a code flow or a lazy
-// verifier reads and those NewKeys returns; and a wait on a lazy verifier's issuer that its caller
-// bounds through WaitWithin (its bound). Each call runs within what arm returns for the call's
-// context and that bound. No deployment passes it: the bounds are for an issuer that accepts a call
-// and never answers. A test's own issuer answers in the machine's time, which on a loaded machine
-// can be longer, and a test of what the answer does would read the bound's timeout as the issuer's
-// answer, so it passes testwait.BoundArm; a test of the bound itself passes no arm. A nil arm
-// leaves the bounds.
+// WithWaitArm replaces the bounds on discovery, key reads, code exchange, refresh,
+// revocation, CheckClient requests, IssuerSet.Boot's tries and LazyVerifier.WaitWithin
+// with arm.
+// Tests of issuer answers pass testwait.BoundArm so a slow local issuer is not
+// mistaken for an outage at a production timeout. Tests of those timeouts pass no
+// arm. A nil arm restores the production bounds. Options apply in their order.
+// An arm must preserve an earlier cancellation or deadline of the supplied context.
 func WithWaitArm(arm WaitArm) LazyOption {
 	return func(d *lazyOptions) {
 		d.arm = arm
@@ -316,9 +302,8 @@ func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Cl
 	return verifier.VerifyGoogleIdentity(ctx, raw)
 }
 
-// WaitWithin is ctx bounded for a caller's wait on the verifier's issuer that the caller bounds by
-// bound on c (the listener's identityBudget on its auth's clock): bound on c from now, or what the
-// verifier's arm gives for bound (WithWaitArm).
+// WaitWithin bounds a caller's wait on this verifier's issuer by bound on c,
+// or by the verifier's arm when one was supplied with WithWaitArm.
 func (v *LazyVerifier) WaitWithin(ctx context.Context, c clock.Clock, bound time.Duration) (context.Context, context.CancelFunc) {
 	return v.discovery.arm.or(c.WithTimeout)(ctx, bound)
 }
@@ -341,9 +326,9 @@ func (v *LazyVerifier) Issues(raw string) bool {
 
 // DiscoveredVerifier is a LazyVerifier whose issuer is discovered already, verifying with v: for a
 // caller that builds a Verifier itself, from keys it holds (NewWithKeys), and hands it where a
-// LazyVerifier is taken. It is nil for a nil v, so an unconfigured verifier stays one. Of options,
-// WithWaitArm arms each wait a caller bounds through WaitWithin; the keys v holds take their own
-// (NewKeys).
+// LazyVerifier is taken. It is nil for a nil v, so an unconfigured verifier stays one.
+// WithWaitArm bounds caller waits through WaitWithin; it does not retrofit an arm
+// into the separately constructed keys v holds (NewKeys).
 func DiscoveredVerifier(v *Verifier, options ...LazyOption) *LazyVerifier {
 	if v == nil {
 		return nil

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -102,6 +103,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		Sessions: rig.sessions,
 		SignIn:   flow,
 		Rule:     rule,
+		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	return rig
 }

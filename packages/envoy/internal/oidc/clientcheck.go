@@ -56,14 +56,10 @@ const (
 // caller's log; it never carries the client secret, it names the issuer through redact.URL and a
 // transport failure as issuerError prints it, and a caller publishing the check publishes the word
 // alone.
-//
-// Both requests go through one client bounded by TokenTimeout (tokenClient). Of options,
-// WithWaitArm bounds each of them by what the arm gives for TokenTimeout instead, as it does a code
-// flow's calls: no deployment passes it, and a test whose own issuer answers in the machine's time
-// passes testwait.BoundArm.
 func CheckClient(ctx context.Context, issuer, clientID, clientSecret string, options ...LazyOption) (ClientCheck, error) {
 	arm := lazyOptionsOf(options).arm
-	// One bounded client for both requests: the issuer's discovery read and the token request.
+	// One client bounds discovery and the invented-code request by TokenTimeout,
+	// or by the test's arm when WithWaitArm was supplied.
 	client := tokenClient(arm)
 	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret, arm)
 	if err != nil {

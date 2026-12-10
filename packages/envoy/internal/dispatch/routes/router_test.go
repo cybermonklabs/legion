@@ -297,7 +297,10 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	rig.people.sessions = rig.sessions
 	rig.people.now = rig.clock.Now
-	rig.membership = &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule}
+	rig.membership = &identity.Membership{
+		People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule,
+		Clock: clocktest.TimeoutsAtGiveUp(t, rig.clock),
+	}
 	rig.options = AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     rig.people,

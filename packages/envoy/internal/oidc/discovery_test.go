@@ -153,7 +153,7 @@ func TestDiscoverKeepsDefaultSpacingWhenOptionIsNotPositive(t *testing.T) {
 		t.Run(spacing.String(), func(t *testing.T) {
 			issuer := oidctest.New(t)
 			issuer.FailDiscovery(http.StatusServiceUnavailable)
-			verifier := NewLazyVerifier(issuer.URL(), "test-audience", WithDiscoveryRetrySpacing(spacing))
+			verifier := NewLazyVerifier(issuer.URL(), "test-audience", WithDiscoveryRetrySpacing(spacing), WithWaitArm(testwait.BoundArm(t)))
 			clock := newTestClock()
 			verifier.discovery.now = clock.Now
 			ctx := context.Background()
@@ -393,13 +393,13 @@ func TestADiscoveredVerifierReadsNothing(t *testing.T) {
 	}
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
-	keys, err := NewKeys(context.Background(), issuer.URL())
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys: %v", err)
 	}
 	before := issuer.DiscoveryRequests()
 	issuer.FailDiscovery(http.StatusServiceUnavailable)
-	verifier := DiscoveredVerifier(NewWithKeys(issuer.URL(), testAudience, keys))
+	verifier := DiscoveredVerifier(NewWithKeys(issuer.URL(), testAudience, keys), WithWaitArm(testwait.BoundArm(t)))
 	claims, err := verifier.Verify(context.Background(), issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience)))
 	if err != nil || claims.Subject != testSubject || !verifier.Discovered() {
 		t.Fatalf("Verify = %+v, %v (discovered: %t); want %s and a discovered verifier", claims, err, verifier.Discovered(), testSubject)

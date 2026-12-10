@@ -1,18 +1,29 @@
 # A product bound a test does not measure
 
-Some product code bounds a call to a remote by a fixed span, for a remote that accepts the call and never answers.
-A sign-in code flow or a lazy verifier (`packages/envoy/internal/oidc`) gives up a read of its issuer's discovery document after 10 s (`discoveryAttemptTimeout`), a code exchange, a refresh or a revocation after 10 s (`TokenTimeout`), and a read of the key set after 10 s (`Keys.FetchTimeout`); the listener answers an identity token 503 once its check has waited 4 s (`identityBudget`, `cmd/listener/apiauth.go`).
-A test whose own issuer (`oidctest`) answers in the machine's time does not measure that bound, and on a loaded machine its call can take longer: the row then fails on the bound, not on what it tests.
-`TestCheckClientSpendsNoCodeOfItsOwnIssuer` and `TestCodeFlowRefreshClassifiesItsFailure` (`internal/oidc`), and `TestAListedGoogleIdentityIsAdmitted` (`cmd/listener`) failed at those bounds while their issuer answered 12 s late.
+A remote can accept a request and never answer, so product code bounds issuer IO.
+`packages/envoy/internal/oidc` bounds each discovery attempt by `discoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
+The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
+A test that measures an issuer's answer, not these bounds, must not mistake a slow local issuer for an outage.
 
-- Such a test hands the product an arm in place of its bounds: `oidc.WithWaitArm(testwait.BoundArm(t))`, which `oidc.NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `DiscoveredVerifier` and `CheckClient` take.
-  A lazy verifier's arm also bounds the listener's identity check of its tokens (`LazyVerifier.WaitWithin`).
+- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
+  The arm replaces each IO bound with the test's absolute wall-clock give-up (`testwait.GiveUpAt`).
+  An armed token client has no competing `Client.Timeout`; its arm stays active through response-body reads and is released on failure or body close.
+  A transport that records a form or response wraps the client's inherited transport, not `http.DefaultTransport`, so it keeps that arm.
 
-- `testwait.BoundArm` ends each call where the test's waits give up (`testwait.GiveUpAt`), as `testwait.Context` does, whatever bound the product hands it: no wait of `testwait` for a fact takes a bound from its caller but the two `legacy.go` keeps for the callers not yet moved off them, `WithinPolling` and `Holds`.
-  Under `-timeout 0` the call has no end but its own context's.
+- `DiscoveredVerifier` takes the same option for the listener's outer identity budget (`LazyVerifier.WaitWithin`), but does not change separately constructed keys.
+  Arm those keys with `NewKeys` too.
+  Eager discovery uses `testwait.Context(t)` when the test does not measure caller-context behavior.
+  A verifier that needs a fake token-expiry clock uses `NewWithKeysOn` with these armed keys; `NewOn` has no wait-arm option.
 
-- The arm stands beside `clock.Deadline`, the end a test hands a product's bound elsewhere, because a `Deadline` counts its span from the product's clock's `Now`, which is not the wall clock's on the fake clocks the code flow, the listener's auth check and `cistore`'s `stampsOn` read the time from.
+- The token-expiry clock is not the wall clock used for IO give-up.
+  A fake clock still judges token expiry, confirmation age, retry spacing, timers and backoffs.
+  Where an earlier product parent also bounds IO, give that parent the shared adapter `clocktest.TimeoutsAtGiveUp(t, c)`.
+  It delegates `WithTimeout` to `testwait.BoundArm` while preserving every other operation of `c`.
+  The sign-in membership fixtures use it because `Membership.Confirm` otherwise ends refresh at its own 15 s bound before the armed flow can read the answer.
 
-- A client of the test's own that waits on an armed product ends where the same waits do: a Dispatch listener client (`internal/dispatch/envoy`) in front of a listener whose verifier is armed takes `WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))`.
+- An earlier parent cancellation or deadline still wins.
+  Under `-timeout 0`, the arm adds no deadline; the supplied context can still end the call.
+  An unset or nil arm leaves production bounds unchanged.
 
-- A test of the bound itself keeps the product's bound and passes no arm, and moves a fake clock past it where the product reads one: `TestCodeFlowRefreshKeepsTimeoutWhileReadingBody` (`internal/oidc`) and `TestAnIdentityTokenOfASilentIssuerIsAnswered503` (`cmd/listener`).
+- A test of a bound itself passes no arm and moves a fake clock where the product uses one.
+  Keep the unarmed refresh-body tests and the listener's silent-issuer and silent-key-set tests: they check that these production limits remain effective.

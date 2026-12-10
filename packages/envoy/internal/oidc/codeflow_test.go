@@ -40,8 +40,8 @@ func newCodeFlowFor(t *testing.T) (*oidctest.Issuer, *CodeFlow) {
 }
 
 // newCodeFlowForDomain starts a code-flow issuer for flowClientID and a code flow for it for the
-// hosted domain, empty for group mode. The flow discovers the issuer on its first call, and waits
-// for its issuer where the test's waits give up, not at its own bounds (testwait.BoundArm).
+// hosted domain, empty for group mode. The flow discovers the issuer on its first call.
+// Its issuer IO ends at the test give-up, not at the production timeouts.
 func newCodeFlowForDomain(t *testing.T, domain string) (*oidctest.Issuer, *CodeFlow) {
 	t.Helper()
 	issuer := oidctest.New(t)
@@ -564,6 +564,7 @@ func TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace(t *testing.T) {
 // formRecorder is a transport that keeps the form of every request it carries, then sends the
 // request on unchanged.
 type formRecorder struct {
+	base  http.RoundTripper
 	mu    sync.Mutex
 	forms []url.Values
 }
@@ -585,7 +586,7 @@ func (r *formRecorder) RoundTrip(request *http.Request) (*http.Response, error) 
 	r.mu.Lock()
 	r.forms = append(r.forms, form)
 	r.mu.Unlock()
-	return http.DefaultTransport.RoundTrip(request)
+	return r.base.RoundTrip(request)
 }
 
 func (r *formRecorder) all() []url.Values {
@@ -599,7 +600,7 @@ func (r *formRecorder) all() []url.Values {
 // of its exchange.
 func TestCodeFlowSendsNoRedirectWhenTheCallerNamesNone(t *testing.T) {
 	_, flow := newCodeFlowFor(t)
-	recorder := &formRecorder{}
+	recorder := &formRecorder{base: flow.http.Transport}
 	flow.http.Transport = recorder
 	ctx := context.Background()
 	authorization, err := flow.AuthURL(ctx, "", "state-1", "nonce-1")

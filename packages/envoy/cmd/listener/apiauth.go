@@ -93,19 +93,19 @@ type listenerAPIAuth struct {
 	// route names the route a request reaches, the counter's path label (startingGate.route);
 	// nil names the pattern the request was routed by (http.Request.Pattern).
 	route func(*http.Request) string
-	// clock is what identityBudget is armed on (identityCheck), unless the auth's verifier was
-	// given a test's arm (oidc.WithWaitArm), whose end the budget then takes and which arms nothing
-	// on it, and what the once-a-minute admission warnings read (newAdmissionWarnings): nil in
-	// production and in every test that does not drive time, read as clock.Real then (clk). A test
-	// that asserts the budget or the warning window hands a clocktest.Fake here, reads the budget
-	// armed on it as the request arrives or moves the fake across the minute, rather than waiting
-	// on the machine's own clock.
+	// clock is what identityBudget is armed on (identityCheck) and what the once-a-minute
+	// admission warnings read (newAdmissionWarnings): nil in production and in every test that
+	// does not drive time, read as clock.Real then (clk). A test that asserts the budget or the
+	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
+	// arrives or moves the fake across the minute, rather than waiting on the machine's own
+	// clock.
+	// A verifier given WithWaitArm uses that arm for the identity budget instead.
 	clock clock.Clock
 }
 
-// clk is the clock identityBudget is armed on, where the verifier has no test's arm, and the
-// once-a-minute admission warnings read: the one a test gave the auth, and clock.Real for an auth
-// built without one, which every production build is.
+// clk is the clock identityBudget is armed on and the once-a-minute admission warnings read: the
+// one a test gave the auth, and clock.Real for an auth built without one, which every production
+// build is.
 func (a listenerAPIAuth) clk() clock.Clock {
 	if a.clock == nil {
 		return clock.Real()
@@ -233,8 +233,8 @@ var listenerDiscoveryOptions = []oidc.LazyOption{
 // returned, before its caller answers. An error of the discovery wait matches
 // oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
 // whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
-// deadline is oidc.ErrIssuerUnavailable, the 503. A verifier a test armed (oidc.WithWaitArm) gives
-// the budget its arm's end in place of identityBudget on clk (oidc.LazyVerifier.WaitWithin).
+// deadline is oidc.ErrIssuerUnavailable, the 503.
+// A verifier given WithWaitArm replaces identityBudget with its arm's end.
 func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
 	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
 	defer release()
