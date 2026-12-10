@@ -2834,7 +2834,7 @@ func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 
 // advertise_host is the host of every pod's `--connect tcp://<host>:<port>`, which the shim reads as
 // a URL (shim.ParseAddress, internal/shim/config.go) and refuses with anything beyond a host and a
-// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon.go). So the loader
+// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon_supervision.go). So the loader
 // refuses, by its exact message, every value that is not an IP address or a DNS name: under
 // runtime: kubernetes, the one runtime that reads advertise_host, so no other refusal can stand in
 // for this one, rather than `legion config check` passing a file no pod boots on. The refusal

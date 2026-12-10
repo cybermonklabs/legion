@@ -15,7 +15,7 @@ import (
 )
 
 // The way back of store migration 20261111225552 stands in the migration's header, which ships
-// it with the migration, and in a fenced block of docs/kubernetes.md, which is where an operator
+// it with the migration, and in a fenced block of docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md, which is where an operator
 // reads it at a rollback; internal/daemon's
 // TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide holds the two to one text. The product
 // half compares the migration's header with internal/daemon/upgrade_way_back_extract.txt, a copy
@@ -39,7 +39,8 @@ const (
 	// ../../../.. by shippedText.
 	wayBackExtract               = "../daemon/upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "../daemon/upgrade_architect_entry_way_back_extract.txt"
-	wayBackGuide                 = "docs/kubernetes.md"
+	wayBackGuide                 = "docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md"
+	kubernetesIndex              = "docs/kubernetes.md"
 	// rollbackDir holds one file per migration. Its sections directory holds procedures without a migration.
 	rollbackDir         = "docs/rollbacks"
 	rollbackReadme      = rollbackDir + "/README.md"
@@ -207,13 +208,16 @@ func wayBackBlockAmong(pages map[string]string, heading, mark string) (block, pa
 
 // shippedPages is each page of the repository that an entry of a migration recorded above the
 // phase entry, or a rollback section, stands on, by its path from the repository root, each read
-// by shippedText: the guide, every `.md` file of rollbackDir but its README, which holds neither,
-// and every `.md` file of rollbackSectionsDir, the section-only pages. The README always stands in
-// rollbackDir, and the guide links to the section-only pages, so a directory it cannot read,
-// missing or not, stops the test.
+// by shippedText: the compatibility index, the pinning guide, every `.md` file of rollbackDir
+// but its README, which holds neither, and every `.md` file of rollbackSectionsDir, the
+// section-only pages. The README always stands in rollbackDir, and the index links to the
+// section-only pages, so a directory it cannot read, missing or not, stops the test.
 func shippedPages(t *testing.T) map[string]string {
 	t.Helper()
-	pages := map[string]string{wayBackGuide: shippedText(t, wayBackGuide)}
+	pages := map[string]string{
+		kubernetesIndex: shippedText(t, kubernetesIndex),
+		wayBackGuide:    shippedText(t, wayBackGuide),
+	}
 	for _, dir := range []string{rollbackDir, rollbackSectionsDir} {
 		files, err := os.ReadDir(filepath.Join("..", "..", "..", "..", filepath.FromSlash(dir)))
 		if err != nil {
@@ -419,7 +423,8 @@ func TestTheShippedPagesAreTheGuideAndEachRollbackFileButTheREADME(t *testing.T)
 		page    = rollbackSectionsDir + "/step.md"
 	)
 	shipPages(t, map[string]string{
-		wayBackGuide: phaseEntryListText("", "") + "\n#### " + heading +
+		wayBackGuide: phaseEntryListText("", ""),
+		kubernetesIndex: "#### " + heading +
 			"\n\nThis section is a file of its own: [`" + page + "`](rollbacks/sections/step.md#rolling-back-the-release-that-records-each-step).\n",
 		rollbackReadme: "Each rollback file holds the entry of one migration.\n\n" + section,
 		page:           section,

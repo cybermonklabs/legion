@@ -1,0 +1,579 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
+)
+
+// supervision is everything that runs a claim: the worker stream, the runtime, and the machines,
+// with the goroutines that feed them.
+type supervision struct {
+	cfg        config.Config
+	log        *slog.Logger
+	plan       plan
+	stream     *stream.Listener
+	runtime    runtime.Runtime
+	supervisor *supervisor
+	tokens     *api.BootTokens
+	claims     []supervise.Claim
+	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
+	// stream listens. The worker stream and the reach keeper will open their lines through it.
+	alerts *fleetalert.Writer
+	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
+	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
+	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+	// refresh pass is its own: each sweep corrects the gate from the wakes the machines publish
+	// (waitingWakes) and then asks it for each stale claim it is about to post
+	// (refreshStalePlugins). openSupervision sets it beside the other fields that run the claims,
+	// so every supervision the daemon runs holds one, never nil: a test that builds one by hand
+	// and runs the refresh pass gives it supervise.NewRefreshGate(0), the gate of a daemon that
+	// paces nothing, which grants every refresh. The state fixtures' supervision (newSupervision
+	// alone) holds none, since the state route never reads it.
+	refreshGate supervise.RefreshAdmitter
+	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
+	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
+	// test sets it on the supervision it builds by hand, and no production path sets it.
+	afterRefreshAdmit func(claim.Token, *supervise.RefreshCredit)
+	// afterPauseHoldsRead is a test's seam right after each read of the project pause's holds
+	// returns from the store (podPauseHolds), run on the reader's goroutine once the read's
+	// transaction has ended; nil runs nothing. A test sets it on the supervision its rig builds,
+	// before the sweep it is for, to land a pause's hold between the sweep's read of the holds and
+	// a later read of them. No production path sets it.
+	afterPauseHoldsRead func()
+	// pauses is the project's pause (projectPause), nil without a workflow: the boot loads its
+	// flag before it restores any claim, and asks the stop of every claim it finds live while the
+	// project is paused (start).
+	pauses *projectPause
+	// imageReport is what the worker image's passed probe reported: of the image, from its OK line,
+	// and of the pool, the attempts that waited on its capacity (bootprobe.ImageReport); under
+	// tmux, the model-fallback mark alone, read by plan.modelFallback. probed is whether the probe
+	// passed (kubernetes), so the image rows of the capability report read present.
+	imageReport bootprobe.ImageReport
+	probed      bool
+	// cacheStatuses is the runtime's repository caches, each with its last health read, which the
+	// tick's capability report reads their room from (caches) and the state route reads once a
+	// request (source.caches): repositoryCachesOf(runtime), nil under any runtime but the Sandbox
+	// runtime, which alone keeps caches. A field, so that a test gives the report caches of its own
+	// without a cluster.
+	cacheStatuses func() []sandbox.CacheStatus
+	// reportMu guards reportedGaps and reports: the tick's reads, the API's readies and boot's run
+	// on different goroutines. reportedGaps are the open capabilities the last report logged
+	// (reportCapabilities). reports is each claim's latest capability report (LEGION-663), as its
+	// session's ready carried it (capabilityReported) or the store held it at boot (openSupervision),
+	// whatever process reported: deployment fences each against its claim's current process.
+	reportMu     sync.Mutex
+	reportedGaps []string
+	reports      map[claim.Token]capabilities.Report
+	// podUpdateMu guards podUpdateOpenedAt and podUpdateOpened, what the update-round sweep keeps
+	// between ticks to pace its openings (reconcilePodUpdates): when this daemon last opened a pod
+	// round, and the rounds it has opened whose claims have not recorded one yet, by issue, each
+	// with the reasons it posted. The two pace the sweep's openings, and the controller's
+	// (requestPodUpdate), under `pod_update_rounds_per_minute` and `pod_update_max_open_rounds`;
+	// nothing of either is in the store, because neither decides a round, and a daemon that has
+	// just booted opens its first round at its first sweep. The sweep runs on one goroutine and the
+	// controller's request on an API one, and the mutex is what keeps their reads whole.
+	podUpdateMu       sync.Mutex
+	podUpdateOpenedAt time.Time
+	podUpdateOpened   map[string]podUpdateOpening
+	// podUpdateWalk is the turn the sweep's walk over the issues (walkPodUpdates) and the
+	// controller's request for one issue's round (requestPodUpdate) each hold: the walk from before
+	// its read of the pause holds, through its finish of each standing replacement record
+	// (finishReplacements, two API server reads of up to 30 seconds for each) and its read of the
+	// project's limits, to the last opening it makes on them; the request from its read of the
+	// claims to its post. The request comes on an API goroutine, and an opening weighed against
+	// limits another opening has moved since they were read would take the project over them: two
+	// openings each reading the one slot left. The sweep's replacements and its reads of kept pods
+	// run after the walk, outside it, since each waits on a pod. It is a one-slot semaphore rather
+	// than a mutex so the request waits for it only while its own context lives and at most
+	// roundRecordBound (postRequestedPodUpdate), as stream.Conn's negotiation is, and is refused
+	// POD_UPDATE_BUSY after that; the walk waits for it as long as it takes. podUpdateWalkOnce makes
+	// it at its first use (podUpdateWalkTurn), so a supervision a test builds by hand needs none of
+	// its own.
+	podUpdateWalkOnce sync.Once
+	podUpdateWalk     chan struct{}
+	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
+	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
+	// sweep's walk to give it the turn (postRequestedPodUpdate), both read through roundRecordBound;
+	// zero is defaultPodRoundRecordBound, the value the daemon runs. A test sets a shorter one so it
+	// need not wait out the default.
+	podRoundRecordBound time.Duration
+	// podUpdateRoundsMu guards podUpdateRounds, what the last sweep decided under those two limits
+	// as the operator's claim listing serves it (api.PodUpdateRounds, podUpdateRoundsView): the
+	// issues that held an open round and the issues each limit held back. It is the sweep's own
+	// word and no claim carries it — an issue a limit held back is posted nothing at all — and it
+	// is kept in the shape the route answers, so nothing between the sweep and the wire translates
+	// it. A mutex of its own, because the API's reader is another goroutine than the sweep and
+	// neither waits on what the other is doing.
+	podUpdateRoundsMu sync.Mutex
+	podUpdateRounds   api.PodUpdateRounds
+	// podUpdateEndedMu guards podUpdateEnded, what the update-round sweep keeps between ticks of
+	// the rounds it has ended: by issue, the round whose end the sweep last posted to the round's
+	// members (endPodUpdates). The post is asynchronous (supervisor.post), and a member whose
+	// machine is in a relaunch takes it only once that relaunch is done, so its claim records the
+	// round until then. While a claim of the issue records that round, the sweep reads the claim
+	// as the end leaves it and decides nothing of that round again (reconcileIssuePodUpdate), and
+	// the round holds no open-round slot (beginPodUpdateSweep). The entry goes at the first sweep
+	// where no claim of the issue records the round (endedRounds). Within one daemon a post to a
+	// machine's queue is never lost (inbox), so the end reaches every member. Nothing of it is in
+	// the store: a restart forgets it with the posts not taken yet, and the next boot makes the end
+	// once more for a claim the store still holds in the round (dispatch://INFRA-3276 R5). A mutex
+	// of its own, because it has nothing to do with the pace podUpdateMu guards; the sweep is its
+	// one goroutine all the same.
+	podUpdateEndedMu sync.Mutex
+	podUpdateEnded   map[string]string
+	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
+	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
+	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
+	// replacement at its first reading where the pod's drift only drains, and goes on with its
+	// reasons written again where it breaks (endRoundOverDrainingDrift, restateRoundReasons,
+	// dispatch://INFRA-4754 R1); a launch into its pod before that reading reads the drift itself
+	// and keeps the pod unless a kind of it breaks (bootReadingAtLaunch), and before the first sweep
+	// every round is such a round. A round this daemon opens is never one. An entry goes at its
+	// reading (takeBootRound), or at the first sweep where no claim records it (forgetBootRounds).
+	// podUpdateRestated is, by round, the terms a boot reading wrote again, which every decision
+	// of the round reads (roundTerms) until no claim records the round. Nothing of it is in the
+	// store: a restart is the boot it is for. A mutex of its own, for the reason
+	// podUpdateWorkspaceMu has one.
+	podUpdateBootMu     sync.Mutex
+	podUpdateBootSwept  bool
+	podUpdateBootRounds map[string]bool
+	podUpdateRestated   map[string]string
+	// podUpdateLaunchMu guards podUpdateLaunchReplaced, what the launches into an issue's pod
+	// decided of the update round open over it (roundPodEndsAtLaunch, launchRound): by issue, the
+	// round, whether a launch replaced its pod as the round's own replacement and what that launch
+	// read of the round's end, and each claim whose launch into the pod the hook kept the pod for.
+	// The hook writes it inside a launching machine's decision and under the pod's launch turn; the
+	// next launch into the pod reads the claims it kept the pod for (dispatch://INFRA-4109 R7), and
+	// the sweep that reads a replaced pod gone, or another pod in its place, ends the round as the
+	// replacement the round made (endRoundALaunchReplaced). The entry goes where the sweep ends the
+	// round (endPodUpdates), where the hook writes one of another round of the issue, and at the
+	// first sweep that finds no claim of the issue that has not retired (forgetLaunchRounds).
+	// Nothing of it is in the store: a restart forgets it, and the sweep then ends the round as the
+	// replacement from the record the launch wrote in the store (finishReplacements), whose end
+	// names the members by the same rule (lostClaims), where each machine built over its stored
+	// claim reads its set of pods as unknown wherever the stored claim shows a session (supervise's
+	// bootRegisteredPods). A mutex of its own, never held across a runtime call, because the hook
+	// runs on a launching machine's goroutine beside the sweep.
+	podUpdateLaunchMu       sync.Mutex
+	podUpdateLaunchReplaced map[string]*launchRound
+	// reportStore persists each report as it arrives (store.Store), so a restart renders the
+	// sessions it re-adopts without waiting for them to report again.
+	reportStore capabilityReportStore
+	// applySweepFacts applies the facts a sweep of supervision read, through the workflow's own
+	// handlers (workflowRuntime.applySweepFacts); nil in a deployment with no workflow, which
+	// records no issue a fact could be about. It is the whole of what the silence sweep needs of
+	// the workflow (tellSilentPhaseWorkers): the sweep filters on the live claims, and every
+	// decision about a silence is the handler's, inside the fact's own
+	// transaction (workflow.(*Engine).workerSilent). The facts of one sweep go in one call so the
+	// ids it minted can be read against what this daemon has applied in one query rather than one
+	// transaction each. The workflow sets it where it attaches, before supervision restores or
+	// launches any claim, as it sets the supervisor's durable-state callback there.
+	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
+	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
+	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
+	// a run that starts later is a new fact, and a run that has not started mints none.
+	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
+	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
+	// the store has refused, by claim, waiting for the next sweep to write them
+	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
+	// one and the sweep writes it. Nothing of it goes in the store, as the pod-update sweep's
+	// own pace does not (podUpdateOpenings), and one claim owes at most one: a later stall of
+	// the same claim carries the record its owner wants.
+	backstopMu   sync.Mutex
+	backstopOwed map[claim.Token]stallNoticeOwed
+
+	cancel context.CancelFunc
+	// draining is the worker stream's life and what the API's routes run their decisions on
+	// (api.Options.Drained), one context because they end together: when the API's drain does
+	// (endDrain). decided is the claims those routes are deciding (api.RouteDecisions), whose
+	// connections the halt keeps open. stopping ends when the stop begins (halt), for awaitStop and
+	// the API's routes (api.Options.Stopping); stopBy is when the stop must end by, and drainBy when
+	// the API's drain must, both set before.
+	draining  context.Context
+	endDrain  context.CancelFunc
+	decided   *api.RouteDecisions
+	stopping  context.Context
+	beginStop context.CancelFunc
+	stopBy    time.Time
+	drainBy   time.Time
+	haltOnce  sync.Once
+	wg        sync.WaitGroup
+	stopOnce  sync.Once
+	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
+	// last (sessionStopsInFlight says which).
+	sessionStops *sessionStopsInFlight
+	// reviewerPods is the reviewer floor rule (reviewer_pod.go): whether a reviewer's issue pod is
+	// below the contract floor, the pods a reviewer waits on that the sweep opens a round over at
+	// once, the hold on a reviewer's task and held messages in such a pod (Deps.DeliveryWaits,
+	// outbox.deliverHeld), and the stale-plugin lane's term that leaves such a reviewer to that
+	// pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
+	reviewerPods *reviewerPods
+}
+
+// shimAddress is the address every agent's shim dials: the listener's bound address, or, when
+// advertiseHost (the top-level advertise_host, which only runtime: kubernetes accepts) names one,
+// that host at the bound port, the kernel's choice when worker_stream_port was 0. A bound address
+// it cannot split into tcp://host:port beside an advertiseHost is refused, never handed to pods.
+func shimAddress(bound, advertiseHost string) (string, error) {
+	if advertiseHost == "" {
+		return bound, nil
+	}
+	hostport, ok := strings.CutPrefix(bound, "tcp://")
+	if !ok {
+		return "", fmt.Errorf("advertise_host %s needs a tcp:// worker stream, and the listener bound %s", advertiseHost, bound)
+	}
+	_, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return "", fmt.Errorf("advertise_host %s: the worker stream listener's address %s: %w", advertiseHost, bound, err)
+	}
+	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
+}
+
+// openSupervision reads the claims the store holds and their sessions' capability reports, takes
+// the worker stream, and builds the runtime over it, for supervision's lifetime and with the
+// workflow's App tokens (nil without a workflow): every step of supervision that can refuse, so a
+// daemon that cannot supervise refuses before it is ready: before a daemon without the workflow
+// records its boot, and after one with it did, which then stamps that boot (Run).
+//
+// pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
+// the two queues every paced launch and catch-up takes a place in, and nil while the operator
+// paces nothing, which is the gate's reading
+// of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
+// come from the same limiter: the gate reads how late a place the boot took may run at once by it
+// (supervise.WakePace). The rate and the burst go with them for the line every wake writes, never
+// for that decision.
+//
+// refreshGate is the daemon's one stale-plugin refresh gate, threaded exactly as pacer is and
+// from the same place (run builds both, from the one rate): it goes on the machines' Deps, so
+// every machine of this daemon asks the same gate, and the supervision keeps the same reference,
+// because the refresh pass corrects it from the wakes those machines publish and asks it for
+// each claim it posts (refreshStalePlugins, waitingWakes).
+//
+// pauses is the project's pause (projectPause, nil without a workflow): the machines read its flag
+// (Deps.Paused, the service's one atomic load), write a pause's stop through its stop transaction
+// (Deps.PauseStopped), stamp each paced launch's let-out moment through it (Deps.WakeLetOut) and
+// tell it each paced launch that begins to wait (Deps.WakeQueued); it reads the machines this
+// supervisor holds for its catch-up and its resume.
+func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source,
+	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
+	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
+	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
+	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
+	// whatever the project's size.
+	claims, err := st.EveryClaimOfProject(boot, p.project)
+	if err != nil {
+		return nil, err
+	}
+	reports, err := st.CapabilityReports(boot)
+	if err != nil {
+		return nil, err
+	}
+	// Load the daemon's one writer before anything can write a line, so a case that holds
+	// through the restart writes none.
+	alerts, err := loadFleetAlerts(boot, log, st, cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	if p.fleetAlerts != nil {
+		p.fleetAlerts(alerts)
+	}
+
+	supervising, cancel := context.WithCancel(context.Background())
+	draining, endDrain := context.WithCancel(context.Background())
+	tokens := api.NewBootTokens(st)
+	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
+	sup.beforeDecision = p.beforeDecision
+	listener, err := stream.Listen(draining, p.stream,
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
+	if err != nil {
+		cancel()
+		endDrain()
+		return nil, err
+	}
+	dial, err := shimAddress(listener.Addr(), cfg.AdvertiseHost)
+	if err != nil {
+		cancel()
+		endDrain()
+		return nil, err
+	}
+	cached := p.cacheRepositories
+	if cached == nil {
+		// A daemon with no workflow has no records to read, so it keeps no repository cache.
+		cached = func() []ghrepo.Repository { return nil }
+	}
+	rt, err := p.newRuntime(supervising, listener, dial, apps, p.repository, st, cached)
+	if err != nil {
+		cancel()
+		endDrain()
+		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
+	}
+	// The clean stops of session registrations the machines send run past their decisions and are
+	// counted here (sessionStopsInFlight).
+	var sessionStops sessionStopsInFlight
+	sup.deps = supervise.Deps{
+		Runtime:                   rt,
+		Conns:                     listener,
+		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
+		Identity:                  adoptIdentity(p.identity, p.repository),
+		IssueInTurn:               sup.claimInTurn,
+		ReviewHead:                p.reviewHead,
+		IssueBackgroundWork:       sup.claimBackgroundWork,
+		AdoptionBackgroundLimit:   cfg.WorkerBackground,
+		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
+		Secrets:                   p.secretsEnroller,
+		Registrar:                 p.secretsRegistrar,
+		PhaseHolds:                p.phaseHolds,
+		LookHolds:                 p.lookHolds,
+		RetroWakeHolds:            p.retroWakeHolds,
+		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
+		PhaseRole:                 p.phaseRole,
+		RootHears:                 p.rootHears,
+		RootTask:                  p.rootTask,
+		DesignNews:                p.designNews,
+		TaskText:                  p.taskText,
+		WorkingCopy:               p.workingCopy,
+		TreeClosable:              p.treeClosable,
+		ClaimActivity:             st.ClaimActivity,
+		TaskConfirmed:             p.taskConfirmed,
+		SessionLost:               p.sessionLost,
+		SessionStoreFault:         p.sessionStoreFault,
+		StartAtRefused:            p.startAtRefused,
+		BranchStarted:             p.branchStarted,
+		MarkBranchStarted:         p.markBranchStarted,
+		ProviderErrorRunReached:   p.providerErrorRunReached,
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
+		Clock:                     p.clock,
+		Log:                       log,
+		ClaimWriteRefused:         p.claimWriteRefused,
+		// A timer that fires and a prompt's send each apply their decision on a goroutine of
+		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
+		Worker: store.ForConcurrentWorker,
+		// A claim write's bound counts from its connection: a boot relaunches every unfinished
+		// claim at once through the one pool, and a bound that counted the queue for it cut the
+		// last writes for the writes ahead of them (supervise.Deps.BoundWrite).
+		BoundWrite: store.BoundAfterAcquire,
+		Limits: supervise.Limits{
+			LaunchFailures: cfg.LaunchFailureLimit,
+			PromptFailures: cfg.PromptFailureLimit,
+			PromptRetires:  cfg.PromptRetireLimit,
+		},
+		// The project controller's session age past which a daemon-driven relaunch starts a fresh
+		// session (supervise.Deps.ControllerSessionMaxAge, dispatch://INFRA-2045 R3).
+		ControllerSessionMaxAge: cfg.ControllerSessionMaxAge,
+		Timeouts: supervise.Timeouts{
+			Boot:                  cfg.WorkerBootTimeout,
+			RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
+			RPC:                   cfg.WorkerRPCTimeout,
+			Probe:                 cfg.ProbeInterval,
+			Stop:                  cfg.WorkerStopTimeout,
+			LaunchBackoff:         launchBackoffFirst,
+		},
+		WakePace: supervise.WakePace{
+			Pacer:    pacer,
+			Interval: interval,
+			Rate:     cfg.WorkerWakesPerMinute,
+			Burst:    cfg.WorkerWakeBurst,
+		},
+		RefreshGate:        refreshGate,
+		PodStarts:          podStarts(cfg, p.clock),
+		PluginContract:     api.DaemonAPIVersion(),
+		PluginRelaunchable: p.pluginRelaunchable,
+		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+	}
+	if pauses != nil {
+		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
+			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
+		pauses.supervisor = sup
+	}
+	stopping, beginStop := context.WithCancel(context.Background())
+	// The part the state route reads is newSupervision's, which the state fixtures build theirs
+	// with too; the rest is what runs the claims.
+	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
+	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.alerts = alerts
+	supervisionOf.refreshGate = refreshGate
+	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
+	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
+	// The machines' report of a stalled turn they ended goes to supervision, which is built
+	// after their deps: the one callback whose receiver is supervision itself, set here before
+	// any machine exists, as every answer the workflow lends supervision is on the plan built
+	// before it.
+	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.DeliveryWaits = supervisionOf.reviewerPods.waits
+	return supervisionOf, nil
+}
+
+// newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
+// daemon's configuration, logger and plan, the runtime rt and its repository caches
+// (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
+// (reportsOfClaims). The state route reads nothing else the boot gives a supervision
+// (stateSource); the image probe's report comes after, from run. openSupervision builds the
+// daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
+// state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
+// so a field set here reaches the fixtures as it reaches the daemon's state.
+func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
+	reports []capabilities.Report) *supervision {
+	return &supervision{
+		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
+		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
+		reviewerPods: newReviewerPods(rt, sandboxContracts(), log),
+	}
+}
+
+// start supervises every claim the store holds. A claim with a live locator is re-adopted — its
+// process told to the runtime and observed from now on, never launched again. Once every claim has
+// its machine, the boot orphan reconciliation has run and settle (the workflow's restore of the
+// held catch-ups and its terminal replay, nil without a workflow) has restored those catch-ups and
+// applied the stored claims' ready and failure facts, hellos are resolved: a shim reconnecting
+// across the restart is admitted by a claim already supervised. The boot settles before any
+// hello is admitted because a restart brings every live shim back at once:
+// each admitted hello's second resolve, its machine's claim write and the facts that machine
+// then applies would compete with the replay for the database and the fact lock, and a boot
+// replaying a few hundred claims behind a few hundred hellos ran out of its budget and exited at
+// every restart while the shims kept redialing. An unrecorded launch is relaunched only
+// after that reconciliation proves any pre-crash pane absent or reaped; a failed listing leaves it
+// launch_uncertain until the bounded retry succeeds. The relaunches run after hellos are
+// resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
+// any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
+// stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
+// record says its end is decided (recordedDeaths), which is relaunched for that end in the
+// unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt
+// leaves stale is retried at the orphan sweep's own cadence
+// from then on (reconcileOrphans), not just at this boot pass. A daemon that leaves the controller
+// to its operator first stops the controller's claim an earlier
+// boot under `controller: daemon` left (stopLaunchedController), which leaves it absent or
+// retired. The only controller claim among the unrecorded launches is a
+// launch a crash cut short, and by then the stop has retired it, so launchUnfinished would not
+// relaunch it: its ReleaseUncertainLaunch acts only on a launch-uncertain claim. Dropping that token
+// is a second guard beside that check, so boot does not report the retired claim as an unrecorded
+// launch. Before any of that, before the first machine exists, every recorded session name no row
+// holds is held (holdRecordedSessions): restore builds each machine with its timers armed, and a
+// timer decides on its own goroutine the moment it fires, so a restored claim's deadline could
+// otherwise relaunch it into a name the hold had not yet given to no claim, and keep it (review
+// round 9 of #4220). Then every claim recording a name it does not hold is suspended
+// (suspendSessionConflicts); a restored timer that fires between restore and that suspension
+// relaunches its claim into the hold's refusal, which holdRecorded refuses before anything starts
+// and charges one launch failure. The steps before the relaunches run on boot, settle on budgets
+// of its own, and the relaunches on the machines' context; the daemon's stop ends all three (run).
+//
+// The project's pause is read before any claim is restored (decision 18 of
+// dispatch://INFRA-3759): the flag holds the open pause before any machine exists, so every launch
+// this boot makes meets the gate. While the project is paused, the boot then asks the stop of each
+// live claim but the controller's that the pause has not stopped (projectPause.askBootStops), and
+// the relaunches and the stale-plugin pass below meet the gate, so the boot launches nothing but
+// the controller (R5). A boot that cannot read the pause, or cannot ask those stops, does not
+// start: it would launch roles a pause holds.
+func (s *supervision) start(boot context.Context, settle func() error) error {
+	var open store.Pause
+	paused := false
+	if s.pauses != nil {
+		var err error
+		if open, paused, err = s.pauses.service.Load(boot); err != nil {
+			return fmt.Errorf("read whether the project is paused: %w", err)
+		}
+		// Before any claim is restored, so the machines that park a launch again stop its
+		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
+		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
+			return err
+		}
+	}
+	if err := s.holdRecordedSessions(boot); err != nil {
+		return err
+	}
+	unfinished, err := s.supervisor.restore(boot, s.claims)
+	if err != nil {
+		return err
+	}
+	if paused {
+		if err := s.pauses.askBootStops(boot, open); err != nil {
+			return fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)
+		}
+	}
+	if s.cfg.ControllerLaunch != config.ControllerLaunchDaemon {
+		if err := s.stopLaunchedController(boot); err != nil {
+			return err
+		}
+		controller := claim.ControllerToken(s.plan.project)
+		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
+	}
+	if err := s.suspendSessionConflicts(boot); err != nil {
+		return err
+	}
+	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
+	reconciled := s.reconcileBootOrphans(boot)
+	if !reconciled {
+		for _, token := range unfinished {
+			s.log.Warn("supervise: unrecorded launch remains uncertain; not relaunching", "claim", token)
+		}
+	}
+	if settle != nil {
+		if err := settle(); err != nil {
+			return err
+		}
+	}
+	close(s.supervisor.restored)
+
+	observations, err := s.runtime.Observe(s.supervisor.ctx)
+	if err != nil {
+		return fmt.Errorf("observe the runtime: %w", err)
+	}
+	s.wg.Add(3)
+	go func() {
+		defer s.wg.Done()
+		for observation := range observations {
+			s.supervisor.post(observation.Locator.Claim, supervise.RuntimeObservation{Observation: observation})
+		}
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.pump()
+	}()
+	go func() {
+		defer s.wg.Done()
+		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
+		// it takes a hold mark of its own.
+		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
+	}()
+	s.endPluginRounds(s.claims)
+	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
+	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this
+	// daemon's contract; a stale-plugin relaunch posted to it first would raise its launch outside
+	// that order and leave the turn the pass reserves it spent. The orphan sweep's own stale-plugin
+	// posts pass over a claim whose relaunch waits (parkedWakes), so this is the one post to skip.
+	deaths := recordedDeaths(s.claims)
+	s.refreshStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
+	if len(deaths) > 0 {
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+			"claims", len(deaths))
+	}
+	if len(unfinished) > 0 || len(deaths) > 0 {
+		s.relaunchUnfinished(unfinished, deaths, reconciled)
+	}
+	return nil
+}

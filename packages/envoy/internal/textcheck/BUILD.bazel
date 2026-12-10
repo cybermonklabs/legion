@@ -38,7 +38,7 @@ go_test(
         "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
-        "//:docs/kubernetes.md",  # keep
+        "//:docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md",  # keep
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/prompts:files_all_any_md",  # keep
         "//packages/daemon/internal/textcheck:visible_markdown_test.go",  # keep

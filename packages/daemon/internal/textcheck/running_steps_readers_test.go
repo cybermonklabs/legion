@@ -63,21 +63,21 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
-	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
+	{file: "internal/record/outbox_pull_requests.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
-	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
-	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
-	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
+	{file: "internal/record/record_running.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
+	{file: "internal/record/record_running.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/record_running.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
-	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
+	{file: "internal/record/record_running.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
 		"TestAWaitByDesignIsNeverToldAsAStall", "TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
-	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
+	{file: "internal/record/record_running.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
-	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
+	{file: "internal/record/record_running.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
-	{file: "internal/record/record.go", fn: "Issue.StepOfClaimAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
-	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:         {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
+	{file: "internal/record/record_running.go", fn: "Issue.StepOfClaimAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/record_running.go", fn: "Issue.StepIsOf"}:         {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
 	{file: "internal/record/store.go", fn: "WorkingRoles"}: {calls: 1, tests: []string{
@@ -92,16 +92,16 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep", "TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep"}},
 	// The worker, the scope and the row of each open step, which the repairs over phase workers
 	// read: admission's selection, the boot's resume and the silence repairs.
-	{file: "internal/workflow/engine.go", fn: "OpenStepWorkers"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/engine_workers.go", fn: "OpenStepWorkers"}: {calls: 1, tests: []string{
 		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow"}},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	{file: "internal/workflow/engine_backward.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	// The start whose step waited for its agent and starts now, which reads the issue's running steps
 	// again so its copy holds that step: every running step of the issue, read from the store.
-	{file: "internal/workflow/effects.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/effects_starts.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{
 		"TestAStepWaitsForItsAgentInAnotherTask", "TestAFreedAgentTakesTheStepThatWaitedLongest"}},
 	// The running steps of the issue a release of a hold starts again, read fresh after the hold's
 	// task is released, so the restart reads the step of each task the release put back.
-	{file: "internal/workflow/engine.go", fn: "Engine.retryPhaseAs"}: {calls: 1, tests: []string{"TestAnIssueHeldAtTheReleaseIsRetriedAsBefore"}},
+	{file: "internal/workflow/engine_retry.go", fn: "Engine.retryPhaseAs"}: {calls: 1, tests: []string{"TestAnIssueHeldAtTheReleaseIsRetriedAsBefore"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
 		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
 	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{

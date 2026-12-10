@@ -223,13 +223,13 @@ func TestThePageFinderIgnoresAGuideLinkStubButRejectsMissingAndDuplicateRealSect
 		err   error
 	}{
 		{"the guide stub and its section page", map[string]string{
-			wayBackGuide: stub, sectionFile: section,
+			kubernetesIndex: stub, sectionFile: section,
 		}, sectionFile, nil},
 		{"a guide stub without its section page", map[string]string{
-			wayBackGuide: stub,
+			kubernetesIndex: stub,
 		}, "", errNotOneSection},
 		{"a guide stub and duplicate real section pages", map[string]string{
-			wayBackGuide: stub, migrationFile: section, sectionFile: section,
+			kubernetesIndex: stub, migrationFile: section, sectionFile: section,
 		}, "", errSectionPages},
 	} {
 		page, err := sectionPage(tc.pages, heading)
@@ -302,8 +302,8 @@ func sectionPage(pages map[string]string, heading string) (string, error) {
 	var target string
 	for _, name := range names {
 		if lines := headingLines(pages[name], heading); len(lines) > 0 {
-			if name == wayBackGuide && len(lines) == 1 {
-				target = guideSectionTarget(pages[name], lines[0], heading)
+			if name == kubernetesIndex && len(lines) == 1 {
+				target = guideSectionTarget(name, pages[name], lines[0], heading)
 				if target != "" {
 					if err := sectionHeadingIn(pages[name], heading); err != nil {
 						return "", fmt.Errorf("%s: %w", name, err)
@@ -320,7 +320,7 @@ func sectionPage(pages map[string]string, heading string) (string, error) {
 		return "", fmt.Errorf("%q: none of %s holds it: %w", heading, strings.Join(names, ", "), errNotOneSection)
 	case 1:
 		if target != "" && holding[0] != target {
-			return "", fmt.Errorf("%s links %q to %s, but %s holds it: %w", wayBackGuide, heading, target, holding[0], errNotOneSection)
+			return "", fmt.Errorf("%s links %q to %s, but %s holds it: %w", kubernetesIndex, heading, target, holding[0], errNotOneSection)
 		}
 		if err := sectionHeadingIn(pages[holding[0]], heading); err != nil {
 			return "", fmt.Errorf("%s: %w", places[0], err)
@@ -330,8 +330,9 @@ func sectionPage(pages map[string]string, heading string) (string, error) {
 	return "", fmt.Errorf("%q: %s: %w", heading, strings.Join(places, " and "), errSectionPages)
 }
 
-// guideSectionTarget reads a retained guide heading whose body is only its one rollback link.
-func guideSectionTarget(text string, line int, heading string) string {
+// guideSectionTarget reads a retained index heading whose body is only its one rollback link
+// or the pointer to the pinning guide.
+func guideSectionTarget(from, text string, line int, heading string) string {
 	var pointer string
 	for _, raw := range strings.Split(text, "\n")[line:] {
 		if markdownHeading.MatchString(raw) {
@@ -346,9 +347,22 @@ func guideSectionTarget(text string, line int, heading string) string {
 		pointer = raw
 	}
 	label, link, ok := strings.Cut(pointer, "`](")
-	page, okLabel := strings.CutPrefix(label, "This section is a file of its own: [`")
-	if !ok || !okLabel || !strings.HasPrefix(page, rollbackDir+"/") ||
-		link != pageLink(wayBackGuide, page)+"#"+sectionAnchor(heading)+")." {
+	if !ok {
+		return ""
+	}
+	page, rollback := strings.CutPrefix(label, "This section is a file of its own: [`")
+	if rollback {
+		if !strings.HasPrefix(page, rollbackDir+"/") {
+			return ""
+		}
+	} else {
+		var moved bool
+		page, moved = strings.CutPrefix(label, "Moved to [`")
+		if !moved || page != wayBackGuide {
+			return ""
+		}
+	}
+	if link != pageLink(from, page)+"#"+sectionAnchor(heading)+")." {
 		return ""
 	}
 	return page

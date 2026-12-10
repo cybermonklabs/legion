@@ -31,7 +31,7 @@ Mode `landed`'s same-session relaunch holds its claim's start again, for the res
 | `stale` | a stop whose outbox insert the store refuses (500), the same stop asked again with the insert allowed, and then a restart: the store must hold the claim retired after the second stop, and after the restart the daemon must list it in no live state and Dispatch must list its session no more |
 
 The check's two negative controls are one-file `-overlay` builds of the daemon package, handed to the script as `DRIVER`:
-a daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication (`putClaim` in `internal/store/claims.go` queues none for a claim leaving its role) must fail mode `owed` on both repaired ends.
+a daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow_publications.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication (`putClaim` in `internal/store/claims.go` queues none for a claim leaving its role) must fail mode `owed` on both repaired ends.
 
 The driver builds `legion` and Dispatch from the checkout when it starts, and a build of either that fails ends the driver with the compiler's output in `proof.log`; without `DRIVER`, the run compiles the driver from the checkout before that, and the compiler's output goes to `transcript.log`.
 

@@ -173,7 +173,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
+		comparedIn("internal/daemon/daemon_reconciliation.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
 	}},
 	{row: "A current registration", compares: []comparisonSite{

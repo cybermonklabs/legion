@@ -5912,7 +5912,7 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // is told, as every stop is, once the process has ended, and before any relaunch has registered,
 // since the relaunch was still parked when the suspension came. The delete's two conditions then
 // guard a relaunch's registration as they do for any stop: cleanSessionStop
-// (internal/daemon/daemon.go) says what they keep.
+// (internal/daemon/daemon_sessions.go) says what they keep.
 //
 // The daemon dates the stop when it is told, and the listener keeps a registration written after
 // that moment. Told after the process has ended, the stop comes after the process's last
@@ -5948,7 +5948,7 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // starts with none of, it asks the store once, and a store that does not answer then sends no
 // stop for it either. That ask runs on a context the decision's end does not cancel, bounded by
 // the store write's own timeout (Machine.write): the daemon's stop must not cut a clean stop
-// short (sessionStop.send says why), and a hold cancelled mid-ask would send none.
+// short (sessionStop.send in internal/daemon/daemon_sessions.go says why), and a hold cancelled mid-ask would send none.
 func (m *Machine) sessionGone(ctx context.Context) {
 	m.sessionGoneOf(ctx, m.claim.Session, m.claim.SessionFile)
 }

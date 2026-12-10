@@ -24,7 +24,7 @@ import (
 
 // The way back of migration 20261111225552 is one text standing in two files: the header of the
 // migration, which ships the block with the migration itself, and a fenced block of
-// docs/kubernetes.md, which is where an operator reads it at a rollback. The header is the
+// docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md, which is where an operator reads it at a rollback. The header is the
 // source — upgradeRecoveryReadsAnswer runs the block that file carries, as the one transaction
 // an operator runs — and the guide's copy is held to it in two halves. The way back of contract
 // 146, which an operator runs before it, stands in the headers of its four migrations and in a
@@ -59,7 +59,7 @@ const (
 	architectEntryWayBackExtract = "upgrade_architect_entry_way_back_extract.txt"
 	// wayBackGuideFile is the guide the extracts copy. The failures below name it, so a failing
 	// run says whose words the copy is; nothing here reads it.
-	wayBackGuideFile = "docs/kubernetes.md"
+	wayBackGuideFile = "docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md"
 	// wayBackHeredoc opens the block in every file and wayBackTerminator closes it. What stands
 	// between them is what psql reads on its standard input, which is the transaction
 	// upgradeRecoveryReadsAnswer sends in one exec.

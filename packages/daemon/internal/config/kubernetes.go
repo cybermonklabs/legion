@@ -809,7 +809,7 @@ func isUnspecifiedHost(host string) bool {
 
 // readAdvertiseHost is `advertise_host`: an IP address or a DNS-1123 name, the host part alone of
 // every pod's `--connect tcp://<host>:<port>`. The daemon adds the worker stream's port itself
-// (shimAddress, internal/daemon/daemon.go), and the shim parses that address as a URL, so anything
+// (shimAddress, internal/daemon/daemon_supervision.go), and the shim parses that address as a URL, so anything
 // else (a scheme, a port, brackets, a path, a user, a query, a space or an underscore) would build
 // an address no pod's shim dials.
 func readAdvertiseHost(value *yaml.Node, key string) (*string, error) {
@@ -853,10 +853,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, errors.New("unknown key runtime.kubernetes.role_profiles: an issue pod's reservation is runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and memory_request, and a field absent there takes the daemon's default")
 	}
 	if fields["gateway"] != nil {
-		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes.md, Operator configuration)")
+		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)")
 	}
 	if namesKey(value, "skills_repository") {
-		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key")
+		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key")
 	}
 	block := &Kubernetes{IssueVolume: defaultIssueVolume}
 	if block.Namespace, err = requiredString(fields["namespace"], kubernetesKey+".namespace", ""); err != nil {

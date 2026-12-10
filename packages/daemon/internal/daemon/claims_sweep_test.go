@@ -93,7 +93,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 }
 
 // After a restart, a start row of a retired role retries its claim through the machine the boot's
-// read restored (outbox.go's start of a claim it supervises), resuming the claim's kept session,
+// read restored (outbox.go's supervise start of a claim it supervises), resuming the claim's kept session,
 // not a fresh admission: over the fixture's history of 10,000 retired claims of other issues and
 // trees, the store the restart reads with traces each statement, and from the end of the restore
 // to the retry no statement reads every claim of the project and every statement of claims is a

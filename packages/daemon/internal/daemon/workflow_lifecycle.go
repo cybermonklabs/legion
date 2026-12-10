@@ -1,0 +1,385 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/natsconn"
+
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// connect opens Envoy's JetStream and this project's durable consumers, so a missing
+// notification stream refuses boot rather than leaving a daemon that reads no events. Boot runs it
+// before reconcile, whose Dispatch listing covers only what precedes a consumer created now. It
+// connects with nc, the credential readBoot chose (natsConnection): the daemon's service token
+// through natsauth.ConnectService, which presents user service and the token the file holds at
+// each CONNECT, tries a refused reconnect again rather than closing, and reports those refusals at
+// most once a minute; else its seed, or no credential, through natsauth.Connect. Either way it logs
+// what the server reports about the connection: every permission it refuses at error, every
+// disconnect at warn and every reconnect at info (natsauth.LogEvents), under
+// natsauth.ReconnectForever so a reconnect never gives up: a NATS outage mid-run never closes the
+// connection for good. A failed attempt here closes whatever it opened and clears it, so a later
+// call — this one retried after an unreachable NATS, or after the NATS auth service refused the
+// service token (natsauth.Credential.WaitsOut) — starts clean rather than leaking the connection
+// this one could not finish setting up. Close comes before natsauth.WithLastError on both failure
+// paths, never after: WithLastError only looks once the connection reports itself closed, and
+// Close does not clear what the connection last recorded.
+func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
+	name := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision)
+	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
+	var conn *nats.Conn
+	var err error
+	if nc.credential.Source() == natsauth.SourceServiceToken {
+		file, setting, _ := nc.credential.ServiceToken()
+		conn, err = natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
+	} else {
+		conn, err = natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
+	}
+	if err != nil {
+		return fmt.Errorf("connect Envoy NATS: %w", err)
+	}
+	w.conn.Store(conn)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		conn.Close()
+		w.conn.Store(nil)
+		return fmt.Errorf("open Envoy JetStream: %w", natsauth.WithLastError(err, conn))
+	}
+	w.log.Info("legion workflow boot stage", "stage", "intake")
+	logIntakeHandlerLimit(ctx, w.log, cfg)
+	heard, err := w.heardAtBoot(ctx)
+	if err != nil {
+		conn.Close()
+		w.conn.Store(nil)
+		return err
+	}
+	// servesNone is whether the live records the boot just read (heardAtBoot) name no repository,
+	// as a fresh install's do: the daemon then serves none until an issue names one, and says so
+	// once, at info, for an operator to read. It says it once the
+	// consumers are open, so an attempt that fails after the read, whose next attempt reads the
+	// records again, says nothing.
+	servesNone := len(w.repositories.liveNames()) == 0
+	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
+	// notice wakes its outbox lane through the records' own lane wake once it commits.
+	spec := intake.ConsumerSpec{
+		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
+		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
+		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
+		WakeOutbox: w.wakeOutbox,
+		RankWatch:  w.admission.RankWatch,
+	}
+	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
+	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
+	// client sets neither reader. OpenConsumers refuses it, naming the missing field.
+	if w.dispatch != nil {
+		spec.ReadDispatchEvent = w.dispatch.IssueEvent
+		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+	}
+	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
+	if err != nil {
+		conn.Close()
+		w.conn.Store(nil)
+		return natsauth.WithLastError(err, conn)
+	}
+	// The decoder's index of the pull requests the issues link is loaded before the consumers run,
+	// so no event of a linked pull request on a branch other than legion/<KEY> is decoded as
+	// nobody's while the index is empty (decision 17); the links the boot reads from Dispatch
+	// change it on commit afterwards (linksTaken).
+	if err := w.loadLinksAtBoot(ctx); err != nil {
+		conn.Close()
+		w.conn.Store(nil)
+		return err
+	}
+	if servesNone {
+		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
+			"project", cfg.Project)
+	}
+	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
+	return nil
+}
+
+// consumerHandlers are the handlers the intake consumers apply each fact they deliver with: the
+// workflow's own, or, under a test's dropConsumedEvent, one handler that asks it once of each fact
+// and runs the workflow's own unless it drops the fact. A dropped fact is still applied as a fact —
+// acknowledged, and its processed_events row written in its transaction — with no handler acting
+// on it, which is how a test reads what the daemon does with an event it missed.
+func (w *workflowRuntime) consumerHandlers() []intake.Handler {
+	if w.dropConsumedEvent == nil {
+		return w.handlers
+	}
+	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+}
+
+// droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their
+// results as intake.ApplyFact combines those of the handlers it is given (intake.ApplyHandlers).
+type droppingHandlers struct {
+	handlers []intake.Handler
+	drop     func(intake.Fact) bool
+}
+
+func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if h.drop(fact) {
+		return intake.Result{}, nil
+	}
+	return intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+}
+
+// OpenFact and SettleFact are intake.Settler's: they open and settle each settler among handlers, as
+// intake.OpenSettlers does for the handlers ApplyFact is given, so the wrap hides none of them from a
+// fact, dropped or not.
+func (h droppingHandlers) OpenFact(ctx context.Context) context.Context {
+	for _, handler := range h.handlers {
+		if settler, ok := handler.(intake.Settler); ok {
+			ctx = settler.OpenFact(ctx)
+		}
+	}
+	return ctx
+}
+
+func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	for _, handler := range h.handlers {
+		if settler, ok := handler.(intake.Settler); ok {
+			if err := settler.SettleFact(ctx, tx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// run drains intake and the outbox until ctx ends. Intake ending, or a terminal fact that could not
+// be applied, returns its error so serve stops the daemon: a daemon that answers its API while it
+// reads no events or has lost a held or worker-died fact looks healthy and does nothing.
+func (w *workflowRuntime) run(ctx context.Context) error {
+	group, running := errgroup.WithContext(ctx)
+	// Every loop below runs beside the others for the life of the process, so each takes a hold
+	// mark of its own for the pool (store.ForConcurrentWorker): on one shared mark the first loop
+	// to open a transaction would have the pool refuse every other loop its first connection,
+	// while on a mark apiece each is refused only the second connection it asks for while holding
+	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
+	// (intake's consumeMessage), and the outbox each of its lanes (outbox.runLane).
+	group.Go(func() error {
+		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
+			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
+			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
+		}
+		return nil
+	})
+	group.Go(func() error {
+		w.outbox.Run(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.pollHoldRelease(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.refreshRepositories(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.reconnectWatchdog(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.tickController(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.tickEntrySweep(store.ForConcurrentWorker(running))
+		return nil
+	})
+	if w.rates != nil {
+		group.Go(func() error {
+			w.rates.run(running)
+			return nil
+		})
+	}
+	if w.receipts != nil {
+		group.Go(func() error {
+			w.receipts.Run(running)
+			return nil
+		})
+	}
+	group.Go(func() error {
+		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readDeliveryRank(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		// The start read is the daemon's one read of every issue in the workflow: it covers the
+		// deliveries GitHub made while the daemon was down, which nothing redelivers.
+		w.readIssuesAtStart(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readHandedOff(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readMergeStates(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.tickIdle(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.tickWakes(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.releaseReadied(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		// A notice the listener accepted but could not forward is queued again (outbox.rehold).
+		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
+		// so it takes a mark of its own rather than the one this goroutine waits on.
+		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
+			if err := w.outbox.rehold(store.ForConcurrentWorker(running), data); err != nil {
+				w.log.Error("role-lane exception not re-held", "error", err)
+			}
+		})
+		if err != nil {
+			return err
+		}
+		<-running.Done()
+		return sub.Unsubscribe()
+	})
+	group.Go(func() error {
+		select {
+		case err := <-w.failed:
+			return fmt.Errorf("workflow supervision fact: %w", err)
+		case <-running.Done():
+			return nil
+		}
+	})
+	return group.Wait()
+}
+
+// defaultReconnectPollInterval is reconnectWatchdog's ticker period.
+const defaultReconnectPollInterval = 10 * time.Second
+
+// defaultReconnectWarnEvery bounds how often reconnectWatchdog logs while NATS has not
+// reconnected. natsauth.ReconnectForever never gives up, and natsauth.LogEvents logs a
+// disconnect and a reconnect once each, so a non-auth failure that keeps repeating — a server
+// that accepts the TCP connection but never completes the protocol handshake, say — retries
+// silently behind that one "NATS connection lost" line, in RECONNECTING, with nothing further to
+// say so. A fatal server -ERR still closes the connection and exits loud (natsauth.LogEvents'
+// ClosedCB, workflow.connect's own failure path), and so does a seed's, or no credential's,
+// repeated authorization failure. The service token's connection retries a repeated authorization
+// failure instead (natsauth.ConnectService: natscred.Service sets nats.go's IgnoreAuthErrorAbort),
+// since the NATS auth service refuses a token while it cannot read the key set of the token's
+// issuer, so it too can go on forever retrying, never closing, never reconnecting, with only its
+// refusal report, at most once a minute, to say so. This watchdog covers the case
+// ReconnectForever otherwise leaves silent, forever retrying, never closing, never reconnecting,
+// and reports the token's refused reconnects while they last as well.
+const defaultReconnectWarnEvery = 3 * time.Minute
+
+// connStatus is reconnectWatchdog's only dependency on *nats.Conn: a test substitutes a fake that
+// reports disconnected, with a LastError, on demand.
+type connStatus interface {
+	IsConnected() bool
+	LastError() error
+}
+
+// reconnectWatchdog logs a warn once the downtime since conn last connected reaches
+// reconnectWarnEvery, and every reconnectWarnEvery after that while conn stays disconnected —
+// never on the first poll that merely finds it down, which would log a downtime near zero and
+// make this almost as noisy as nats.go's own reconnect wait. Each warn names the downtime so far
+// and conn's own LastError, usually empty during a plain refused dial (nats.go clears its own
+// last-seen error on every failed attempt) and naming the failure's own cause while a handshake
+// keeps failing (nats.go leaves that one in place across attempts), so an operator reading the
+// log sees that NATS has been down, for how long, and why when nats.go has anything to say,
+// instead of just the one disconnect line a reconnect that keeps failing never reaches a
+// reconnected or a closed line to follow.
+func (w *workflowRuntime) reconnectWatchdog(ctx context.Context) {
+	w.reconnectWatchdogWith(ctx, w.conn.Load())
+}
+
+func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connStatus) {
+	interval := w.reconnectPollInterval
+	if interval <= 0 {
+		interval = defaultReconnectPollInterval
+	}
+	warnEvery := w.reconnectWarnEvery
+	if warnEvery <= 0 {
+		warnEvery = defaultReconnectWarnEvery
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var disconnectedSince, warnedAt time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if conn.IsConnected() {
+			disconnectedSince, warnedAt = time.Time{}, time.Time{}
+			continue
+		}
+		if disconnectedSince.IsZero() {
+			disconnectedSince = time.Now()
+		}
+		downtime := time.Since(disconnectedSince)
+		if downtime < warnEvery || (!warnedAt.IsZero() && time.Since(warnedAt) < warnEvery) {
+			continue
+		}
+		// The last error by its class (natsconn.ConnectionClass): a failed redial's names the server
+		// by its host and port.
+		w.log.Warn("NATS has not reconnected", "downtime", downtime.Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
+		warnedAt = time.Now()
+	}
+}
+
+// closeNATS closes the workflow's Envoy NATS connection and nothing else, so run can close it at
+// the stop's budget without waiting for the rest of stop. It is safe on a nil runtime, as stop is,
+// and safe to call more than once and from any goroutine: nats.Conn.Close is idempotent, and the
+// connection is read through an atomic pointer.
+func (w *workflowRuntime) closeNATS() {
+	if w == nil {
+		return
+	}
+	if conn := w.conn.Load(); conn != nil {
+		conn.Close()
+	}
+}
+
+// stop stamps the boot the runtime still answers for (stampRecordedBoot), a boot that returns
+// before it is ready, while the store is still open, then closes the workflow's connections
+// (closeNATS) and ends every token_command its token manager still runs (appauth.Manager.Close),
+// waiting for each to exit, so a command waiting on a person's approval does not outlive the
+// daemon. Each return of run before it takes the boot over (takeBoot) calls it before it closes
+// the store.
+func (w *workflowRuntime) stop() {
+	if w == nil {
+		return
+	}
+	w.stampRecordedBoot()
+	w.closeNATS()
+	if closer, ok := w.tokens.(interface{ Close() }); ok {
+		closer.Close()
+	}
+	if w.ownsTransport {
+		// An owned counter must not outlive this workflow in a later boot or test.
+		githubrest.SetTransport(nil)
+		w.receipts.Close()
+	}
+}

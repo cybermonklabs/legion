@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what
+// The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md is what
 // a resource server writes its authorization against, and internal/cipher/oauth holds the claims
 // an exchanged token carries to it. That comparison is in two halves, because a test that reads
 // the guide holds the guide in its target's data, and a documentation-only edit would then rerun
@@ -33,14 +33,14 @@ import (
 const (
 	// claimsDocHeading is the section's heading, matched as a whole line: a heading is a line of
 	// its own, so the list is reached without parsing the hard-wrapped prose above it.
-	claimsDocHeading = "#### The Dispatch identity the broker can issue"
+	claimsDocHeading = "# The Dispatch identity the broker can issue"
 	// claimsDocSeparator follows the name a bullet opens with. See the comment above: it is the
 	// shape that distinguishes the claim a bullet documents from the code spans its prose uses.
 	claimsDocSeparator = " — "
 	// claimsExtract is the committed copy, read from the package it is about. The guide is at the
 	// repository root, four directories above this one.
 	claimsExtract   = "../cipher/oauth/claims_doc_extract.txt"
-	kubernetesGuide = "../../../../docs/kubernetes.md"
+	kubernetesGuide = "../../../../docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md"
 )
 
 // The committed copy of the claim list is the guide's list, name for name and in its order. An
@@ -52,15 +52,15 @@ func TestTheClaimExtractIsTheGuidesClaimList(t *testing.T) {
 	if err != nil {
 		// A skip here would be an absence that reads exactly like a pass, and a silent absence is
 		// what this check exists to stop.
-		t.Fatalf("read docs/kubernetes.md: %v", err)
+		t.Fatalf("read docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md: %v", err)
 	}
 	documented, err := claimListOfThePage(string(doc))
 	if err != nil {
-		t.Fatalf("docs/kubernetes.md %v", err)
+		t.Fatalf("docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md %v", err)
 	}
 	extracted := extractLines(t, claimsExtract)
 	if !slices.Equal(extracted, documented) {
-		t.Fatalf("%s and docs/kubernetes.md's claim list disagree:\n"+
+		t.Fatalf("%s and docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's claim list disagree:\n"+
 			"  the extract: %s\n"+
 			"  the guide:   %s\n"+
 			"the extract is the copy internal/cipher/oauth checks the exchange against, so the "+

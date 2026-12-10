@@ -1,6 +1,6 @@
 # Rollback files
 
-The way back of store migration `20261111225552_phase_entry` remains in [`docs/kubernetes.md`](../kubernetes.md).
+The way back of store migration `20261111225552_phase_entry` is in [`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`](../kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses).
 Each migration recorded above it has an entry in its own file in this directory.
 A migration page may link to a procedure here, in another rollback file, or in the Kubernetes guide.
 It may also carry supplemental rollback instructions outside a `Rolling back …` section.

@@ -1,0 +1,593 @@
+package record
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+)
+
+// QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
+// outbox, so any merge-forward row of the ask's step, role and head still there is queued.
+func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
+		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
+		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
+// QueuedConflictNotice is Store.QueuedConflictNotice: a delivered or ended row has left the
+// outbox, so any role_message row to owner whose conflict names the same generation, phase, pull
+// request and head still there is queued, whatever launch it was sent at.
+func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'role' = $3
+		and payload->'conflict'->>'generation' = $4 and payload->'conflict'->>'phase' = $5
+		and payload->'conflict'->>'repo' = $6 and payload->'conflict'->>'number' = $7 and payload->'conflict'->>'head' = $8)`,
+		string(OutboxKindRoleMessage), issue, string(owner), strconv.FormatUint(conflict.Generation, 10), string(conflict.Phase),
+		conflict.Repo, strconv.Itoa(conflict.Number), conflict.Head).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued conflict notices of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
+// outboxDueArgs is the parameters of a statement that embeds the predicates: now, the ordering
+// rules' kinds and the lifecycle lane's kinds first, then the teardown rule's kind, then the
+// state lane's kinds, then the statement's own.
+func outboxDueArgs(now time.Time, own ...any) []any {
+	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
+		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
+}
+
+// kindNames is kinds as the text the outbox stores them in, an empty list for none.
+func kindNames(kinds []OutboxKind) []string {
+	names := make([]string, len(kinds))
+	for i, kind := range kinds {
+		names[i] = string(kind)
+	}
+	return names
+}
+
+// DueRows lists the rows a lane may run at now (outboxClaimable), oldest first, leasing none: a
+// lane reads what is due, then claims each by id (ClaimRow). Issue "" is every issue of project,
+// kinds nil every kind. The database is shared by the daemons of several projects, and a row
+// belongs to its issue's project: an issue key is `<project>-<n>`, and a project key has no hyphen
+// (the configuration's projects keys, claim.IsIssueKey). A project-level row — the deployment's
+// gated-steps publish — carries that bare project key in place of an issue, and the same
+// split_part scopes it to its own daemon. The scope is in the select, and ClaimRow
+// claims only an id a list gave it, because a lease taken on another project's row is what would
+// take it from its own daemon.
+func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, string(dueRowsSQL), outboxDueArgs(now, project, issue, kindNames(kinds))...)
+	if err != nil {
+		return nil, fmt.Errorf("list due outbox rows: %w", err)
+	}
+	defer rows.Close()
+	due := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list due outbox rows: %w", err)
+		}
+		due = append(due, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list due outbox rows: %w", err)
+	}
+	return due, nil
+}
+
+// NextDue is the earliest moment after now one of issue's rows of kinds comes due: the least
+// next_at after now among the rows no live lease holds, so a lane with nothing to run sleeps until
+// it rather than polls. A row due already is not it, nor one another lane is running whose lease
+// outlasts its next_at. False is none; kinds nil is every kind.
+func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error) {
+	var next *time.Time
+	if err := tx.QueryRow(ctx, `select min(next_at) from outbox
+		where issue = $1 and (cardinality($2::text[]) = 0 or kind = any($2::text[]))
+		and next_at > $3 and (lease_until is null or lease_until <= $3)`, issue, kindNames(kinds), now).Scan(&next); err != nil {
+		return time.Time{}, false, fmt.Errorf("read when %s's outbox is next due: %w", issue, err)
+	}
+	if next == nil {
+		return time.Time{}, false, nil
+	}
+	return *next, true, nil
+}
+
+// BranchQueued says whether the outbox still holds an issue_branch row of issue — due, running or
+// backing off — so the branch that row creates may not exist on GitHub yet. The ordering rule
+// (outboxInOrder) holds a start behind an older branch row of its issue; this is the read for a
+// start older than the branch row it must wait for (the outbox's first start of a child's own
+// architect, which can outlast a re-admission that queues the child's branch row again).
+func (s *Postgres) BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	return s.OutboxQueued(ctx, tx, issue, OutboxKindIssueBranch)
+}
+
+// OutboxQueued says whether the outbox still holds a row of kind for issue — due, running or
+// backing off. BranchQueued is its read of the issue_branch kind, whose row's branch may not
+// exist on GitHub yet while the row is running too.
+func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
+		issue, string(kind)).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether a %s row of %s is still queued: %w", kind, issue, err)
+	}
+	return queued, nil
+}
+
+// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:
+// one due or backing off, which reads the record when it runs. A live lease is the one the store
+// reads everywhere (RoleRuns' QueuedSupervise.Running): a token that is set and a lease_until
+// after now(). So a row a lane runs now is not waiting, and a row whose lane died mid-run, whose
+// lease lapsed, is: the lane runs it again from the start. The read of the checks (CloseRead) and
+// the publish of the stored wait (CloseWaitPublish) are queued only where this finds none. The
+// close read applies its fact while its own row is leased, and that fact can owe the next read.
+// The earliest waiting row is the one answered, so a caller that makes the read it asks for due
+// (ExpediteOutbox) moves the row that runs first.
+//
+// The row answered is held until tx ends (for update): a writer that finds it waiting queues none
+// and relies on it running after the writer's change commits, so a lane's claim of it (ClaimRow)
+// waits for that commit. Unheld, a claim could commit between this read and the writer's commit,
+// and the row would run on the record before the change and finish, leaving the change no row.
+func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		order by next_at, id limit 1 for update`, issue, string(kind)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutboxRow{}, false, nil
+	}
+	if err != nil {
+		return OutboxRow{}, false, fmt.Errorf("read the %s row of %s that waits to run: %w", kind, issue, err)
+	}
+	return row, true, nil
+}
+
+// UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
+// backing off or held — by issue then lane: the lanes the runner needs an executor for. The kinds
+// left are read and sorted into lanes here (LaneOf), rather than mapped in SQL, so laneKinds stays
+// the one place a kind's lane is written down however many lanes there are. A kind this binary has
+// no lane for — a row a newer release's daemon queued, left in place across a rollback, or queued
+// in the seconds before this daemon's check found that daemon holding the project — is left out:
+// this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
+func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
+	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where split_part(issue, '-', 1) = $1`, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
+	}
+	defer rows.Close()
+	lanes := []LaneKey{}
+	seen := map[LaneKey]bool{}
+	for rows.Next() {
+		var issue, kind string
+		if err := rows.Scan(&issue, &kind); err != nil {
+			return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
+		}
+		key := LaneKey{Issue: issue, Lane: LaneOf(OutboxKind(kind))}
+		if key.Lane == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		lanes = append(lanes, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
+	}
+	slices.SortFunc(lanes, func(a, b LaneKey) int {
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), strings.Compare(string(a.Lane), string(b.Lane)))
+	})
+	return lanes, nil
+}
+
+// HeldRows is every due, unleased lifecycle row of project's issues a lane may not run at now
+// (outboxClaimable negated) that has a lifecycle row of its issue running to wait on (outboxLaneFree
+// negated), by next_at then id, each with that row: the oldest of its issue's running lifecycle
+// rows. Issue "" is every issue of project. It is the lanes' own predicates read back, so what the
+// state shows held is exactly what the lanes hold back. A start fenced behind an older issue_branch
+// row of its issue is held while the branch row runs — issue_branch is a lifecycle kind, so the
+// start waits on it — and listed by nothing while the branch row waits unleased for its retry, since
+// it then waits on no running row, as it did before the lanes. A start fenced behind an
+// issue_release row of its issue — an older one, or the teardown of a committed release whatever
+// the start's age (outboxInOrder) — is held and listed the same way: on the release's teardown
+// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held: their lane
+// runs them as they come due. A row the lane rule holds fails the claim, so the claim's negation
+// adds no row to the lane rule's; it is written out because Postgres types a parameter by its uses
+// and refuses a statement with one it never uses, and the ordering rules' kinds are among the
+// parameters every fragment shares.
+func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
+	rows, err := tx.Query(ctx, string(heldRowsSQL), outboxDueArgs(now, project, issue)...)
+	if err != nil {
+		return nil, fmt.Errorf("list the held outbox rows of %s: %w", project, err)
+	}
+	defer rows.Close()
+	held := []HeldRow{}
+	for rows.Next() {
+		var row HeldRow
+		var err error
+		if row.OutboxRow, err = scanOutbox(rows, &row.WaitsOn); err != nil {
+			return nil, fmt.Errorf("list the held outbox rows of %s: %w", project, err)
+		}
+		held = append(held, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the held outbox rows of %s: %w", project, err)
+	}
+	return held, nil
+}
+
+// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
+// issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
+// on a task's own branch, by a daemon whose shim cannot adopt that branch
+// (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
+// oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names,
+// else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, the row's task
+// branch, "" for the issue's own, and when its wait began: the oldest awaits_pod_since of its rows
+// that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
+// ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
+// created_at is not, since a start may begin to wait long after its row was queued. It is the
+// daemon's one read of the starts that wait: the served state names each by its claim
+// (internal/projection), and the walk and a launch ask the pod for its slot, and whether it can
+// adopt the branch (internal/daemon's startsWaitingForPod). A name no role need have
+// (`implementer-2`) is the slot of a start a second agent of a role brings up.
+func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+	}
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), awaits_pod_since from outbox
+		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+	}
+	defer rows.Close()
+	waiting := map[string][]WaitingStart{}
+	for rows.Next() {
+		var issue, claimed string
+		var start WaitingStart
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		if start.Token, err = (SuperviseRequest{Role: start.Role, Claim: claim.Token(claimed)}).ClaimOf(token, issue); err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		slot, ok := start.Token.Slot()
+		if !ok {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: the claim %s a start of %s acts on names no slot", project, start.Token, issue)
+		}
+		start.Slot = slot
+		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
+		// unnamed start and one naming the role's own token among them — are merged here, at the
+		// oldest row's place and the earliest wait, so this loop is the one statement of the
+		// grouping, order and earliest Since.
+		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool {
+			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch
+		}); at >= 0 {
+			if start.Since.Before(waiting[issue][at].Since) {
+				waiting[issue][at].Since = start.Since
+			}
+			continue
+		}
+		waiting[issue] = append(waiting[issue], start)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+	}
+	return waiting, nil
+}
+
+// PauseHeldRows is every row of project's issues that the project's open pause holds at now
+// (outboxPauseFree negated) and that is due and under no live lease, by next_at then id: what the
+// state lists under the pause (decision 25 of dispatch://INFRA-3759). It is the lanes' own rule
+// read back, so what it lists is exactly what the lanes hold for the pause, and it lists nothing
+// while no pause is open. A row not yet due waits on its own time and is listed once it comes
+// due; a row a lane leased before the pause runs to its end and is not listed. project is the
+// Dispatch key.
+func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]PauseHeldRow, error) {
+	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
+}
+
+// MarkPauseHeldRows is PauseHeldRows for the resume of pause, the project's open pause, run in
+// the resume's own transaction before it ends that pause (store's ResumeRequest.MarkHeld): the
+// one statement that lists the rows the pause holds writes pause on each of them
+// (OutboxRow.HeldByPause), so the rows it marks are the rows the resume logs as released, and
+// each carries the pause when it runs after the resume, whatever its kind or due time. No lane
+// runs a held row before that statement or between it and the resume's commit: the pause stands
+// until that commit, and its rule holds every such row. A restart while the project is paused
+// changes nothing of it, since the marks are written by the resume alone.
+func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
+	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
+}
+
+// pauseHeldRows runs statement, PauseHeldRows' or MarkPauseHeldRows', with now as $1, project as
+// $2 and more after them, and reads the rows it answers, each with the claim it is for and how
+// long it has waited at now.
+func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, now time.Time, more ...any) ([]PauseHeldRow, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return nil, fmt.Errorf("list the rows %s's pause holds: %w", project, err)
+	}
+	rows, err := tx.Query(ctx, statement, append([]any{now, project}, more...)...)
+	if err != nil {
+		return nil, fmt.Errorf("list the rows %s's pause holds: %w", project, err)
+	}
+	defer rows.Close()
+	held := []PauseHeldRow{}
+	for rows.Next() {
+		var row PauseHeldRow
+		var role, named string
+		if row.OutboxRow, err = scanOutbox(rows, &role, &named); err != nil {
+			return nil, fmt.Errorf("list the rows %s's pause holds: %w", project, err)
+		}
+		row.Claim = pauseHeldClaim(token, row.OutboxRow, role, claim.Token(named))
+		row.WaitedSeconds = max(0, int64(now.Sub(row.NextAt).Seconds()))
+		held = append(held, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the rows %s's pause holds: %w", project, err)
+	}
+	return held, nil
+}
+
+// pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
+// none (PauseHeldRow). project is the project token, role the payload's `role` and named its
+// `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
+// message are for the claim they name, which their writer names wherever it is not the role's own
+// token, and otherwise for the role's own claim on the row's own issue, as the executors read it
+// (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
+// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
+// token itself (record.RoleMessage.Role); and the review round cap's prompt names the claim it
+// carries, the worker on its agent's step, which can be another role's claim
+// (record.CapPrompt.Claim, the daemon's capPrompt).
+func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
+	switch row.Kind {
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
+		if named != "" {
+			return named
+		}
+	case OutboxKindMergeQueueRemoval:
+		role = string(claim.RoleMerger)
+	case OutboxKindRoleMessage:
+		if _, ok := claim.Token(role).Slot(); ok {
+			return claim.Token(role)
+		}
+		return ""
+	case OutboxKindCapPrompt:
+		payload, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return ""
+		}
+		return payload.(CapPrompt).Claim
+	default:
+		return ""
+	}
+	token, err := claim.NewToken(project, row.Issue, claim.Role(role))
+	if err != nil {
+		return ""
+	}
+	return token
+}
+
+func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3 order by id`, string(OutboxKindNotice), now, project)
+	if err != nil {
+		return nil, fmt.Errorf("list waiting notices: %w", err)
+	}
+	defer rows.Close()
+	waiting := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list waiting notices: %w", err)
+		}
+		waiting = append(waiting, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list waiting notices: %w", err)
+	}
+	return waiting, nil
+}
+
+func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
+		order by id`, string(OutboxKindNotice), id, tree)
+	if err != nil {
+		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+	}
+	defer rows.Close()
+	earlier := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		}
+		earlier = append(earlier, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+	}
+	return earlier, nil
+}
+
+func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and issue in (select key from issues where tree = $2)
+		and payload->>'op' = 'tree_close' and payload->>'tree' = $2
+		order by id`, string(OutboxKindSupervise), tree)
+	if err != nil {
+		return nil, fmt.Errorf("read the close rows of tree %s: %w", tree, err)
+	}
+	closes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
+		return scanOutbox(row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the close rows of tree %s: %w", tree, err)
+	}
+	return closes, nil
+}
+
+// QueuedLookStarts is Store.QueuedLookStarts. A phase start carries no checkLook key
+// (SuperviseRequest.CheckLook is omitted at 0), so the key alone tells a look's start, and each row
+// found is decoded as strictly as the outbox decodes it (DecodeOutboxPayload).
+func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3 and payload ? 'checkLook'
+		order by id`, string(OutboxKindSupervise), issue, string(role))
+	if err != nil {
+		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
+		return scanOutbox(row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+	}
+	starts := make([]SuperviseRequest, 0, len(queued))
+	for _, row := range queued {
+		decoded, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return nil, err
+		}
+		start, ok := decoded.(SuperviseRequest)
+		if !ok {
+			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+		}
+		starts = append(starts, start)
+	}
+	return starts, nil
+}
+
+// PendingStatusWrites lists every Dispatch status write of project's issues the outbox has not
+// finished: due now, in flight, backing off after a failed attempt, or waiting behind an older
+// write for the same issue. Finishing deletes the row, so each one left is a write the outbox has
+// not finished; a write that reached Dispatch whose finish failed stays listed until its lease
+// expires and the rerun finishes it. Oldest first: the order one issue's statuses run in
+// (outboxInOrder).
+func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and split_part(issue, '-', 1) = $2 order by id`, string(OutboxKindDispatchStatus), project)
+	if err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
+	}
+	defer rows.Close()
+	pending := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
+	}
+	return pending, nil
+}
+
+// scanOutbox reads one row of outboxColumns, then extra: the destinations of any columns the
+// statement selects after them. The three state columns are null on every row but a committed
+// state row's, and read as zero there (OutboxRow.StateSeq).
+func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
+	var out OutboxRow
+	var kind string
+	var payload []byte
+	var stateSeq, stateTx *int64
+	var stateAt *time.Time
+	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		return OutboxRow{}, err
+	}
+	out.Kind = OutboxKind(kind)
+	out.Payload = append(json.RawMessage(nil), payload...)
+	if stateSeq != nil {
+		out.StateSeq = *stateSeq
+	}
+	if stateAt != nil {
+		out.StateAt = *stateAt
+	}
+	if stateTx != nil {
+		out.StateTx = *stateTx
+	}
+	return out, nil
+}
+
+// StatePublication reads project's counter row (state_publication), which the commit trigger of
+// migration 20261126163320_state_events makes at the project's first state row and steps once for
+// each state row the project's daemon commits: its last_seq and its store_id, which the state route
+// serves as `daemon.stateSeq` and `daemon.stateId` (api.DaemonInfo says what each tells a reader).
+// A project with no state row reads sequence 0 and no id.
+func (s *Postgres) StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error) {
+	var published StatePublication
+	var id *string
+	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text) from state_publication where project = $1`,
+		project).Scan(&published.Seq, &id); err != nil {
+		return StatePublication{}, fmt.Errorf("read the state publication of %s: %w", project, err)
+	}
+	if id != nil {
+		published.StateID = *id
+	}
+	return published, nil
+}
+
+// StateRowsAfter is every state row still in the outbox that committed in head's transaction
+// (OutboxRow.StateTx) with a sequence above head's, in sequence order: the rows the project's state
+// lane publishes after head, in head's message or, past the message bound, in the next ones
+// (internal/daemon's stateEvents). They hold the sequences that follow head's, since the commit
+// trigger of migration 20261126163320_state_events takes the lock of the project's counter row at
+// the transaction's commit and holds it until the commit ends, so no other transaction's row takes
+// a sequence between them. None of them is leased: the lane rule (outboxInOrder) makes a state row
+// claimable only while no unfinished state row of its project has a lower sequence, and head is
+// one.
+func (s *Postgres) StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where issue = $1 and state_tx = $2 and state_seq > $3 order by state_seq`, head.Issue, head.StateTx, head.StateSeq)
+	if err != nil {
+		return nil, fmt.Errorf("read the state rows committed with row %d: %w", head.ID, err)
+	}
+	defer rows.Close()
+	after := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read the state rows committed with row %d: %w", head.ID, err)
+		}
+		after = append(after, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the state rows committed with row %d: %w", head.ID, err)
+	}
+	return after, nil
+}
+
+// FinishStateRows finishes head while its lease still holds it, and with it every row of head's
+// transaction whose sequence is above head's and at most through: the rows published beside head
+// in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
+// FinishLeasedOutbox answers, and the caller's transaction then finishes none of them, so only the
+// runner that holds head finishes the rows of its message. Those rows hold no lease of their own
+// to fence on: while head is unfinished no lane can claim them (outboxInOrder).
+func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
+	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
+		return err
+	}
+	if through <= head.StateSeq {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4`,
+		head.Issue, head.StateTx, head.StateSeq, through); err != nil {
+		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
+	}
+	return nil
+}

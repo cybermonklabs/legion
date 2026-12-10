@@ -308,9 +308,7 @@ go_test(
         "workspace_release_order_test.go",
         "workspace_release_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//:docs/kubernetes.md",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":store"],
     deps = [
         "//packages/daemon/internal/capabilities",

@@ -445,7 +445,7 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 # nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled only by
 # the cluster an operator runs the gate against.
 EXCEPTIONS = {
-    "docs/kubernetes.md": NO_CI_JOB,
+    "docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md": NO_CI_JOB,
     "docs/plans/2026-10-14-dispatch-gcp-plan.md": NO_CI_JOB,
     "docs/plans/2026-10-14-envoy-infra-plan.md": NO_CI_JOB,
     "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md": NO_CI_JOB,

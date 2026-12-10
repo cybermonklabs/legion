@@ -37,7 +37,7 @@ const defaultBranchTTL = 10 * time.Minute
 // that no caller hands an owner in and none can forget. A repository the rule leaves as it is is
 // its own serving repository, so its read is the read it always was, and a nil repository state
 // serves every name as it is — which only a test passes, since the boot builds one whatever the
-// deployment configures (newRepositories, in daemon.go's plan).
+// deployment configures (newRepositories, in daemon_configuration.go's plan).
 //
 // What is kept is keyed by the name the caller asked for, never the served one, since that is the
 // name the caller holds and asks Kept for; the answer itself carries GitHub's own spelling of the

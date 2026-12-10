@@ -2613,7 +2613,7 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
 }
 
 # handoff_line WORD VERSION ISSUE prints the sentence the daemon's task names a predecessor's
-# handoff record in (task, packages/daemon/internal/workflow/effects.go), read from the daemon's
+# handoff record in (task, packages/daemon/internal/workflow/effects_tasks.go), read from the daemon's
 # copy of it with its placeholders filled. That copy is the one a workflow test holds to the task
 # the daemon writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no
 # sentence of its own that could drift from the daemon's.
