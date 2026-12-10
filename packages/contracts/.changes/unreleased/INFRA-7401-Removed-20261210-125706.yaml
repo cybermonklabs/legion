@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The Dispatch API schemas `PassCounts`, `PassRecord` and `PageOfPassRecord`, and the paths
+  `GET /api/v1/ci-reconcile/passes` and `GET /api/v2/ci-reconcile-passes`, are removed with
+  Dispatch's CI reconcile pass, which no longer runs. No client of this repository read either
+  route.
+time: 2026-12-10T12:57:06Z
+custom:
+    Issue: INFRA-7401
