@@ -42,6 +42,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
@@ -794,7 +795,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		rig.github.parents[repo.merged] = []string{repo.base, repo.head}
 		rig.github.compares[resultsActionDefaultBranch+"..."+repo.base] = "behind"
 		served := httptest.NewServer(rig.handler)
-		t.Cleanup(served.Close)
+		testcleanup.Add(t, served.Close)
 		return rig, served.URL
 	}
 	// storedAt is each result stored at commit, by its check: its verdict, its job and its leg.
