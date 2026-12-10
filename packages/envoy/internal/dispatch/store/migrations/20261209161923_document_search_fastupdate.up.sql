@@ -50,4 +50,5 @@
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
-alter index document_search_vector set (fastupdate = off);
+-- The value is quoted: sqruff 0.44 cannot parse the bare word. Postgres stores fastupdate=off.
+alter index document_search_vector set (fastupdate = 'off');
