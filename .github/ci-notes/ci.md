@@ -3656,8 +3656,8 @@ The last column gives the sum of the same checker steps' times in each of the tw
 | `model-plan-workflow-tests (workflow)` | workflow_test.qnt | 133 | 51 | 10 | 261 of the module before its split; 133 |
 | `model-plan-workflow-tests (rules)` | workflow_rules_test.qnt | 90 | 23 | 10 | no leg; 90 |
 | `model-plan-workflow-tests (faults)` | faults_test.qnt | 191 | 34 | 7 | 191; 188 |
-| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, the first 76 tests of the module of 144 | not measured | 41 | 10 | 192 and 264 of the module before its split |
-| `model-plan-workflow-composition-tests (continuation)` | v44_continuation_test.qnt, the other 68 | not measured | 41 | 10 | no leg in either |
+| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, the first 76 tests of the module of 144 | 152 | 41 | 10 | 192 and 264 of the module before its split |
+| `model-plan-workflow-composition-tests (continuation)` | v44_continuation_test.qnt, the other 68 | 148 | 41 | 10 | no leg in either |
 | `model-plan-workflow-composition-tests (faults)` | faults_v44_test.qnt | 148 | 33 | 6 | 148; 147 |
 | `model-plan-workflow-witnesses (1)` | didMerge, didAddPart, didStopNoReturn, didConfirm | 52 + 60 + 56 + 56 = 224 | 67 | 10 | 223; 220 |
 | `model-plan-workflow-witnesses (2)` | didReturnAfterAttestation, didFix, didSubReport, didRetro | 55 + 66 + 54 + 55 = 230 | 67 | 10 | 225; 230 |
@@ -3678,8 +3678,8 @@ The last column gives the sum of the same checker steps' times in each of the tw
 | `model-plan-workflow-fixtures (composition-cycle, typecheck)` | the typecheck | 50 | 37 | 6 | 49; 50 |
 | `model-plan-workflow-fixtures (composition-cycle, hold)` | the hold | 213 | 31 | 8 | 212; 213 |
 | `model-plan-workflow-fixtures (composition-missing, typecheck)` | the typecheck | 52 | 30 | 6 | 52; 47 |
-| `model-plan-workflow-fixtures (composition-missing, hold, 0x6542)` | the hold at 0x6542, 1,000 samples | not measured | 33 | 9 | 238 and 232 of the hold at 2,000 samples |
-| `model-plan-workflow-fixtures (composition-missing, hold, 0x6543)` | the hold at 0x6543, 1,000 samples | not measured | 33 | 9 | no leg in either |
+| `model-plan-workflow-fixtures (composition-missing, hold, 0x6542)` | the hold at 0x6542, 1,000 samples | 148 | 33 | 9 | 238 and 232 of the hold at 2,000 samples |
+| `model-plan-workflow-fixtures (composition-missing, hold, 0x6543)` | the hold at 0x6543, 1,000 samples | 139 | 33 | 9 | no leg in either |
 | `model-plan-workflow-fixtures (composition-handover)` | the typecheck and the hold | 53 + 146 = 199 | 64 | 8 | 192; 199 |
 | `model-plan-workflow-fixtures (composition-subset)` | the typecheck and the hold | 51 + 132 = 183 | 46 | 7 | 183; 114 |
 | `model-plan-workflow-fixtures (composition-views)` | the typecheck and the hold | 31 + 53 = 84 | 44 | 6 | 84; 84 |
@@ -3690,6 +3690,9 @@ The last column gives the sum of the same checker steps' times in each of the tw
 | `model-plan-workflow-fixtures (composition-labelled-handover)` | the typecheck and the hold | 51 + 166 = 217 | 47 | 9 | 211; 217 |
 | `model-plan-workflow-fixtures (composition-interruption-scope, 0x6542)` | the typecheck and the hold at 0x6542 | 51 + 178 = 229 | 50 | 9 | 229; 219 |
 | `model-plan-workflow-fixtures (composition-interruption-scope, 0x6543)` | the hold at 0x6543 | 173 | 43 | 7 | 170; 173 |
+
+The four legs that neither of those runs had took these times after them: the composition test job's workflow and continuation legs 152 s and 145 s in run 48420153892 at `592a603c` and 148 s each in run 48436404052 at `dccc402f`, and composition-missing's two hold legs 148 s at seed 0x6542 and 139 s at seed 0x6543 in run 48436404052, where the fixture's one hold at seed 0x6542 and 2,000 samples had taken 244 s in run 48420153892.
+Twice each of those, with the leg's setup, is under the limit the leg kept.
 
 Before run 48364514902, the layout followed run 48338379992 at `379df9f8`, also on ubuntu-24.04-arm, where five check runs of the earlier nine jobs reached their limits.
 There the checks leg was cancelled 134 s into faults_test.qnt after its seven typechecks, model-plan-workflow-composition-tests 84 s into faults_v44_test.qnt after v44_test.qnt, the first two witness jobs after ten of their twelve calls each, and the fixture leg composition-interruption-scope during its hold.

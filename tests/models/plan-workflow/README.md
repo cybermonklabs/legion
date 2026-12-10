@@ -119,7 +119,7 @@ The other jobs are `model-plan-workflow-tests`, three legs, `model-plan-workflow
 The fixture job has twenty matrix legs: one for each fixture, a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each, a second for each of `composition-needs` and `composition-cycle`, which typecheck in one leg, the part `typecheck`, and hold in the other, the part `hold`, and a second and a third for `composition-missing`, which typechecks in its leg of the part `typecheck` and holds in two legs of the part `hold`, at seed `0x6542` in one and `0x6543` in the other, 1,000 samples and 30 steps each.
 Each hold of those two-seed pairs is a check of its own, so the fixture holds only where both pass; `composition-interruption-scope`'s two legs took 229 s and 170 s of checker steps in run 48364514902 and 219 s and 173 s in run 48396934736, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
 The three fixtures `composition-needs`, `composition-cycle` and `composition-missing` took 250 s, 261 s and 290 s for their typecheck and hold in one leg in run 48364514902, and each hold alone at most 238 s.
-`composition-missing`'s hold at seed `0x6542` and 2,000 samples took 238 s, 232 s and 244 s in runs 48364514902, 48396934736 and 48420153892, the last over 240 s; its two legs of 1,000 samples have no time yet and keep the limit of the leg they came from, 9 minutes.
+`composition-missing`'s hold at seed `0x6542` and 2,000 samples took 238 s, 232 s and 244 s in runs 48364514902, 48396934736 and 48420153892, the last over 240 s; its two legs of 1,000 samples took 148 s at `0x6542` and 139 s at `0x6543` in run 48436404052 at `dccc402f`, and each keeps the limit of the leg it came from, 9 minutes.
 All share `BAZEL_UNIT: model-plan-workflow/model-plan-workflow`.
 Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 
@@ -139,7 +139,7 @@ For measured legs, summing each checker step's slowest time over run 48364514902
 Each limit is the larger of the earlier one and twice the leg's checker steps, each at its slowest measured time, plus its largest measured setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times in both runs).
 The seven typechecks are two legs since run 48364514902, where they took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
 The `workflow` and `rules` legs of the test job, whose two modules were one module of 261 s in run 48364514902, took 133 s and 90 s in run 48396934736.
-A new leg whose checker steps have no measured time keeps the limit of the leg it came from: the `workflow` and `continuation` legs of the composition test job, whose two modules were one module of 264 s in run 48396934736, have no time yet.
+The `workflow` and `continuation` legs of the composition test job, whose two modules were one module of 264 s in run 48396934736, took 152 s and 145 s in run 48420153892 at `592a603c` and 148 s each in run 48436404052 at `dccc402f`, and each keeps the limit of the leg it came from, 10 minutes.
 The former 35-fast/24-deep/59-total declaration counts are configuration history only.
 
 ### The deep run's parts
