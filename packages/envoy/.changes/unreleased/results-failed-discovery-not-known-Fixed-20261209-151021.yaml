@@ -33,8 +33,9 @@ body: |-
   One read pages a pull request's commit messages once however many of its commits name that pull request.
   `pull_request_heads.attribution_complete` (migration `20261209140658`) records whether a row's
   issue came from every source; a full read of a pull request that names no head repository, as
-  a deleted fork's does, is complete, and rows stored before the migration read complete until
-  their next write.
+  a deleted fork's does, is complete, and so is a `pull_request` envelope of a fork's pull request
+  whose body the listener cut, since a fork's head credits no issue whatever its text says; rows
+  stored before the migration read complete until their next write.
 time: 2026-12-09T15:10:21Z
 custom:
     Issue: results-failed-discovery-not-known

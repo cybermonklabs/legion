@@ -165,7 +165,7 @@ type comparisonReader struct {
 	mergeSets      map[[2]string]mergeSet
 	merges         map[[3]string]mergeAnswer
 	holdAnswers    map[[3]string]delivery.HoldAnswer
-	readThroughs   map[[2]string]struct{}
+	readThroughs   map[[3]string]struct{}
 	commits        map[[3]string]delivery.BranchAnswer
 	// branchFetches holds only unapplied pure fetches, never memoized branch answers. onBranch
 	// consumes one through delivery's full serial read before adding an answer to commits.
@@ -346,7 +346,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		mergeSets:    map[[2]string]mergeSet{},
 		merges:       map[[3]string]mergeAnswer{},
 		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
-		readThroughs: map[[2]string]struct{}{},
+		readThroughs: map[[3]string]struct{}{},
 		commits:      map[[3]string]delivery.BranchAnswer{},
 		fills:        &mergeTimeFills{},
 		askedPulls:   map[[2]string]bool{},
@@ -695,9 +695,10 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
 // Only a `before_merge` check reaches GitHub this way, since a check compared with branches
-// is compared with no head. The memo is the pair of the issue and the commit: a pair read
-// through once in this read is never read through again, whichever check holds the result
-// and whenever it was recorded. A result at a head an earlier read-through of this read learned,
+// is compared with no head. The memo is readThroughKey's: a result read through once in this read
+// is never read through again, whichever check holds it and whenever it was recorded, while a
+// result of the issue's own repository and one of a linked repository at one commit are each read
+// through their own repository. A result at a head an earlier read-through of this read learned,
 // or another read stored, is held off GitHub by that head (readThroughHead's stored-heads check).
 func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock) {
 	if c.at != noCommitNamed {
@@ -723,7 +724,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock)
 			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
 				continue
 			}
-			key := [2]string{result.CheckIssueKey, result.CommitSHA}
+			key := c.readThroughKey(ctx, result)
 			if _, asked := c.readThroughs[key]; asked {
 				continue
 			}
@@ -736,6 +737,16 @@ func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock)
 	if learned {
 		c.clearHeadComparisons()
 	}
+}
+
+// readThroughKey is learn's memo key of a result, which prefetchCommitPulls plans by too: the
+// result's issue, the repository its commit is taken to be of as commitRepositoryName names it
+// without reading GitHub ("" for the issue's own), and the commit. A result of the issue's own
+// repository and one of a linked repository at one commit have two keys, since each is read
+// through its own repository and each repository's discovery can fail apart. GitHub's own keys
+// are the repository and the commit, so each is still fetched once (askedPulls, planned).
+func (c *comparisonReader) readThroughKey(ctx context.Context, result model.CheckResult) [3]string {
+	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
 }
 
 // commitPullRead is a pure fetch's outcome. Only learn's walk may apply it.
@@ -754,13 +765,14 @@ type commitPullRead struct {
 // where that row is unattributed for the result's issue (delivery.HeadStoredAt), as the walk reads
 // it through.
 // Two requests planning before either claims can both fetch a pair; only apply takes the claim.
+// A result is planned once, by learn's memo key (readThroughKey).
 func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []model.CheckBlock) map[[2]string]commitPullRead {
 	if c.server.deps.GitHub == nil {
 		return nil
 	}
 	var reads []commitPullRead
 	planned := map[[2]string]bool{}
-	issues := map[[2]string]bool{}
+	walked := map[[3]string]bool{}
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
@@ -770,11 +782,11 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
 				continue
 			}
-			issueCommit := [2]string{result.CheckIssueKey, result.CommitSHA}
-			if issues[issueCommit] {
+			walk := c.readThroughKey(ctx, result)
+			if walked[walk] {
 				continue
 			}
-			issues[issueCommit] = true
+			walked[walk] = true
 			repo, read := c.readThroughRepository(ctx, result)
 			key := [2]string{repo, result.CommitSHA}
 			if read != delivery.RepositoryReadable || planned[key] {

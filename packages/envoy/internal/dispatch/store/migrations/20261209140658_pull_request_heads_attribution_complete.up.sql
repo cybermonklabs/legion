@@ -7,11 +7,13 @@
 --   attribution_complete  true where the write the row holds read every source
 --                         (delivery.PullRequestHead.AttributionComplete), false where it did not:
 --                         an envelope that named no head repository, a commit-message read that
---                         failed, or an envelope the listener cut. Such a write keeps the row's
---                         issue_key and attribution_source as they stand (UpsertPullRequestHead),
---                         and false says that a read of every source may credit another issue. A
---                         write the event-time guard refuses, and a stamp of checked_at alone
---                         (MarkPullRequestHeadChecked), leave it as it is.
+--                         failed, or an envelope the listener cut whose head is in the pull
+--                         request's own repository. Such a write keeps the row's issue_key and
+--                         attribution_source as they stand (UpsertPullRequestHead), and false says
+--                         that a read of every source may credit another issue. A cut envelope of
+--                         a fork's head is complete: that head credits nobody whatever its text
+--                         says. A write the event-time guard refuses, and a stamp of checked_at
+--                         alone (MarkPullRequestHeadChecked), leave it as it is.
 --
 -- Every row stored before this migration reads true, the column's default: no stored fact says
 -- which of them an incomplete write left, so a row stored incomplete before this release reads

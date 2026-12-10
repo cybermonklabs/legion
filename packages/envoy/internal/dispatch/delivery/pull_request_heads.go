@@ -65,8 +65,9 @@ type PullRequestHead struct {
 	AttributionSource string
 	// AttributionComplete is whether IssueKey and AttributionSource come from a read of every
 	// source this pull request has, which is what decides whether the write may replace the
-	// attribution the row already holds. Only attributeHead can answer it, so the zero value is
-	// the careful one: a writer that does not set it deletes nobody's issue. The row stores it as
+	// attribution the row already holds. Only the attribution can answer it (attributeHead, and
+	// recordPullRequestHead for an envelope whose body was cut), so the zero value is the careful
+	// one: a writer that does not set it deletes nobody's issue. The row stores it as
 	// attribution_complete (UpsertPullRequestHead).
 	AttributionComplete bool
 	Title               string
@@ -194,13 +195,14 @@ func markHeadNotStored(err error) error {
 // cannot tell a branch of this repository from a fork's and so attributes nobody; one whose
 // commit-message read failed, which for an envelope includes a rate limit (recordPullRequestHead)
 // and for the reconcile's refresh does not, since a rate limit stops its batch and writes nothing
-// (attributeHead); and an envelope whose body the listener cut, which attributes nothing
-// (recordPullRequestHead). Each saw less of the pull request than the read that stored the row's
-// issue may have, so it never replaces that issue, and the issue's results at its head keep their
-// basis until a full read decides. An incomplete write never carries an issue of its own, so
-// keeping the stored pair costs it nothing.
+// (attributeHead); and an envelope of a head of this repository whose body the listener cut,
+// which attributes nothing (recordPullRequestHead). Each saw less of the pull request than the
+// read that stored the row's issue may have, so it never replaces that issue, and the issue's
+// results at its head keep their basis until a full read decides. An incomplete write never
+// carries an issue of its own, so keeping the stored pair costs it nothing.
 // A write that did read every source and found nobody is complete, and clears: GitHub's answer is
-// the whole truth about the row.
+// the whole truth about the row. So is a cut envelope of a fork's head: such a head attributes
+// nobody whatever its body says (headAttribution), so the cut hides no source from it.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -1570,12 +1572,12 @@ const PullRequestHeadBatch = 200
 // most, by an envelope or a read-through, and a recorded result reads through only for a commit
 // no head Dispatch knows. So a merged row whose last write did not decide its issue stays as that
 // write left it: a merge delivered by a `pull_request` envelope naming no head repository, or
-// carrying a body the listener cut, is one such row (recordPullRequestHead attributes nothing
-// from either), and so is every pull request merged under an older attribution rule — a title
-// naming another repository's issue first was the whole of INFRA-1240. Such a row credited to
-// nobody leaves every `before_merge` result at its head standing at no basis for ever, and one
-// that kept the issue an earlier read credited keeps it for ever, though the pull request was
-// edited to name another before it merged.
+// carrying a body the listener cut from a pull request whose head is this repository's, is one
+// such row (recordPullRequestHead attributes nothing from either), and so is every pull request
+// merged under an older attribution rule — a title naming another repository's issue first was
+// the whole of INFRA-1240. Such a row credited to nobody leaves every `before_merge` result at its
+// head standing at no basis for ever, and one that kept the issue an earlier read credited keeps
+// it for ever, though the pull request was edited to name another before it merged.
 //
 // The unread term takes a row whatever its issue for that second kind. An incomplete write keeps
 // the row's issue and leaves the row unread (UpsertPullRequestHead), so `checked_at is null` is
@@ -1989,12 +1991,15 @@ type headAttributionResult struct {
 // either way, but with no issue and the source "none".
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
-// whatever the title names. This is the one place it is tested (headInOwnRepository), and the
-// answer rides back as ownHead, which with named tells attributeHead whether reading the commit
-// messages could change anything, and as complete, since an envelope naming no head repository
-// at all may come from a publisher older than the field, so it may attribute nobody but delete
-// nobody either. GitHub's own read of the pull request says which repository the head is in, a
-// deleted fork's none, so the attribution of that read is complete (attributePayload).
+// whatever the title names. This is the one place an attribution that reads the text tests it
+// (headInOwnRepository), and the answer rides back as ownHead, which with named tells
+// attributeHead whether reading the commit messages could change anything, and as complete, since
+// an envelope naming no head repository at all may come from a publisher older than the field, so
+// it may attribute nobody but delete nobody either. GitHub's own read of the pull request says
+// which repository the head is in, a deleted fork's none, so the attribution of that read is
+// complete (attributePayload). An envelope whose body the listener cut reads no text, and takes
+// this answer for a fork's head without asking for it: complete, crediting nobody
+// (recordPullRequestHead).
 //
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
 // names the first candidate it refused, and a pull request that passed candidates of its first
@@ -2588,15 +2593,25 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// pull request a cut envelope reached since the pass before, one read however many envelopes
 	// there were. Reading the pull request here instead would spend a GitHub call on every such
 	// envelope, and a refused or rate-limited read would leave this same incomplete write.
+	//
+	// A head outside this repository is the exception (headInOwnRepository). It attributes nobody
+	// whatever its title, body or branch say (headAttribution), so the cut hides no source from it,
+	// and its write is the complete one its whole body would make, credited to nobody.
+	// Left incomplete, the row would hold every issue whose result is at its head not known
+	// (HeadStoredAt), and any account can open such a pull request at any commit. A cut envelope of
+	// a head of this repository, or of one naming no head repository, stays incomplete.
 	facts := attributionFacts{
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
 		HeadRef: payload["head_ref"],
 	}
+	headRepo := payload["head_repo"]
 	attributed := headAttributionResult{source: string(sourceNone)}
-	if payload["body_truncated"] != "true" {
+	if payload["body_truncated"] == "true" {
+		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
+	} else {
 		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
 			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
-			nil, facts, payload["head_repo"], number)
+			nil, facts, headRepo, number)
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
 				"repo", repoFull, "number", number, "error", limited)
@@ -2609,9 +2624,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
 	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
 	// unless the read was incomplete, because the commit messages were wanted and could not be
-	// had, the envelope named no head repository or its body was cut, which leaves the row unread
-	// for the next pass to settle, or the envelope does not say the state (envelopeHeadState),
-	// which leaves the row unread for the next pass too.
+	// had, the envelope named no head repository, or its body was cut and its head is this
+	// repository's, which leaves the row unread for the next pass to settle, or the envelope does
+	// not say the state (envelopeHeadState), which leaves the row unread for the next pass too.
 	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
 	if attributed.complete && stated {
@@ -2621,7 +2636,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	var check *headAttributionCheck
 	if attributed.complete {
 		facts.CommitMessages = attributed.messages
-		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: payload["head_repo"]}
+		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	return attributed.messages, upsertHeadUnderCanonicalName(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
