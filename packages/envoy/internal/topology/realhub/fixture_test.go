@@ -309,17 +309,24 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 	return subjects, err
 }
 
-// awaitCluster requires a common meta leader with two current followers, then primes the
-// per-member JetStream reply wildcards and waits for those wildcards to reach every route.
+// awaitCluster requires a common meta leader that holds its two followers current and online,
+// primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
+// route, and then waits until the leader places a three-copy stream. The leader places copies only
+// on members whose JetStream configuration and statistics it holds, which reach it in each
+// member's STATSZ and which /jsz does not show; until it holds them, a create of a declared store
+// fails "no suitable peers for placement, peer offline" (internal/testnats's AwaitStatistics).
 func (h *hub) awaitCluster(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "one JetStream meta leader and every member current", func() (string, bool) {
-		leader, current := "", 0
+	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
+		leader, ready := "", 0
 		for i := range h.monitors {
 			var info struct {
 				Meta struct {
 					Name, Leader string
-					Replicas     []struct{ Current bool }
+					Replicas     []struct {
+						Name             string
+						Current, Offline bool
+					}
 				} `json:"meta_cluster"`
 			}
 			if err := h.monitor(i, "/jsz", &info); err != nil {
@@ -331,13 +338,13 @@ func (h *hub) awaitCluster(t *testing.T) {
 			leader = info.Meta.Leader
 			if leader == fmt.Sprintf("n%d", i+1) {
 				for _, replica := range info.Meta.Replicas {
-					if replica.Current {
-						current++
+					if replica.Current && !replica.Offline {
+						ready++
 					}
 				}
 			}
 		}
-		return fmt.Sprintf("leader %s has %d current followers", leader, current), current == 2
+		return fmt.Sprintf("leader %s holds %d followers current and online", leader, ready), ready == 2
 	})
 	for i, server := range h.urls {
 		p := h.connect(t, user("admin"), server)
@@ -389,6 +396,34 @@ func (h *hub) awaitCluster(t *testing.T) {
 		}
 		return "", true
 	})
+	admin := h.connect(t, user("admin"), h.urls[0])
+	defer admin.conn.Close()
+	const placement = "REALHUB_PLACEMENT"
+	config, err := json.Marshal(nats.StreamConfig{
+		Name: placement, Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
+	})
+	require.NoError(t, err)
+	testwait.Until(t, "the meta leader places a three-copy stream", func() (string, bool) {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+		defer cancel()
+		msg, err := admin.conn.RequestWithContext(ctx, jsAPI+"STREAM.CREATE."+placement, config)
+		if err != nil {
+			return err.Error(), false
+		}
+		var answer struct {
+			Error *struct{ Description string } `json:"error"`
+		}
+		if err := json.Unmarshal(msg.Data, &answer); err != nil {
+			return err.Error(), false
+		}
+		if answer.Error != nil {
+			return answer.Error.Description, false
+		}
+		return "", true
+	})
+	msg, err := admin.conn.RequestWithContext(testwait.Context(t), jsAPI+"STREAM.DELETE."+placement, nil)
+	require.NoError(t, err)
+	require.Contains(t, string(msg.Data), `"success":true`, "delete the placement probe's stream")
 }
 
 // probe observes asynchronous errors on its connection, not just request timeouts.
