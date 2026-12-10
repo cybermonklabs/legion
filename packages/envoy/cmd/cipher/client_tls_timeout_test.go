@@ -17,18 +17,21 @@ import (
 )
 
 // A broker whose listener takes the connection and never answers TLS ends agent-secrets' call in
-// net/http's own TLS handshake timeout, after http.DefaultTransport's 10 s, and the client
-// records it (tlsTimeouts): one line naming agent-secrets, the broker's host and port alone,
+// net/http's own TLS handshake timeout, after its transport's 50 ms, and the client
+// records it: one line naming agent-secrets, the broker's host and port alone,
 // nothing of the call's path or query, and the handshake timeout as its event. The record leaves
 // the call's error as it is, an unreachableError that a later call may cure: `the broker at <host>
 // did not answer in time: GET <URL without its query> (AGENT_SECRETS_URL names <base>): net/http:
 // TLS handshake timeout`.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts.
-	stderr := swapTLSTimeouts(t)
+	t.Parallel()
+	quick := http.DefaultTransport.(*http.Transport).Clone()
+	quick.TLSHandshakeTimeout = 50 * time.Millisecond
+	t.Cleanup(quick.CloseIdleConnections)
+	rec, stderr := newTLSRecorder(t)
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
-	_, err := newClient(base).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
+	_, err := newClientWith(base, quick, rec).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
 	want := "the broker at " + brokerHost(base) + " did not answer in time: GET https://" + host + "/v1/requests/req-1 (" +
 		brokerURLVar + " names https://" + host + "): net/http: TLS handshake timeout"
 	var unreached *unreachableError
@@ -49,13 +52,21 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 // The other clients of agent-secrets: once main's setup has run (recordTLSTimeouts), the client
 // internal/cipherclient makes for every trade, sign-in and machine identity exchange
 // (cipherclient.HTTPClient) sends a call to a peer that takes the connection and never answers TLS
-// into net/http's own TLS handshake timeout after http.DefaultTransport's 10 s, the error the same
+// into net/http's own TLS handshake timeout after its transport's 50 ms, the error the same
 // client made before the setup gives the same call, and the record under it (tlsTimeouts) writes
 // one line naming agent-secrets, the host and port alone and the handshake timeout as its event,
 // with neither the token the call carried nor its path or query.
 func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
+	// Not parallel: it sets tlsTimeouts, http.DefaultTransport and the process-wide cipherclient.SetTransport.
 	stderr := swapTLSTimeouts(t)
+	original := http.DefaultTransport.(*http.Transport)
+	quick := original.Clone()
+	quick.TLSHandshakeTimeout = 50 * time.Millisecond
+	http.DefaultTransport = quick
+	t.Cleanup(func() {
+		http.DefaultTransport = original
+		quick.CloseIdleConnections()
+	})
 	host := tlstimeouttest.Silent(t)
 	bare := cipherclient.HTTPClient()
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
@@ -73,8 +84,8 @@ func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	// The same call through the client made before the setup, beside it, so the two wait out their
-	// 10 s at once.
+	// The same call through the client made before the setup, beside it, so both use the same
+	// 50 ms handshake timeout.
 	unrecorded := make(chan error, 1)
 	go func() { unrecorded <- call(bare) }()
 	recorded := call(cipherclient.HTTPClient())
@@ -95,16 +106,22 @@ func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 
 // swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
 // the buffer it answers, its stamps to a directory of the test's own, it runs no curl and each
-// probe has a second.
+// probe has 100 ms.
 func swapTLSTimeouts(t *testing.T) *logtest.Buffer {
+	t.Helper()
+	rec, stderr := newTLSRecorder(t)
+	previous := tlsTimeouts
+	tlsTimeouts = rec
+	t.Cleanup(func() { tlsTimeouts = previous })
+	return stderr
+}
+
+func newTLSRecorder(t *testing.T) (*tlstimeout.Recorder, *logtest.Buffer) {
 	t.Helper()
 	stderr := &logtest.Buffer{}
 	dir := t.TempDir()
-	previous := tlsTimeouts
-	tlsTimeouts = &tlstimeout.Recorder{
-		Client: "agent-secrets", Stderr: stderr, Bound: time.Second,
+	return &tlstimeout.Recorder{
+		Client: "agent-secrets", Stderr: stderr, Bound: 100 * time.Millisecond,
 		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
-	}
-	t.Cleanup(func() { tlsTimeouts = previous })
-	return stderr
+	}, stderr
 }

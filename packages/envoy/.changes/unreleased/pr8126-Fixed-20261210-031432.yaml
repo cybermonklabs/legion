@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A grant's release records when its checks judged the grant. The first check judges at its
+  statement's `now()`. The last check takes one `clock_timestamp()` after it locks the grant's
+  row. A successful release returns only the last check's moment (`Release.JudgedAt`), beside
+  the expiry that check read. A refusal of a grant judged not live returns the moment and the
+  expiry of the check that refused it (`GrantNotLiveError`). That refusal still matches
+  `ErrGrantNotLive` and keeps its message. The API's answers, the audit rows, the comparisons,
+  the locks and the transaction isolation are unchanged. The test of a 2-minute grant checks
+  that its release at 1m59s agrees with the recorded judgment, and that the judgment comes no
+  earlier than the aging update's own `now()`.
+time: 2026-12-10T03:14:32Z
+custom:
+  Issue: pr8126

@@ -1,11 +1,9 @@
 package backends_test
 
 import (
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/textcheck"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -123,97 +122,57 @@ func testSupport(path string) bool {
 	return strings.HasSuffix(path[strings.LastIndex(path, "/")+1:], "test")
 }
 
-// listedPackage is one package row from the go list call: its import path and its direct imports.
-type listedPackage struct {
-	importPath string
-	imports    []string
-}
-
-// loadListing walks the module's packages once from the module root, requesting each package's
-// module path and its direct imports. The module's path is the one its rows name; rows that name
-// none, or more than one, fail the listing, since every package the walk reads from the module
-// root is that module's.
-func loadListing() (string, []listedPackage, error) {
-	const format = "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}"
-	args := []string{"-f", format, "./..."}
-	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	// Under Bazel the package's runfiles directory holds no module: go list runs in the checkout's.
-	dir, err := testcheckout.Path(moduleRoot)
-	if err != nil {
-		return "", nil, err
-	}
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		var stderr string
-		if exit, ok := err.(*exec.ExitError); ok {
-			stderr = string(exit.Stderr)
-		}
-		return "", nil, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
-	}
-	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
-	pkgs := make([]listedPackage, 0, len(lines))
-	var modulePath string
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		switch module := parts[0]; {
-		case module == "":
-			return "", nil, fmt.Errorf("go list ./... listed a row naming no module path: %q", line)
-		case modulePath == "":
-			modulePath = module
-		case module != modulePath:
-			return "", nil, fmt.Errorf("go list ./... listed rows naming the module paths %s and %s, want one", modulePath, module)
-		}
-		var pkg listedPackage
-		if len(parts) >= 2 {
-			pkg.importPath = parts[1]
-		}
-		if len(parts) >= 3 {
-			pkg.imports = strings.Fields(parts[2])
-		}
-		pkgs = append(pkgs, pkg)
-	}
-	if modulePath == "" {
-		return "", nil, fmt.Errorf("go list ./... listed no row, so no module path")
-	}
-	return modulePath, pkgs, nil
-}
-
 // TestEachStoreStaysInItsPackage (c-store-boundary): no package of the module but a store's own
 // package and those under it, the registry and the test-support packages imports that store's
 // package or one of its ServiceSDKs, so a store's code and its SDK enter a binary through the
 // registry alone, and a build tag that leaves the store out leaves them out.
+// It fails when the module walk lists no package, omits the registry or a store's package, or
+// leaves a store no other package whose imports it checks.
 func TestEachStoreStaysInItsPackage(t *testing.T) {
 	all := backends.All()
 	if len(all) == 0 {
 		t.Fatal("the registry holds no store")
 	}
-	modulePath, pkgs, err := loadListing()
+	const modulePath = "github.com/sjawhar/envoy"
+	// Under Bazel the package's runfiles directory holds no module: read the checkout's sources.
+	root, err := testcheckout.Path(moduleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := textcheck.ModuleImports(root, modulePath)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
 	registry := modulePath + "/internal/cipher/secretstore/backends"
-	if len(pkgs) < 10 {
-		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(pkgs))
+	listed := make(map[string]bool, len(pkgs))
+	for _, pkg := range pkgs {
+		listed[pkg.ImportPath] = true
+	}
+	if !listed[registry] {
+		t.Errorf("the module walk omitted the registry %s", registry)
 	}
 	for _, b := range all {
 		own := reflect.TypeOf(b).PkgPath()
+		if !under(own, modulePath) || !listed[own] {
+			t.Errorf("the module walk omitted store %s at %s in module %s", b.ID(), own, modulePath)
+		}
 		forbidden := append([]string{own}, b.ServiceSDKs()...)
+		examined := 0
 		for _, pkg := range pkgs {
-			if under(pkg.importPath, own) || pkg.importPath == registry || testSupport(pkg.importPath) {
+			if under(pkg.ImportPath, own) || pkg.ImportPath == registry || testSupport(pkg.ImportPath) {
 				continue
 			}
-			for _, imp := range pkg.imports {
+			examined++
+			for _, imp := range pkg.Imports {
 				for _, f := range forbidden {
 					if under(imp, f) {
-						t.Errorf("%s imports %s, which only the %s store may import", pkg.importPath, imp, b.ID())
+						t.Errorf("%s imports %s, which only the %s store may import", pkg.ImportPath, imp, b.ID())
 					}
 				}
 			}
+		}
+		if examined == 0 {
+			t.Errorf("the module walk listed no package outside the %s store, the registry and test support, so no import was checked against it", b.ID())
 		}
 	}
 }

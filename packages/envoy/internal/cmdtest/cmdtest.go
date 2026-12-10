@@ -6,16 +6,23 @@
 // directory the binaries are written into and removes it once the tests end:
 //
 //	func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+//
+// TestMain may parse the test flags and use SelectedTopLevel to select builds. Start those builds
+// through StartBuild or StartBuildAtOnce inside Run's callback, or prepare them there through
+// PrepareBuild or PrepareBuildAtOnce to run later, and call every returned function before that
+// callback returns. Main and Run do not wait for early builds themselves.
 package cmdtest
 
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -71,6 +78,26 @@ func Run(run func() int) int {
 		}
 	}
 	return code
+}
+
+// SelectedTopLevel reports whether the whole -run and -skip regexps select name, without applying
+// testing's subtest matching rules. It selects nothing for -list or -count=0. TestMain must call
+// flag.Parse before using it.
+func SelectedTopLevel(name string) bool {
+	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.count").Value.String() == "0" {
+		return false
+	}
+	if run := flag.Lookup("test.run").Value.String(); run != "" {
+		matches, err := regexp.MatchString(run, name)
+		if err != nil || !matches {
+			return false
+		}
+	}
+	if skip := flag.Lookup("test.skip").Value.String(); skip != "" {
+		matches, err := regexp.MatchString(skip, name)
+		return err == nil && !matches
+	}
+	return true
 }
 
 // Build builds the main package of the test's own directory (testcheckout.Dir), its own
@@ -145,20 +172,49 @@ func BuildCommand(t testing.TB, c Command) string {
 	if err != nil {
 		t.Fatalf("build %s: %v", c.Name, err)
 	}
-	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, false) })
+	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, goCommand(false)) })
 	if binary.path == "" {
 		t.Fatalf("build %s: %s", c.Name, binary.failure)
 	}
 	return binary.path
 }
 
-// StartBuild starts the memoised build of c in a goroutine unless it is already built or in
-// flight. When it builds, it logs the start and end to stderr and runs the go command under
-// nice -n 19 where nice is on the path, so the build can run beside serial tests. BuildCommand
-// and the returned function both wait for the result; call the returned function before Main
-// or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
-// and returns a function that does nothing.
+// PrepareBuild prepares the memoised build of c and returns the function that runs it, or waits
+// for it where another caller already runs or ran it. It reads everything the build takes at the
+// call: c's directory, the environment when c.Env is nil, the overlay, the memo entry, and go and
+// nice through the process's PATH (goCommand). So the function builds the same, however late it
+// runs, after a test has set PATH or another variable (t.Setenv) or the working directory. It runs
+// go under nice -n 19 where nice is found, so the build can run beside serial tests, and logs the
+// build's start and end to stderr. Run the returned function, from any goroutine, before Main or
+// Run removes the build directory. Outside those harnesses, PrepareBuild logs the refusal and
+// returns a function that does nothing.
+func PrepareBuild(c Command) func() {
+	return prepareBuild(c, true)
+}
+
+// PrepareBuildAtOnce is PrepareBuild without nice, for a build a serial test needs when it runs.
+func PrepareBuildAtOnce(c Command) func() {
+	return prepareBuild(c, false)
+}
+
+// StartBuild is PrepareBuild with the returned function also started in a goroutine at the call.
+// BuildCommand and the returned function both wait for the result.
 func StartBuild(c Command) func() {
+	return startBuild(prepareBuild(c, true))
+}
+
+// StartBuildAtOnce is StartBuild without nice, for a package whose first serial test needs its
+// builds immediately. All four functions share BuildCommand's memo, including failed builds.
+func StartBuildAtOnce(c Command) func() {
+	return startBuild(prepareBuild(c, false))
+}
+
+func startBuild(build func()) func() {
+	go build()
+	return build
+}
+
+func prepareBuild(c Command, niced bool) func() {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
@@ -169,11 +225,12 @@ func StartBuild(c Command) func() {
 	if copyEnv {
 		c.Env = slices.Clone(c.Env)
 	}
-	do := func() {
+	cmd := goCommand(niced)
+	return func() {
 		binary.once.Do(func() {
 			started := time.Now()
 			fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-			binary.path, binary.failure = runBuild(c, overlay, true)
+			binary.path, binary.failure = runBuild(c, overlay, cmd)
 			if binary.path != "" {
 				fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), binary.path)
 			} else {
@@ -182,8 +239,6 @@ func StartBuild(c Command) func() {
 			}
 		})
 	}
-	go do()
-	return do
 }
 
 // buildEntry resolves the command and finds the memo entry for its exact build inputs.
@@ -214,15 +269,30 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	return c, overlay, entry.(*builtBinary), nil
 }
 
+// goCommand is the command a build runs, before go build's arguments, with its programs resolved
+// now through the process's PATH, as exec.Command resolves a bare name, not through Command.Env:
+// go, or, with niced, nice -n 19 running that go by its path where nice is found. A go that is not
+// found leaves the lookup's error in exec.Cmd.Err, which the build's run returns.
+func goCommand(niced bool) *exec.Cmd {
+	cmd := exec.Command("go")
+	if niced && cmd.Err == nil {
+		if nice, err := exec.LookPath("nice"); err == nil {
+			cmd.Args = []string{nice, "-n", "19", cmd.Path}
+			cmd.Path = nice
+		}
+	}
+	return cmd
+}
+
 // runBuild is one go build of c, into a binary named c.Name under a directory of its own in
 // builds. It returns the binary's path, or the empty path and why the build failed. It builds with
 // -buildvcs=false, so the binary records no commit whether the checkout is clean, as CI's is, or
 // changed, as a developer's often is: internal/buildversion names a connection's build from that
 // record, and a test that reads a connection's name or a log line's name field would otherwise
 // pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
-// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
-func runBuild(c Command, overlay string, niced bool) (string, string) {
+// -ldflags in Command.Flags, as BuildStamped does. It runs cmd, which goCommand resolved when the
+// build was asked for (BuildCommand, PrepareBuild), with go build's arguments, c.Dir and c.Env.
+func runBuild(c Command, overlay string, cmd *exec.Cmd) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
@@ -231,21 +301,20 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
+	cmd.Args = append(cmd.Args, "build", "-buildvcs=false", "-o", binary)
 	if overlay != "" {
-		args = append(args, "-overlay", overlay)
+		cmd.Args = append(cmd.Args, "-overlay", overlay)
 	}
-	args = append(args, c.Flags...)
+	cmd.Args = append(cmd.Args, c.Flags...)
 	target := c.Target
 	if target == "" {
 		target = "."
 	}
-	args = append(args, target)
-	name := "go"
-	if niced {
-		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
-		}
+	cmd.Args = append(cmd.Args, target)
+	if cmd.Err != nil {
+		// goCommand found no go: the build fails as its start would, without looking the bare name
+		// up again through a PATH that may have changed since.
+		return "", fmt.Sprintf("%v (go build in %s)\n", cmd.Err, c.Dir)
 	}
 	ctx := context.Background()
 	if end, bounded := testwait.MainGiveUpAt(); bounded {
@@ -253,7 +322,11 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		ctx, cancel = context.WithDeadline(ctx, end)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	// Bind the programs goCommand resolved, by their paths, to the deadline: exec.CommandContext
+	// looks up only a bare name, and the arguments keep the go or nice that goCommand named.
+	bound := exec.CommandContext(ctx, cmd.Path)
+	bound.Args = cmd.Args
+	cmd = bound
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = testwait.CleanupShare

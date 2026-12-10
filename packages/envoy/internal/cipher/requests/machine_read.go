@@ -165,8 +165,8 @@ func (m *Machine) noteLapsedApprover(grantID, recordID, at string, granted []req
 // when the grant holds a name behind the airlock, how to reach the proxy that holds the rest,
 // for each github-app profile whose permissions the cut to what an installation holds left
 // something out of, each entry it left out, by profile name and account (secrets.Minted.LeftOut),
-// and the target the grant's request signed, as record.Target.Locations builds it back from what
-// request_secrets recorded.
+// the target the grant's request signed, as record.Target.Locations builds it back from what
+// request_secrets recorded, and the moment the release judged the grant live.
 type Release struct {
 	Values        map[string]string
 	Expires       *time.Time
@@ -176,7 +176,27 @@ type Release struct {
 	// A request that signs a target names one secret alone (record.validateDetails), so one
 	// granted name holds it.
 	Locations []string
+	// JudgedAt is the moment of the database clock at which the release's last check
+	// (auditGrantUsed) judged the grant live, which is before Expires where the grant has an
+	// expiry. It is the broker's record of when it decided the release, and no answer of the API
+	// holds it.
+	JudgedAt time.Time `json:"-"`
 }
+
+// GrantNotLiveError records a release check's refusal of a grant judged not live.
+// JudgedAt is the database time the check compared with Expires. Expires is nil for no expiry.
+// checkRelease uses its statement's now(). auditGrantUsed uses one clock_timestamp() after it
+// locks the grant's row. The record does not identify which liveness condition failed.
+// The error matches ErrGrantNotLive through errors.Is and keeps its exact message.
+type GrantNotLiveError struct {
+	JudgedAt time.Time
+	Expires  *time.Time
+}
+
+func (e *GrantNotLiveError) Error() string { return ErrGrantNotLive.Error() }
+
+// Unwrap is ErrGrantNotLive.
+func (e *GrantNotLiveError) Unwrap() error { return ErrGrantNotLive }
 
 // grantRelease is a live grant as checkRelease found it: the enrollment that holds it, the
 // request it came of and the reason that request gave, when it expires, the names it was
@@ -236,17 +256,23 @@ type grantRelease struct {
 // at is the release GrantChainInvalidMessage names when the chain fails: "values" from Values and
 // "airlock" from AirlockValues. The line's enrollment is the grant's own, read here, which is the
 // owner the caller proved wherever it proved one.
+//
+// The first statement judges the grant and its enrollment live at its own now()
+// (grantAndEnrollmentLive), and reads that moment beside the grant's expiry. A grant it judges
+// not live is refused with both (*GrantNotLiveError), after the owner check; a grant id no grant
+// has is refused ErrGrantNotLive alone.
 func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (grantRelease, error) {
 	var enrollmentID, requestID, reason, policyVersion, decidedBy string
 	var expires *time.Time
+	var judgedAt time.Time
 	var lifetime *int
 	var live bool
 	var enr enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
+	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, now(), `+grantAndEnrollmentLive("g", "e")+`,
 		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&enrollmentID, &expires, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&enrollmentID, &expires, &judgedAt, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return grantRelease{}, ErrGrantNotLive
 	}
@@ -258,7 +284,7 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 		return grantRelease{}, ErrNotYours
 	}
 	if !live {
-		return grantRelease{}, ErrGrantNotLive
+		return grantRelease{}, &GrantNotLiveError{JudgedAt: judgedAt, Expires: expires}
 	}
 	granted, err := requestedSecrets(ctx, m.Store.Pool, requestID)
 	if err != nil {
@@ -422,14 +448,15 @@ func (m *Machine) endJudgedGrant(ctx context.Context, grantID string, chainErr e
 	return nil
 }
 
-// Values releases the values of a live grant to its own enrollment, and when the grant expires:
-// nil for a grant that lasts until its session ends. Every call runs checkRelease's whole set of
-// re-checks and then the release loop both releases of a grant run (readRelease, release.go). A
-// stored secret releases the source the policy serves its name from, which is its frozen source
-// or one its frozen source counts as (readSource). A type secret reads that same stored source
-// and passes its value to the type's minter, with the scope of the profile it is served as
-// (mintRequest). It holds no pooled connection across a Secrets Manager read: the grant's names
-// are read into memory before the first value is fetched.
+// Values releases the values of a live grant to its own enrollment, when the grant expires (nil
+// for a grant that lasts until its session ends) and the moment its last check judged it live
+// (Release.JudgedAt). Every call runs checkRelease's whole set of re-checks and then the release
+// loop both releases of a grant run (readRelease, release.go). A stored secret releases the source
+// the policy serves its name from, which is its frozen source or one its frozen source counts as
+// (readSource). A type secret reads that same stored source and passes its value to the type's
+// minter, with the scope of the profile it is served as (mintRequest). It holds no pooled
+// connection across a Secrets Manager read: the grant's names are read into memory before the
+// first value is fetched.
 //
 // A granted name the airlock's rules name is released as placeholders instead of as its value:
 // its value is read or minted exactly as every other name's is, which is what says the value
@@ -504,7 +531,7 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 		}
 		values[released.name] = released.value
 	}
-	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted)}
+	release := Release{Values: values, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted)}
 	if len(splits) > 0 {
 		if release.Airlock, err = m.airlockRelease(ctx, grantID, checked.expires, splits, checked.set.ProxyRules()); err != nil {
 			m.giveBack(ctx, read)
@@ -518,7 +545,7 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
+	if release.JudgedAt, release.Expires, err = m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
 		// The row is what says the values left the broker, and a release whose row failed hands
 		// nothing over, so what it minted is given back.
 		m.giveBack(ctx, read)

@@ -225,7 +225,10 @@ func TestAnApprovalByAReplacedAccountIsRefusedAndTheHoldersMints(t *testing.T) {
 // what the holder made.
 func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// The page stays, as its sessions are among what the revoke ends. Each login opens through the
+	// device grant and nothing here trades an external token, so the provider has no identity
+	// registry of its own.
+	ts := newLeanTestServer(t, serverParts{provider: deviceProvider}, nil)
 	replaced, holder := accountOf(testApprover), holderOf(testApprover)
 
 	ts.signInAs(t, testApprover, adaBoxOne, signInFleetOne, replaced)
@@ -433,7 +436,10 @@ func passkeyAccountOf(subject string) store.IssuerSubject {
 // as that account afterwards is 403 APPROVER_REPLACED and mints nothing.
 func TestPasskeyApproverIssuerIsRecordedAndComparedAtTheBroker(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// Each login opens through the device grant and is approved on Dispatch's route, and nobody
+	// signs in on a page; nothing here trades an external token either, so the broker builds no
+	// page and the provider has no identity registry of its own.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, nil)
 	member := passkeyAccountOf("Zm9yLXRoZS1wYXNza2V5IQ")
 	holder := passkeyAccountOf("bmV3LWVucm9sbG1lbnQhIQ")
 	login := ts.approvedLogin(t, testApprover, "example-host-passkey", &member)

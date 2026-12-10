@@ -525,9 +525,9 @@ func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 
 // TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart: with
 // BROKER_K8S_OIDC_AUDIENCE listing two audiences and the NATS auth service on, the boot
-// (identityboot.Open) reads the cluster issuer once, through the Kubernetes provider's own issuer
-// set, whose issuers it answers, and not through keysFor, and builds every verifier of the
-// cluster's tokens on that one set, which the issuer then serves once for all of them: the pod
+// (identityboot.Open) reads the cluster issuer once, through keysFor on the Kubernetes provider's
+// own issuer set, whose issuers it answers, and builds every verifier of the cluster's tokens on
+// that one set, which the issuer then serves once for all of them: the pod
 // verifier takes a token of each listed audience and refuses one of the NATS audience, and the
 // NATS auth service's verifier (natscallout.PlatformTokens over the registry's NATS callers),
 // which holdRoutes hands the NATS writer hold as its operator's token check, refuses a token of
@@ -571,8 +571,8 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 			t.Fatal(err)
 		}
 		tokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-		if want := []oidc.NamedIssuer{{URL: cluster.URL()}}; len(asked) != 0 || !slices.Equal(identities.Issuers, want) {
-			t.Fatalf("the boot read the key sets of %v through keysFor and holds the issuers %v, want no key set read there and %v, the Kubernetes provider's issuer set, which every verifier of the cluster's tokens reads", asked, identities.Issuers, want)
+		if want := []oidc.NamedIssuer{{URL: cluster.URL()}}; !slices.Equal(identities.Issuers, want) {
+			t.Fatalf("the boot holds the issuers %v, want %v, the Kubernetes provider's issuer set, which every verifier of the cluster's tokens reads", identities.Issuers, want)
 		}
 		if identities.Pods == nil || len(tokens.Verifiers) == 0 {
 			t.Fatalf("the boot built pod verifier %#v and %d NATS verifiers, want both", identities.Pods, len(tokens.Verifiers))

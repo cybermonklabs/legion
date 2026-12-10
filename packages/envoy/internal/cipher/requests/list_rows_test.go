@@ -233,9 +233,15 @@ var listsUnderTest = []listUnderTest{pendingList, grantList}
 
 // stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
 // reasons name SLOW-1, newer and so read first. The stalled rows' pods and request objects are
-// made on the test goroutine, and their rows at most 8 at once. It points m at a fresh client of a
-// Dispatch that holds every question about SLOW until the question's context ends (stallFor with
-// no hold), and answers the stand-in, the TEAM row's id and the stalled rows' ids.
+// made on the test goroutine, and their rows at most 8 at once. It wraps m's client of Dispatch,
+// which the caller's fixture made fresh (newProjectBroker), in a stand-in that holds every
+// question about SLOW until the question's context ends (stallFor with no hold), and answers the
+// stand-in, the TEAM row's id and the stalled rows' ids. The rows' creates leave that client no
+// answer for outsider, whose list is read: their pods name no person (restrictedPerson asks
+// nothing), their secrets carry no project tag (collectProjectFacts asks nothing), and a grant
+// list row's approval asks as its decider, fixtureOperator, whose answers the client keys apart
+// from outsider's (by project and person), so the list's first question about TEAM or SLOW is its
+// own.
 func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int) (*stallFor, string, []string) {
 	t.Helper()
 	team := list.row(t, m, "rows-team", teamProject+"-1: rotate the deploy key")
@@ -256,7 +262,6 @@ func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int)
 	if err := creating.Wait(); err != nil {
 		t.Fatalf("a row whose reason names SLOW-1: %v", err)
 	}
-	answerFrom(t, m, dispatchRows(publicTeam))
 	stall := &stallFor{inner: m.Projects, project: stalledProject, hold: 0, arrived: make(chan struct{}, 1)}
 	m.Projects = stall
 	return stall, team, slow
@@ -555,7 +560,7 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 			{listRowsAtOnce, false},
 		} {
 			t.Run(fmt.Sprintf("%s, %d rows naming SLOW read first", c.name, k.stalled), func(t *testing.T) {
-				m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+				m, _ := newProjectBroker(t, proxyrules.Rules{}, publicTeam)
 				stall, team, slow := stalledRowsFirst(t, m, c, k.stalled)
 				capture := captureRecords(m)
 				listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) {
@@ -592,28 +597,228 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 	}
 }
 
+// questionGate is a projectaccess.Access that holds each access question at a gate until the test
+// releases the wave it is held in (releaseWave), and then passes it to inner, so the questions a
+// list asks together stay held together for as long as the test needs, with no real duration.
+// questions are the projects the list's rows name. The gate keeps only what it owns: the
+// questions it holds, the ones it released that have not answered yet, the projects whose
+// questions have answered, and whether the list has answered (listAnswered). It keeps no count of
+// the most questions held at once: that is fanOutLog's, which wraps the gate. Each question
+// carries its list's memo, which the gate reads from the context value withAccessMemo put on the
+// list (accessMemoKey), as listMemo does, so a wave can tell that it holds every slot the memo
+// has taken; listMemo itself fails its t, and a question runs off the test goroutine. A question
+// whose context ends while it is held, at the list's clock or once its caller goes away, leaves
+// the gate and answers that context's error; one that arrives on a context already ended is
+// answered its error at once and not held, as stallFor does.
+type questionGate struct {
+	inner     projectaccess.Access
+	questions []string
+
+	mu   sync.Mutex
+	memo *accessMemo
+	// held counts the questions at the gate in the current wave, and heldFor the same by project;
+	// open is closed when that wave is released.
+	held     int
+	heldFor  map[string]int
+	open     chan struct{}
+	inFlight int
+	answered map[string]bool
+	listed   bool
+	// changed is closed by the next change of what the gate holds or knows (changedLocked); nil
+	// until releaseWave reads it, and cleared by the change that closes it.
+	changed chan struct{}
+}
+
+// newQuestionGate is a gate with no question held, passing each it releases to inner, for a list
+// whose rows name questions.
+func newQuestionGate(inner projectaccess.Access, questions []string) *questionGate {
+	return &questionGate{inner: inner, questions: questions, heldFor: map[string]int{}, open: make(chan struct{}), answered: map[string]bool{}}
+}
+
+func (g *questionGate) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	if err := ctx.Err(); err != nil {
+		return projectaccess.Answer{}, err
+	}
+	memo, _ := ctx.Value(accessMemoKey{}).(*accessMemo)
+	g.mu.Lock()
+	if g.memo == nil {
+		g.memo = memo
+	}
+	open := g.open
+	g.held++
+	g.heldFor[project]++
+	g.changedLocked()
+	g.mu.Unlock()
+	select {
+	case <-open:
+	case <-ctx.Done():
+		if g.leave(open, project) {
+			return projectaccess.Answer{}, ctx.Err()
+		}
+	}
+	answer, err := g.inner.Access(ctx, project, person)
+	g.mu.Lock()
+	g.inFlight--
+	g.answered[project] = true
+	g.changedLocked()
+	g.mu.Unlock()
+	return answer, err
+}
+
+// leave takes a question about project whose context ended off the wave open, and reports whether
+// it did: a wave released beside the end has already counted the question in flight, and the
+// question then goes on to inner, which answers its ended context's error.
+func (g *questionGate) leave(open chan struct{}, project string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-open:
+		return false
+	default:
+	}
+	g.held--
+	if g.heldFor[project]--; g.heldFor[project] == 0 {
+		delete(g.heldFor, project)
+	}
+	g.changedLocked()
+	return true
+}
+
+func (g *questionGate) MemberKind(ctx context.Context, person string) (string, error) {
+	return g.inner.MemberKind(ctx, person)
+}
+
+func (g *questionGate) States(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	return g.inner.States(ctx, projects)
+}
+
+// listAnswered records that the list has answered, which ends the test's wait for a wave.
+func (g *questionGate) listAnswered() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listed = true
+	g.changedLocked()
+}
+
+// changedLocked wakes the wait that reads the gate (releaseWave), if one waits.
+func (g *questionGate) changedLocked() {
+	if g.changed != nil {
+		close(g.changed)
+		g.changed = nil
+	}
+}
+
+// gateWave is what the test waits for at the gate (releaseWave).
+const gateWave = "MaySeeAtOnce questions held at the gate with every slot the list's memo has taken held there and its semaphore full, every question not yet answered held there, or the list's answer"
+
+// gateReading is one reading of the gate (releaseWave): the questions it holds and the ones it
+// released that have not answered, how many projects' questions have answered of the list's
+// questions, the slots the list's memo has taken of its slots, and whether the list has answered.
+type gateReading struct {
+	held, inFlight      int
+	answered, questions int
+	slotsTaken, slots   int
+	listAnswered        bool
+}
+
+// releaseWave is the reading testwait.UntilChanged waits on: under one hold of the gate's lock it
+// reads the gate and, where the wave holds, releases it, so no question arrives between the
+// reading and the release. The wave holds once at least MaySeeAtOnce questions are held, the
+// list's memo has taken every one of its slots, and no slot is taken by a question that is not
+// held, since a held question holds the slot accessMemo.start took before it asked; or once some
+// question is held, none is in flight, and every one of the list's questions not yet answered is
+// held. Either holds until the test releases it, since a held question takes no slot back. A list
+// with no cap fills no semaphore, so every question it asks reaches the gate before any is
+// released; a list whose cap is below MaySeeAtOnce holds too few for the first and leaves the
+// rest waiting for a slot rather than at the gate, so the wait fails naming its last reading. The
+// reading holds, releasing nothing, once the list has answered. The change channel is taken under
+// the same hold as the reading.
+func (g *questionGate) releaseWave() (gateReading, bool, <-chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r := gateReading{held: g.held, inFlight: g.inFlight, answered: len(g.answered), questions: len(g.questions), listAnswered: g.listed}
+	if g.memo != nil {
+		r.slotsTaken, r.slots = len(g.memo.slots), cap(g.memo.slots)
+	}
+	if r.listAnswered {
+		return r, true, nil
+	}
+	full := g.memo != nil && g.held >= MaySeeAtOnce && r.slotsTaken == r.slots && g.held >= r.slotsTaken
+	if full || g.everyUnansweredHeldLocked() {
+		close(g.open)
+		g.open = make(chan struct{})
+		g.inFlight += g.held
+		g.held = 0
+		clear(g.heldFor)
+		return r, true, nil
+	}
+	if g.changed == nil {
+		g.changed = make(chan struct{})
+	}
+	return r, false, g.changed
+}
+
+// everyUnansweredHeldLocked reports whether some question is held, none is in flight, and each of
+// the list's questions not yet answered is held.
+func (g *questionGate) everyUnansweredHeldLocked() bool {
+	if g.held == 0 || g.inFlight > 0 {
+		return false
+	}
+	for _, project := range g.questions {
+		if !g.answered[project] && g.heldFor[project] == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // TestTheQuestionsAListAsksAtOnceNeverExceedTheCap: 24 rows, each whose reason names 4 projects of
-// its own, 96 questions Dispatch holds 50 ms each, are read on one list. The list asks each once,
-// and never more than MaySeeAtOnce at once, though its rows' reads would ask all 96 together; it
-// asks MaySeeAtOnce at once, so the count sees questions held together. Each project is one
-// Dispatch does not hold, which hides nothing, so every row is listed.
+// its own, 96 questions, are read on one list. The list asks each once, and never more than
+// MaySeeAtOnce at once, though its rows' reads would ask all 96 together; it asks MaySeeAtOnce at
+// once, so the count sees questions held together. Each project is one Dispatch does not hold,
+// which hides nothing, so every row is listed. The questions are held at a gate the test releases
+// in waves (questionGate), with no real duration: a wave goes once MaySeeAtOnce are held with
+// every slot the list's memo has taken held there and its semaphore full, or once every question
+// not yet answered is held. So the count reaches MaySeeAtOnce by construction, and a list with no
+// cap brings every question to the gate before any goes, on every schedule. The machine's clock
+// is a clocktest.Fake the test never moves, so the list's own clocks end no wave however long a
+// loaded machine takes to gather one; it is set once the rows are made, since Create stamps a
+// request's expiry from that clock. fanOutLog's count of the questions held at once is the only
+// measure of the peak. Where the questions held stop short of a wave, the wait for it fails
+// naming what it last read.
 func TestTheQuestionsAListAsksAtOnceNeverExceedTheCap(t *testing.T) {
 	t.Parallel()
 	const rows, projectsEach = 24, 4
 	m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	var ids []string
+	var ids, projects []string
 	for r := range rows {
 		keys := make([]string, projectsEach)
 		for k := range keys {
 			keys[k] = fmt.Sprintf("Q%c%c-1", 'A'+rune(r), 'A'+rune(k))
+			projects = append(projects, strings.TrimSuffix(keys[k], "-1"))
 		}
 		ids = append(ids, pendingList.row(t, m, fmt.Sprintf("rows-cap-%d", r), strings.Join(keys, " ")))
 	}
-	dispatch.SetStall(50 * time.Millisecond)
-	log := &fanOutLog{inner: projectaccess.New(dispatch.URL, dispatch.Account, nil)}
+	gate := newQuestionGate(projectaccess.New(dispatch.URL, dispatch.Account, nil), projects)
+	log := &fanOutLog{inner: gate}
 	m.Projects = log
+	m.Clock = clocktest.New(time.Now())
 
-	listed := pendingList.listed(t, m)
+	ctx := t.Context()
+	answered := onItsOwn(func() ([]string, error) {
+		defer gate.listAnswered()
+		return pendingList.read(ctx, m)
+	})
+	for {
+		if read := testwait.UntilChanged(t, gateWave, gate.releaseWave); read.listAnswered {
+			break
+		}
+	}
+	got := testwait.Receive(t, "the list's answer", answered)
+	if got.err != nil {
+		t.Fatalf("%s of %s: %v", pendingList.name, outsider, got.err)
+	}
+	listed := got.value
 	t.Logf("the list asked %d questions, at most %d at once", len(log.asked), log.most)
 
 	for _, id := range ids {

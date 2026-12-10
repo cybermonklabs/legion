@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -164,14 +165,15 @@ type Rig struct {
 	// owner of the fixture secrets below and the operator of the sessions a test enrolls.
 	Operator string
 	// OperatorFile already holds Operator, trimmed — ready to hand to a helper.Broker as its
-	// OperatorFile field.
+	// OperatorFile field; "" for a rig built WithAPIOnly or WithSessionProofsOnly.
 	OperatorFile string
 	// UIToken is the ServiceAccount token this Rig's APIAccount presents on the routes Dispatch's
 	// server calls (UI). It is minted once, for an hour, so a test may send it from a goroutine
-	// of its own where failing t is not allowed.
+	// of its own where failing t is not allowed; "" for a rig built WithSessionProofsOnly.
 	UIToken string
 	// ListenerToken is ListenerAccount's own token, minted the same way: a listed caller that may
-	// introspect and nothing else, for a test driving what a caller's powers refuse.
+	// introspect and nothing else, for a test driving what a caller's powers refuse; "" for a rig
+	// built WithAPIOnly, WithoutPageOrListener or WithSessionProofsOnly.
 	ListenerToken string
 	Store         *store.Store
 	// Secrets is the memory store the broker reads, which a test writes to as a person would,
@@ -191,7 +193,7 @@ type Rig struct {
 	// podIssuer and podKey back every token this Rig mints — a pod's enrolment token, a service
 	// account's login token, and a subject token for the exchange: a local OIDC issuer this Rig's
 	// own verifier (wired into its enroll.Service and its api.Deps by NewRig) trusts, and the
-	// signing key they are minted under.
+	// signing key they are minted under. Both are nil for a rig built WithSessionProofsOnly.
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
@@ -216,8 +218,11 @@ type rigConfig struct {
 	maxConns       int
 	minters        map[string]requests.Minter
 	accessLifetime time.Duration
-	personPods     []personPod
-	projectAccess  *projectaccess.Client
+	// keysNow is WithKeysClock's clock for identity key-cache ages and refresh spacing; nil
+	// keeps oidc.Keys' wall-clock default.
+	keysNow       func() time.Time
+	personPods    []personPod
+	projectAccess *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -243,6 +248,11 @@ type rigConfig struct {
 	secretStore secretstore.Store
 	storeName   string
 	storeFields map[string]string
+	// noPage, noOperatorFile and noListenerToken leave out the approval page, the operator file
+	// and ListenerToken (WithAPIOnly, WithoutPageOrListener, WithSessionProofsOnly).
+	noPage, noOperatorFile, noListenerToken bool
+	// sessionProofsOnly omits cluster identities and their issuer as well as page and CLI inputs.
+	sessionProofsOnly bool
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -260,6 +270,12 @@ const (
 // chain each take EdgeURL as their EdgeAudience, as cmd/cipherd wires them.
 func WithEdge() Option {
 	return func(c *rigConfig) { c.edge = true }
+}
+
+// WithKeysClock sets the clock identity keys use for cache ages and refresh spacing before
+// any identity verifies a token. A nil clock keeps oidc.Keys' wall-clock default.
+func WithKeysClock(now func() time.Time) Option {
+	return func(c *rigConfig) { c.keysNow = now }
 }
 
 // WithEdgeDeviceLimit is WithEdge with limit as the edge's bucket every caller of a device
@@ -284,6 +300,7 @@ type providerConfig struct {
 	accessLifetime time.Duration
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
+	exchangeClock  clock.Clock
 	// identities is the identity registry NewRig built and whose listed identities it gives the
 	// request machine too; nil has NewOAuthProvider build its own (newIdentities).
 	identities *identity.Registry
@@ -294,8 +311,20 @@ type providerConfig struct {
 	// google is WithGoogleIssuer's issuer; nil configures no Google issuer, as a broker with
 	// BROKER_GOOGLE_OIDC_AUDIENCE unset has none.
 	google *oidctest.Issuer
+	// noExchangeIdentities is WithoutExchangeIdentities: NewOAuthProvider builds no identity
+	// registry for the exchange.
+	noExchangeIdentities bool
+	// issuerKeys is WithIssuerKeys's key set, which the registry NewOAuthProvider builds reads
+	// the issuer's keys through; nil has it discover the issuer for a key set of its own.
+	issuerKeys *oidc.Keys
 	// secondCluster is WithSecondCluster's issuer; nil names the one cluster issuer alone.
 	secondCluster *oidctest.Issuer
+}
+
+// WithExchangeClock sets the exchange's clock for its key-set deadline and access lifetime.
+// Nil keeps the real clock, as an unconfigured provider does.
+func WithExchangeClock(clk clock.Clock) ProviderOption {
+	return func(c *providerConfig) { c.exchangeClock = clk }
 }
 
 // WithSecondCluster names second beside the provider's own cluster issuer, as a broker with
@@ -319,6 +348,26 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 // t when it is given beside a registry NewRig built, which holds no Google issuer.
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
+}
+
+// WithoutExchangeIdentities builds the provider with no identity registry of its own: its token
+// exchange gets oauth.New's empty one and so takes no external token, and NewOAuthProvider reads
+// no discovery document of the issuer for one. The device grant, its refresh, introspection,
+// revocation and the trade of the provider's own access tokens keep every lifetime and setting
+// they have without it. It is for a test whose broker is sent no external token at its token
+// endpoint. NewOAuthProvider fails t when it is given beside WithGoogleIssuer, WithSecondCluster
+// or WithIssuerKeys, which configure that registry, or beside a registry NewRig built.
+func WithoutExchangeIdentities() ProviderOption {
+	return func(c *providerConfig) { c.noExchangeIdentities = true }
+}
+
+// WithIssuerKeys has the identity registry NewOAuthProvider builds read the issuer's signing keys
+// through keys, a key set the caller already holds over that same issuer, rather than read the
+// issuer's discovery document again for a key set of its own. The exchange and the caller's other
+// readers of keys then share one cache, so it is for a test that asserts nothing of either cache
+// apart from the other. NewOAuthProvider fails t when it is given beside a registry NewRig built.
+func WithIssuerKeys(keys *oidc.Keys) ProviderOption {
+	return func(c *providerConfig) { c.issuerKeys = keys }
 }
 
 // WithLease sets the enrollment lease the broker grants, an hour by default, for a test whose
@@ -421,6 +470,37 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 	return func(c *rigConfig) { c.secretStore, c.storeName, c.storeFields = store, name, fields }
 }
 
+// WithAPIOnly is a rig for a test that drives its broker's routes over HTTP and nothing else: it
+// writes no operator file (Rig.OperatorFile is ""), mints no ListenerToken (""), and builds no
+// approval page, as a broker with BROKER_SIGNIN=off builds none, so /approve and /signin/ are not
+// mounted, no answer names a page and Decide is refused. Everything else is as NewRig builds it:
+// the store, the identity registry, the OAuth provider and its lifetimes, the verifiers and
+// UIToken.
+func WithAPIOnly() Option {
+	return func(c *rigConfig) { c.noPage, c.noOperatorFile, c.noListenerToken = true, true, true }
+}
+
+// WithoutPageOrListener is a rig for a test that signs nobody in on the approval page and calls
+// nothing as the listener: it builds no approval page, so /approve and /signin/ are not mounted,
+// no answer names a page and Decide is refused, and it mints no ListenerToken (""). Unlike
+// WithAPIOnly it keeps OperatorFile, for a test whose helper or CLI reads it. Everything else is
+// as NewRig builds it: the store, the identity registry, the OAuth provider and its lifetimes and
+// hooks, the verifiers and UIToken.
+func WithoutPageOrListener() Option {
+	return func(c *rigConfig) { c.noPage, c.noListenerToken = true, true }
+}
+
+// WithSessionProofsOnly keeps the real broker and box-session proof paths, but builds no cluster
+// issuer, signing key, caller verifier or external-token exchange registry. It also omits the
+// approval page, OperatorFile, UIToken and ListenerToken. Pod tokens and listed-caller routes are
+// unavailable; NewRig's defaults and its device grant are unchanged.
+func WithSessionProofsOnly() Option {
+	return func(c *rigConfig) {
+		c.sessionProofsOnly = true
+		c.noPage, c.noOperatorFile, c.noListenerToken = true, true, true
+	}
+}
+
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
 // TEST_SECRET, human-tier, which a request from any session makes an approval request to her,
 // and TEST_AUTO_SECRET, agent-tier, which her own sessions get at once; WithSecretStore gives it
@@ -491,8 +571,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		edgeURL = edgeSrv.URL
 	}
 
-	issuer := oidctest.New(t)
-	podKey := issuer.PublishKey(t, "signing-key")
+	var issuer *oidctest.Issuer
+	var podKey *oidctest.Key
+	if !config.sessionProofsOnly {
+		issuer = oidctest.New(t)
+		podKey = issuer.PublishKey(t, "signing-key")
+	}
 
 	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
@@ -524,7 +608,20 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	booted := newIdentities(t, issuer, nil, nil)
+	var booted identityboot.Boot
+	var callers []identity.CallerVerifier
+	var apiAccounts map[identity.Account]api.Account
+	if config.sessionProofsOnly {
+		booted.Registry = Identities(t)
+	} else {
+		booted = newIdentities(t, issuer, nil, nil, config.keysNow, nil)
+		callers = booted.Registry.Callers(identity.UseAPI)
+		pods := booted.Registry.Pods().Kind()
+		apiAccounts = map[identity.Account]api.Account{
+			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
+			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
+		}
+	}
 	identities := booted.Registry
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -558,7 +655,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.projectAccess != nil {
 		reqMachine.Projects = config.projectAccess
 	}
-	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
+	var providerOptions []ProviderOption
+	if config.sessionProofsOnly {
+		providerOptions = append(providerOptions, WithoutExchangeIdentities())
+	} else {
+		providerOptions = append(providerOptions, func(c *providerConfig) { c.identities = identities })
+	}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
 	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
@@ -587,23 +689,19 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
 	}
-	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
-	pods := identities.Pods().Kind()
 	deps := api.Deps{
-		PublicURL: srv.URL,
-		APIAccounts: map[identity.Account]api.Account{
-			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
-			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
-		},
-		// The registry's API verifier, as the broker's own wiring has it: a pod enrolling and a
-		// listed caller present tokens of the same issuer for the same audience.
-		Callers: identities.Callers(identity.UseAPI),
+		PublicURL:   srv.URL,
+		APIAccounts: apiAccounts,
+		// The registry's API verifier, when the rig accepts cluster tokens.
+		Callers: callers,
 		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
-		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
-		Hold:     gate,
+		Hold: gate,
+	}
+	if !config.noPage {
+		deps.Approval = NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate))
 	}
 	api.Register(mux, deps)
 	if config.edge {
@@ -611,9 +709,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			DeviceLimit: config.edgeDeviceLimit, DeviceLogin: config.edgeDeviceLogin})
 	}
 
-	operatorFile := filepath.Join(t.TempDir(), "operator")
-	if err := os.WriteFile(operatorFile, []byte(operator), 0o600); err != nil {
-		t.Fatal(err)
+	var operatorFile string
+	if !config.noOperatorFile {
+		operatorFile = filepath.Join(t.TempDir(), "operator")
+		if err := os.WriteFile(operatorFile, []byte(operator), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	rig := &Rig{
@@ -626,8 +727,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
-	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
-	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
+	if !config.sessionProofsOnly {
+		rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
+	}
+	if !config.noListenerToken {
+		rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
+	}
 	return rig
 }
 
@@ -654,8 +759,10 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain. A second cluster issuer names the two first and second, both taken by the
-// exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer) identityboot.Boot {
+// exchange (WithSecondCluster). issuerKeys, when not nil, is the key set the registry reads the
+// first issuer's keys through (WithIssuerKeys), in place of one it discovers that issuer for.
+// now, when not nil, is each new key set's cache clock (WithKeysClock).
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, now func() time.Time, issuerKeys *oidc.Keys) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -678,8 +785,17 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
-		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	keysFor := func(ctx context.Context, url string) (*oidc.Keys, error) {
+		if issuerKeys != nil && url == issuer.URL() {
+			return issuerKeys, nil
+		}
+		keys, err := oidc.NewKeys(ctx, url)
+		if err == nil {
+			keys.Now = now
+		}
+		return keys, err
+	}
+	identities, err := identityboot.Open(t.Context(), identitySettings(t, env), keysFor)
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -715,6 +831,14 @@ func ClusterCallers(t testing.TB, issuer, audience string) []identity.CallerVeri
 func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 	t.Helper()
 	return clusterBoot(t, issuer, audience).Pods
+}
+
+// ClusterVerifiers builds one cluster registry for the pod and API readers, sharing its discovered
+// key cache. It is for a test that asserts nothing of either cache apart from the other.
+func ClusterVerifiers(t testing.TB, issuer, audience string) (identity.PodVerifier, []identity.CallerVerifier) {
+	t.Helper()
+	b := clusterBoot(t, issuer, audience)
+	return b.Pods, b.Registry.Callers(identity.UseAPI)
 }
 
 // clusterBoot is the identity registry of a broker told about one cluster, whose projected tokens
@@ -763,7 +887,8 @@ const DeviceLifetime = 15 * time.Minute
 // ExchangeAudience, and a workflow run's, for githubAudience — and lists the four accounts and the
 // one workflow the Rig's constants name, so an exchange test has an identity to be, a registered
 // one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Given
-// WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
+// WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too; given
+// WithoutExchangeIdentities, it takes none.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
 	var config providerConfig
@@ -783,14 +908,21 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
 		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
 	}
+	if config.noExchangeIdentities && (config.identities != nil || config.google != nil || config.secondCluster != nil || config.issuerKeys != nil) {
+		t.Fatal("ciphertest.WithoutExchangeIdentities beside a registry NewRig built, WithGoogleIssuer, WithSecondCluster or WithIssuerKeys: it builds no registry for them to configure")
+	}
+	if config.identities != nil && config.issuerKeys != nil {
+		t.Fatal("ciphertest.WithIssuerKeys beside a registry NewRig built: it keys only the registry NewOAuthProvider builds")
+	}
 	identities := config.identities
-	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster).Registry
+	if identities == nil && !config.noExchangeIdentities {
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, nil, config.issuerKeys).Registry
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
+		Clock:    config.exchangeClock,
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()

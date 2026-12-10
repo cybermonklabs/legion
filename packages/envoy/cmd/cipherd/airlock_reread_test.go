@@ -14,6 +14,8 @@
 package main
 
 import (
+	"context"
+	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -108,7 +110,8 @@ type airlockRereadRig struct {
 	broker              *brokerProcess
 	api                 podBroker
 	pod                 pod
-	databaseURL         string
+	rereaderID          string
+	rereaderKey         *ecdsa.PrivateKey
 	db                  *pgx.Conn
 	certFile, proxyAddr string
 	// memorySecretsFile is the broker's memory store, which writeSecrets writes and the broker
@@ -149,7 +152,7 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	r := &airlockRereadRig{t: t, databaseURL: databaseURL, memorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json")}
+	r := &airlockRereadRig{t: t, memorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json")}
 	r.writeSecrets(extras.secrets...)
 	resolve := make([]string, len(hosts))
 	for i, host := range hosts {
@@ -269,7 +272,12 @@ func (r *airlockRereadRig) proxyReads(g proxied) int {
 // serves the stored secret it read.
 func (r *airlockRereadRig) reread(name string) {
 	r.t.Helper()
-	if status, _, reread := r.broker.sessionReread(r.t, r.databaseURL, name); status != http.StatusOK || reread["served"] != true {
+	ctx, cancel := context.WithTimeout(r.t.Context(), testwait.Remaining(r.t, rereadSpare))
+	defer cancel()
+	if r.rereaderKey == nil {
+		r.rereaderID, r.rereaderKey = r.broker.insertRereader(r.t, ctx, r.db)
+	}
+	if status, _, reread := r.broker.rereadAs(r.t, ctx, r.rereaderID, r.rereaderKey, name); status != http.StatusOK || reread["served"] != true {
 		r.t.Fatalf("a session's reread of %s = status %d, %v; want 200 and served", name, status, reread)
 	}
 }

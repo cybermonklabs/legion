@@ -97,6 +97,14 @@ func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 	t.Parallel()
 	databaseURLs := []string{storetest.URL(t), storetest.URL(t), storetest.URL(t)}
 	binary := buildBroker(t)
+	certFile, keyFile := airlockCAFiles(t)
+	inputs := storeMoveInputs{
+		signingKey: oidctest.NewKey(t, "pod-key"),
+		clientFile: signInClientSecretFile(t), certFile: certFile, keyFile: keyFile,
+		profiles: profilesFile(t, `{"profiles": [{"name": "`+moveAppRead+`", "source": "`+moveApp+`",
+			"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
+			"proxy": {"hosts": ["`+moveHost+`"], "headers": ["authorization"], "allow": []}}]}`),
+	}
 	for i, step := range []struct {
 		name             string
 		from, to, second string
@@ -107,7 +115,7 @@ func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 		{"3_from_the_new_prefix_back_to_the_old_with_the_new_as_second", moveNewPrefix, moveOldPrefix, moveNewPrefix, true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			m := newStoreMove(t, binary, databaseURLs[i])
+			m := newStoreMove(t, binary, databaseURLs[i], inputs)
 			m.move(step.from, step.to, step.second, step.carries)
 		})
 	}
@@ -130,28 +138,33 @@ type storeMove struct {
 	pods                podclient.Pods
 }
 
-func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
+// storeMoveInputs are immutable across the steps; each step owns every mutable server and store.
+type storeMoveInputs struct {
+	signingKey        *oidctest.Key
+	clientFile        string
+	certFile, keyFile string
+	profiles          string
+}
+
+func newStoreMove(t *testing.T, binary, databaseURL string, inputs storeMoveInputs) *storeMove {
 	t.Helper()
 	issuer := oidctest.New(t)
-	podKey := issuer.PublishKey(t, "pod-key")
-	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
+	issuer.Publish(inputs.signingKey)
+	ciphertest.SignIn(issuer, inputs.signingKey)
 	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
 		t.Fatalf("start the GitHub stand-in: %v", err)
 	}
 	t.Cleanup(github.Close)
 	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
-	certFile, keyFile := airlockCAFiles(t)
 	m := &storeMove{
 		t: t, binary: binary, databaseURL: databaseURL, issuer: issuer,
-		clientFile: signInClientSecretFile(t), certFile: certFile, keyFile: keyFile, github: github,
-		profiles: profilesFile(t, `{"profiles": [{"name": "`+moveAppRead+`", "source": "`+moveApp+`",
-			"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
-			"proxy": {"hosts": ["`+moveHost+`"], "headers": ["authorization"], "allow": []}}]}`),
-		front: newFront(t),
-		db:    connectToBroker(t, databaseURL),
+		clientFile: inputs.clientFile, certFile: inputs.certFile, keyFile: inputs.keyFile, github: github,
+		profiles: inputs.profiles,
+		front:    newFront(t),
+		db:       connectToBroker(t, databaseURL),
 	}
-	m.pods = testPods(t, m.front.URL, podclient.IssuerTokens(t, issuer, podKey, movePodAudience))
+	m.pods = testPods(t, m.front.URL, podclient.IssuerTokens(t, issuer, inputs.signingKey, movePodAudience))
 	return m
 }
 

@@ -32,14 +32,17 @@ func signRequestFor(t *testing.T, m *Machine, key *ecdsa.PrivateKey, lifetime in
 
 // age moves grant grantID's creation and expiry back by elapsed: the package's fake clock shifts
 // the grant's timestamps, as TestCreateDoesNotReuseAnExpiredOrRevokedGrant does, so the broker's
-// own now() reads the grant as elapsed old while the session stays live.
-func age(t *testing.T, m *Machine, grantID string, elapsed time.Duration) {
+// own now() reads the grant as elapsed old while the session stays live. It answers what the
+// update itself returned: the expiry it left (nil for a grant with none) and its own now(), the
+// database clock's record of when the grant was aged.
+func age(t *testing.T, m *Machine, grantID string, elapsed time.Duration) (expires *time.Time, agedAt time.Time) {
 	t.Helper()
 	interval := elapsed.String()
-	if _, err := m.Store.Pool.Exec(context.Background(), `update grants set created_at = created_at - $2::interval,
-		expires_at = expires_at - $2::interval where id=$1`, grantID, interval); err != nil {
+	if err := m.Store.Pool.QueryRow(context.Background(), `update grants set created_at = created_at - $2::interval,
+		expires_at = expires_at - $2::interval where id=$1 returning expires_at, now()`, grantID, interval).Scan(&expires, &agedAt); err != nil {
 		t.Fatalf("age grant %s by %s: %v", grantID, interval, err)
 	}
+	return expires, agedAt
 }
 
 // grantLifetime is how long grant grantID lasts from its making: its expires_at less its
@@ -63,6 +66,13 @@ func grantLifetime(t *testing.T, m *Machine, grantID string) time.Duration {
 // after, while its session is still live, for an automatic grant and an approved one alike. Its
 // record names the lifetime, and a later request for the same names with the same lifetime reuses
 // the live grant, while one with another lifetime, or none, does not.
+//
+// The release of a grant aged 1m59s is judged in the grant's last second, and a slow machine can
+// make that judgment after the expiry. So that probe holds the release to the judgment the broker
+// records (Release.JudgedAt, *GrantNotLiveError), against the aging update's own record (age): the
+// broker compared the aged expiry, judged no earlier than the aging, and released exactly when it
+// judged before the expiry. A refusal judged before the expiry fails the probe. The record does
+// not identify which liveness condition refused a judgment at or after the expiry.
 func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -100,9 +110,27 @@ func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 		if release.Expires == nil || !release.Expires.Equal(created.Add(2*time.Minute)) {
 			t.Fatalf("Values(%s grant) expires %v, want two minutes after the grant was made at %v", name, release.Expires, created)
 		}
-		age(t, m, grantID, 119*time.Second)
-		if _, err := m.Values(ctx, grantID, enr, ReleaseCall{}); err != nil {
-			t.Fatalf("Values(%s grant) at 1m59s = %v, want its value", name, err)
+		expires, agedAt := age(t, m, grantID, 119*time.Second)
+		if expires == nil {
+			t.Fatalf("the %s grant has no expiry once aged 1m59s, want one", name)
+		}
+		release, err = m.Values(ctx, grantID, enr, ReleaseCall{})
+		judgedAt, compared := release.JudgedAt, release.Expires
+		var notLive *GrantNotLiveError
+		if err != nil {
+			if !errors.As(err, &notLive) || !errors.Is(err, ErrGrantNotLive) {
+				t.Fatalf("Values(%s grant) at 1m59s = %v, want its value or a refusal of the grant judged not live", name, err)
+			}
+			judgedAt, compared = notLive.JudgedAt, notLive.Expires
+		}
+		if compared == nil || !compared.Equal(*expires) {
+			t.Fatalf("Values(%s grant) at 1m59s = %v, judged against the expiry %v; want the aged expiry %v", name, err, compared, *expires)
+		}
+		if judgedAt.Before(agedAt) {
+			t.Fatalf("Values(%s grant) at 1m59s = %v, judged at %v; want no earlier than the aging at %v", name, err, judgedAt, agedAt)
+		}
+		if released, live := err == nil, judgedAt.Before(*expires); released != live {
+			t.Fatalf("Values(%s grant) at 1m59s = %v, judged at %v against the expiry %v; want it released exactly when judged before the expiry", name, err, judgedAt, *expires)
 		}
 		age(t, m, grantID, 2*time.Second)
 		if _, err := m.Values(ctx, grantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {

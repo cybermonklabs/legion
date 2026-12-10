@@ -34,7 +34,7 @@ const (
 
 // googleCallers is a broker whose BROKER_API_ACCOUNTS lists one Google account as the listener
 // caller, beside the Kubernetes dispatch caller the rig already lists: the test server, the
-// issuer standing in for Google and the key it signs with.
+// issuer standing in for Google and the key it signs with, nil where it publishes none.
 type googleCallers struct {
 	*testServer
 	issuer *oidctest.Issuer
@@ -42,21 +42,33 @@ type googleCallers struct {
 	keys   *oidc.Keys
 }
 
-// newGoogleCallerServer wires that broker. Google's issuer is one of its own, distinct from the
-// cluster's, which is what lets the broker send each token to the verifier that issued it.
+// newGoogleCallerServer wires that broker, its Google issuer publishing the key the test signs
+// its Google tokens with. Google's issuer is one of its own, distinct from the cluster's, which is
+// what lets the broker send each token to the verifier that issued it.
 func newGoogleCallerServer(t *testing.T) *googleCallers {
 	t.Helper()
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
+	g := newGoogleCallerServerOf(t, google, serverParts{})
+	g.key = key
+	return g
+}
+
+// newGoogleCallerServerOf wires that broker over google, the issuer standing in for Google, and
+// publishes nothing on it: its key set (oidc.NewKeys reads only google's discovery document), the
+// listed Google account and the Google verifier after the Kubernetes one, on a test server leaving
+// out the parts parts names. A test that mints no Google token takes it as it is, with no key.
+func newGoogleCallerServerOf(t *testing.T, google *oidctest.Issuer, parts serverParts) *googleCallers {
+	t.Helper()
 	keys, err := oidc.NewKeys(context.Background(), google.URL())
 	if err != nil {
 		t.Fatalf("oidc.NewKeys for Google: %v", err)
 	}
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	ts := newLeanTestServer(t, parts, func(d *api.Deps) {
 		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, "listener")
 		d.Callers = append(d.Callers, googleCaller(t, google.URL(), keys, machineAudience))
 	})
-	return &googleCallers{testServer: ts, issuer: google, key: key, keys: keys}
+	return &googleCallers{testServer: ts, issuer: google, keys: keys}
 }
 
 // token is a Google identity token as a machine's metadata server hands one out: the account in
@@ -143,10 +155,14 @@ func TestAGoogleCallerIsAnsweredOnTheRoutesItsNameCarries(t *testing.T) {
 }
 
 // TestTheKubernetesCallerStillCallsBesideAGoogleOne: a broker that lists both kinds judges each
-// token by its own issuer, so the dispatch caller's projected token keeps working unchanged.
+// token by its own issuer, so the dispatch caller's projected token keeps working unchanged. It
+// mints no Google token, so its Google issuer publishes no key: the broker lists both kinds all
+// the same, and the Kubernetes verifier, first in the list, answers the dispatch caller's token.
 func TestTheKubernetesCallerStillCallsBesideAGoogleOne(t *testing.T) {
 	t.Parallel()
-	g := newGoogleCallerServer(t)
+	// The one call is an introspection, whose route is mounted only with a provider; nothing trades
+	// a token at it or signs in on a page.
+	g := newGoogleCallerServerOf(t, oidctest.New(t), serverParts{noPage: true, provider: deviceProvider})
 	if status, body := g.introspect(t, g.uiToken); status != http.StatusOK {
 		t.Fatalf("introspection as the Kubernetes dispatch caller = %d %s, want 200", status, body)
 	}

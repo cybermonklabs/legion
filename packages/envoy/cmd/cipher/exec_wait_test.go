@@ -420,11 +420,16 @@ var backoffOverlay struct {
 // It sets no variable of the process, so a parallel test takes it too.
 func buildRecordingBackoff(t *testing.T) string {
 	t.Helper()
-	backoffOverlay.once.Do(func() { backoffOverlay.dir, backoffOverlay.path, backoffOverlay.err = writeBackoffOverlay() })
-	if backoffOverlay.err != nil {
-		t.Fatal(backoffOverlay.err)
+	command, err := recordingBackoffCommand()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-overlay", backoffOverlay.path}})
+	return cmdtest.BuildCommand(t, command)
+}
+
+func recordingBackoffCommand() (cmdtest.Command, error) {
+	backoffOverlay.once.Do(func() { backoffOverlay.dir, backoffOverlay.path, backoffOverlay.err = writeBackoffOverlay() })
+	return cmdtest.Command{Name: "agent-secrets", Flags: []string{"-overlay", backoffOverlay.path}}, backoffOverlay.err
 }
 
 // writeBackoffOverlay writes backoffHook, and an overlay that adds it to agent-secrets' package in

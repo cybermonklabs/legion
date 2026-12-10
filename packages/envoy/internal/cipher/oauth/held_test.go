@@ -152,7 +152,7 @@ func expectNothingMinted(t *testing.T, f *exchangeFixture, what string, before i
 func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
-	f := newExchangeFixture(t, d.configure)
+	f := newExchangeFixture(t, withNoIssuer, d.configure)
 	adaKey, bobKey, endedKey := newKey(t), newKey(t), newKey(t)
 	adaToken := f.devBoxToken(t, adaKey, person)
 	bobToken := f.devBoxToken(t, bobKey, servedBob)
@@ -198,7 +198,7 @@ func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 func TestHeldPersonSignInTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
-	f := newSignInFixtureWith(t, d.configure)
+	f := newSignInFixtureWith(t, withGoogle, d.configure)
 	trade := func(login, session string, key *ecdsa.PrivateKey) (int, map[string]any) {
 		t.Helper()
 		return f.exchange(t, signInForm(
@@ -243,7 +243,7 @@ func TestHeldExchangeEntryIsRefused(t *testing.T) {
 		project:      {Visibility: "private", Owner: person},
 		otherProject: {Visibility: "private", Owner: otherPerson},
 	}, person, otherPerson)
-	f := newExchangeFixture(t, d.configure)
+	f := newExchangeFixture(t, withCluster, d.configure)
 	adaKey, otherKey, readKey := newKey(t), newKey(t), newKey(t)
 	f.registers(t, otherAccount, "pod-uid-other", "other-session")
 	adaPod := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-ada"), oauthwire.SubjectTokenTypeKubernetes, daemonSession)

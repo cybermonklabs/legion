@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -124,11 +125,11 @@ const (
 
 // grantReader is one statement under test beside its reference: its name, the reference's frozen
 // text, the text the code runs, whether its answer's arrays carry no order (an array(select ...)
-// without order by), which the comparison then sorts, and the deliberately wrong variant of the
-// new text the comparison must catch.
+// without order by), which the comparison then sorts, whether it writes, and the deliberately
+// wrong variant of the new text the comparison must catch.
 type grantReader struct {
 	name, main, statement string
-	sortArrays            bool
+	sortArrays, writes    bool
 	control               grantReaderControl
 }
 
@@ -144,15 +145,9 @@ type grantReaderCall struct {
 	args  []any
 }
 
-// runGrantReader runs query with args in a transaction of its own that it rolls back, so a write
-// is measured and leaves nothing behind, and answers each row as text (formatGrantReaderValue).
-func runGrantReader(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, sortArrays bool, args []any) []string {
+// runGrantReader runs query with args in tx and answers each row as text (formatGrantReaderValue).
+func runGrantReader(t *testing.T, ctx context.Context, tx pgx.Tx, query string, sortArrays bool, args []any) []string {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		t.Fatalf("run %v: %v\nquery:\n%s", args, err, query)
@@ -174,6 +169,41 @@ func runGrantReader(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query
 		t.Fatalf("iterate %v: %v\nquery:\n%s", args, err, query)
 	}
 	return out
+}
+
+// runGrantReaderCall runs r's reference statement (r.main), r's statement and variant with args,
+// in that order, in one transaction of the call's own that it rolls back, and answers each one's
+// rows (runGrantReader). The three read one snapshot of the data at one now(), so an answer that
+// differs from the reference's differs by its text, not by a later time or another snapshot. The
+// transaction of a reader that does not write is read only, so a statement that writes fails
+// unless its reader says it writes; a writer's statements each start from a savepoint taken
+// before the first, so none reads another's write, and the rollback leaves nothing behind.
+func runGrantReaderCall(t *testing.T, ctx context.Context, pool *pgxpool.Pool, r *grantReader, variant string, args []any) (want, got, variantGot []string) {
+	t.Helper()
+	access := pgx.ReadOnly
+	if r.writes {
+		access = pgx.ReadWrite
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: access})
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if r.writes {
+		if _, err := tx.Exec(ctx, "savepoint grant_reader_call"); err != nil {
+			t.Fatalf("take the savepoint of %v: %v", args, err)
+		}
+	}
+	var answers [3][]string
+	for i, query := range [...]string{r.main, r.statement, variant} {
+		if r.writes && i > 0 {
+			if _, err := tx.Exec(ctx, "rollback to savepoint grant_reader_call"); err != nil {
+				t.Fatalf("undo the write of %v: %v", args, err)
+			}
+		}
+		answers[i] = runGrantReader(t, ctx, tx, query, r.sortArrays, args)
+	}
+	return answers[0], answers[1], answers[2]
 }
 
 // formatGrantReaderValue spells one value of a row: a uuid as a uuid, null as <null>, and an array
@@ -198,29 +228,38 @@ func formatGrantReaderValue(v any, sortArrays bool) string {
 	return fmt.Sprint(v)
 }
 
-// grantReaderDifferences runs oracle and candidate for every call and answers one line for each
-// call whose answers differ in length, row content or row order, the rows oracle answered over all
-// calls, and how many distinct answers it gave, so a caller can hold the fixture to telling states
-// apart.
-func grantReaderDifferences(t *testing.T, ctx context.Context, pool *pgxpool.Pool, oracle, candidate string, sortArrays bool, calls []grantReaderCall) (diffs []string, oracleRows, distinctAnswers int) {
+// grantReaderDifferences runs r's reference statement, r's statement and variant for every call,
+// each call's three in one transaction (runGrantReaderCall), and answers one line for each call
+// where the statement's answer differs from the reference's, one for each call where variant's
+// does, the rows the reference statement answered over all calls, and how many distinct answers
+// it gave, so a caller can hold the fixture to telling states apart. The reference statement runs
+// once per call, and the statement's and variant's answers of that call are both held to that one
+// answer.
+func grantReaderDifferences(t *testing.T, ctx context.Context, pool *pgxpool.Pool, r *grantReader, variant string, calls []grantReaderCall) (diffs, variantDiffs []string, oracleRows, distinctAnswers int) {
 	t.Helper()
 	answers := map[string]bool{}
 	for _, c := range calls {
-		want := runGrantReader(t, ctx, pool, oracle, sortArrays, c.args)
-		got := runGrantReader(t, ctx, pool, candidate, sortArrays, c.args)
+		want, got, variantGot := runGrantReaderCall(t, ctx, pool, r, variant, c.args)
 		oracleRows += len(want)
 		answers[strings.Join(want, "\n")] = true
-		if slices.Equal(want, got) {
-			continue
-		}
-		at := 0
-		for at < len(want) && at < len(got) && want[at] == got[at] {
-			at++
-		}
-		diffs = append(diffs, fmt.Sprintf("%s: got %d rows, want %d; first difference at row %d: got %s, want %s",
-			c.label, len(got), len(want), at, rowAt(got, at), rowAt(want, at)))
+		diffs = appendGrantReaderDifference(diffs, c.label, want, got)
+		variantDiffs = appendGrantReaderDifference(variantDiffs, c.label, want, variantGot)
 	}
-	return diffs, oracleRows, len(answers)
+	return diffs, variantDiffs, oracleRows, len(answers)
+}
+
+// appendGrantReaderDifference appends to diffs a line for the call label where got differs from
+// want in length, row content or row order, naming the first row where they differ.
+func appendGrantReaderDifference(diffs []string, label string, want, got []string) []string {
+	if slices.Equal(want, got) {
+		return diffs
+	}
+	at := 0
+	for at < len(want) && at < len(got) && want[at] == got[at] {
+		at++
+	}
+	return append(diffs, fmt.Sprintf("%s: got %d rows, want %d; first difference at row %d: got %s, want %s",
+		label, len(got), len(want), at, rowAt(got, at), rowAt(want, at)))
 }
 
 func rowAt(rows []string, at int) string {
@@ -277,9 +316,11 @@ func placeEveryNamedGrant(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 // none (automatic grants of a service's pod and of persons' pods), an ended enrollment, one whose
 // lease lapsed and a moved session, each statement answers the same rows in the same order as its
 // frozen reference statement for every argument set. A control per statement holds the comparison
-// to failing when the new statement is deliberately wrong. An enrollment reader's control drops
-// its expiry test written literally as grants_enrollment_live_expiry keys it, so a statement that
-// does not write that text fails here as well as in the plan test.
+// to failing when the new statement is deliberately wrong, held to the answer the reference
+// statement gave the same call in the same transaction, so only the control's text can make it
+// differ. An enrollment reader's control drops its expiry test written literally as
+// grants_enrollment_live_expiry keys it, so a statement that does not write that text fails here
+// as well as in the plan test.
 func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -434,32 +475,32 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		grantReader
 		calls []grantReaderCall
 	}{
-		{grantReader{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
-		{grantReader{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
-		{grantReader{"GrantsForApprover", frozenGrantsForApproverQuery, grantsForApproverQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
-		{grantReader{"Get", mainGetRequestQuery, getRequestQuery, false,
-			grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
-		{grantReader{"withhold read", mainWithholdReadQuery, withholdReadQuery, true,
-			grantReaderControl{"without_expiry_adds_expired_grants_names", expiry, ""}}, withholdReadCalls},
-		{grantReader{"withhold write", mainWithholdWriteQuery, withholdWriteQuery, false,
-			grantReaderControl{"without_expiry_revokes_expired_grants", expiry, ""}}, withholdWriteCalls},
-		{grantReader{"enrollmentHoldsForItsSession", mainHoldsForItsSessionProbe, holdsForItsSessionProbe, false,
-			grantReaderControl{"without_expiry_holds_for_expired_grants", expiry, ""}}, probeCalls},
+		{grantReader{name: "LiveGrants", main: mainLiveGrantsQuery, statement: liveGrantsQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
+		{grantReader{name: "ProxyGrantsOfEnrollment", main: mainProxyGrantsOfEnrollmentQuery, statement: proxyGrantsOfEnrollmentQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
+		{grantReader{name: "GrantsForApprover", main: frozenGrantsForApproverQuery, statement: grantsForApproverQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
+		{grantReader{name: "Get", main: mainGetRequestQuery, statement: getRequestQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
+		{grantReader{name: "withhold read", main: mainWithholdReadQuery, statement: withholdReadQuery, sortArrays: true, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants_names", expiry, ""}}, withholdReadCalls},
+		{grantReader{name: "withhold write", main: mainWithholdWriteQuery, statement: withholdWriteQuery, sortArrays: false, writes: true,
+			control: grantReaderControl{"without_expiry_revokes_expired_grants", expiry, ""}}, withholdWriteCalls},
+		{grantReader{name: "enrollmentHoldsForItsSession", main: mainHoldsForItsSessionProbe, statement: holdsForItsSessionProbe, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_holds_for_expired_grants", expiry, ""}}, probeCalls},
 	}
 	for _, r := range readers {
 		t.Run(strings.ReplaceAll(r.name, " ", "_"), func(t *testing.T) {
-			diffs, oracleRows, distinct := grantReaderDifferences(t, ctx, pool, r.main, r.statement, r.sortArrays, r.calls)
+			variant := replaceOnce(t, r.control.name, r.statement, r.control.old, r.control.replacement)
+			diffs, variantDiffs, oracleRows, distinct := grantReaderDifferences(t, ctx, pool, &r.grantReader, variant, r.calls)
 			if oracleRows == 0 || distinct < 2 {
 				t.Fatalf("the reference of %s answered %d rows in %d distinct answers over %d calls; the fixture must tell states apart", r.name, oracleRows, distinct, len(r.calls))
 			}
 			if len(diffs) > 0 {
 				t.Fatalf("%s disagrees with its reference statement on %d of %d calls:\n  %s", r.name, len(diffs), len(r.calls), strings.Join(diffs, "\n  "))
 			}
-			variant := replaceOnce(t, r.control.name, r.statement, r.control.old, r.control.replacement)
-			if diffs, _, _ := grantReaderDifferences(t, ctx, pool, r.main, variant, r.sortArrays, r.calls); len(diffs) == 0 {
+			if len(variantDiffs) == 0 {
 				t.Errorf("control %s of %s passed the oracle comparison with 0 differences; the oracle must catch it", r.control.name, r.name)
 			}
 		})

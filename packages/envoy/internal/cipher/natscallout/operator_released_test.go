@@ -39,7 +39,11 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	adminNC, js := r.admin(t)
-	r.makeStreams(t, 20, 1024, 0)
+	// Only the streams the row reads are made, on the admin connection it holds: the copied
+	// buckets, envoy_sessions with its 20 entries among them, the session consumers' records and
+	// ENVOY_NOTIFICATIONS. No other protected bucket is read, and a refused create of one draws its
+	// publish permissions violation whether or not the bucket exists.
+	r.makeStreamsOn(t, adminNC, slices.Concat(copiedBuckets, []string{sessionConsumers}), 20, 1024, 0)
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "session-a", AckPolicy: nats.AckExplicitPolicy, InactiveThreshold: time.Hour})
 	require.NoError(t, err)
 	// A retired session's record, deleted: its DEL marker is a stored message with headers, which

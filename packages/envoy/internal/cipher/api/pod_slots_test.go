@@ -89,7 +89,7 @@ func (s podSession) request(t *testing.T, ts *testServer, names ...string) wireC
 // other's grant live.
 func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newLeanTestServer(t, serverParts{provider: deviceProvider}, nil)
 	credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
 	podUID := uuid.NewString()
 	enroll := func(slot, runtimeID, token string, key *ecdsa.PrivateKey) (int, []byte) {
@@ -260,7 +260,10 @@ func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *test
 // replaces, from POD_IDENTITY_MISMATCH, a token that is not this pod's.
 func TestAnExpiredPodTokenIsRefusedAsExpiredNamingItsExpiry(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// The daemon logs in with its token and the pod enrols with its own, and nobody signs in on a
+	// page; nothing here trades an external token either, so the broker builds no page and the
+	// provider has no identity registry of its own.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, nil)
 	credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
 	podUID := uuid.NewString()
 	expiry := time.Now().Add(-2 * time.Minute).Truncate(time.Second)

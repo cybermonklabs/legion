@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -611,7 +612,9 @@ func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
 // its minter waits on Google (context.DeadlineExceeded, as the broker's request bound ends it)
 // waited on an upstream that did not answer in time: Values answers ErrMintFailed, the
 // MintFailedMessage line is written at ERROR with class=upstream and attempts=1, and the attempt
-// is counted upstream, never cancelled.
+// is counted upstream, never cancelled. The bound is a deadline on a fake clock, which the test
+// passes only once the mint's call has reached Google, so it ends the release while the minter
+// waits there however slow the machine, and it ends it with context.DeadlineExceeded.
 //
 // The named revert: treat every ended release as one whose caller went away, and this release
 // writes no line.
@@ -621,8 +624,15 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 	retag(t, machine, requestTypeSecret("SLOW_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	// bound is the test's own context, which ends a handler whose client never hangs up.
 	bound := testwait.Context(t)
+	// arrived signals that the mint's call has reached Google. A second call, which only a retry
+	// would make, finds it already signalled and neither blocks nor panics.
+	arrived := make(chan struct{}, 1)
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
 		select {
 		case <-r.Context().Done():
 		case <-bound.Done():
@@ -640,9 +650,30 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
 	}
 	capture := captureRecords(machine)
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	fake := clocktest.New(time.Now())
+	at := fake.Now().Add(500 * time.Millisecond)
+	// cancel is deferred after google.Close, so on an early failure it ends the mint's call, which
+	// the fake bound would never end, before the server's close waits for that call's handler.
+	ctx, cancel := fake.WithDeadline(t.Context(), at)
 	defer cancel()
-	release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
+	answered := onItsOwn(func() (Release, error) {
+		return machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
+	})
+	early := testwait.Until(t, "the release's mint to reach Google, or the release's answer", func() (*callAnswer[Release], bool) {
+		select {
+		case <-arrived:
+			return nil, true
+		case got := <-answered:
+			return &got, true
+		default:
+			return nil, false
+		}
+	})
+	if early != nil {
+		t.Fatalf("Values answered %v, %v before its mint reached Google; want it to wait on Google until the release's bound passes", early.value.Values, early.err)
+	}
+	passed := passBound(t, fake, "the release's bound", at, answered)
+	release, err := passed.value, passed.err
 	if !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "upstream" || release.Values != nil {
 		t.Fatalf("Values whose bound passed during the mint = %v, %v (class %q); want ErrMintFailed of class upstream", release.Values, err, secrets.MintErrorClass(err))
 	}

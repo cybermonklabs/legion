@@ -100,7 +100,10 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 		`{"name": "APP_KEY_PROOFS", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 		`{"name": "APP_KEY_MISSING", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/missing"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	)
-	rig := ciphertest.NewRig(t, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
+	// The helper writes an operator file of its own (serveRealHelperWith), its login is decided over
+	// JSON with the UI token, and every release here is agent-tier, so the rig's operator file,
+	// approval page and listener token go unused.
+	rig := ciphertest.NewRig(t, ciphertest.WithAPIOnly(), ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
 		policy.TypeGitHubApp: secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}.Mint,
 	}))
 	_, appKey := githubapptest.Key(t)

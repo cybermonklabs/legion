@@ -64,12 +64,14 @@ type discovery[T any] struct {
 	loggedAt   time.Time
 }
 
-// lazyOptions holds discovery retry timings and an optional arm for issuer IO.
-// An unset arm keeps the production bounds.
+// lazyOptions holds discovery retry timings, an optional arm for issuer IO and an issuer set's
+// optional key-set reader (WithKeysReader). An unset arm keeps the production bounds, and an
+// unset reader keeps NewKeys.
 type lazyOptions struct {
 	spacing    time.Duration
 	retryFirst time.Duration
 	arm        WaitArm
+	keysReader func(ctx context.Context, issuer string) (*Keys, error)
 }
 
 // lazyOptionsOf applies options in order to this package's own timings and bounds.
@@ -222,10 +224,12 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 	}, settings)}
 }
 
-// LazyOption changes discovery retry timings or the bounds on calls to an issuer.
-// NewIssuerSet takes both: the retry timings for each issuer's discovery, and WithWaitArm.
-// NewKeys, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
-// timings change nothing for those constructors.
+// LazyOption changes discovery retry timings, the bounds on calls to an issuer, or the reader an
+// issuer set discovers its key sets through. NewIssuerSet takes all three: the retry timings for
+// each issuer's discovery, WithWaitArm and WithKeysReader. NewLazyVerifier takes the retry timings
+// and WithWaitArm. NewKeys, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery
+// retry timings change nothing for those constructors, and WithKeysReader changes nothing for any
+// constructor but NewIssuerSet.
 type LazyOption func(*lazyOptions)
 
 // WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in

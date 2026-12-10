@@ -40,12 +40,11 @@ func (p keptProcess) projectUnchecked(t *testing.T, kept string) int {
 func TestWhileDispatchCannotBeAskedARowIsShownByTheKeptProjectAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	rows := dispatchRows(publicTeam)
-	rows["OTHER"] = projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{insider}}
-	dispatch := projectaccesstest.NewServer(t, rows, map[string]string{
-		insider: projectaccess.MemberFull, outsider: projectaccess.MemberFull, fixtureOperator: projectaccess.MemberFull,
-	})
+	m, dispatch := newProjectBroker(t, proxyrules.Rules{}, publicTeam)
+	dispatch.SetRow("OTHER", projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{insider}})
+	for _, person := range []string{insider, outsider, fixtureOperator} {
+		dispatch.SetMemberKind(person, projectaccess.MemberFull)
+	}
 	ask := func(name, reason string) string {
 		t.Helper()
 		pod, key := everyonesPod(t, m, name, "")

@@ -36,11 +36,11 @@ const (
 	resultsEntryDigest = "1111111111111111111111111111111111111111111111111111111111111111"
 )
 
-// newResultsFixture is the exchange fixture of a broker whose airlock binds DISPATCH_RESULTS_TOKEN
-// to resultsHost under the entry resultsEntryDigest, with adjust applied last.
-func newResultsFixture(t *testing.T, adjust func(*oauth.Config)) *exchangeFixture {
+// newResultsFixture configures the airlock's DISPATCH_RESULTS_TOKEN for resultsHost under
+// resultsEntryDigest. It starts only the selected issuers and applies adjust last.
+func newResultsFixture(t *testing.T, starts standIns, adjust func(*oauth.Config)) *exchangeFixture {
 	t.Helper()
-	return newExchangeFixture(t, func(c *oauth.Config) {
+	return newExchangeFixture(t, starts, func(c *oauth.Config) {
 		c.Airlock = &oauth.AirlockSettings{
 			ProxyURL:    airlockProxyURL,
 			ProxyRoots:  func() string { return airlockRoots },
@@ -113,7 +113,7 @@ func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGr
 // grant row holding the run and the workflow's session, and stores no access token.
 func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	before := f.count(t, "oauth_access_tokens")
 	status, header, body := f.post(t, "/token", askingForThePlaceholder(f.resultRunForm(t, "7")), key)
@@ -174,7 +174,7 @@ func TestAResultGrantRecordsTheEntryItWasGrantedUnder(t *testing.T) {
 	const another = "2222222222222222222222222222222222222222222222222222222222222222"
 	for _, digest := range []string{resultsEntryDigest, another} {
 		t.Run(digest[:4], func(t *testing.T) {
-			f := newResultsFixture(t, func(c *oauth.Config) { c.Airlock.EntryDigest = digest })
+			f := newResultsFixture(t, withGitHub, func(c *oauth.Config) { c.Airlock.EntryDigest = digest })
 			held := f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
 			var stored string
 			if err := f.pool.QueryRow(context.Background(), `select entry_digest from result_grants where placeholder_sha256 = $1`, sha256Hex(held)).Scan(&stored); err != nil {
@@ -193,7 +193,7 @@ func TestAResultGrantRecordsTheEntryItWasGrantedUnder(t *testing.T) {
 // token, so this is what keeps a results token out of the job.
 func TestAResultEntrysRunIsMintedNoAccessToken(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	before := f.count(t, "oauth_access_tokens")
 	status, body := f.exchange(t, f.resultRunForm(t, "7"), key)
@@ -213,7 +213,7 @@ func TestAResultEntrysRunIsMintedNoAccessToken(t *testing.T) {
 // sign-in is traded for one.
 func TestOnlyAResultEntryIsGrantedAPlaceholder(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withCluster|withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	for name, form := range map[string]url.Values{
@@ -236,7 +236,7 @@ func TestOnlyAResultEntryIsGrantedAPlaceholder(t *testing.T) {
 // invalid_request saying it must be used only once.
 func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	subject := f.resultRunToken(t, "7")
 	form := func() url.Values { return exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "") }
@@ -258,7 +258,7 @@ func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 // rows, each holding its own run's check run.
 func TestTwoRunsGetTwoGrants(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	var held []string
 	for _, run := range []string{"7", "8"} {
@@ -290,7 +290,7 @@ func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *tes
 	for _, c := range []struct{ access, want time.Duration }{{15 * time.Minute, 15 * time.Minute}, {5 * time.Minute, 5 * time.Minute}, {time.Hour, 15 * time.Minute}} {
 		t.Run(fmt.Sprintf("an access lifetime of %v", c.access), func(t *testing.T) {
 			t.Parallel()
-			f := newResultsFixture(t, func(config *oauth.Config) { config.AccessLifetime = c.access })
+			f := newResultsFixture(t, withGitHub, func(config *oauth.Config) { config.AccessLifetime = c.access })
 			asked := time.Now()
 			status, body := f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
 			if status != http.StatusOK {
@@ -318,7 +318,7 @@ func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *tes
 // minutes, so a token that ended with the access lifetime and not with its grant reads apart.
 func TestAMintedResultsTokenIsNoSubjectTokenForAnotherExchange(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
+	f := newResultsFixture(t, withGitHub, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	run := newKey(t)
 	grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), run))
 	pod := newKey(t)
@@ -352,7 +352,7 @@ func TestAMintedResultsTokenIsNoSubjectTokenForAnotherExchange(t *testing.T) {
 // run and attempt, runner and check run. The minted results token carries these claims.
 func TestAResultGrantHoldsItsRun(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withGitHub, func(*oauth.Config) {})
 	grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t)))
 	want := oauthwire.CIRun{
 		Repository: repository, WorkflowRef: repository + "/" + resultsWorkflow + "@" + resultsWorkflowRef, JobWorkflowSHA: workflowSHA, Ref: resultsBranch,

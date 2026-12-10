@@ -384,9 +384,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if route.Handler.bound > 0 {
+			end := s.clock.Now().Add(route.Handler.bound)
 			ctx, cancel := s.clock.WithTimeout(r.Context(), route.Handler.bound)
 			defer cancel()
-			r = r.WithContext(ctx)
+			r = r.WithContext(projectaccess.WithBoundEnd(ctx, end))
 		}
 		recorder := answer.FromContext(r.Context())
 		who, ok := s.authenticate(w, r, route)
@@ -750,8 +751,8 @@ const identityKeysReserve = 2 * time.Second
 
 // identityKeysContext is the keys deadline of identityAccount's wait for its caller's issuer
 // (oidc.WithKeysDeadline) on ctx, the request's context, with the CancelFunc the caller calls once
-// the check returns: projectaccess.ReadContext with no limit of its own and a reserve that is at
-// most identityKeysReserve and at most half of the time ctx has left at the check. So a request
+// the check returns: no limit of its own and a reserve that is at most identityKeysReserve and
+// at most half of the time the request has left on s.clock. So a request
 // with less than 4 seconds left at its check, twice the reserve, gives its key wait half of that
 // time, and one with more keeps the whole reserve. The reserve is held to half because a reserve
 // as long as what is left would end the wait before it begins: the keys deadline would already
@@ -765,15 +766,17 @@ const identityKeysReserve = 2 * time.Second
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
 // the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
 // its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
-// wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
-// with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
-// request or at the read's own timeout.
-func identityKeysContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	reserve := identityKeysReserve
-	if deadline, ok := ctx.Deadline(); ok {
-		reserve = min(reserve, max(0, time.Until(deadline)/2))
+// wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first.
+// projectaccess.BoundEnd chooses the earlier recorded route end or parent deadline, both instants
+// on s.clock. A ctx with neither is answered as it is: the wait then ends with the request or at
+// the read's own timeout.
+func (s *server) identityKeysContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	end, ok := projectaccess.BoundEnd(ctx)
+	if !ok {
+		return ctx, func() {}
 	}
-	return projectaccess.ReadContext(ctx, 0, reserve)
+	reserve := min(identityKeysReserve, max(0, end.Sub(s.clock.Now())/2))
+	return s.clock.WithDeadline(ctx, end.Add(-reserve))
 }
 
 // identityAccount verifies r's bearer, a caller's own identity token, and answers the caller it
@@ -800,7 +803,7 @@ func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identi
 		return identity.Caller{}, false
 	}
 	raw := bearer(r)
-	keysDeadline, release := identityKeysContext(r.Context())
+	keysDeadline, release := s.identityKeysContext(r.Context())
 	defer release()
 	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
 	for _, verifier := range s.deps.Callers {

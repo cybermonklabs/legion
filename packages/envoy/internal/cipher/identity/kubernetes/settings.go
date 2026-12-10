@@ -560,9 +560,11 @@ func parseAudienceList(setting, value string) ([]string, error) {
 // their audiences, every one of them on one oidc.IssuerSet, and the issuers themselves, which a
 // row that records one is read against. It tries every issuer at once and logs a line for each
 // (issuerReads.boot), and reads each one it could not in the background until ctx ends
-// (issuerReads.run): an issuer it cannot read refuses no boot, and keys reads none of them. A
-// broker told about no cluster reads nothing and verifies no pod.
-func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, error) {
+// (issuerReads.run): an issuer it cannot read refuses no boot. Discovery uses keys on each
+// attempt's own context; a nil reader uses oidc.NewKeys. A broker told about no cluster reads
+// nothing and verifies no pod.
+func (c Config) Open(ctx context.Context, keys identity.Keys) (identity.Opened, error) {
+	c.KeysFor = keys
 	p, err := New(c)
 	if err != nil {
 		return identity.Opened{}, err

@@ -24,7 +24,7 @@ const carol = "carol@example.com"
 
 func withSharedToken(t *testing.T, m *Machine) {
 	t.Helper()
-	retag(t, m, policytest.Secret(sharedToken, policy.OwnerShared, policy.TierAgent, "shared-token-v1"))
+	retag(t, m, sharedTokenSecret())
 }
 
 // recordApprover reads the approver a pending request's record names.
@@ -255,8 +255,7 @@ func TestRevokingAGrantOfAnAlreadyWithheldNameSucceeds(t *testing.T) {
 // carol's grant releases nothing and the next request asks the operator rather than reusing it.
 func TestAnAnyoneApprovalOfAWithheldSecretStopsOnceTheSecretIsTheOperators(t *testing.T) {
 	t.Parallel()
-	m, enr, key, operator := newFixture(t)
-	withSharedToken(t, m)
+	m, enr, key, operator := newFixtureWithSecrets(t, append(fixtureSecrets(), sharedTokenSecret()))
 	ctx := context.Background()
 	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", sharedToken), "")
 	if err != nil || auto.GrantID == nil {

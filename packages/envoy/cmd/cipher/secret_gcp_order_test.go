@@ -25,7 +25,7 @@ import (
 // (gcptest.UseMetadataServerOn), which the row moves there only once the bound is armed and the
 // command has not returned.
 func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:55); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: t.Setenv changes the process environment, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	const (
 		// probeWait is the bound of the email read, written here and never read from the code
 		// under test, so a changed bound fails the row.

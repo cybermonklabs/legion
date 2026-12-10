@@ -255,10 +255,10 @@ func ResultSession(repository, workflow string) string {
 // Open builds the GitHub provider from this configuration: the issuer
 // BROKER_EXCHANGE_GITHUB_ISSUER names, read through keys only where it is set, which refuses the
 // boot where it cannot be read, its audience, and the exchange's workflow entries.
-func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
+func (c Config) Open(ctx context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Issuer != "" {
 		var err error
-		if c.Keys, err = keys(c.Issuer); err != nil {
+		if c.Keys, err = keys(ctx, c.Issuer); err != nil {
 			return identity.Opened{}, err
 		}
 	}

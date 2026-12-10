@@ -101,7 +101,7 @@ func refuseValueReads(t *testing.T) {
 func alwaysServed(name string) Reread { return Reread{Name: name, Served: true} }
 
 func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -205,7 +205,7 @@ func requireNothingWritten(t *testing.T, fake *gcptest.FakeSecretManager, broker
 // Where the store's IAM then refuses the identity (PermissionDenied), a retag exits 1, its refusal
 // naming the source and the principal the store refused.
 func TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:308); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseGcloud calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -245,7 +245,7 @@ func TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt(t *testing.T) {
 // userinfo endpoint refuses to name, writes an existing secret all the same: set, retag, and
 // delete then restore each exit 0, and the broker is asked to reread each.
 func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:207); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseCloudPlatformToken calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, row := range []struct {
 		name  string
 		stdin string
@@ -313,7 +313,7 @@ func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.
 // an email scope - creates a secret for its person and gives one to another, and the broker is
 // asked to reread each.
 func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:207); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseCloudPlatformToken calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -473,7 +473,7 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 // Application Default Credentials and GOOGLE_APPLICATION_CREDENTIALS is unset, a list lists what
 // Secret Manager holds, and a create's --owner me is the email of the gcloud login.
 func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:308); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseGcloud calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -512,7 +512,7 @@ func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testi
 // token whose account Google's userinfo endpoint names creates the secret and supplies its
 // --owner me email.
 func TestGCPSecretCreateWithLentPersonsAccessToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseLentAccessToken calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -534,7 +534,7 @@ func TestGCPSecretCreateWithLentPersonsAccessToken(t *testing.T) {
 // so it succeeds even under a sign-in whose token lacks the scope that call needs: here a gcloud
 // login beside the machine's own identity, with a userinfo read that fails and counts each call.
 func TestGCPSecretListSucceedsWithoutUserinfoScope(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:308); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: gcptest.UseGcloud calls t.Setenv, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -560,7 +560,7 @@ func TestGCPSecretListSucceedsWithoutUserinfoScope(t *testing.T) {
 // annotation it does not know about (an UpdateSecret whose mask names "annotations" replaces the
 // whole map unless retag reads and merges the current one first).
 func TestGCPSecretRetagKeepsUnrelatedAnnotations(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -591,7 +591,7 @@ func TestGCPSecretRetagKeepsUnrelatedAnnotations(t *testing.T) {
 // TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne: retag with only --tier keeps the held owner,
 // sending both as one UpdateSecret call (the annotations map is written whole).
 func TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, gcptest.NewFakeSecretManager())
 	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
@@ -613,7 +613,7 @@ func TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne(t *testing.T) {
 // TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt: IAM (PermissionDenied) refuses a
 // person's change to a shared secret's annotations; the retag exits 1 and says whose change it is.
 func TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -640,7 +640,7 @@ func TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T)
 // TestGCPSecretListShowsOwnerTierAndValue: list shows every secret under the prefix, its owner,
 // tier and whether it has a value, never the value.
 func TestGCPSecretListShowsOwnerTierAndValue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, gcptest.NewFakeSecretManager())
 	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
@@ -668,7 +668,7 @@ func TestGCPSecretListShowsOwnerTierAndValue(t *testing.T) {
 // to learn either. The sign-in is the active gcloud configuration's login, on a Google VM whose
 // metadata server and a person's gcloud configuration are there too.
 func TestGCPSecretRefusalNamesTheSourceAndTheChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer, its t.Setenv of GCE_METADATA_HOST); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.StartMetadataServer calls t.Setenv for GCE_METADATA_HOST, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	const (
 		refused = "the active gcloud account (gcloud configuration box): box@example.iam.gserviceaccount.com"
 		choice  = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"

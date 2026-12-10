@@ -95,6 +95,7 @@ go_test(
         "detached_reread_test.go",
         "development_settings_test.go",
         "device_grant_test.go",
+        "early_builds_test.go",
         "edge_line_test.go",
         "edge_server_test.go",
         "edge_test.go",

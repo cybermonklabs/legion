@@ -57,7 +57,7 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 	awayKey, downKey, keylessKey, strangerKey := away.PublishKey(t, "cluster-key"), down.PublishKey(t, "down-key"), keyless.PublishKey(t, "keyless-key"), stranger.PublishKey(t, "cluster-key")
 	down.FailDiscovery(http.StatusServiceUnavailable)
 	keyless.FailKeys(http.StatusServiceUnavailable)
-	f := newExchangeFixture(t, func(*oauth.Config) {}, namedClusters(
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, namedClusters(
 		map[string]*oidctest.Issuer{"away": away, "down": down, "keyless": keyless}, []string{"away", "down", "keyless"},
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person, Issuers: []string{"cluster", "away", "down", "keyless"}},
@@ -136,7 +136,7 @@ func TestATwoIssuerExchangeAnswersAnUnreadableKeySetTemporarilyUnavailable(t *te
 	b := oidctest.New(t)
 	bKey := b.PublishKey(t, "b-key")
 	b.FailKeys(http.StatusServiceUnavailable)
-	f := newExchangeFixture(t, func(*oauth.Config) {}, namedClusters(
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, namedClusters(
 		map[string]*oidctest.Issuer{"b": b}, []string{"b"},
 		[]kubernetes.AccountEntry{{Account: account, Project: project, Person: person, Issuers: []string{"cluster", "b"}}}, nil))
 	key := newKey(t)

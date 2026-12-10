@@ -3,20 +3,26 @@ package boot_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
@@ -68,14 +74,12 @@ func everyIssuer(i issuers) map[string]string {
 	}
 }
 
-// TestOpenBuildsEachProviderFromItsSettings: Open reads Google's and GitHub's keys once each through
-// keysFor, and the cluster's through none of them, since the kubernetes provider reads its issuers
-// itself, and builds every provider of the build from the broker's settings: the four subject token
-// types and the machine actor type, the API's callers in the providers' order, and the pod verifier.
+// TestOpenBuildsEachProviderFromItsSettings: Open builds every provider of the build from the
+// broker's settings: the four subject token types and the machine actor type, the API's callers
+// in the providers' order, and the pod verifier.
 func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
-	b, err := boot.Open(context.Background(), settingsOf(t, everyIssuer(i)), reads.keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, everyIssuer(i)), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -105,11 +109,6 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	}
 	if b.PodRegistration != nil {
 		t.Error("PodRegistration is set with no BROKER_POD_REGISTRATION_AUDIENCE")
-	}
-	for issuer, want := range map[string]int{i.cluster.URL(): 0, i.google.URL(): 1, i.github.URL(): 1} {
-		if reads.reads[issuer] != want {
-			t.Errorf("Open read the keys of %s %d times through keysFor, want %d", issuer, reads.reads[issuer], want)
-		}
 	}
 }
 
@@ -199,20 +198,31 @@ func localClusterURL(t *testing.T) string {
 	return cluster.URL()
 }
 
-// discovery is a KeysFunc that records each issuer whose keys are asked for and answers a key
-// source of its own for each, reading nothing.
+// discovery keeps each issuer's key source. It discovers the local cluster for the pod verifier's
+// real token check; other issuers get distinct unused key sources, so no Google request leaves
+// the test.
 type discovery struct {
-	asked []string
-	keys  map[string]*oidc.Keys
+	mu      sync.Mutex
+	cluster string
+	keys    map[string]*oidc.Keys
 }
 
-func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error) {
-	d.asked = append(d.asked, issuer)
+func (d *discovery) keysFor(ctx context.Context, issuer string) (*oidc.Keys, error) {
+	keys := &oidc.Keys{}
+	if issuer == d.cluster {
+		var err error
+		keys, err = oidc.NewKeys(ctx, issuer)
+		if err != nil {
+			return nil, err
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.keys == nil {
 		d.keys = map[string]*oidc.Keys{}
 	}
-	d.keys[issuer] = &oidc.Keys{}
-	return d.keys[issuer], nil
+	d.keys[issuer] = keys
+	return keys, nil
 }
 
 // captureLog sends slog's default logger to a buffer until t ends.
@@ -232,20 +242,19 @@ func keysOf(b boot.Boot, tokenType string) identity.KeySource {
 
 // TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer: with one bare cluster issuer URL and no
 // Google audience, the broker reads that one issuer at boot and logs one line naming its URL and
-// that it was read; reads no key set through keysFor; builds the pod verifier over it, which
-// verifies that issuer's tokens and names the issuer's empty name; registers the exchange's type
-// for that issuer alone, Issuer set, on the provider's own read of it; holds no Google key set; and
+// that it was read without fetching the key set; builds the pod verifier over it, which verifies
+// that issuer's tokens and names the issuer's empty name; registers the exchange's type for that
+// issuer alone, Issuer set, on the provider's own read of it; holds no Google key set; and
 // logs nothing about Google.
 func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	logged := captureLog(t)
 	cluster, clusterKey := localCluster(t)
-	d := &discovery{}
-	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), d.keysFor)
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.asked) != 0 {
-		t.Fatalf("read the key sets of %v through keysFor, want none: the cluster's issuer is the kubernetes provider's own to read, and there is no Google issuer", d.asked)
+	if discovery, sets := cluster.DiscoveryRequests(), cluster.JWKSFetches(); discovery != 1 || sets != 0 {
+		t.Fatalf("the boot read %d discovery documents and %d key sets, want one discovery and no key set", discovery, sets)
 	}
 	wantLine := `msg="broker: kubernetes issuer" url=` + cluster.URL() + ` read=true`
 	if lines := strings.Count(logged.String(), `msg="broker: kubernetes issuer"`); lines != 1 || !strings.Contains(logged.String(), wantLine) {
@@ -270,6 +279,104 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	}
 }
 
+// The boot's reader reaches the pod verifier's actual key cache: an outage is answered from
+// that cache until its owned clock passes the issuer set's unchanged failure spacing.
+func TestOpenKeepsTheKeyReadersClockThroughPodVerification(t *testing.T) {
+	cluster, signing := localCluster(t)
+	age := clocktest.New(time.Now())
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+		keys, err := oidc.NewKeys(ctx, issuer)
+		if err == nil {
+			keys.Now = age.Now
+		}
+		return keys, err
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	const account = "system:serviceaccount:example:example-sa"
+	token := cluster.Mint(t, signing, cluster.Claims(account, "example-broker-pod"))
+	cluster.FailKeys(http.StatusServiceUnavailable)
+	if _, err := b.Pods.VerifyAccount(context.Background(), token); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+		t.Fatalf("the pod token while its key set fails = %v, want ErrIssuerUnavailable", err)
+	}
+	cluster.FailKeys(0)
+	if _, err := b.Pods.VerifyAccount(context.Background(), token); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+		t.Fatalf("the pod token before the owned cache clock passes the spacing = %v, want the kept ErrIssuerUnavailable", err)
+	}
+	age.Advance(oidc.DefaultKeysFailureSpacing)
+	if claims, err := b.Pods.VerifyAccount(context.Background(), token); err != nil || claims.Subject != account || claims.Issuer != "" {
+		t.Fatalf("the pod token after the owned cache clock passes the spacing = %+v, %v; want %s from the bare issuer", claims, err, account)
+	}
+}
+
+// Independent issuers reach the boot's reader together. A slow discovery must not hold the
+// success-cache mutex while it waits, leaving a second issuer unable to start. Whatever the row's
+// verdict, Open ends before the issuers close: a held reader is abandoned without reading its
+// issuer, and the cleanup joins the goroutine that runs Open.
+func TestOpenDiscoversIndependentIssuersThroughItsReaderAtOnce(t *testing.T) {
+	first, second := oidctest.New(t), oidctest.New(t)
+	settings := settingsOf(t, map[string]string{
+		"BROKER_K8S_OIDC_ISSUER":   "first=" + first.URL() + ",second=" + second.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE": "example-broker-pod",
+	})
+	// One reader call per configured issuer. A further call is dropped rather than sent, so no
+	// reader of a regression blocks on a channel nobody reads.
+	started := make(chan string, 2)
+	var ended atomic.Int32
+	release, abandoned := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	errAbandoned := errors.New("the row ended before it released this discovery")
+	type opened struct {
+		built boot.Boot
+		err   error
+	}
+	done, booted := make(chan opened, 1), make(chan struct{})
+	go func() {
+		defer close(booted)
+		built, err := boot.Open(t.Context(), settings, func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+			defer ended.Add(1)
+			select {
+			case started <- issuer:
+			default:
+			}
+			select {
+			case <-release:
+				return oidc.NewKeys(ctx, issuer)
+			case <-abandoned:
+				return nil, errAbandoned
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		done <- opened{built: built, err: err}
+	}()
+	// The test's context ends before its cleanups run, so a boot still waiting for a held
+	// discovery stops waiting; this cleanup, registered after the issuers', runs before they close.
+	t.Cleanup(func() {
+		close(abandoned)
+		select {
+		case <-booted:
+		case <-time.After(testwait.CleanupShare):
+			t.Errorf("boot.Open was still running %s after its row ended, in its test's cleanup", testwait.CleanupShare)
+		}
+	})
+	a := testwait.Receive(t, "the first issuer's discovery to reach the boot reader", started)
+	b := testwait.Receive(t, "the other issuer's discovery to start while the first is held", started)
+	if a == b || !slices.Contains([]string{first.URL(), second.URL()}, a) || !slices.Contains([]string{first.URL(), second.URL()}, b) {
+		t.Fatalf("the held discovery calls named %q and %q, want both configured issuers", a, b)
+	}
+	if n := ended.Load(); n != 0 {
+		t.Fatalf("%d discovery readers ended before both were released; the calls did not overlap", n)
+	}
+	unblock()
+	got := testwait.Receive(t, "both independent discoveries to finish booting", done)
+	want := []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}
+	if got.err != nil || got.built.Pods == nil || !slices.Equal(got.built.Issuers, want) {
+		t.Fatalf("Open = issuers %+v, pods %v, %v; want %+v and a pod verifier", got.built.Issuers, got.built.Pods, got.err, want)
+	}
+}
+
 // TestAGoogleAudienceDiscoversGooglesIssuer: with BROKER_GOOGLE_OIDC_AUDIENCE set the broker also
 // reads the Google issuer's key set and hands it to the token exchange, which is what lets the
 // exchange register the Google subject token type and resolve a machine's token against Google's
@@ -277,13 +384,11 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 // machine entries the exchange holds.
 func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
 	logged := captureLog(t)
-	d := &discovery{}
-	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "example-vm-audience")), d.keysFor)
+	cluster := localClusterURL(t)
+	d := &discovery{cluster: cluster}
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster, "example-vm-audience")), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if want := []string{google.DefaultIssuer}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
 	}
 	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys == nil || keys != identity.KeySource(d.keys[google.DefaultIssuer]) {
 		t.Fatalf("the exchange's Google key source = %v, want Google's own, %p", keys, d.keys[google.DefaultIssuer])
@@ -300,15 +405,13 @@ func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
 // (cmd/dev-oidc-issuer) serves in Google's place with nothing else changed.
 func TestAStandInIssuerIsDiscoveredInGooglesPlace(t *testing.T) {
 	logged := captureLog(t)
-	d := &discovery{}
+	cluster := localClusterURL(t)
+	d := &discovery{cluster: cluster}
 	const standIn = "http://127.0.0.1:18080"
-	env := withEnv(vmEnv(localClusterURL(t), "example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn})
+	env := withEnv(vmEnv(cluster, "example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn})
 	b, err := boot.Open(t.Context(), settingsOf(t, env), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if want := []string{standIn}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
 	}
 	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys == nil || keys != identity.KeySource(d.keys[standIn]) {
 		t.Fatalf("the exchange's Google key source = %v, want the stand-in issuer's own, %p", keys, d.keys[standIn])

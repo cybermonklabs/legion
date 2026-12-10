@@ -677,7 +677,9 @@ func TestOnlyTheOperatorWritesTheHold(t *testing.T) {
 	rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.operator(), rig.cutoverBody("session", "done", "hold-o", 3)).require(t, "the cutover", http.StatusOK, "")
 	before := rig.holdTables()
 
-	_, person, _ := approvedLogin(t, ciphertest.NewRig(t))
+	// The person's login is approved on Dispatch's route and nothing else of its rig is reached, so
+	// that rig builds no page, operator file or listener token.
+	_, person, _ := approvedLogin(t, ciphertest.NewRig(t, ciphertest.WithAPIOnly()))
 	callers := []struct{ name, token string }{
 		{"a listener entry", rig.token(holdListenerAccount)},
 		{"a dispatch entry", rig.token(holdDispatchAccount)},

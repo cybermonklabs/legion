@@ -91,13 +91,27 @@ type holdBroker struct {
 
 func newHoldBroker(t *testing.T) *holdBroker {
 	t.Helper()
+	return newHoldBrokerOf(t, serverParts{})
+}
+
+// newLeanHoldBroker is newHoldBroker whose test server builds no OAuth provider of its own and no
+// approval page: the hold's provider is the broker's one provider, built once, and nobody signs in
+// on a page. It is for a test whose people log in through the device grant alone.
+func newLeanHoldBroker(t *testing.T) *holdBroker {
+	t.Helper()
+	return newHoldBrokerOf(t, serverParts{noPage: true, provider: noProvider})
+}
+
+// newHoldBrokerOf is newHoldBroker on a test server leaving out the parts parts names.
+func newHoldBrokerOf(t *testing.T, parts serverParts) *holdBroker {
+	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull})
 	account := &brokerAccount{bearer: dispatch.Token}
 	clock := &gateClock{}
 	access := projectaccess.New(dispatch.URL, account, nil)
 	access.UseClock(clock.now)
 	var gate *hold.Gate
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	ts := newLeanTestServer(t, parts, func(d *api.Deps) {
 		access.Keep(d.Enroll.Store, nil, nil)
 		gate = hold.New(hold.Config{Access: access, Now: clock.now})
 		d.Hold = gate
@@ -477,7 +491,7 @@ func (b *holdBroker) serves(t *testing.T, whose string, u upkeep) {
 // anyone, Dispatch refusing the broker's own account, so none of them asks the gate at all.
 func TestHeldUpkeepIsServed(t *testing.T) {
 	t.Parallel()
-	b := newHoldBroker(t)
+	b := newLeanHoldBroker(t)
 	ada := b.upkeep(t, heldAda)
 	bob := b.upkeep(t, servedBob)
 
@@ -500,7 +514,7 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 // redeemed; and while Dispatch refuses the broker's own account, a redemption is server_error.
 func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 	t.Parallel()
-	b := newHoldBroker(t)
+	b := newLeanHoldBroker(t)
 	b.hold()
 	adaKey := newSigningKey(t)
 	adaLogin := b.client.DeviceLogin(t, adaKey, heldAda, "ada-box")
@@ -541,7 +555,7 @@ func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 // Dispatch refuses the broker's own account, each is 503 HOLD_UNCHECKABLE.
 func TestHeldIntrospectionReportsHeld(t *testing.T) {
 	t.Parallel()
-	b := newHoldBroker(t)
+	b := newLeanHoldBroker(t)
 	tokens := map[string]map[string]string{}
 	for _, person := range []string{heldAda, servedBob} {
 		m := b.login(t, person, strings.Split(person, "@")[0]+"-box")

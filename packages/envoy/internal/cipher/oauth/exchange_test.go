@@ -102,6 +102,32 @@ type issuer struct {
 	Keys          *oidc.Keys
 }
 
+// standIns selects the external issuers a fixture starts and keys. Each row keeps the issuers
+// whose tokens, keys, listings or refusals it uses. Omitted issuers stay unconfigured; selecting
+// issuers does not change the fixture's listings.
+type standIns uint8
+
+const (
+	withCluster standIns = 1 << iota
+	withGitHub
+	withGoogle
+	withNoIssuer standIns = 0
+)
+
+// startIssuer starts a stand-in issuer, publishes its signing key kid and reads its discovery
+// document as the broker reads a configured issuer's, and answers the stand-in, its key and the
+// issuer the exchange trusts for tokens minted for audience. name is what a failure calls it.
+func startIssuer(t *testing.T, name, kid, audience string) (*oidctest.Issuer, *oidctest.Key, issuer) {
+	t.Helper()
+	stood := oidctest.New(t)
+	key := stood.PublishKey(t, kid)
+	keys, err := oidc.NewKeys(context.Background(), stood.URL())
+	if err != nil {
+		t.Fatalf("%s keys: %v", name, err)
+	}
+	return stood, key, issuer{URL: stood.URL(), Audience: audience, Keys: keys}
+}
+
 // identities is the identity configuration a test's exchange registers, as cmd/cipherd's
 // settings give it to each provider: the cluster's, GitHub's and Google's issuers, the
 // device-flow client's audience a person's own token carries, and the entries each lists.
@@ -181,11 +207,14 @@ func listingWithReads(accounts []kubernetes.AccountEntry, reads []kubernetes.Rea
 }
 
 // exchangeFixture is a fixture whose token exchange lists the accounts, the read entry and the
-// workflows above, with a local issuer standing in for the cluster's and another for GitHub's.
+// workflows above, with a local issuer standing in for the cluster's and another for GitHub's
+// where its row starts them (standIns).
 type exchangeFixture struct {
 	*fixture
-	cluster      *oidctest.Issuer
-	clusterKey   *oidctest.Key
+	// cluster and clusterKey are the cluster's stand-in and its key, nil unless withCluster.
+	cluster    *oidctest.Issuer
+	clusterKey *oidctest.Key
+	// githubIssuer and githubKey are GitHub's stand-in and its key, nil unless withGitHub.
 	githubIssuer *oidctest.Issuer
 	githubKey    *oidctest.Key
 	// identities is the identity configuration as built, after the test's changes.
@@ -194,20 +223,12 @@ type exchangeFixture struct {
 	config oauth.ExchangeConfig
 }
 
-// newExchangeFixture starts both issuers and builds the provider against them, with each change
-// applied to the identity configuration and adjust applied to the configuration last, so a test
-// can list other entries, drop an issuer or shorten a lifetime.
-func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
+// newExchangeFixture starts the selected cluster and GitHub stand-ins, applies each identity
+// change, then applies adjust to the broker configuration last. The sign-in fixture adds Google.
+func newExchangeFixture(t *testing.T, starts standIns, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
-	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
-	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
-	if err != nil {
-		t.Fatalf("GitHub keys: %v", err)
-	}
+	f := &exchangeFixture{}
 	id := identities{
-		cluster:      issuer{URL: cluster.URL(), Audience: podAudience},
-		githubIssuer: issuer{URL: ghIssuer.URL(), Audience: workflowAudience, Keys: githubKeys},
 		accounts: []kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
 			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
@@ -220,6 +241,14 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 		},
 		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, WorkflowRef: resultsWorkflowRef, RefPattern: "refs/heads/*", Project: project, Person: person}},
 	}
+	if starts&withCluster != 0 {
+		f.cluster = oidctest.New(t)
+		f.clusterKey = f.cluster.PublishKey(t, "cluster-key")
+		id.cluster = issuer{URL: f.cluster.URL(), Audience: podAudience}
+	}
+	if starts&withGitHub != 0 {
+		f.githubIssuer, f.githubKey, id.githubIssuer = startIssuer(t, "GitHub", "github-key", workflowAudience)
+	}
 	for _, change := range changes {
 		change(&id)
 	}
@@ -228,7 +257,8 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 		c.Exchange = config
 		adjust(c)
 	})
-	return &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f.fixture, f.identities, f.config = inner, id, config
+	return f
 }
 
 // replica is a second broker process on f's database, trusting f's issuers, started with f's
@@ -372,7 +402,7 @@ func accessTokenOf(t *testing.T, status int, body map[string]any) string {
 // the session it asked for, the person and project its account is listed with, and that key.
 func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
@@ -426,7 +456,7 @@ func (f *exchangeFixture) readPodForm(t *testing.T) url.Values {
 // build that predates the read entry copies it with its words spelled out.
 func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
@@ -450,7 +480,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 // (TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead), and machine widens nothing.
 func TestTheEntryDecidesTheScopeAndARequestNamingMachineWidensNothing(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	read := f.readPodForm(t)
 	read.Set("scope", oauthwire.Scope)
@@ -477,7 +507,7 @@ func TestTheEntryDecidesTheScopeAndARequestNamingMachineWidensNothing(t *testing
 // entry fixes; no token is stored.
 func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	before := f.count(t, "oauth_access_tokens")
 	form := f.readPodForm(t)
@@ -511,7 +541,7 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 // so each is read back and held to what the trade made.
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster|withGitHub|withGoogle, func(*oauth.Config) {})
 	named := oauthwire.Introspection{Active: true, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
 	today := map[string]oauthwire.Introspection{
 		"pod-entry":           named,
@@ -573,7 +603,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 // nor the session name's claim may refuse the second exchange.
 func TestAPodExchangesTheSameTokenTwice(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	subject := f.podToken(t, "pod-uid-1", nil)
@@ -594,7 +624,7 @@ func TestAPodExchangesTheSameTokenTwice(t *testing.T) {
 // one presentation is all a token needs and the second is a replay.
 func TestAWorkflowTokenIsRefusedTheSecondTime(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	subject := f.workflowToken(t, "4242", nil)
 	f.exchanged(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
@@ -613,7 +643,7 @@ func TestAWorkflowTokenIsRefusedTheSecondTime(t *testing.T) {
 // given for another service is not spendable here.
 func TestASubjectTokenMintedForAnotherAudienceIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	subject := f.podToken(t, "pod-uid-1", func(claims map[string]any) {
 		claims["aud"] = []string{"https://another.example"}
@@ -631,7 +661,7 @@ func TestASubjectTokenMintedForAnotherAudienceIsRefused(t *testing.T) {
 // what refuses it is that no entry lists the service account it was minted for.
 func TestAnUnlistedAccountIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	subject := f.podToken(t, "pod-uid-1", func(claims map[string]any) {
 		claims["sub"] = "system:serviceaccount:example-ns:example-other"
@@ -646,7 +676,7 @@ func TestAnUnlistedAccountIsRefused(t *testing.T) {
 // exists, not that Kubernetes minted it for a pod of this cluster.
 func TestAPodTokenBoundToNoPodIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	subject := f.podToken(t, "pod-uid-1", func(claims map[string]any) {
 		delete(claims, "kubernetes.io")
@@ -662,7 +692,7 @@ func TestAPodTokenBoundToNoPodIsRefused(t *testing.T) {
 // and the refusal names it; under a name of its own it is answered.
 func TestASessionNameAnotherPrincipalHoldsIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	// Both pods are registered for what they ask: the refusal below is the claim on the name, not
 	// a missing registration, and a registration names no holder.
@@ -694,7 +724,7 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // it registers no JSON Web Token type and the library refuses a caller asking for one.
 func TestAnExchangeAskingForAJSONWebTokenIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1")
 	form.Set("requested_token_type", "urn:ietf:params:oauth:token-type:jwt")
@@ -710,7 +740,7 @@ func TestAnExchangeAskingForAJSONWebTokenIsRefused(t *testing.T) {
 // resolved.
 func TestASubjectTokenSignedWithASharedSecretIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	claims := f.cluster.Claims(account, podAudience)
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "pod-uid-1"}}
@@ -783,7 +813,7 @@ func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, perso
 // approver the login recorded and the token names no project.
 func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	machineToken := f.devBoxToken(t, key, person)
 	exchanged := f.exchanged(t, exchangeForm(machineToken, "urn:ietf:params:oauth:token-type:access_token", "ada-devbox"), key)
@@ -808,7 +838,7 @@ func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 // every session's relay subject. Control: the same login's trade naming ada-devbox is minted.
 func TestADevBoxTradeNamingAWildcardSessionIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	machineToken := f.devBoxToken(t, key, person)
 	for _, session := range []string{"*", ">", "ada-*"} {
@@ -896,7 +926,7 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 // takes the credential's row first and ends its tokens as enroll.Service.RevokeCredential does.
 func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	credential := f.newCredential(t)
@@ -967,7 +997,7 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 // credential check, and no token is stored for it.
 func TestAMachineExchangeOfAnEndedCredentialIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	credential := f.newCredential(t)
 	machineToken := f.devBoxTokenOf(t, key, person, credential)
@@ -1007,7 +1037,7 @@ func (f *exchangeFixture) introspectsAs(t *testing.T, token, session, person, pr
 // beside it, neither of them registered for anything.
 func TestEveryPodOfAFixedSessionAccountWritesUnderItsName(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	for _, uid := range []string{"pod-uid-old", "pod-uid-new", "pod-uid-old", "pod-uid-new"} {
 		token := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
@@ -1020,7 +1050,7 @@ func TestEveryPodOfAFixedSessionAccountWritesUnderItsName(t *testing.T) {
 // other, as two merges in a row do, are each answered under it.
 func TestEveryRunOfAFixedSessionWorkflowWritesUnderItsName(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	deploy := func(claims map[string]any) {
 		claims["workflow_ref"] = repository + "/" + deployWorkflow + "@" + ref
@@ -1039,7 +1069,7 @@ func TestEveryRunOfAFixedSessionWorkflowWritesUnderItsName(t *testing.T) {
 // whose daemon registers nothing for them looks like.
 func TestAFixedSessionEntryNeedsNoRegistration(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster|withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	for _, uid := range []string{"pod-uid-old", "pod-uid-replacement"} {
 		token := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
@@ -1067,7 +1097,7 @@ func TestAFixedSessionEntryNeedsNoRegistration(t *testing.T) {
 // and it is broker state that refuses — with a refusal that names the session.
 func TestAnUnregisteredPodOfTheSameAccountIsRefusedTheName(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	const role = "implementer-g1"
 	for _, uid := range []string{"pod-uid-1", "pod-uid-replacement"} {
@@ -1094,7 +1124,7 @@ func TestAnUnregisteredPodOfTheSameAccountIsRefusedTheName(t *testing.T) {
 // deployment has registered it, is answered.
 func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	const role, uid = "implementer-g1", "pod-uid-early"
 	status, body := f.exchange(t, exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
@@ -1121,7 +1151,7 @@ func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) {
 	t.Parallel()
 	const lifetime = 10 * time.Minute
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = lifetime })
+	f := newExchangeFixture(t, withCluster, func(c *oauth.Config) { c.AccessLifetime = lifetime })
 	key := newKey(t)
 	const role = "019a-role-session"
 	f.registers(t, account, "pod-uid-1", role)
@@ -1178,7 +1208,7 @@ func fixedNameListing(name string) func(*identities) {
 func TestANameAnEntryFixesIsRefusedToEveryOtherCaller(t *testing.T) {
 	t.Parallel()
 	const fixed = "example-fixed-session"
-	f := newExchangeFixture(t, func(*oauth.Config) {}, fixedNameListing(fixed))
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, fixedNameListing(fixed))
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	for _, session := range []string{fixed, deploySession} {
@@ -1208,7 +1238,7 @@ func TestANameAnEntryFixesIsRefusedToEveryOtherCaller(t *testing.T) {
 func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) {
 	t.Parallel()
 	const pointed = "example-pointed-session"
-	old := newExchangeFixture(t, func(*oauth.Config) {}, fixedNameListing(pointed))
+	old := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, fixedNameListing(pointed))
 	key := newKey(t)
 	daemonForm := func(f *exchangeFixture, session string) url.Values {
 		return exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, session)
@@ -1261,7 +1291,7 @@ func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) 
 // made for, which is the issued token's own expiry rather than a moment computed before it.
 func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	const role = "019a-role-session"
 	var token string
@@ -1303,7 +1333,7 @@ func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 	t.Parallel()
 	const lifetime = 10 * time.Minute
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = lifetime })
+	f := newExchangeFixture(t, withCluster, func(c *oauth.Config) { c.AccessLifetime = lifetime })
 	ctx := context.Background()
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -1355,7 +1385,7 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 // caller of such a header that the broker cannot be reached and to try again.
 func TestIntrospectingALiveTokenWithACharacterAddedIsNotLive(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	ctx := context.Background()
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	token := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
@@ -1388,7 +1418,7 @@ func TestIntrospectingALiveTokenWithACharacterAddedIsNotLive(t *testing.T) {
 // issued beside it is live and once that access token has expired.
 func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -1428,7 +1458,7 @@ func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 // neither: the cause is kept beneath it and never printed.
 func TestAnIntrospectionFailureNamesItsCause(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -1478,7 +1508,7 @@ func TestAnIntrospectionFailureNamesItsCause(t *testing.T) {
 // and hiding the fault.
 func TestIntrospectingATokenWhoseRowDoesNotDecodeIsABrokerFailure(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	ctx := context.Background()
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	token := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
@@ -1505,7 +1535,7 @@ func TestIntrospectingATokenWhoseRowDoesNotDecodeIsABrokerFailure(t *testing.T) 
 // neighbouring case stays the library's own refusal.
 func TestTheExchangeClientAuthenticatesWithNoCredentialAndOnlyThere(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	for _, c := range []struct {
@@ -1581,7 +1611,7 @@ func TestTheExchangeClientAuthenticatesWithNoCredentialAndOnlyThere(t *testing.T
 // of the broker's runs.
 func TestAnIssuerTheBrokerWasNotToldAboutRegistersNoType(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) { id.githubIssuer = issuer{} })
+	f := newExchangeFixture(t, withGitHub, func(*oauth.Config) {}, func(id *identities) { id.githubIssuer = issuer{} })
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm(f.workflowToken(t, "4242", nil), oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
 	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
@@ -1595,7 +1625,7 @@ func TestAnIssuerTheBrokerWasNotToldAboutRegistersNoType(t *testing.T) {
 // built.
 func TestAnExchangeWithNoListedIdentityIsRefusedByName(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {}, listing(nil, nil))
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, listing(nil, nil))
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
@@ -1715,7 +1745,7 @@ func (f *exchangeFixture) introspectsProjects(t *testing.T, token string, scope 
 func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	trade := func(raw string) (int, map[string]any) {
@@ -1749,7 +1779,7 @@ func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request",
@@ -1762,7 +1792,7 @@ func TestAFullMembersEmptyListIsTaken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberFull
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
@@ -1774,7 +1804,7 @@ func TestAFullMembersEmptyListIsTaken(t *testing.T) {
 func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
@@ -1793,7 +1823,7 @@ func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.down = true
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	for _, asked := range []string{"", "PRIV"} {
@@ -1811,7 +1841,7 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	trade := func(raw string) (int, map[string]any) {
 		form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
@@ -1839,7 +1869,7 @@ func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T)
 		t.Parallel()
 		access := newFakeAccess()
 		access.sees[person] = []string{"PRIV"}
-		f := newResultsFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+		f := newResultsFixture(t, withCluster|withGitHub, func(c *oauth.Config) { c.Exchange.Projects = access })
 		key := newKey(t)
 		f.registers(t, account, "pod-uid-1", "implementer-g1")
 		status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
@@ -1860,7 +1890,7 @@ func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T)
 		t.Parallel()
 		access := newFakeAccess()
 		access.sees[person] = []string{"PRIV"}
-		machines := newSignInFixtureWith(t, func(c *oauth.Config) {
+		machines := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) {
 			c.Exchange.Projects = access
 		}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person}))
 		key := newKey(t)
@@ -1881,7 +1911,7 @@ func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T)
 // carries neither claim, are unchanged.
 func TestATokenStoredBeforeTheListIsNotLive(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -1929,7 +1959,7 @@ func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) 
 	t.Parallel()
 	trade := func(t *testing.T, access projectaccess.Access) (*exchangeFixture, int, map[string]any) {
 		t.Helper()
-		f := newExchangeFixture(t, func(c *oauth.Config) {
+		f := newExchangeFixture(t, withCluster, func(c *oauth.Config) {
 			c.Exchange.Projects = access
 		}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 		f.registers(t, account, "pod-uid-1", "public-session-1")
@@ -1985,7 +2015,7 @@ func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) 
 // whose Dispatch cannot be asked is TestANamedTradeMintsUncheckedOnlyForAnEmptyList's.
 func TestANamedTradeMintsAsTodayWithNoProjectAccess(t *testing.T) {
 	t.Parallel()
-	unchecked := newExchangeFixture(t, func(*oauth.Config) {})
+	unchecked := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	key := newKey(t)
 	unchecked.registers(t, account, "pod-uid-1", "implementer-g1")
 	unchecked.introspectsProjects(t, unchecked.exchanged(t, exchangeForm(unchecked.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
@@ -2003,7 +2033,7 @@ func TestANamedTradeMintsAsTodayWithNoProjectAccess(t *testing.T) {
 func TestEveryTradeChecksAgainBecauseThereIsNoRefreshToken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	form := func() url.Values {
@@ -2075,7 +2105,7 @@ func TestANamedTokenStoresItsProjectUnderTheOlderClaimToo(t *testing.T) {
 	}
 	t.Run("a named token naming a project and a person token", func(t *testing.T) {
 		t.Parallel()
-		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 		f.registers(t, account, "pod-uid-1", "implementer-g1")
 		f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
 		if got := olderClaim(t, f, "implementer-g1"); got != project {
@@ -2089,7 +2119,7 @@ func TestANamedTokenStoresItsProjectUnderTheOlderClaimToo(t *testing.T) {
 	})
 	t.Run("a named token naming no project", func(t *testing.T) {
 		t.Parallel()
-		public := newExchangeFixture(t, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
+		public := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 		public.registers(t, account, "pod-uid-1", "public-session-1")
 		public.exchanged(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
 		if got := olderClaim(t, public, "public-session-1"); got != nil {
@@ -2107,7 +2137,7 @@ func TestDispatchRefusingTheBrokersTokenRefusesTheTrade(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.refused = true
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withCluster, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	const says = "Dispatch refused the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE)"
@@ -2135,7 +2165,7 @@ func TestAnUncheckedMintLogsItsEntry(t *testing.T) {
 		t.Parallel()
 		access := newFakeAccess()
 		access.down = true
-		f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+		f := newExchangeFixture(t, withCluster, func(c *oauth.Config) { c.Exchange.Projects = access })
 		key := newKey(t)
 		f.registers(t, account, "pod-uid-1", "implementer-g1")
 		status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
@@ -2154,7 +2184,7 @@ func TestAnUncheckedMintLogsItsEntry(t *testing.T) {
 		t.Parallel()
 		access := newFakeAccess()
 		access.down = true
-		public := newExchangeFixture(t, func(c *oauth.Config) {
+		public := newExchangeFixture(t, withCluster, func(c *oauth.Config) {
 			c.Exchange.Projects = access
 		}, listing([]kubernetes.AccountEntry{{Account: otherAccount, Person: person}}, nil))
 		key := newKey(t)
@@ -2190,11 +2220,11 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 	return job
 }
 
-// newJobFixture is an exchange fixture with the Google half configured whose exchange lists the
-// job entries above and nothing else, and asks access what Dispatch says of a project.
-func newJobFixture(t *testing.T, access *fakeAccess) *signInFixture {
+// newJobFixture lists only the job entries above and asks access what Dispatch says of a project.
+// Each row selects the issuers of the job identities it trades.
+func newJobFixture(t *testing.T, starts standIns, access *fakeAccess) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, func(c *oauth.Config) {
+	return newSignInFixtureWith(t, starts, func(c *oauth.Config) {
 		c.Exchange.Projects = access
 	}, listing(
 		[]kubernetes.AccountEntry{
@@ -2240,7 +2270,7 @@ func actionsRun(path string) func(map[string]any) {
 func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newJobFixture(t, access)
+	f := newJobFixture(t, withCluster|withGitHub|withGoogle, access)
 	f.registers(t, jobAccount, "pod-uid-job", "example-job-1")
 	for _, c := range []struct {
 		name     string
@@ -2297,7 +2327,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 func TestAJobTradeNamingAProjectOutsideItsEntryIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newJobFixture(t, access)
+	f := newJobFixture(t, withCluster|withGitHub, access)
 	f.registers(t, jobAccount, "pod-uid-job", "example-job-1")
 	key := newKey(t)
 	for _, c := range []struct {
@@ -2344,7 +2374,7 @@ func TestAJobTradeNamingAProjectOutsideItsEntryIsRefused(t *testing.T) {
 func TestAJobTradeAskingForReadIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newJobFixture(t, access)
+	f := newJobFixture(t, withCluster|withGitHub, access)
 	f.registers(t, jobAccount, "pod-uid-job", "example-job-1")
 	key := newKey(t)
 	asRead := func(form url.Values) url.Values {
@@ -2381,7 +2411,7 @@ func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a broker that serves Dispatch sign-ins", func(t *testing.T) {
 		t.Parallel()
-		served := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
+		served := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.DispatchSignIn = true })
 		key := newKey(t)
 		traded := served.exchanged(t, exchangeForm(served.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
 		if got := served.introspected(t, traded); got.ProjectScope != oauthwire.ProjectScopeConsented || got.Scope != oauthwire.ScopePerson {
@@ -2390,7 +2420,7 @@ func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
 	})
 	t.Run("a broker that serves none", func(t *testing.T) {
 		t.Parallel()
-		off := newExchangeFixture(t, func(*oauth.Config) {})
+		off := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 		key := newKey(t)
 		signIn := off.signInToken(t, key, person, []string{oauthwire.ScopePerson})
 		tokens := off.count(t, "oauth_access_tokens")
@@ -2415,7 +2445,7 @@ func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
 // without being asked.
 func TestARequestNamingTheResultsScopeIsRefusedUnderEveryEntry(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withCluster|withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	runs := 0
@@ -2453,7 +2483,7 @@ func TestARequestNamingTheResultsScopeIsRefusedUnderEveryEntry(t *testing.T) {
 // from it: the placeholder is no token the broker knows.
 func TestAResultPlaceholderIsNoSubjectToken(t *testing.T) {
 	t.Parallel()
-	f := newResultsFixture(t, func(*oauth.Config) {})
+	f := newResultsFixture(t, withGitHub, func(*oauth.Config) {})
 	key := newKey(t)
 	held := f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), key)
 	tokens, grants := f.count(t, "oauth_access_tokens"), f.count(t, "result_grants")
@@ -2482,7 +2512,7 @@ func TestAResultPlaceholderIsNoSubjectToken(t *testing.T) {
 // The named revert: read an unreadable dispatch_scopes as none, and the trade mints a person token.
 func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.DispatchSignIn = true })
 	key := newKey(t)
 	credential := f.newSignInCredential(t, []string{oauthwire.ScopePerson})
 	token := f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: oauthwire.ScopePerson})

@@ -24,7 +24,7 @@ import (
 func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
 	t.Run("subject unreadable", func(t *testing.T) {
-		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 		f.cluster.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
 		answeredTemporarilyUnavailable(t, "a pod's trade", status, header, body, "5")
@@ -36,7 +36,7 @@ func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *test
 		answeredTemporarilyUnavailable(t, "a person's trade on a machine", status, header, body, "5")
 	})
 	t.Run("spacing", func(t *testing.T) {
-		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f := newExchangeFixture(t, withGitHub, func(*oauth.Config) {})
 		// The GitHub issuer's key set is the one the exchange's workflow token type reads its keys
 		// through (identities.build hands github.New this *oidc.Keys), so its spacing is the trade's.
 		f.identities.githubIssuer.Keys.FailureSpacing = 2500 * time.Millisecond
@@ -45,7 +45,7 @@ func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *test
 		answeredTemporarilyUnavailable(t, "a workflow run's trade, the key set's FailureSpacing 2.5 s", status, header, body, "3")
 	})
 	t.Run("refused", func(t *testing.T) {
-		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 		claims := f.cluster.Claims(account, podAudience)
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "pod-uid-1"}}
 		forged := f.cluster.Mint(t, oidctest.NewKey(t, "never-published"), claims)

@@ -84,9 +84,14 @@ const enrollmentEndedCode = "ENROLLMENT_NOT_LIVE"
 // (tlstimeout.Transport, tlsTimeouts), which hands the call the transport's own error, so the call
 // fails as it would without it.
 func newClient(baseURL cipheraddr.Address) *client {
+	return newClientWith(baseURL, http.DefaultTransport, tlsTimeouts)
+}
+
+// newClientWith gives the broker client its transport and TLS-timeout recorder.
+func newClientWith(baseURL cipheraddr.Address, rt http.RoundTripper, rec *tlstimeout.Recorder) *client {
 	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{
 		Timeout:   leasetime.RenewClientTimeout,
-		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+		Transport: tlstimeout.Transport(rt, rec),
 	})}
 }
 

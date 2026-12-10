@@ -28,7 +28,7 @@ import (
 //   - exits non-zero naming the status where the broker refuses the reread, so a person does not
 //     read a refusal as the reread done.
 func TestTheRereadAnOpenOutcomeNamesReachesTheBroker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: startSecretBrokerWith calls t.Setenv, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	t.Run("the retag prints the command", func(t *testing.T) {
 		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 			putSecret(t, store, policytest.Secret("API_KEY", "ada@example.com", policy.TierHuman, "v1"))

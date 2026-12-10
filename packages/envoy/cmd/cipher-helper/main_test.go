@@ -56,7 +56,7 @@ func TestMain(m *testing.M) {
 		registerAndWait(sock)
 		return
 	}
-	os.Exit(cmdtest.Main(m))
+	os.Exit(runHelperTests(m, "TestTheHelperAnswersItsRunningVersion", "TestVersionNamesTheStampedRelease"))
 }
 
 // registerCopy is the path of this test binary, which a test runs as a session root with

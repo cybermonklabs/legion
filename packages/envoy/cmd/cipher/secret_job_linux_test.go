@@ -673,9 +673,9 @@ func TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry(t *testing.T)
 func TestPromptJobValueDeadlineEndsAPromptWaitingForTheForeground(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
-	s.env = "AGENT_SECRETS_JOB_DEADLINE=1s "
+	s.env = "AGENT_SECRETS_JOB_DEADLINE=250ms "
 	s.start(false, true)
-	s.wait("RETURNED nothing was stored: no value came in time, within 1s")
+	s.wait("RETURNED nothing was stored: no value came in time, within 250ms")
 	s.wait("LABEL_HELD=false")
 	if strings.Contains(s.out.String(), "Value for") {
 		t.Fatalf("a prompt that never held the terminal showed its label: %q", s.out.String())

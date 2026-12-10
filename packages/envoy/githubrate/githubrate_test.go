@@ -616,6 +616,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	reset := time.Unix(1_900_000_000, 0).UTC()
 	_, server := newLimitServer(t, answering("core", reset))
 	counter := NewCounter()
+	counter.now = func() time.Time { return reset.Add(-time.Hour) }
 	counter.Register("ghs_first", "101")
 	client := &http.Client{Transport: counter.Transport(nil)}
 	call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")

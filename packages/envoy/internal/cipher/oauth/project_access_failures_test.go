@@ -65,7 +65,7 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			logs := capturedLog(t)
-			public := newExchangeFixture(t, func(cfg *oauth.Config) {
+			public := newExchangeFixture(t, withCluster, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = c.dispatch(t)
 			}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 			public.registers(t, account, "pod-uid-1", "public-session-1")
@@ -81,7 +81,7 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				t.Parallel()
-				named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = c.dispatch(t) })
+				named := newExchangeFixture(t, withCluster, func(cfg *oauth.Config) { cfg.Exchange.Projects = c.dispatch(t) })
 				named.registers(t, account, "pod-uid-1", "implementer-g1")
 				status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
 				refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
@@ -126,7 +126,7 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 					t.Fatalf("ListAllowed(restricted, none) with an unreadable account token = %v, want ErrBrokerRefused and not ErrUnchecked", err)
 				}
 
-				named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = client })
+				named := newExchangeFixture(t, withCluster, func(cfg *oauth.Config) { cfg.Exchange.Projects = client })
 				key := newKey(t)
 				named.registers(t, account, "pod-uid-1", "implementer-g1")
 				status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
@@ -143,7 +143,7 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 				server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
 					map[string]string{person: projectaccess.MemberRestricted})
 				client := projectaccess.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", c.path(t)), nil)
-				public := newExchangeFixture(t, func(cfg *oauth.Config) {
+				public := newExchangeFixture(t, withCluster, func(cfg *oauth.Config) {
 					cfg.Exchange.Projects = client
 				}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 				public.registers(t, account, "pod-uid-1", "public-session-1")
@@ -168,7 +168,7 @@ func TestAnUnknownMemberKindRefusesTheTrade(t *testing.T) {
 	refused := func(t *testing.T, access projectaccess.Access) {
 		t.Helper()
 		const says = "a member kind this broker does not know"
-		public := newExchangeFixture(t, func(cfg *oauth.Config) {
+		public := newExchangeFixture(t, withCluster, func(cfg *oauth.Config) {
 			cfg.Exchange.Projects = access
 		}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 		key := newKey(t)

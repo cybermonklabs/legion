@@ -33,6 +33,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A loop that is not a wait-for keeps its body:
   one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
+- An Envoy API test that advances a fake clock through the token route gives the exchange the same clock with `ciphertest.WithExchangeClock`.
+  Bounded routes record their end with `projectaccess.WithBoundEnd`; `BoundEnd` keeps an earlier parent deadline.
+  A fake deadline context reports its parent's deadline, not its own end, so the key-set read uses the recorded route end.
+  Wait for both deadline arms, advance only to the key-set deadline, and check that the reply leaves the route bound armed.
+
 - A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
   A test in `packages/daemon/internal/textcheck` holds each region of the extract to the guide's lines between the same two markers, so the product test reads no guide and an edit of the guide alone still fails a test CI runs.
@@ -73,6 +78,12 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - An in-test `go build` in `packages/envoy` goes through `internal/cmdtest`: `Build`, `BuildStamped`, or `BuildCommand` for a build that needs a directory, a target, flags or an environment of its own.
   One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
+  To overlap a shared build with the serial tests, parse the test flags in `TestMain` and use `SelectedTopLevel` to select its consumers before calling `StartBuild`.
+  `StartBuild` captures the build inputs and resolves `go` and `nice` through the process's `PATH` at the call, before its goroutine starts.
+  To delay execution or order several builds, call `PrepareBuild` before the tests start, then run its returned function later; it captures the same inputs and tools without starting the build.
+  Both run niced; use `StartBuildAtOnce` or `PrepareBuildAtOnce` only when the first serial test needs the build.
+  Use the same `Command` as the consumer, and run or wait for every prepared or started build before `cmdtest.Run` returns and removes its directory.
+  A consumer outside the early selection still calls `BuildCommand` and builds on demand.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
   `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
 
@@ -131,6 +142,12 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it:
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
+
+- A boundary test that checks direct imports within the Envoy module takes `packages/envoy/internal/textcheck.ModuleImports`.
+  It reads the non-test files selected by Go's default build without loading dependencies or starting `go list`.
+  It leaves out nested modules and the directories that the module walk excludes, and fails when the root does not declare the expected module or lists no non-test package.
+  The boundary test still checks that its registry and implementation packages were listed, and applies its own forbidden-import rules.
+  A caller under Bazel supplies a checkout-aware root through `testcheckout.In` or `testcheckout.Path`, not its runfiles-relative working directory.
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.

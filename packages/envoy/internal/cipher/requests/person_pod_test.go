@@ -76,17 +76,16 @@ func (p personPod) enroll(t *testing.T, st *store.Store, podUID string) (string,
 	return id, key
 }
 
-// newPersonPodFixture is newFixture with samisPod and alicesPod mapped in m.PodOperators and the
-// secrets above added to the policy. It enrols one pod of samisPod's account and answers the
-// Machine, that pod's enrollment id and its signing key.
+// newPersonPodFixture is newFixture with the secrets above loaded beside fixtureSecrets, in the
+// policy's one load, and samisPod and alicesPod mapped in m.PodOperators. It enrols one pod of
+// samisPod's account and answers the Machine, that pod's enrollment id and its signing key.
 func newPersonPodFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
-	m, _, _, _ := newFixture(t)
-	m.PodOperators = map[string]string{samisPod.account: samisPod.person, alicesPod.account: alicesPod.person}
-	retag(t, m,
+	m, _, _, _ := newFixtureWithSecrets(t, append(fixtureSecrets(),
 		policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue),
 		listedSecret(personPodListed, fixtureOperator, policy.TierAgent, fixtureOperator),
-		listedSecret(personPodListedHuman, fixtureOperator, policy.TierHuman, fixtureOperator))
+		listedSecret(personPodListedHuman, fixtureOperator, policy.TierHuman, fixtureOperator)))
+	m.PodOperators = map[string]string{samisPod.account: samisPod.person, alicesPod.account: alicesPod.person}
 	pod, key := samisPod.enroll(t, m.Store, "pod-sami-"+t.Name())
 	return m, pod, key
 }

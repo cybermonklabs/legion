@@ -36,11 +36,11 @@ type NATSService struct {
 	Name string
 }
 
-// Keys reads an issuer's published key set at boot, before the broker serves, and a failed read
-// refuses the boot. The broker reads an issuer through it once a boot, however many providers or
-// verifiers that issuer's tokens serve. A provider whose issuers must not stop the boot reads
-// them itself, in the background, and asks Keys for none of them.
-type Keys func(issuer string) (*oidc.Keys, error)
+// Keys reads an issuer's published key set on ctx. A provider that reads at boot refuses it on
+// failure; one that discovers issuers in the background keeps serving its other issuers. The
+// reader may run concurrently for different issuers, and a detached discovery attempt passes
+// its own bounded context, not the caller's or the boot's context.
+type Keys func(ctx context.Context, issuer string) (*oidc.Keys, error)
 
 // Opened is what one provider's configuration built: the provider itself, its caller verifier for
 // each use its settings give it an audience for, its own fields of GET /v1/settings
@@ -74,7 +74,7 @@ type Opened struct {
 // implements (var _), so a method that drifts from its interface fails to compile there.
 type ProviderConfig interface {
 	// Open builds the provider from this configuration, reading each issuer's key set through
-	// keys or, for an issuer it reads in the background, itself, until ctx ends.
+	// keys, at boot or in the background until ctx ends, as that provider's boot contract requires.
 	Open(ctx context.Context, keys Keys) (Opened, error)
 	// ExchangeListings lists the provider's exchange identities from this configuration through
 	// its own constructor, without reading any issuer's key set, so its listings match Open's.

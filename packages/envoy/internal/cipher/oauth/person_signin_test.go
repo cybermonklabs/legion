@@ -48,10 +48,8 @@ const (
 	machineAudience = "https://broker.example/machines"
 )
 
-// signInFixture is an exchange fixture with the Google half and the person half configured: a
-// third issuer standing in for Google, the one fleet above listed, the device-flow client's
-// audience, and a recorder in place of the broker's sign-in table, so what the exchange handed
-// it is what this suite reads.
+// signInFixture adds Google's token helpers and a sign-in recorder to an exchange fixture.
+// The recorder keeps what the exchange hands it so the tests can read it back.
 type signInFixture struct {
 	*exchangeFixture
 	googleIssuer *oidctest.Issuer
@@ -75,8 +73,7 @@ type signInFixture struct {
 	replaced     map[string]bool
 }
 
-// newSignInFixture starts the Google issuer and builds a provider that takes a person's sign-in
-// on a machine of the one listed fleet.
+// newSignInFixture starts only Google and takes a person's sign-in on the listed fleet.
 func newSignInFixture(t *testing.T) *signInFixture {
 	t.Helper()
 	return newSignInFixtureAt(t, "")
@@ -87,41 +84,39 @@ func newSignInFixture(t *testing.T) *signInFixture {
 // tokens are still signed by the stand-in's key, which is all the exchange checks a signature by.
 func newSignInFixtureAt(t *testing.T, issuer string) *signInFixture {
 	t.Helper()
-	return newSignInFixtureAtWith(t, issuer, func(*oauth.Config) {})
+	return newSignInFixtureAtWith(t, issuer, withGoogle, func(*oauth.Config) {})
 }
 
-// newSignInFixtureWith is newSignInFixture with each change applied to its identity configuration
-// and adjust applied to the configuration last, so a test can give the exchange a project-access
-// check or entries of its own.
-func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
+// newSignInFixtureWith starts only the selected issuers, applies each identity change, and
+// applies adjust to the broker configuration last.
+func newSignInFixtureWith(t *testing.T, starts standIns, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureAtWith(t, "", adjust, changes...)
+	return newSignInFixtureAtWith(t, "", starts, adjust, changes...)
 }
 
-// newSignInFixtureAtWith is the fixture both of those build: its tokens carrying iss as their
-// issuer (newSignInFixtureAt), each change applied to its identity configuration and adjust
-// applied to the configuration last (newSignInFixtureWith).
-func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
+// newSignInFixtureAtWith also lets a test choose the spelling of Google's issuer claim.
+func newSignInFixtureAtWith(t *testing.T, iss string, starts standIns, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
-	issuerOf := oidctest.New(t)
-	googleKey := issuerOf.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
-	if err != nil {
-		t.Fatalf("Google keys: %v", err)
-	}
-	if iss == "" {
-		iss = issuerOf.URL()
-	}
-	f := &signInFixture{googleIssuer: issuerOf, googleKey: googleKey, issuer: iss, revoked: map[string]bool{}, moved: map[string]bool{},
+	var trusted issuer
+	f := &signInFixture{revoked: map[string]bool{}, moved: map[string]bool{},
 		otherAccount: map[string]bool{}, replaced: map[string]bool{}}
+	if starts&withGoogle != 0 {
+		f.googleIssuer, f.googleKey, trusted = startIssuer(t, "Google", "google-key", machineAudience)
+		if iss == "" {
+			iss = trusted.URL
+		}
+		trusted.URL, f.issuer = iss, iss
+	}
 	signIns := append([]func(*identities){
 		listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}),
 		func(id *identities) {
-			id.googleIssuer = issuer{URL: iss, Audience: machineAudience, Keys: googleKeys}
-			id.personAudience = deviceAudience
+			id.googleIssuer = trusted
+			if starts&withGoogle != 0 {
+				id.personAudience = deviceAudience
+			}
 		},
 	}, changes...)
-	f.exchangeFixture = newExchangeFixture(t, func(c *oauth.Config) {
+	f.exchangeFixture = newExchangeFixture(t, starts, func(c *oauth.Config) {
 		// The credential a trade mints, written in the exchange's own transaction as
 		// cmd/cipherd writes it, so the access token's row may name it.
 		c.Exchange.MachineCredentials = recordCredential
@@ -524,7 +519,7 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 // runs and nothing of the sign-in path is reachable.
 func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) { id.personAudience = "" })
+	f := newSignInFixtureWith(t, withGoogle, func(*oauth.Config) {}, func(id *identities) { id.personAudience = "" })
 	key := newKey(t)
 	status, body := f.exchange(t, signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
@@ -577,7 +572,7 @@ const approveBoxSession = "box-approve"
 
 func newApproveSignInFixture(t *testing.T) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+	return newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
 }
 
 func (f *signInFixture) approveTrade(t *testing.T, box *ecdsa.PrivateKey, ask bool) (int, map[string]any) {
@@ -828,7 +823,7 @@ func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
 
 func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(c *oauth.Config) {
+	f := newNarrowingFixture(t, withCluster|withGitHub|withGoogle, func(c *oauth.Config) {
 		c.Exchange.PersonSignIns = realSignIns
 		c.Approve = approveSettings()
 	})
@@ -886,7 +881,7 @@ func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 
 func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) {
 		c.Exchange.PersonSignIns = realSignIns
 		c.VerificationURL = ""
 	})
@@ -1022,7 +1017,7 @@ func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 // revoked, its read token introspects not live.
 func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withGoogle, func(*oauth.Config) {})
 	ctx := context.Background()
 	tokenURL := f.url + "/token"
 	box, holder := newKey(t), newKey(t)
@@ -1156,7 +1151,7 @@ func blockedPID(t *testing.T, f *fixture, blocker uint32, like string) uint32 {
 // trade commits while the revoke waits on the sign-in's row lock, once the revoke commits.
 func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withGoogle, func(*oauth.Config) {})
 	ctx := context.Background()
 	machineRead := func(t *testing.T) (token, credential, subject string) {
 		t.Helper()
@@ -1229,7 +1224,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 		notLive(t, token, "its sign-in was revoked")
 	})
 	t.Run("a person's, whose trade commits while the revoke waits on the sign-in's row", func(t *testing.T) {
-		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+		g := newNarrowingFixture(t, withGoogle, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
 		box := newKey(t)
 		g.exchanged(t, g.personTrade(t, narrowedBoxSession), box)
 		var signIn string
@@ -1310,14 +1305,9 @@ func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 // building the registry or oauth.New said.
 func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.ExchangeConfig)) error {
 	t.Helper()
-	issuerOf := oidctest.New(t)
-	issuerOf.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
-	if err != nil {
-		t.Fatalf("Google keys: %v", err)
-	}
+	_, _, trusted := startIssuer(t, "Google", "google-key", machineAudience)
 	id := identities{
-		googleIssuer:   issuer{URL: issuerOf.URL(), Audience: machineAudience, Keys: keys},
+		googleIssuer:   trusted,
 		personAudience: deviceAudience,
 		machines:       []google.GoogleEntry{{Account: signInMachine, Service: signInFleet}},
 	}

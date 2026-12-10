@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/oidc",
+        "@org_golang_x_sync//singleflight",
     ],
 )
 
@@ -40,8 +41,8 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],
-    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
-    # runner's module cache.
+    # Its boundary test reads the module's Go sources in the checkout (testcheckout) via
+    # textcheck.ModuleImports.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -57,9 +58,12 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/textcheck",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nkeys//:nkeys",
     ],

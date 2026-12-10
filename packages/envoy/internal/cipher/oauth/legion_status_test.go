@@ -77,7 +77,7 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	}
 	// One policy holds every entry, so one broker mints every row's token. NewSet refuses two
 	// entries that fix one session name, so each entry below fixes a name of its own.
-	f := newSignInFixtureWith(t, func(*oauth.Config) {}, listingWithReads(
+	f := newSignInFixtureWith(t, withCluster|withGitHub|withGoogle, func(*oauth.Config) {}, listingWithReads(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
 			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},

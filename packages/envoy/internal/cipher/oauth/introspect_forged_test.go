@@ -20,7 +20,7 @@ import (
 // store and answers its error, and this test fails (run by hand for the record of this change).
 func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")

@@ -38,7 +38,6 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 	const canary = "refresh-token-canary-9f3c"
 	for _, route := range []string{"automatic", "reused", "approved"} {
 		t.Run(route, func(t *testing.T) {
-			machine, enrollmentID, key, approver := newFixture(t)
 			tier := policy.TierAgent
 			if route == "approved" {
 				tier = policy.TierHuman
@@ -47,7 +46,7 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 			// served as that type at once: the policy refuses a type secret whose value it cannot
 			// decode (policy.ReasonValueMalformed), and the race needs it served.
 			ordinary := policytest.TypeValue(policy.TypeGoogleLogin)
-			retag(t, machine, policytest.Secret("RACED_LOGIN", fixtureOperator, tier, ordinary))
+			machine, enrollmentID, key, approver := newFixtureWithSecrets(t, append(fixtureSecrets(), policytest.Secret("RACED_LOGIN", fixtureOperator, tier, ordinary)))
 			minted := 0
 			machine.Minters = map[string]Minter{
 				policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {

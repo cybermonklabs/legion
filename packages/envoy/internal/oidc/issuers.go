@@ -70,9 +70,11 @@ type issuerEntry struct {
 // other read is made for that long, as DefaultKeysFailureSpacing spaces a key set NewKeys reads;
 // zero spaces nothing. The issuers' URLs are distinct, as the configuration that names them
 // refuses a repeated one; Key of a URL listed twice reads the first. options change when the set
-// reads an issuer's discovery document again after a failed read, as NewLazyVerifier's do, and
-// WithWaitArm arms each issuer's discovery read, its key-set reads and Boot's tries; with none the
-// set keeps this package's own timings and bounds.
+// reads an issuer's discovery document again after a failed read, as NewLazyVerifier's do,
+// WithWaitArm arms each issuer's discovery read, Boot's tries and the key-set reads of a key set
+// the set reads as NewKeys does, and WithKeysReader names the reader every entry discovers its key
+// set through; with none the set keeps this package's own timings and bounds and reads each key
+// set as NewKeys does.
 func NewIssuerSet(issuers []NamedIssuer, failureSpacing time.Duration, options ...LazyOption) *IssuerSet {
 	settings := lazyOptionsOf(options)
 	set := &IssuerSet{entries: make([]issuerEntry, 0, len(issuers))}
@@ -80,16 +82,39 @@ func NewIssuerSet(issuers []NamedIssuer, failureSpacing time.Duration, options .
 		set.entries = append(set.entries, issuerEntry{
 			issuer: issuer,
 			keys: newDiscovery(issuer.URL, func(ctx context.Context) (*Keys, error) {
-				keys, err := newKeys(ctx, issuer.URL, settings.arm)
+				var keys *Keys
+				var err error
+				if settings.keysReader != nil {
+					keys, err = settings.keysReader(ctx, issuer.URL)
+				} else {
+					keys, err = newKeys(ctx, issuer.URL, settings.arm)
+				}
 				if err != nil {
 					return nil, err
 				}
-				keys.FailureSpacing = failureSpacing
+				if keys.FailureSpacing != failureSpacing {
+					keys.FailureSpacing = failureSpacing
+				}
 				return keys, nil
 			}, settings),
 		})
 	}
 	return set
+}
+
+// WithKeysReader makes read the reader an issuer set (NewIssuerSet) discovers each issuer's key
+// set through, in place of NewKeys under the set's arm: every entry retains it and calls it on
+// each discovery attempt's own context, bounded by discoveryAttemptTimeout or by the set's arm, so
+// a provider can hand the set the boot's reader with its shared key cache and that cache's clock.
+// It may be called concurrently for different issuers. The set keeps the Keys it returns and
+// changes nothing of it but its FailureSpacing, and that only where it differs from the set's: a
+// returned cache must have no concurrent reader if the set must change its failure spacing. The
+// set's arm does not reach the key-set reads of a Keys read returns, which keep the bounds read
+// gave them. A nil read restores NewKeys under the set's arm. Every other constructor ignores it.
+func WithKeysReader(read func(ctx context.Context, issuer string) (*Keys, error)) LazyOption {
+	return func(d *lazyOptions) {
+		d.keysReader = read
+	}
 }
 
 // Key answers the key the issuer of the set whose URL is issuer publishes under kid for alg, from

@@ -210,10 +210,10 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	t.Cleanup(srv.Close)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
-	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}
+	pods, callers := ciphertest.ClusterVerifiers(t, issuer.URL(), launcherAPIAudience)
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}
 	rules := policytest.Current(t, memory.New())
-	provider := ciphertest.NewOAuthProvider(t, st, issuer)
+	provider := ciphertest.NewOAuthProvider(t, st, issuer, ciphertest.WithoutExchangeIdentities())
 	logins := &machine.Service{
 		Store: st, Enroll: enr, Policy: rules, Audience: srv.URL, Skew: time.Minute,
 		PendingTTL: 15 * time.Minute, CredentialLifetime: time.Hour, OAuth: provider, Replay: enr.Replay,
@@ -224,7 +224,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	api.Register(mux, api.Deps{
 		PublicURL:      srv.URL,
 		APIAccounts:    map[identity.Account]api.Account{ciphertest.ClusterAccount(t, ciphertest.APIAccount): ciphertest.Caller(t, ciphertest.APICaller)},
-		Callers:        ciphertest.ClusterCallers(t, issuer.URL(), launcherAPIAudience),
+		Callers:        callers,
 		Enroll:         enr,
 		Machine:        &requests.Machine{Store: st, Policy: rules, Audience: srv.URL, Skew: time.Minute},
 		MachineLogin:   logins,
@@ -374,7 +374,7 @@ var launcherPaths = []launcherPath{
 // credential on it, end with exactly one of them committed, fifty times over.
 func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster|withGoogle, func(*oauth.Config) {})
 	routes := newLauncherAPI(t, f.pool)
 	ctx := context.Background()
 
@@ -493,10 +493,10 @@ func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 	}
 
 	t.Run("a read token and a credential stored at once on one key end with one of them", func(t *testing.T) {
+		form := f.readPodForm(t)
+		form.Set("scope", oauthwire.ScopeRead)
 		for i := range 50 {
 			key := newKey(t)
-			form := f.readPodForm(t)
-			form.Set("scope", oauthwire.ScopeRead)
 			headers := http.Header{"DPoP": {dpopProof(t, key, f.url+"/token")}}
 			login := tokenLogin(t, key)
 			start := make(chan struct{})

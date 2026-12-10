@@ -53,7 +53,7 @@ func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string
 // the sign-in's credential is revoked, the grant is no longer live.
 func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Approve = approveSettings() })
 	key := newKey(t)
 	before := f.count(t, "oauth_access_tokens")
 	status, body := f.exchange(t, f.placeholderForm(t, "ada-box-1"), key)
@@ -119,7 +119,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 // is the one shape Dispatch serves on its approve routes alone.
 func TestAnApproveGrantNamesNoProject(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) {
 		c.Exchange.Projects = newFakeAccess()
 		c.Approve = approveSettings()
 	})
@@ -152,7 +152,7 @@ func TestAnApproveGrantNamesNoProject(t *testing.T) {
 func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 	t.Parallel()
 	roots := ""
-	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) {
 		c.Approve = approveSettings()
 		c.Approve.ProxyRoots = func() string { return roots }
 	})
@@ -195,7 +195,7 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	})
 	t.Run("a dev box's machine token", func(t *testing.T) {
 		t.Parallel()
-		f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+		f := newSignInFixtureWith(t, withNoIssuer, func(c *oauth.Config) { c.Approve = approveSettings() })
 		key := newKey(t)
 		form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-box-3")
 		form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
@@ -212,7 +212,7 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 		// An entry names its person with a project, which the exchange holds to Dispatch's answer.
 		access := newFakeAccess()
 		access.sees[person] = []string{project}
-		fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
+		fleet := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) {
 			c.Exchange.Projects = access
 			c.Approve = approveSettings()
 		}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person}))
@@ -241,7 +241,7 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 // first, so the refusal is not the one a dead or unknown token gets.
 func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve, c.DispatchSignIn = approveSettings(), true })
+	f := newSignInFixtureWith(t, withNoIssuer, func(c *oauth.Config) { c.Approve, c.DispatchSignIn = approveSettings(), true })
 	key := newKey(t)
 	signIn := f.signInToken(t, key, person, []string{oauthwire.ScopePerson})
 	traded := f.exchanged(t, exchangeForm(signIn, oauthwire.SubjectTokenTypeAccessToken, "ada-signin-1"), key)
@@ -267,7 +267,7 @@ func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 // the one a sign-in holding none gets.
 func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Approve = approveSettings() })
 	box := newKey(t)
 	if status, body := f.exchange(t, f.placeholderForm(t, "ada-box-read"), box); status != http.StatusOK {
 		t.Fatalf("the sign-in's first placeholder trade = %d %v; want 200", status, body)
@@ -306,7 +306,7 @@ func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 // placeholder, and the delete of the sign-in's credential removes the grant made from it.
 func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Approve = approveSettings() })
 	ctx := context.Background()
 	grants := oauthstore.ApproveGrants{Store: oauthstore.New(f.pool)}
 	trade := func(session string) (string, oauthstore.MintedGrant) {
@@ -383,7 +383,7 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 // naming the session, whom it took the name from and who has it now.
 func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 	// Not parallel: logtest.SetDefault
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session, holder = "ada-box-paired", "account:system:serviceaccount:legion:earlier"
 	ctx := context.Background()
 	if _, err := f.store.BindSession(ctx, session, holder, false, time.Now().Add(time.Hour)); err != nil {
@@ -407,7 +407,7 @@ func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 // lasts, an identity paired with no other is refused the name.
 func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session = "ada-box-held"
 	ctx := context.Background()
 	status, body := f.exchange(t, f.placeholderForm(t, session), newKey(t))
@@ -437,7 +437,7 @@ func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
 // expires index, and keeps a live one, so the table does not grow with every review ever made.
 func TestTheSweepDeletesApproveGrantsThatHaveEnded(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f := newSignInFixtureWith(t, withGoogle, func(c *oauth.Config) { c.Approve = approveSettings() })
 	ctx := context.Background()
 	grantID := func(session string) string {
 		t.Helper()

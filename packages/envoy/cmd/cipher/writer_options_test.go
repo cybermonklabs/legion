@@ -36,7 +36,7 @@ func (r *recordingTB) recorded() []string {
 // the test on the store's first use rather than reaching a real cloud. Control: with the store
 // armed, the same form lists the store.
 func TestAStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: awstest.Use calls t.Setenv, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
 	rec := &recordingTB{TB: t}
@@ -58,7 +58,7 @@ func TestAStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
 // which the failing options (gcptest.Failing) answer by failing the test, never through Google's
 // own lookups. Control: with the store armed, the same form lists the store.
 func TestAGCPStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at writer_options_test.go:65); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: t.Setenv changes the process environment, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 	home := t.TempDir()

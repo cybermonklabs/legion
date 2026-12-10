@@ -20,7 +20,7 @@ import (
 // at (docs/testing.md, "A test in the broker's requests, api or cmd/cipherd package runs beside the
 // others").
 //
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+// TestMain parses the command line after setting this default, so an explicit -parallel wins.
 const cipherdTestParallelism = 4
 
 // Test requests share an owned pool, so closing an unrelated httptest server cannot retire its
@@ -30,13 +30,19 @@ var (
 	brokerHTTP      = &http.Client{Transport: brokerTransport}
 )
 
-// TestMain sets the package's default parallelism, then removes built binaries and closes the
+// TestMain sets the package's default -parallel (cipherdTestParallelism) and waits for selected
+// early builds before cmdtest.Run removes the binaries the package's tests built, then closes the
 // process-owned HTTP pool after all tests return.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := cmdtest.Main(m)
+	flag.Parse()
+	code := cmdtest.Run(func() int {
+		waitCipherdEarlyBuilds = startCipherdEarlyBuilds()
+		defer waitCipherdEarlyBuilds()
+		return m.Run()
+	})
 	brokerTransport.CloseIdleConnections()
 	os.Exit(code)
 }

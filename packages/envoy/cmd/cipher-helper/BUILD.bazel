@@ -41,6 +41,7 @@ go_test(
     name = "cipher-helper_test",
     srcs = [
         "brokerurl_test.go",
+        "builds_test.go",
         "helperversion_test.go",
         "install_child_test.go",
         "install_test.go",

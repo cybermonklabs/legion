@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEnrollPodProvesTheKeyItKeeps: a role's key directory already holds the key.pem `agent-secrets
@@ -60,24 +63,25 @@ func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
 
 // TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter: enroll --pod against the
 // real broker while the key set of the issuer that signed the pod's token cannot be read. The
-// broker answers the token login 503 ISSUER_UNAVAILABLE with Retry-After: 5, the spacing of its
-// reads of a key set that failed, and the command waits it out: its next login leaves no sooner
-// than 5 s after the broker answered the first, so it reaches the broker no sooner than 5 s after
-// the first did. The set is served again 6 s after it failed, and the command completes: the
-// broker holds the enrollment it printed, and no refusal is left in enrollment.error. It runs on
-// the wall clock, which the broker's spacing of its reads of the set runs on too.
+// broker answers two token logins 503 ISSUER_UNAVAILABLE with Retry-After: 5, the spacing of its
+// reads of a key set that failed. The command and the key set share a fake clock: each next login
+// leaves no sooner than the Retry-After its preceding answer advertised. The set is served again
+// during the second wait, and the command completes: the broker holds the enrollment it printed,
+// and no refusal is left in enrollment.error.
 func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv), and it replaces http.DefaultTransport, which the command's broker client sends through (newClient leaves its Transport unset).
-	rig := ciphertest.NewRig(t)
+	// Not parallel: t.Setenv changes AGENT_SECRETS_URL, and http.DefaultTransport is replaced under newClient's tlstimeout.Transport.
+	fake := clocktest.New(time.Now())
+	rig := ciphertest.NewRig(t, ciphertest.WithKeysClock(fake.Now))
 	t.Setenv("AGENT_SECRETS_URL", rig.URL)
 	out := filepath.Join(t.TempDir(), "keys")
 	tokenFile := writePodToken(t, rig.MintAccountPodToken(t, ciphertest.DaemonAccount, uuid.NewString(), time.Hour))
 
 	// Each token login the command sends: when it left, when its answer came back, and the
-	// answer's status.
+	// answer's status and unmodified Retry-After header.
 	type login struct {
 		sent, answered time.Time
 		status         int
+		retryAfter     string
 	}
 	var mu sync.Mutex
 	var logins []login
@@ -86,11 +90,12 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 		if r.Method != http.MethodPost || r.URL.String() != rig.URL+"/v1/launcher-credentials/token" {
 			return base.RoundTrip(r)
 		}
-		sent := time.Now()
+		sent := fake.Now()
 		resp, err := base.RoundTrip(r)
-		each := login{sent: sent, answered: time.Now()}
+		each := login{sent: sent, answered: fake.Now()}
 		if err == nil {
 			each.status = resp.StatusCode
+			each.retryAfter = resp.Header.Get("Retry-After")
 		}
 		mu.Lock()
 		logins = append(logins, each)
@@ -100,28 +105,50 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	t.Cleanup(func() { http.DefaultTransport = base })
 
 	rig.FailPodKeys(http.StatusServiceUnavailable)
-	restore := time.AfterFunc(6*time.Second, func() { rig.FailPodKeys(0) })
-	t.Cleanup(func() { restore.Stop() })
-	var stdout, stderr strings.Builder
-	if code := cmdEnrollPod("legion-daemon", tokenFile, out, podProjects{}, &stdout, &stderr); code != 0 {
-		t.Fatalf("enroll --pod through an unreadable key set = exit %d, stderr %q; want it to wait the outage out and enrol", code, stderr.String())
+	// startEnrolPod registers its stop-and-join after the http.DefaultTransport restore above, so
+	// the run has returned before the recorder is taken away, on a failure as on a pass.
+	enrol := startEnrolPod(t, fake, "legion-daemon", tokenFile, out)
+	// As enrolPodOnFakeClock does, wait for an arm or an exit before moving the fake. This
+	// row keeps legion-daemon, not that driver's stand-in broker's k8s-session service.
+	for i := range 2 {
+		until := testwait.Until(t, "the broker's Retry-After wait to arm on the pod clock", func() (time.Time, bool) {
+			select {
+			case <-enrol.done:
+				t.Fatalf("enroll --pod exited %d before Retry-After wait %d, stderr %q", enrol.code, i+1, enrol.stderr.String())
+			default:
+			}
+			armed := fake.Armed()
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
+		if i == 1 {
+			rig.FailPodKeys(0)
+		}
+		fake.Set(until)
+	}
+	testwait.Receive(t, "enroll --pod to complete after both broker Retry-After waits", enrol.done)
+	if enrol.code != 0 {
+		t.Fatalf("enroll --pod through an unreadable key set = exit %d, stderr %q; want it to wait the outage out and enrol", enrol.code, enrol.stderr.String())
 	}
 
 	mu.Lock()
 	sentLogins := append([]login(nil), logins...)
 	mu.Unlock()
-	if len(sentLogins) < 2 || sentLogins[0].status != http.StatusServiceUnavailable || sentLogins[len(sentLogins)-1].status != http.StatusOK {
-		t.Fatalf("the command's token logins = %+v; want the broker's 503 first, and its 200 last", sentLogins)
+	if len(sentLogins) != 3 || sentLogins[0].status != http.StatusServiceUnavailable || sentLogins[1].status != http.StatusServiceUnavailable || sentLogins[2].status != http.StatusOK {
+		t.Fatalf("the command's token logins = %+v; want exactly two 503 answers, then one 200", sentLogins)
 	}
 	for i, each := range sentLogins[:len(sentLogins)-1] {
-		if each.status != http.StatusServiceUnavailable {
-			t.Fatalf("token login %d was answered %d before the last, want 503 while the key set could not be read", i+1, each.status)
+		seconds, err := strconv.Atoi(each.retryAfter)
+		if err != nil || seconds != 5 {
+			t.Fatalf("token login %d advertised Retry-After %q (%v), want the key set's 5 s failure spacing", i+1, each.retryAfter, err)
+		}
+		if gap, wait := sentLogins[i+1].sent.Sub(each.answered), time.Duration(seconds)*time.Second; gap < wait {
+			t.Fatalf("token login %d left %s after the preceding 503 advertised Retry-After: %s, want no sooner than %s on the fake clock", i+2, gap, each.retryAfter, wait)
 		}
 	}
-	if gap := sentLogins[1].sent.Sub(sentLogins[0].answered); gap < 5*time.Second {
-		t.Fatalf("the second token login left %s after the broker answered the first 503 with Retry-After: 5, want no sooner than 5 s", gap)
-	}
-	id := strings.TrimSpace(stdout.String())
+	id := strings.TrimSpace(enrol.stdout.String())
 	var thumbprint string
 	if err := rig.Store.Pool.QueryRow(context.Background(), `select thumbprint from enrollments where id=$1 and revoked_at is null`, id).
 		Scan(&thumbprint); err != nil {

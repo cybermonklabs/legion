@@ -124,7 +124,7 @@ func (c noWaitClock) WithDeadline(_ context.Context, at time.Time) (context.Cont
 // exitRenewRefused so the worker shim can stop instead of restarting a renewer whose enrollment
 // has ended.
 func TestRenewSendsThePodsCurrentToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 // terminal set (here an iat-skewed PROOF_INVALID) reaches the retry wait, production's first
 // backoff of 2 s, rather than exit 76.
 func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	var mu sync.Mutex
 	var bodies [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +235,7 @@ func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
 // The loop's clock fails the test at any wait (noWaitClock), so a terminal code that regresses to
 // a retry fails at once, and the fake under it was never armed nor moved.
 func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -270,7 +270,7 @@ func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
 // TestRenewRetriesEveryOtherRefusal: a refusal outside the terminal set keeps the retry backoff.
 // Each retry waits production's backoff, 2 s and then 4 s.
 func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -371,7 +371,7 @@ func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 // is a local transient error and starts the retry wait, printed as an ERROR naming the enrollment;
 // it never makes a second, bodyless request.
 func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -633,7 +633,7 @@ func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 // stand-in's 200, which the loop takes as a renewal: the wait it arms next is the lease's renewal
 // step, a third of the hour, and no retry wait.
 func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	fixture := unreadablekeysettest.Read(t).JSONRoute
 	for _, row := range []struct {
 		name       string

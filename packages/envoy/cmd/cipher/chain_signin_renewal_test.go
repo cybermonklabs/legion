@@ -279,7 +279,7 @@ func TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession(t *testing.T) {
 // with the helper's session, else with the machine session the cache holds, writes no line about
 // it, and registers nothing.
 func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at chain_signin_renewal_test.go:296); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: t.Setenv changes the process environment, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, row := range []struct {
 		name     string
 		signedBy string

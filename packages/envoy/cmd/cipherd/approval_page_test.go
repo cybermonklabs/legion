@@ -65,21 +65,46 @@ const (
 	carol                   = "carol@example.com"
 )
 
-func newApprovalFixture(t *testing.T) approvalFixture {
+type approvalFixtureSetup struct {
+	sharedKey   bool
+	secretsFile string
+}
+
+// withSharedApprovalKey uses the pod key for sign-in on this test's own issuer, for a test that
+// checks no sign-in token against a distinct key: both keys are published in that issuer's JWKS.
+func withSharedApprovalKey(s *approvalFixtureSetup) { s.sharedKey = true }
+
+// withApprovalSecrets supplies the actual store without first writing the default fixture file.
+func withApprovalSecrets(file string) func(*approvalFixtureSetup) {
+	return func(s *approvalFixtureSetup) { s.secretsFile = file }
+}
+
+func newApprovalFixture(t *testing.T, options ...func(*approvalFixtureSetup)) approvalFixture {
 	t.Helper()
+	var setup approvalFixtureSetup
+	for _, option := range options {
+		option(&setup)
+	}
 	issuer := oidctest.New(t)
 	f := approvalFixture{
 		binary: buildBroker(t), issuer: issuer,
-		podKey:    issuer.PublishKey(t, "pod-key"),
-		signInKey: issuer.PublishKey(t, "signin-key"),
-		secrets:   filepath.Join(t.TempDir(), "memory-secrets.json"),
+		podKey:  issuer.PublishKey(t, "pod-key"),
+		secrets: setup.secretsFile,
+	}
+	if setup.sharedKey {
+		f.signInKey = f.podKey
+	} else {
+		f.signInKey = issuer.PublishKey(t, "signin-key")
 	}
 	ciphertest.SignIn(issuer, f.signInKey)
-	content := `{"secrets": [
-		{"name": "` + testSecretsPrefix + `ada-deploy-key", "tags": {"owner": "` + ada + `", "tier": "human"}, "value": "` + approvalSecretValue + `"}
-	]}`
-	if err := os.WriteFile(f.secrets, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
+	if f.secrets == "" {
+		f.secrets = filepath.Join(t.TempDir(), "memory-secrets.json")
+		content := `{"secrets": [
+			{"name": "` + testSecretsPrefix + `ada-deploy-key", "tags": {"owner": "` + ada + `", "tier": "human"}, "value": "` + approvalSecretValue + `"}
+		]}`
+		if err := os.WriteFile(f.secrets, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.clientFile = signInClientSecretFile(t)
 	return f
@@ -263,7 +288,7 @@ func (f *front) route(t *testing.T, p *brokerProcess) {
 // a third start of the binary.
 func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	t.Parallel()
-	f := newApprovalFixture(t)
+	f := newApprovalFixture(t, withSharedApprovalKey)
 	databaseURL := storetest.URL(t)
 	public := newFront(t)
 	broker := f.start(t, databaseURL, public.URL, f.signInEnv()...)
@@ -672,7 +697,8 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// Three processes on a database of their own behind one public URL, as replicas sit
 		// behind a load balancer, and the row routes each step to the process it names.
 		shared := storetest.URL(t)
-		replicas := newFront(t)
+		replicas := public
+		defer public.route(t, broker)
 		first := f.start(t, shared, replicas.URL, f.signInEnv()...)
 		second := f.start(t, shared, replicas.URL, f.signInEnv()...)
 

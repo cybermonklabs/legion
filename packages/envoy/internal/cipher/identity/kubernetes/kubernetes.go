@@ -59,6 +59,10 @@ type Config struct {
 	// issuers' tokens the broker takes, or neither, in which case no pod can enroll. Held in the
 	// order given.
 	Issuers []oidc.NamedIssuer
+	// KeysFor reads each issuer's key set on that discovery attempt's context. Open supplies the
+	// boot's reader; a direct constructor may supply a shared cache or its owned clock. Nil uses
+	// oidc.NewKeys, with the same parallel, nonfatal discovery.
+	KeysFor identity.Keys
 	// BROKER_K8S_OIDC_AUDIENCE: the audiences a projected service-account token of a cluster
 	// BROKER_K8S_OIDC_ISSUER names may carry for the broker to take it, one or more, separated by
 	// white space (spaces, tabs or line feeds), such as agent-secrets, or example-pod-new
@@ -239,7 +243,7 @@ func New(c Config) (*Provider, error) {
 		// The token login gives a token answered 503 its address's request back, so while an
 		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
 		// of the issuer's tokens to one read of its key set in 5 seconds.
-		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing), c.Issuers)
+		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing, oidc.WithKeysReader(c.KeysFor)), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
 		if !slices.Contains(c.Issuers, issuer) {

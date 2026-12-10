@@ -41,7 +41,7 @@ func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 // key, nothing is minted and no access token is stored.
 func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	grant := mintedGrant("test-scope", time.Now().Add(15*time.Minute))
 	pod := newKey(t)
 	minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, pod))
@@ -78,7 +78,7 @@ func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 // one grant write two lines, each the hash of its own token.
 func TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken(t *testing.T) {
 	// Not parallel: logtest.SetDefault
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	logged := capturedLog(t)
 	grant := mintedGrant(oauthwire.ScopeApprove, time.Now().Add(15*time.Minute))
 	pod := newKey(t)

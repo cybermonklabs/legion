@@ -109,7 +109,7 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 // directory's path nor the key's bytes are printed or recorded in enrollment.error. A key.pem
 // that holds a key is still the key the enrolment keeps.
 func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:153).
+	// Not parallel: t.Setenv changes the process environment.
 	const secret = "hunter2pw-outdir-3a9e42"
 	leaked := []string{secret, "hunter2pw-keybytes-1e8f60", "x509:", "asn1:"}
 	for _, row := range []struct {
@@ -193,7 +193,7 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 // JSON, is refused in fixed text naming --pod-token-file, never in the decoder's words about the
 // token, and the token is not printed. A token whose claims name a pod still enrols.
 func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:208).
+	// Not parallel: t.Setenv changes the process environment.
 	enc := base64.RawURLEncoding
 	header := enc.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 	for _, row := range []struct {
@@ -233,7 +233,7 @@ func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
 // WordsNotPrinted beside one that carries a credential, where whoever answers can repeat that
 // credential in any text of its answer. The credential itself is never printed or recorded.
 func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:265).
+	// Not parallel: t.Setenv changes the process environment.
 	const credential = "tokuser9f3:hunter2pw-broker-2c6d"
 	for _, route := range []string{"/v1/launcher-credentials/token", "/v1/enrollments"} {
 		for _, clean := range []bool{false, true} {
@@ -305,7 +305,7 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 // directory's path. A directory that takes the record holds the refusal, with no such line: the
 // control.
 func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:327).
+	// Not parallel: t.Setenv changes the process environment.
 	const secret = "hunter2pw-recorddir-5c2a71"
 	for _, blocked := range []bool{true, false} {
 		name := "a directory where the record goes"
@@ -352,7 +352,7 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 // directory's path. An earlier refusal that can be removed is removed, with no such line: the
 // control.
 func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:380).
+	// Not parallel: t.Setenv changes the process environment.
 	const secret = "hunter2pw-removedir-8e6b14"
 	for _, blocked := range []bool{true, false} {
 		name := "a directory that is not empty where the earlier refusal is"

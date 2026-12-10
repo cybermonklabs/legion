@@ -208,7 +208,10 @@ func TestAnotherClaimOfTheSameServiceCannotCancel(t *testing.T) {
 // it, and another person's session is refused.
 func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// Each box's login opens through the device grant and is approved on Dispatch's route, and
+	// nobody signs in on a page; nothing here trades an external token either, so the broker builds
+	// no page and the provider has no identity registry of its own.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, nil)
 	boxOne, keyOne := ts.mintLauncherCredential(t, testApprover, "example-host-one")
 	boxTwo, keyTwo := ts.mintLauncherCredential(t, testApprover, "example-host-two")
 	elsewhere, keyElsewhere := ts.mintLauncherCredential(t, "bob@example.com", "example-host-bob")

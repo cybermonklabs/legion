@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,12 +23,13 @@ import (
 // revokes it (RevokeGrant), the enrollment is revoked, an adoption moves the grant to another
 // enrollment, the grant expires, or the enrollment's lease lapses, each committed before the minter
 // returns. Two more hold a writer open past the mint, so the release's last check must wait for
-// it: a revoke written and not yet committed, and a lock on the grant's row held until the grant
-// has expired, which the check must compare with the clock once it holds the row, not with when
-// its transaction began. The revoke in flight runs once more on a pool whose transactions begin at
-// REPEATABLE READ unless they name a level, where a check that took the pool's default would fail
-// its lock with 40001 once the revoke committed. Each answers ErrGrantNotLive with no value and no
-// grant.used row.
+// it: a revoke written and not yet committed, and a lock on the grant's row. Once the check waits
+// behind that lock, the lock's writer sets the grant to expire at the clock's moment, and commits
+// once that moment has passed. The check must compare the expiry with the clock once it holds the
+// row, not with when its transaction or its statement began. The revoke in flight runs once more
+// on a pool whose transactions begin at REPEATABLE READ unless they name a level, where a check
+// that took the pool's default would fail its lock with 40001 once the revoke committed. Each
+// answers ErrGrantNotLive with no value and no grant.used row.
 //
 // Control, in the test: with nothing changed during the mint, the same release answers its one
 // value and writes its one row.
@@ -85,10 +87,9 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 						err = hold(ctx, `update grants set revoked_at=now(), revoked_by='human:`+fixtureOperator+`' where id=$1`)
 					case "expiry while the row is held":
 						// FOR NO KEY UPDATE, the lock a revoke's own update takes: a key check of
-						// the grant passes it, so the release waits at its last check alone.
-						if _, err = m.Store.Pool.Exec(ctx, `update grants set expires_at=clock_timestamp()+interval '1 second' where id=$1`, grantID); err == nil {
-							err = hold(ctx, `select 1 from grants where id=$1 for no key update`)
-						}
+						// the grant passes it, so the release waits at its last check alone. The
+						// test sets the grant's expiry in this writer once the release waits.
+						err = hold(ctx, `select 1 from grants where id=$1 for no key update`)
 					}
 					if err != nil {
 						return secrets.Minted{}, err
@@ -119,6 +120,7 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					// The release answers before it waits only where nothing makes it wait, so the
 					// wait is read beside its answer, and the writer commits either way.
 					pid := tx.Conn().PgConn().PID()
+					var waiters []int32
 					waited := testwait.Until(t, "the release to wait behind the open writer, or answer", func() (bool, bool) {
 						select {
 						case a := <-done:
@@ -126,12 +128,33 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 							return false, true
 						default:
 						}
-						return true, len(storetest.LockWaitersBehind(t, m.Store.Pool, pid)) > 0
+						waiters = storetest.LockWaitersBehind(t, m.Store.Pool, pid)
+						return true, len(waiters) > 0
 					})
 					if waited && change == "expiry while the row is held" {
+						if len(waiters) != 1 {
+							t.Fatalf("expiry while the row is held: backends waiting behind %d = %v; want the release alone", pid, waiters)
+						}
+						// The writer sets the expiry only now that the release waits behind it, at
+						// the database clock's moment. So the expiry follows the start of the
+						// release's last transaction and of its waiting statement, however long the
+						// release took to reach them. The expiry is the writer's own until it
+						// commits, so the writer reads it back and waits for the clock to pass it.
+						if _, err := tx.Exec(t.Context(), `update grants set expires_at=clock_timestamp() where id=$1`, grantID); err != nil {
+							t.Fatalf("expiry while the row is held: set the grant's expiry in the open writer: %v", err)
+						}
+						var xactStart, queryStart, expiresAt time.Time
+						if err := tx.QueryRow(t.Context(), `select a.xact_start, a.query_start, g.expires_at
+							from pg_stat_activity a, grants g where a.pid=$1 and g.id=$2`, waiters[0], grantID).Scan(&xactStart, &queryStart, &expiresAt); err != nil {
+							t.Fatalf("expiry while the row is held: read the blocked release's transaction and query starts: %v", err)
+						}
+						if !xactStart.Before(expiresAt) || !queryStart.Before(expiresAt) {
+							t.Fatalf("expiry while the row is held: blocked release backend %d xact_start=%s query_start=%s; want both before expires_at=%s", waiters[0], xactStart, queryStart, expiresAt)
+						}
+						t.Logf("expiry while the row is held: blocked release backend %d xact_start=%s query_start=%s expires_at=%s", waiters[0], xactStart, queryStart, expiresAt)
 						testwait.Until(t, "the grant to expire while the release waits for its row", func() (struct{}, bool) {
 							var past bool
-							if err := m.Store.Pool.QueryRow(t.Context(), `select clock_timestamp() > expires_at from grants where id=$1`, grantID).Scan(&past); err != nil {
+							if err := tx.QueryRow(t.Context(), `select clock_timestamp() > expires_at from grants where id=$1`, grantID).Scan(&past); err != nil {
 								t.Fatalf("read the grant's expiry: %v", err)
 							}
 							return struct{}{}, past

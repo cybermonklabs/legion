@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -273,9 +274,18 @@ func (w *approvingWriter) Write(p []byte) (int, error) {
 // actor a person's sign-in presents.
 func forceMetadataMachine(t *testing.T) {
 	t.Helper()
+	selectMetadataIdentity(t)
+	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+}
+
+// selectMetadataIdentity sets the machine identity and its audience without starting a server. A
+// caller that starts no metadata server still points GCE_METADATA_HOST at an address of the
+// test's own, such as testport.Refused(t), so a regression that asks the metadata server reaches
+// no real one.
+func selectMetadataIdentity(t *testing.T) {
+	t.Helper()
 	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
 	t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
-	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 }
 
 // TestLoginTradesUnderThePersonsOwnSessionName: login's first trade is the one the broker binds
@@ -285,6 +295,7 @@ func forceMetadataMachine(t *testing.T) {
 func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const person = "ada@example.com"
+	signingKey := oidctest.NewKey(t, "google-key")
 	for _, machineSession := range []string{"", "machine-of-this-box"} {
 		name := "with AGENT_SECRETS_SESSION unset"
 		if machineSession != "" {
@@ -292,7 +303,7 @@ func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			broker := newLoginBroker(t)
-			issuer := loginIssuer(t, person)
+			issuer := loginIssuerWithKey(t, person, signingKey)
 			keyDir := t.TempDir()
 			t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 			t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
@@ -503,15 +514,32 @@ func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
 // client's own secret in a file as the deployment gives it.
 func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 	t.Helper()
-	const deviceStem = "example-device-"
-	const clientID, clientSecret = deviceStem + "client", deviceStem + "secret"
+	return loginIssuerWithKey(t, person, oidctest.NewKey(t, "google-key"))
+}
+
+// loginIssuerWithKey keeps each device flow independent while sharing its signing key.
+func loginIssuerWithKey(t *testing.T, person string, key *oidctest.Key) *oidctest.Issuer {
+	t.Helper()
+	clientID, clientSecret := loginClient(t)
 	issuer := oidctest.New(t)
-	issuer.EnableDeviceFlow(issuer.PublishKey(t, "google-key"), clientID, clientSecret)
+	issuer.Publish(key)
+	issuer.EnableDeviceFlow(key, clientID, clientSecret)
 	issuer.SignInByDefault(map[string]any{"sub": person, "email": person, "email_verified": true})
 	t.Setenv(cipherclient.SignInIssuerVar, issuer.URL())
+	return issuer
+}
+
+// loginClient configures the device client without starting an issuer a refusal never reaches. A
+// caller that starts no issuer still points SignInIssuerVar at an address of the test's own, such
+// as testport.Refused(t), so a regression that asks the issuer reaches no real one, Google's
+// default among them.
+func loginClient(t *testing.T) (string, string) {
+	t.Helper()
+	const deviceStem = "example-device-"
+	const clientID, clientSecret = deviceStem + "client", deviceStem + "secret"
 	t.Setenv(cipherclient.SignInClientIDVar, clientID)
 	t.Setenv(cipherclient.SignInClientSecretFileVar, writeLoginFile(t, "client-secret", clientSecret))
-	return issuer
+	return clientID, clientSecret
 }
 
 // signInForTest sets up a sign-in without waiting the device-code poll's minimum interval.
@@ -692,7 +720,13 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			broker := newLoginBroker(t)
 			broker.settings = storeSettings("gcp", row.audience)
-			issuer := loginIssuer(t, "ada@example.com")
+			var issuer *oidctest.Issuer
+			if row.audience != "" {
+				issuer = loginIssuer(t, "ada@example.com")
+			} else {
+				loginClient(t)
+				t.Setenv(cipherclient.SignInIssuerVar, "http://"+testport.Refused(t))
+			}
 			metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 
 			t.Setenv("HOME", t.TempDir())
@@ -738,6 +772,7 @@ func (observe loginPromptObserver) Write(p []byte) (int, error) {
 
 // TestLoginWithApproveFollowsTheStateTable drives the CLI against an issuer and a scripted broker.
 func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
+	// Not parallel: t.Setenv changes the process environment, run installs signal.NotifyContext, and the rows replace approvePollInterval, signInTimeout and clientConfig.
 	const (
 		person         = "person@example.com"
 		code           = "WXYZ-2345"
@@ -754,6 +789,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		return loginTokenAnswer(map[string]any{"approve_request": map[string]any{"state": name}})
 	}
 	hang := loginTrade(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	signingKey := oidctest.NewKey(t, "google-key")
 	for _, row := range []struct {
 		name                         string
 		polls                        []loginTrade
@@ -765,6 +801,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
 		earlier                      bool
+		waitRunsOut                  bool
 	}{
 		{
 			name: "opening", polls: []loginTrade{
@@ -782,7 +819,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
 		}, approved}, stdout: sessions, page: answerPage},
 		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
-		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true},
+		{name: "the wait runs out", exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true, waitRunsOut: true},
 		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
 		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -826,6 +863,20 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				brokerCode = code
 			}
 			var script []loginTrade
+			polls := row.polls
+			var releasePoll chan struct{}
+			if row.waitRunsOut {
+				releasePoll = make(chan struct{})
+				polls = []loginTrade{func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-r.Context().Done():
+					case <-releasePoll:
+						// If login ignores its timeout, cleanup releases the hung request with
+						// a terminal answer before waiting for the command to stop.
+						state("expired")(w, r)
+					}
+				}}
+			}
 			switch {
 			case row.googleFails:
 			case row.ordinary, row.older:
@@ -835,12 +886,17 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					"approve_request": map[string]any{
 						"state": "pending", "code": brokerCode, "expires_at": expiresAt, "verification_uri": verificationURI,
 					},
-				})}, row.polls...)
+				})}, polls...)
 			}
 			broker := newLoginBroker(t, script...)
 			t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
-			forceMetadataMachine(t)
-			issuer := loginIssuer(t, person)
+			if !row.googleFails {
+				forceMetadataMachine(t)
+			} else {
+				selectMetadataIdentity(t)
+				t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
+			}
+			issuer := loginIssuerWithKey(t, person, signingKey)
 
 			store := cipherclient.SignIns(os.Getenv)
 			var earlierKey string
@@ -884,7 +940,32 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					}
 				})
 			}
-			if exit := run(args, &stdout, io.MultiWriter(&stderr, google, observe)); exit != row.exit {
+			call := func() int { return run(args, &stdout, io.MultiWriter(&stderr, google, observe)) }
+			var exit int
+			if row.waitRunsOut {
+				completed := make(chan int, 1)
+				stopped := make(chan struct{})
+				t.Cleanup(func() {
+					close(releasePoll)
+					<-stopped
+				})
+				go func() {
+					defer close(stopped)
+					completed <- call()
+				}()
+				// A hang guard of the row's own: 20 s is far above the row's 4 s signInTimeout on a
+				// loaded machine, and below the client's 30 s callTimeout
+				// (internal/cipherclient/environment.go), so when it fires login still holds its
+				// hanging poll, which cleanup's close(releasePoll) answers expired, and login stops.
+				const hangGuard = 20 * time.Second
+				var came bool
+				if exit, came = testwait.Within(completed, hangGuard); !came {
+					t.Fatalf("login --approve did not return within %s although its sign-in timeout was %s, so the timeout did not end its hanging poll", hangGuard, signInTimeout)
+				}
+			} else {
+				exit = call()
+			}
+			if exit != row.exit {
 				t.Fatalf("login exit = %d, want %d (stderr %q)", exit, row.exit, stderr.String())
 			}
 
@@ -978,6 +1059,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 
 // TestLoginWithApproveTakesNoArgument distinguishes a known boolean flag from an unknown flag.
 func TestLoginWithApproveTakesNoArgument(t *testing.T) {
+	// Not parallel: t.Setenv changes HOME, and run replaces clientConfig.
 	t.Setenv("HOME", t.TempDir())
 	t.Cleanup(func() { clientConfig = nil })
 	var stderr bytes.Buffer
@@ -1014,6 +1096,7 @@ func TestTheSignInKeyPrintsInTheFixturesShortForm(t *testing.T) {
 
 // TestTheApproveWaitPollsEveryFiveSecondsByDefault pins the interval without sleeping.
 func TestTheApproveWaitPollsEveryFiveSecondsByDefault(t *testing.T) {
+	// Not parallel: it reads approvePollInterval, which the login state-table rows replace.
 	if approvePollInterval != 5*time.Second {
 		t.Fatalf("approvePollInterval = %v, want 5s", approvePollInterval)
 	}

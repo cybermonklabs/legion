@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -661,7 +662,8 @@ func TestTheBarrierIsAStream(t *testing.T) {
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	adminNC, js := r.admin(t)
-	r.makeStreams(t, 1, 16, 2)
+	// Only the notification stream is made: the row reads no bucket of the operator's grant.
+	testnats.CreateStreamOn(t, adminNC, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, MaxConsumers: 2})
 	for _, name := range []string{"session-a", "session-b"} {
 		_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckExplicitPolicy})
 		require.NoError(t, err)

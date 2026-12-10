@@ -241,6 +241,12 @@ func TestTheAgentSecretsBinaryLinksItsListedModules(t *testing.T) {
 	}
 }
 
+var promptBuildTargets = []struct{ goos, goarch string }{{"windows", "amd64"}, {"freebsd", "amd64"}, {"linux", "386"}}
+
+func promptBuildCommand(goos, goarch string) cmdtest.Command {
+	return cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)}
+}
+
 // TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds agent-secrets for targets the release does
 // not ship and the README says build without the value prompt, a value piped in standing for it:
 // Windows, FreeBSD, and a 32-bit Linux architecture. Each target is a build of its own:
@@ -249,10 +255,10 @@ func TestTheAgentSecretsBinaryLinksItsListedModules(t *testing.T) {
 // once.
 func TestTheAgentSecretsBinaryBuildsWithoutThePrompt(t *testing.T) {
 	t.Parallel()
-	for _, target := range []struct{ goos, goarch string }{{"windows", "amd64"}, {"freebsd", "amd64"}, {"linux", "386"}} {
+	for _, target := range promptBuildTargets {
 		t.Run(target.goos+"/"+target.goarch, func(t *testing.T) {
 			t.Parallel()
-			cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)})
+			cmdtest.BuildCommand(t, promptBuildCommand(target.goos, target.goarch))
 		})
 	}
 }
@@ -275,22 +281,24 @@ func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	env := []string{"CGO_ENABLED=0", "GOOS=linux"}
 	defaultModules := listModules(t, "agent-secrets for linux", ".", env...)
 
-	// The rows run one after another, so that a build cache that lacks the packages they compile
-	// under CGO_ENABLED=0 GOOS=linux, such as a dev box's first run, compiles those packages once:
-	// the first tagged build compiles them, and the later builds reuse them. At once, each build
-	// would compile them again, with three times the CPU beside the package's other parallel tests.
 	for _, b := range backends.All() {
 		t.Run(b.ID(), func(t *testing.T) {
+			t.Parallel()
 			sdks := b.ServiceSDKs()
 			if len(sdks) > 0 && !slices.ContainsFunc(defaultModules, func(path string) bool { return isSDKModule(path, sdks) }) {
 				t.Fatalf("control: the default build links none of %s's SDK %v, so a build without it proves nothing", b.ID(), sdks)
 			}
-			binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-tags=cipher_no_" + b.ID()}, Env: append(os.Environ(), env...)})
+			binary := cmdtest.BuildCommand(t, noStoreCommand(b.ID()))
 			if linked := sdkModules(t, binary, sdks); len(linked) > 0 {
 				t.Fatalf("agent-secrets built with cipher_no_%s links %q, the %s store's SDK", b.ID(), linked, b.ID())
 			}
 		})
 	}
+}
+
+func noStoreCommand(id string) cmdtest.Command {
+	return cmdtest.Command{Name: "agent-secrets", Flags: []string{"-tags=cipher_no_" + id},
+		Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")}
 }
 
 // sdkModules reads the binary's build info and returns each linked module that is or lies under

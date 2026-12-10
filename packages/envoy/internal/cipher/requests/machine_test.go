@@ -64,6 +64,10 @@ func fixtureSecrets() []memory.Secret {
 	}
 }
 
+func sharedTokenSecret() memory.Secret {
+	return policytest.Secret(sharedToken, policy.OwnerShared, policy.TierAgent, "shared-token-v1")
+}
+
 // fixtureStore is the memory.Store m's policy and values come from.
 func fixtureStore(m *Machine) *memory.Store {
 	return m.Secrets.(*memory.Store)
@@ -153,8 +157,14 @@ func newFixture(t testing.TB) (m *Machine, enrollmentID string, requesterKey *ec
 // no apps the deployment has no profiles file.
 func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
+	return newFixtureWithSecrets(t, fixtureSecrets(), apps...)
+}
+
+// newFixtureWithSecrets loads secrets once, keeping newAppFixture's enrollment and wiring.
+func newFixtureWithSecrets(t testing.TB, secrets []memory.Secret, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
+	t.Helper()
 	st := storetest.Open(t)
-	local := memory.New(fixtureSecrets()...)
+	local := memory.New(secrets...)
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 
 	m = &Machine{

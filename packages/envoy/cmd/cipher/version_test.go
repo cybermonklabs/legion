@@ -18,12 +18,16 @@ func TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel(t *testing.T) {
 	t.Parallel()
 	// The stamp is a flag the package's shared build (buildAgentSecrets) is made without, so the
 	// stamped binary is a build of its own.
-	stamped := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets",
-		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-v9.9.9"}})
+	stamped := cmdtest.BuildCommand(t, versionCommand())
 	if out, err := exec.Command(stamped, "--version").Output(); err != nil || string(out) != "agent-secrets legion-envoy-v9.9.9\n" {
 		t.Fatalf("stamped --version: %q (%v); want agent-secrets legion-envoy-v9.9.9", out, err)
 	}
 	if out, err := exec.Command(buildAgentSecrets(t), "--version").Output(); err != nil || !strings.HasPrefix(string(out), "agent-secrets devel") {
 		t.Fatalf("local --version: %q (%v); want agent-secrets devel…", out, err)
 	}
+}
+
+func versionCommand() cmdtest.Command {
+	return cmdtest.Command{Name: "agent-secrets",
+		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-v9.9.9"}}
 }

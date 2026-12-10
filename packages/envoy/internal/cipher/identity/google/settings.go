@@ -429,10 +429,10 @@ func orDefault(v, d string) string {
 // BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE gives it an audience, the machine and
 // person audiences, the sign-in domain the broker's own settings name, the exchange's Google
 // entries, and the API's and the NATS auth service's callers at their audiences.
-func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
+func (c Config) Open(ctx context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Audience != "" || c.NATSAudience != "" {
 		var err error
-		if c.Keys, err = keys(c.Issuer); err != nil {
+		if c.Keys, err = keys(ctx, c.Issuer); err != nil {
 			return identity.Opened{}, err
 		}
 	}

@@ -280,12 +280,10 @@ func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
 // the answer names the person, the record or the secret.
 func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	t.Parallel()
-	f := newApprovalFixture(t)
+	f := newApprovalFixture(t, withSharedApprovalKey)
 	databaseURL := storetest.URL(t)
-	public := newFront(t)
-	first := f.start(t, databaseURL, public.URL, f.signInEnv()...)
-	public.route(t, first)
-	base := public.URL
+	first := f.start(t, databaseURL, "http://127.0.0.1:0", f.signInEnv()...)
+	base := "http://" + first.Addr
 
 	status, body := awaitClientCheck(t, base)
 	t.Logf("the first broker's boot client check: %s", body)
@@ -321,9 +319,8 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 
 	// A second process on the same database, with nobody signed in to it: it answers the facts
 	// the first one wrote, since neither pod holds them.
-	second := f.start(t, databaseURL, public.URL, f.signInEnv()...)
-	public.route(t, second)
-	status, body = fetchSignInStatus(t, base)
+	second := f.start(t, databaseURL, "http://127.0.0.1:0", f.signInEnv()...)
+	status, body = fetchSignInStatus(t, "http://"+second.Addr)
 	t.Logf("the second broker process answers: %s", body)
 	if !status.LastSignInAt.Equal(signedIn) || !status.LastDecisionAt.Equal(decided) {
 		t.Fatalf("the second process answers %s, want ada's sign-in at %s and her decision at %s", body, signedIn, decided)
@@ -336,9 +333,8 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 			t.Fatalf("a broker exited with %v, want 0:\n%s", err, process.Log())
 		}
 	}
-	third := f.start(t, databaseURL, public.URL, f.signInEnv()...)
-	public.route(t, third)
-	status, body = fetchSignInStatus(t, base)
+	third := f.start(t, databaseURL, "http://127.0.0.1:0", f.signInEnv()...)
+	status, body = fetchSignInStatus(t, "http://"+third.Addr)
 	t.Logf("a broker started after both of them answers: %s", body)
 	switch {
 	case !status.LastSignInAt.Equal(signedIn) || !status.LastDecisionAt.Equal(decided):

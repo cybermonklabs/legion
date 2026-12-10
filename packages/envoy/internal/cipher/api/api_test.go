@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -81,7 +82,8 @@ type testServer struct {
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
 	machine *requests.Machine
 	// uiToken is dispatchAccount's own projected token, the credential the routes Dispatch's
-	// server calls take; minted once per server so a test may send it from a goroutine too.
+	// server calls take; minted once per server so a test may send it from a goroutine too, and ""
+	// on a server whose issuer publishes no key (serverParts.noSigningKey).
 	uiToken string
 	// ServiceLogins is the broker's live BROKER_SERVICE_LOGINS, daemonAccount and
 	// otherDaemonAccount each logging in as legion-daemon; a test removes an entry to take an
@@ -148,6 +150,63 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 // (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
+	return newTestServerFrom(t, file, clk, serverParts{}, adjust, providerOptions...)
+}
+
+// newLeanTestServer is newTestServerWith leaving out the parts parts names, for a test that
+// sends nothing those parts serve; adjust is nil for none. providerOptions configure its OAuth
+// provider where it builds one, as newProfiledTestServer's do.
+func newLeanTestServer(t *testing.T, parts serverParts, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+	t.Helper()
+	if adjust == nil {
+		adjust = func(*api.Deps) {}
+	}
+	return newTestServerFrom(t, "", nil, parts, adjust, providerOptions...)
+}
+
+// serverParts names the parts of newTestServerOf's broker that a test leaves out because nothing
+// it sends reaches them. It is chosen before anything is built; its zero value is every part, the
+// broker newTestServer builds.
+type serverParts struct {
+	// noPage builds no approval page (Deps.Approval nil), as a broker with BROKER_SIGNIN=off
+	// builds none: /approve and /signin/ are not mounted, and no answer names a page.
+	noPage bool
+	// provider is the OAuth provider the broker is built with.
+	provider serverProvider
+	// noSigningKey publishes no key on the server's issuer, which then serves an empty key set,
+	// and mints no uiToken: for a test that sends no token the issuer signed. It needs noPage, since
+	// the page's sign-in signs with that key.
+	noSigningKey bool
+	// keysNow owns the issuer key cache's ages and refresh spacing; nil keeps the wall clock.
+	keysNow func() time.Time
+}
+
+// serverProvider is the OAuth provider newTestServerFrom builds.
+type serverProvider int
+
+const (
+	// exchangeProvider is ciphertest.NewOAuthProvider's provider, whose token exchange discovers the
+	// server's issuer for an identity registry of its own: newTestServer's.
+	exchangeProvider serverProvider = iota
+	// sharedKeysProvider is that provider with its registry reading the issuer's keys through the
+	// server's own key set (ciphertest.WithIssuerKeys), so the issuer is discovered once.
+	sharedKeysProvider
+	// deviceProvider is that provider with no identity registry of its own
+	// (ciphertest.WithoutExchangeIdentities): the device grant, its refresh, introspection and
+	// revocation, with the same lifetimes, and no external token trade.
+	deviceProvider
+	// noProvider builds none: Deps.OAuth and the machine login's OAuth are nil, so /v1/oauth/ and
+	// the metadata document are not mounted, as on a broker that runs no machine login. adjust may
+	// wire a provider of its own in their place (newHoldBrokerOf).
+	noProvider
+)
+
+// newTestServerFrom is newTestServerOf leaving out the parts parts names.
+func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverParts, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+	t.Helper()
+	if parts.noSigningKey && !parts.noPage {
+		t.Fatal("serverParts: noSigningKey needs noPage, since the page's sign-in signs with that key")
+	}
 	st := storetest.Open(t)
 
 	local := memory.New(
@@ -162,6 +221,23 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		cur = policytest.ProfiledCurrent(t, local, file)
 	}
 
+	issuer := oidctest.New(t)
+	var podKey *oidctest.Key
+	if !parts.noSigningKey {
+		podKey = issuer.PublishKey(t, "signing-key")
+	}
+	// Ordinary fixtures leave discovery to the provider's issuer set. Only a shared-cache or
+	// owned-clock row needs a cache of its own, supplied through the same reader at discovery.
+	var keys *oidc.Keys
+	if parts.provider == sharedKeysProvider || parts.keysNow != nil {
+		var err error
+		keys, err = oidc.NewKeys(t.Context(), issuer.URL())
+		if err != nil {
+			t.Fatalf("oidc.NewKeys: %v", err)
+		}
+		keys.Now = parts.keysNow
+	}
+
 	mux := http.NewServeMux()
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside
 	// withRequestDeadline, counting on a registry of the server's own, so every answer a test reads
@@ -171,12 +247,14 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	issuer := oidctest.New(t)
-	podKey := issuer.PublishKey(t, "signing-key")
 	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
 	// caller verifier.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	var keysFor identity.Keys
+	if keys != nil {
+		keysFor = func(context.Context, string) (*oidc.Keys, error) { return keys, nil }
+	}
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, KeysFor: keysFor})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -217,7 +295,22 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
-	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
+	// Only an added provider option needs a fresh slice, leaving the caller's slice untouched.
+	var extra ciphertest.ProviderOption
+	switch parts.provider {
+	case sharedKeysProvider:
+		extra = ciphertest.WithIssuerKeys(keys)
+	case deviceProvider:
+		extra = ciphertest.WithoutExchangeIdentities()
+	}
+	var provider *oauth.Provider
+	if parts.provider != noProvider {
+		options := providerOptions
+		if extra != nil {
+			options = slices.Concat(providerOptions, []ciphertest.ProviderOption{extra})
+		}
+		provider = ciphertest.NewOAuthProvider(t, st, issuer, options...)
+	}
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
@@ -234,16 +327,20 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
-		// The page signs people in at the same local issuer, which stands in for every provider.
-		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
 		// The recorder above reads each arrival on the same clock.
 		Clock: clk,
+	}
+	if !parts.noPage {
+		// The page signs people in at the same local issuer, which stands in for every provider.
+		deps.Approval = ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine)
 	}
 	adjust(&deps)
 	api.Register(mux, deps)
 
 	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
-	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
+	if !parts.noSigningKey {
+		ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
+	}
 	return ts
 }
 
@@ -870,7 +967,9 @@ func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
 // names no pending machine login.
 func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// The lookup reads the machine-login records alone, so the broker builds no OAuth provider and
+	// no page; the route is mounted without either.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: noProvider}, nil)
 	status, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": "ZZZZ-ZZZZ"})
 	if status != http.StatusNotFound {
 		t.Fatalf("lookup unknown code = %d, want 404: %s", status, body)
@@ -1327,7 +1426,9 @@ func TestCreateRequestWithInvalidSessionIDIs400SessionIDInput(t *testing.T) {
 // broker's page, after which the routes still refuse it.
 func TestAListedCallerDecidingASecretRequestGetsDecideOnBrokerPage(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// The page decides the request and the device grant opens the machine login; nothing here
+	// trades an external token, so the provider has no identity registry of its own.
+	ts := newLeanTestServer(t, serverParts{provider: deviceProvider}, nil)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "checking who may decide this request", "DEEL_API_KEY")
 	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
@@ -1399,7 +1500,7 @@ func TestAListedCallerDecidingASecretRequestGetsDecideOnBrokerPage(t *testing.T)
 // record stays pending, and a machine login is still decided with its code.
 func TestDecidingASecretRequestOnABrokerWithNoPageNamesTheSwitch(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) { d.Approval = nil })
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, nil)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "a request an earlier run left", "DEEL_API_KEY")
 	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",

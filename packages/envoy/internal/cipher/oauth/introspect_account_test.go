@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -229,7 +230,7 @@ func writeWithoutTheAccountGuard(t *testing.T, pool *pgxpool.Pool, statement str
 // carried account.
 func TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixture(t)
+	f := newSignInFixtureWith(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	credential := f.approvedCredential(t, "", "")
 	subjectToken := f.devBoxTokenOf(t, key, person, credential)

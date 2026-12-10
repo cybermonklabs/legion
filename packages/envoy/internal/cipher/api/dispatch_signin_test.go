@@ -580,7 +580,7 @@ func TestADispatchSignInHasNoReadTrade(t *testing.T) {
 // consented token's sign_in as anything but its credential, and a refresh's row fails naming it.
 func TestEachRefreshOfADispatchSignInIsADispatchSignIn(t *testing.T) {
 	t.Parallel()
-	rig := ciphertest.NewRig(t)
+	rig := ciphertest.NewRig(t, ciphertest.WithAPIOnly())
 	m, tok, credential := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
 	requireAnswer := func(what string, tok *oauth2.Token) {
 		t.Helper()

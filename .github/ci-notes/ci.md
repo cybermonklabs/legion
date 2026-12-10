@@ -2844,6 +2844,9 @@ The five `envoy-go` unit legs are native instead: each static leg reads its comp
 through `go_legs.py` and runs `database-skips.sh --count-table`, so skip accounting stays in the
 same native process that runs the tests.
 The document-service race job likewise retains its three static native legs.
+`go test` starts an `envoy-go` unit leg's packages in the order `.github/go-legs.yaml` lists them.
+Starting a leg's longest package first can shorten the step; that is the reason for the order,
+not a claim that every leg follows it. Refreshing the recorded times does not reorder its packages.
 The remaining runner shapes are:
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
   runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's

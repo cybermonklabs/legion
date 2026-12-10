@@ -23,16 +23,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestABrokerOutageLongerThanALease reproduces dispatch INFRA-487, the 2026-10-26 broker cutover:
-// no broker served for longer than a pod's enrollment lease, and the first sweep of the broker
-// that came back ended every enrollment whose lease ran out while none was serving, so each pod's
-// `agent-secrets renew` was refused ENROLLMENT_NOT_LIVE and exited 76, and the pod was refused
-// every secret until it was relaunched. It runs the REAL broker binary twice on one database and
-// the REAL agent-secrets binary, with one local OIDC issuer standing in for the cluster's token
-// issuer the whole time, on the test-only 50 ms time unit (BROKER_TEST_SECOND and
+// TestABrokerOutageLongerThanALease checks recovery after a broker outage longer than a pod's
+// enrollment lease. The second broker restores live leases without reviving ended enrollments.
+// The test runs the real broker binary twice on one database and the real agent-secrets binary.
+// One local OIDC issuer stands in for the cluster's token issuer throughout the test.
+// The test uses the test-only 50 ms time unit (BROKER_TEST_SECOND and
 // AGENT_SECRETS_RENEW_TEST_SECOND): a sweep of one unit (BROKER_SWEEP_SECONDS=1, 50 ms), a lease
 // of 30 units (BROKER_LEASE_SECONDS=30, 1.5 s), and no drain. Both brokers are reached at one
 // address a TCP forwarder the test owns holds across the restart, as a Service's is:
@@ -66,6 +65,7 @@ import (
 // renewing moments after the renewal before it.
 func TestABrokerOutageLongerThanALease(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`gap >= lease*5/12`).
+	waitCipherdEarlyBuilds()
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
@@ -108,7 +108,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		t.Fatal(err)
 	}
 	brokerBinary := buildBrokerWithTestTimeUnit(t)
-	cli := buildAgentSecrets(t)
 	renewCLI := buildAgentSecretsWithTestTimeUnit(t)
 	// Started before either broker, so its cleanup runs after theirs and never waits on a
 	// connection to a broker still running.
@@ -173,7 +172,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- the survivor: a key from keygen, enrolled by the launcher into its key dir, a renewer, and a fetch through the CLI")
 	keyDir := filepath.Join(t.TempDir(), "survivor")
-	keygen := exec.Command(cli, "keygen", "--out", keyDir)
+	keygen := exec.Command(renewCLI, "keygen", "--out", keyDir)
 	keygen.Env = agentSecretsEnv(front.url, keyDir)
 	thumbprint, err := keygen.Output()
 	if err != nil {
@@ -198,7 +197,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	fetch := func(when string) {
 		t.Helper()
 		started := time.Now()
-		command := exec.Command(cli, secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
+		command := exec.Command(renewCLI, secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
 		command.Env = agentSecretsEnv(front.url, keyDir)
 		var stdout, stderr strings.Builder
 		command.Stdout, command.Stderr = &stdout, &stderr
@@ -517,23 +516,31 @@ func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.
 // buildBroker builds this command.
 func buildAgentSecrets(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
+	return cmdtest.BuildCommand(t, agentSecretsCommand())
+}
+
+func agentSecretsCommand() cmdtest.Command {
+	return cmdtest.Command{
 		Name: "agent-secrets",
 		Dir:  filepath.Join("..", "cipher"),
 		Env:  append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	}
 }
 
 // buildAgentSecretsWithTestTimeUnit builds cmd/cipher with the cipher_test_time_unit tag so
 // TestABrokerOutageLongerThanALease can run agent-secrets renew on AGENT_SECRETS_RENEW_TEST_SECOND.
 func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
+	return cmdtest.BuildCommand(t, agentSecretsWithTestTimeUnitCommand())
+}
+
+func agentSecretsWithTestTimeUnitCommand() cmdtest.Command {
+	return cmdtest.Command{
 		Name:  "agent-secrets-test-time-unit",
 		Dir:   filepath.Join("..", "cipher"),
 		Flags: []string{"-tags", "cipher_test_time_unit"},
 		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	}
 }
 
 // agentSecretsEnv is the environment an agent-secrets process of a pod runs with: the test's own,
@@ -641,7 +648,7 @@ type forwarder struct {
 // every connection it holds.
 func startForwarder(t *testing.T) *forwarder {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

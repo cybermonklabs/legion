@@ -98,7 +98,11 @@ func TestARegistrarRegistersOnlyItsListedAccountsPods(t *testing.T) {
 			d.PodRegistrars = registrars
 		}
 	}
-	ts := newTestServerWith(t, listing(api.PodRegistrars{{Registrar: daemonAccount, Pod: workerAccount}: {}}))
+	// The registration route reaches only the provider listing wires in, and nobody signs in on a
+	// page, so the broker builds no provider of its own and no page; the issuer still signs every
+	// token the registrations present.
+	parts := serverParts{noPage: true, provider: noProvider}
+	ts := newLeanTestServer(t, parts, listing(api.PodRegistrars{{Registrar: daemonAccount, Pod: workerAccount}: {}}))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 
 	status, body := ts.registerPodSession(t, registrar, ts.accountToken(t, otherAccount, "pod-uid-other", time.Hour), "implementer-g1")
@@ -111,7 +115,7 @@ func TestARegistrarRegistersOnlyItsListedAccountsPods(t *testing.T) {
 		t.Fatalf("oauth_pod_sessions holds %v, want the listed pairing's registration alone", rows)
 	}
 
-	unset := newTestServerWith(t, listing(nil))
+	unset := newLeanTestServer(t, parts, listing(nil))
 	status, body = unset.registerPodSession(t, unset.accountToken(t, daemonAccount, "", time.Hour), unset.accountToken(t, workerAccount, "pod-uid-worker", time.Hour), "implementer-g1")
 	refusedNotListed(t, "with BROKER_POD_REGISTRARS unset, "+daemonAccount+" registering a pod of "+workerAccount, status, body, daemonAccount, workerAccount)
 	if rows := unset.column(t, `select pod_uid from oauth_pod_sessions`); len(rows) != 0 {

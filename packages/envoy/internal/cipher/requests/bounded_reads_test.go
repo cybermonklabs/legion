@@ -65,7 +65,9 @@ func keepProject(t *testing.T, st *store.Store, person, project, visibility stri
 // Control: the person rule's read on the request's context, and the revoke fails at the bound,
 // its transaction begun on an ended context.
 func TestARevokeByALoginTheGrantDoesNotNameEndsItWhileDispatchHangs(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the revoke to wire.RelayedDeadline on the wall clock.
+	// Each kept-answer read has a one-second timeout independent of the route's context.
+	// The package's parallel tests could exhaust that timeout.
 	m, _, _ := newJudgeFixture(t)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 	grantID := judgedGrant(t, m, pod, podKey, 600, "SHARED_KEY")
@@ -189,7 +191,9 @@ func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 // Control: the session rule's reads on the request's context, and the release fails at the
 // deadline rather than answer its refusal.
 func TestANonHoldersReleaseIsRefusedNotYoursWhileDispatchHangs(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the release to a 4 s deadline on the wall clock.
+	// Each kept-answer read has a one-second timeout independent of the route's context.
+	// The package's parallel tests could exhaust that timeout.
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	_, grantID := grantOf(t, m, enr, key, "TEAM-7: deploy the release", "AUTO_TOKEN")

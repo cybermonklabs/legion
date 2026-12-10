@@ -295,20 +295,29 @@ var (
 // rigBuckets is every bucket makeStreams makes.
 var rigBuckets = slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected)
 
-// makeStreams makes, as the admin, every bucket the operator's grant names, envoy_sessions holding
-// entries of entryBytes random bytes each, three copies of it and one of the others, and
-// ENVOY_NOTIFICATIONS capped at maxConsumers (0 for the server's default), and returns the admin's
-// JetStream context. Each create is sent until the cluster answers it (testnats.SendCreate): a
-// create can land while its reply is lost, and the same create sent again is answered with the
-// stream it made. Before the first create it waits until every member holds every member's
-// JetStream statistics (testnats.Cluster.AwaitStatistics): a meta leader that lacks a member's
-// refuses the three-copy bucket, "no suitable peers for placement, peer offline", and the rig's
-// AwaitReady reads only the leader it found then.
+// makeStreams makes every bucket the operator's grant names (rigBuckets) and ENVOY_NOTIFICATIONS
+// on an admin connection of its own (makeStreamsOn), and returns the admin's JetStream context.
 func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumers int) nats.JetStreamContext {
 	t.Helper()
 	admin, js := r.admin(t)
+	r.makeStreamsOn(t, admin, rigBuckets, entries, entryBytes, maxConsumers)
+	return js
+}
+
+// makeStreamsOn makes, on admin, a connection of the admin static user (operatorRig.admin), each
+// of buckets, envoy_sessions holding entries of entryBytes random bytes each, three copies of it
+// and one of the others, and ENVOY_NOTIFICATIONS capped at maxConsumers (0 for the server's
+// default). A test that reads only some of the buckets the operator's grant names makes only
+// those, on the admin connection it already holds. Each create is sent until the cluster answers it
+// (testnats.SendCreate): a create can land while its reply is lost, and the same create sent again
+// is answered with the stream it made. Before the first create it waits until every member holds
+// every member's JetStream statistics (testnats.Cluster.AwaitStatistics): a meta leader that lacks
+// a member's refuses the three-copy bucket, "no suitable peers for placement, peer offline", and
+// the rig's AwaitReady reads only the leader it found then.
+func (r *operatorRig) makeStreamsOn(t *testing.T, admin *nats.Conn, buckets []string, entries, entryBytes, maxConsumers int) {
+	t.Helper()
 	r.cluster.AwaitStatistics(t)
-	for _, bucket := range rigBuckets {
+	for _, bucket := range buckets {
 		replicas := 1
 		if bucket == bus.SessionBucket {
 			replicas = 3
@@ -333,7 +342,6 @@ func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumer
 		}
 	}
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, MaxConsumers: maxConsumers})
-	return js
 }
 
 // writeWhenRouted sends write, one write to a stream that what names (a bucket's stream, or a

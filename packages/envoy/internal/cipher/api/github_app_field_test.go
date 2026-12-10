@@ -120,8 +120,15 @@ type gitHubAppFieldServer struct {
 
 func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 	t.Helper()
+	return newGitHubAppFieldServerOf(t, off, serverParts{})
+}
+
+// newGitHubAppFieldServerOf is newGitHubAppFieldServer on a test server leaving out the parts
+// parts names.
+func newGitHubAppFieldServerOf(t *testing.T, off bool, parts serverParts) *gitHubAppFieldServer {
+	t.Helper()
 	s := &gitHubAppFieldServer{}
-	s.testServer = newTestServerWith(t, func(d *api.Deps) {
+	s.testServer = newLeanTestServer(t, parts, func(d *api.Deps) {
 		local := d.Machine.Secrets.(*memory.Store)
 		// The shared App's installations, which its profiles may name: the two of every github-app
 		// fixture and the account the approval-shadow pod's call asks for, since a profile naming
@@ -504,7 +511,10 @@ func TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName(t *testing.T
 // each grant still releases as it did, behind the airlock, afterwards.
 func TestAGitHubAppFieldReleasesNoTargetGrant(t *testing.T) {
 	t.Parallel()
-	s := newGitHubAppFieldServer(t, false)
+	// The page stays: the person-approved grant is approved on it, signed in at the server's
+	// issuer. Nothing here trades an external token, so the provider has no identity registry of
+	// its own.
+	s := newGitHubAppFieldServerOf(t, false, serverParts{provider: deviceProvider})
 	pod := s.legionPod(t, "claim-no-steal", "")
 	automatic := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
 
@@ -637,12 +647,29 @@ func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name stri
 // TestATargetRequestIsTheSameWithTheFieldOnAndOff: a pod's request of GITHUB_READ --target
 // acme/widgets is granted, and its release holds the name behind the airlock with the target it
 // signed, minted as the profile's bare token of acme's widgets, with the answer on and off.
+//
+// One broker answers both settings in turn: BROKER_GITHUB_APP_FIELD is
+// requests.Machine.GitHubAppFieldOff, which each request reads, and the test sets it between the
+// two. Each setting asks through a pod of its own, under a claim of its own, so its request takes
+// no grant the other setting's pod was given, which the test checks.
 func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 	t.Parallel()
+	// The pods are written straight into the store and every call is theirs, so no page, OAuth
+	// provider or token of the server's issuer is reached, and the broker builds none of them.
+	s := newGitHubAppFieldServerOf(t, false, serverParts{noPage: true, provider: noProvider, noSigningKey: true})
+	earlier := ""
 	for _, off := range []bool{false, true} {
-		s := newGitHubAppFieldServer(t, off)
-		pod := s.legionPod(t, "claim-target", "")
+		s.machine.GitHubAppFieldOff = off
+		claim := "claim-target"
+		if off {
+			claim = "claim-target-off"
+		}
+		pod := s.legionPod(t, claim, "")
 		created := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
+		if created.Coalesced || *created.GrantID == earlier {
+			t.Fatalf("off=%v: the request took the grant %s of the other setting's pod, want a grant of its own", off, earlier)
+		}
+		earlier = *created.GrantID
 		s.take()
 		status, raw := s.session(t, pod.key, pod.id, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 		answer := decode[struct {
@@ -869,7 +896,9 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		`{"name": "TAGGED_READ", "source": "TAGGED_APP", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": ` + readPermissions + `, "value": "installations"}}`,
 	)
 	s := &gitHubAppFieldServer{}
-	s.testServer = newTestServerWith(t, func(d *api.Deps) {
+	// The pod is written straight into the store and every call is its own, so no page, OAuth
+	// provider or token of the server's issuer is reached, and the broker builds none of them.
+	s.testServer = newLeanTestServer(t, serverParts{noPage: true, provider: noProvider, noSigningKey: true}, func(d *api.Deps) {
 		local := d.Machine.Secrets.(*memory.Store)
 		app := policytest.TypeSecret("TAGGED_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagProject] = "PUB"

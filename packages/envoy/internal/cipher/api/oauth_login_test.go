@@ -412,7 +412,7 @@ func TestARefreshMovesTheCredentialsExpiry(t *testing.T) {
 
 func TestARevokedMachineRefusesItsNextCallAndItsRefresh(t *testing.T) {
 	t.Parallel()
-	rig := ciphertest.NewRig(t)
+	rig := ciphertest.NewRig(t, ciphertest.WithAPIOnly())
 	m, tok, credentialID := approvedLogin(t, rig)
 	status, body := enrollSession(t, rig, m.key, credentialID)
 	if status != http.StatusCreated {

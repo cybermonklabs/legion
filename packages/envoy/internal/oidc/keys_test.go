@@ -13,6 +13,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -178,7 +179,8 @@ func TestAnOldSetWhoseReadFailsStillAnswersTheKeysItHolds(t *testing.T) {
 
 // A caller whose keys deadline passes while a set stale by MinRefresh or more is read again is
 // answered from the cached set where it holds the key, at that deadline: the read carries on and
-// is kept.
+// is kept. The issuer holds that read until the test ends, so only the keys deadline ends the
+// caller's wait.
 func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
@@ -187,7 +189,7 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	}
 	keys.Lifetime, keys.MinRefresh = time.Millisecond, time.Millisecond
 	time.Sleep(10 * time.Millisecond)
-	issuer.DelayKeys(time.Second)
+	issuer.HoldKeys(t)
 	deadline, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	ctx := WithKeysDeadline(context.Background(), deadline)
@@ -204,11 +206,13 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 // For a caller that waits, while the issuer answers within the caller's wait, a key it has
 // withdrawn verifies for at most Lifetime + MinRefresh after the last good read: a token signed by
 // it, presented to a cache that sat idle for longer, is read against the issuer first and refused,
-// never answered from the old set.
+// never answered from the old set. The cache sits idle on a fake clock the test moves (Keys.Now).
 func TestAWithdrawnKeyIsRefusedOnceTheSetIsPastMinRefresh(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, withdrawn := keysFor(t, issuer, "key-a")
 	keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 200*time.Millisecond
+	fake := clocktest.New(time.Now())
+	keys.Now = fake.Now
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	token := issuer.Mint(t, withdrawn, issuer.Claims(testSubject, testAudience))
 	if _, err := verifier.Verify(context.Background(), token); err != nil {
@@ -216,7 +220,7 @@ func TestAWithdrawnKeyIsRefusedOnceTheSetIsPastMinRefresh(t *testing.T) {
 	}
 	issuer.Withdraw("key-a")
 	issuer.PublishKey(t, "key-b")
-	time.Sleep(time.Second)
+	fake.Advance(time.Second)
 	claims, err := verifier.Verify(context.Background(), token)
 	if !errors.Is(err, ErrSignature) {
 		t.Fatalf("Verify of a token signed by the withdrawn key-a after 1 s idle (Lifetime 100 ms, MinRefresh 200 ms) = %+v, %v; want ErrSignature", claims, err)
@@ -226,11 +230,14 @@ func TestAWithdrawnKeyIsRefusedOnceTheSetIsPastMinRefresh(t *testing.T) {
 // A caller whose own context has ended before the read of a set past Lifetime + MinRefresh lands,
 // a client that hung up or half-closed, gets no answer from the cached set: a token signed by a key
 // the issuer has withdrawn is refused, never accepted from a set of any age. The caller has gone, so
-// the fallback that keeps serving a live caller serves nobody here.
+// the fallback that keeps serving a live caller serves nobody here. The set ages on a fake clock
+// the test moves (Keys.Now).
 func TestAHungUpCallerGetsNoAnswerFromAnOldSet(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, withdrawn := keysFor(t, issuer, "key-a")
 	keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 200*time.Millisecond
+	fake := clocktest.New(time.Now())
+	keys.Now = fake.Now
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	token := issuer.Mint(t, withdrawn, issuer.Claims(testSubject, testAudience))
 	if _, err := verifier.Verify(context.Background(), token); err != nil {
@@ -239,7 +246,7 @@ func TestAHungUpCallerGetsNoAnswerFromAnOldSet(t *testing.T) {
 	issuer.Withdraw("key-a")
 	issuer.PublishKey(t, "key-b")
 	issuer.DelayKeys(200 * time.Millisecond)
-	time.Sleep(time.Second)
+	fake.Advance(time.Second)
 	hungUp, cancel := context.WithCancel(context.Background())
 	cancel()
 	claims, err := verifier.Verify(hungUp, token)
@@ -705,7 +712,7 @@ func TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing(t *testing.T) {
 	}
 	keys.Lifetime = time.Millisecond
 	time.Sleep(5 * time.Millisecond)
-	issuer.DelayKeys(4 * time.Second)
+	issuer.HoldKeys(t)
 
 	const flood = 3 * time.Second
 	stop := time.Now().Add(flood)
@@ -728,7 +735,7 @@ func TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing(t *testing.T) {
 }
 
 // While a background refresh is under way, the callers a stale set answers start no other: 200
-// callers at once against a key set 3 s slow cost one refresh.
+// callers at once, while the issuer holds the refresh until the test ends, cost one refresh.
 func TestAStaleSetIsRefreshedOnceForManyCallers(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
@@ -737,7 +744,7 @@ func TestAStaleSetIsRefreshedOnceForManyCallers(t *testing.T) {
 	}
 	keys.Lifetime = time.Millisecond
 	time.Sleep(5 * time.Millisecond)
-	issuer.DelayKeys(3 * time.Second)
+	issuer.HoldKeys(t)
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for range 200 {
@@ -836,13 +843,13 @@ func TestAMissWindowDoesNotReopenAfterAGoodRead(t *testing.T) {
 // A verification whose keys deadline (WithKeysDeadline) passes before a slow key set answers is
 // ErrIssuerUnavailable, the issuer being unavailable, at that deadline: never ErrCancelled, the
 // end of the caller's own context, nor a verification failure, and never a wait to the read's own
-// FetchTimeout.
+// FetchTimeout. The issuer holds the read until the test ends.
 func TestAKeysDeadlineEndsTheWaitAsUnavailable(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	sound := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
-	issuer.DelayKeys(3 * time.Second)
+	issuer.HoldKeys(t)
 
 	deadline, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -865,16 +872,19 @@ func TestAKeysDeadlineEndsTheWaitAsUnavailable(t *testing.T) {
 // FailureSpacing: every caller in that time is answered from the cached set and starts no read, so
 // a key set that is down costs the issuer one read per FailureSpacing however many tokens arrive.
 // Once the spacing has passed, the next caller's refresh reads again, and a set that answers is
-// kept.
+// kept. The set's age and the spacing run on a fake clock the test moves (Keys.Now); the reads are
+// real, so the waits for them run on the machine's clock.
 func TestAStaleSetWhoseRefreshFailedIsReadOncePerSpacing(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
 	keys.FailureSpacing = 2 * time.Second
+	fake := clocktest.New(time.Now())
+	keys.Now = fake.Now
 	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); err != nil {
 		t.Fatalf("the first read: %v", err)
 	}
 	keys.Lifetime = time.Millisecond
-	time.Sleep(5 * time.Millisecond)
+	fake.Advance(keys.Lifetime)
 	issuer.FailKeys(http.StatusInternalServerError)
 	waitForReads := func(want int) {
 		t.Helper()
@@ -916,7 +926,7 @@ func TestAStaleSetWhoseRefreshFailedIsReadOncePerSpacing(t *testing.T) {
 	}
 
 	issuer.FailKeys(0)
-	time.Sleep(keys.FailureSpacing + 100*time.Millisecond)
+	fake.Advance(keys.FailureSpacing)
 	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); err != nil {
 		t.Fatalf("Key once the spacing has passed and the key set answers: %v", err)
 	}

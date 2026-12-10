@@ -208,3 +208,48 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 		})
 	}
 }
+
+// A provider that discovers its own issuers uses the fixture's existing boot reader, including
+// its key cache's clock. A failed key read recovers only after that clock passes the spacing. The
+// boot reader's key cache reads the issuer under the test's give-up (testwait.BoundArm), as
+// twoIssuers' set does; the set itself reads no issuer and takes no arm, so the reader sees the
+// discovery attempt's own deadline.
+func TestAnIssuerSetKeepsItsBootReadersKeyCacheAndClock(t *testing.T) {
+	issuer := oidctest.New(t)
+	issuer.PublishKey(t, "signing-key")
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
+	if err != nil {
+		t.Fatalf("NewKeys: %v", err)
+	}
+	clock := newTestClock()
+	keys.Now = clock.Now
+	read := func(ctx context.Context, url string) (*Keys, error) {
+		if url != issuer.URL() {
+			return nil, errors.New("read an issuer the set does not name")
+		}
+		if _, bounded := ctx.Deadline(); !bounded {
+			return nil, errors.New("the key reader received no discovery-attempt deadline")
+		}
+		return keys, nil
+	}
+	set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, DefaultKeysFailureSpacing, WithKeysReader(read))
+	want := []IssuerRead{{Issuer: NamedIssuer{URL: issuer.URL()}, Read: true}}
+	if got := set.Boot(context.Background()); !slices.Equal(got, want) {
+		t.Fatalf("Boot = %+v, want %+v", got, want)
+	}
+	issuer.FailKeys(http.StatusServiceUnavailable)
+	if _, err := set.Key(context.Background(), issuer.URL(), "signing-key", testAlgorithm); !errors.Is(err, ErrKeySet) {
+		t.Fatalf("Key(the unreadable set) = %v, want ErrKeySet", err)
+	}
+	issuer.FailKeys(0)
+	if _, err := set.Key(context.Background(), issuer.URL(), "signing-key", testAlgorithm); !errors.Is(err, ErrKeySet) {
+		t.Fatalf("Key(before the owned clock passes the spacing) = %v, want the kept ErrKeySet", err)
+	}
+	clock.advance(DefaultKeysFailureSpacing)
+	if _, err := set.Key(context.Background(), issuer.URL(), "signing-key", testAlgorithm); err != nil {
+		t.Fatalf("Key(after the owned clock passes the spacing) = %v, want the issuer's key", err)
+	}
+	if issuer.DiscoveryRequests() != 1 {
+		t.Fatalf("discovery was read %d times, want once: every key lookup must retain the supplied cache", issuer.DiscoveryRequests())
+	}
+}

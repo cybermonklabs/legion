@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -19,6 +20,9 @@ import (
 // protected stream and no consumer, and lists no stream. The hold's cohort is a record of the
 // broker's Postgres, written through the routes (its half of this row is the routes' test).
 //
+// Only the notification stream is made; a refused delete must draw a publish permissions
+// violation, so an API error for a missing stream or consumer fails the row.
+//
 // It fails when prepare's grant loses the consumer update, or released's admits it (the
 // control, the first update, made under released before the row turns prepare), or when prepare's
 // admits a delete or the stream list.
@@ -26,8 +30,8 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
-	_, js := r.admin(t)
-	r.makeStreams(t, 1, 16, 0)
+	admin, js := r.admin(t)
+	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, MaxConsumers: 0})
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "session-a", AckPolicy: nats.AckExplicitPolicy, InactiveThreshold: time.Hour})
 	require.NoError(t, err)
 	operator := r.connectOperator(t, hourLong(operatorAccount))

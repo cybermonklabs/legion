@@ -102,12 +102,19 @@ type rigSetup struct {
 	// failed discovery reads on, and what it bounds its member-kind read of Dispatch on
 	// (projectaccess.RelayedReadBound); nil is the wall clock.
 	pageClock clock.Clock
+	// providerOptions configures the OAuth provider newRig builds.
+	providerOptions []ciphertest.ProviderOption
 }
 
 // withPageClock gives the approval page c as its clock: its sign-in spaces its failed discovery
 // reads on c, and it bounds its member-kind read of Dispatch on c.
 func withPageClock(c clock.Clock) func(*rigSetup) {
 	return func(s *rigSetup) { s.pageClock = c }
+}
+
+// withoutExchangeIdentities keeps the device grant but builds no external-token registry.
+func withoutExchangeIdentities(s *rigSetup) {
+	s.providerOptions = append(s.providerOptions, ciphertest.WithoutExchangeIdentities())
 }
 
 // withHold gives the broker the hold gate build makes on the rig's store, as cmd/cipherd gives one
@@ -168,7 +175,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	// live policy the machine holds (requests.NewChainVerifier).
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	reqMachine.Chain.Groups = setup.groups
-	provider := ciphertest.NewOAuthProvider(t, st, issuer)
+	provider := ciphertest.NewOAuthProvider(t, st, issuer, setup.providerOptions...)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,

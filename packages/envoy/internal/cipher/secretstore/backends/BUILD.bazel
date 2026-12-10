@@ -32,8 +32,8 @@ go_test(
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
     # TestEachStoreStaysInItsPackage, which backends_listing_test below runs with these tags (a
-    # part inherits them), runs the host go in the checkout (testcheckout), with the runner's
-    # module cache.
+    # part inherits them), reads the module's Go sources in the checkout (testcheckout) via
+    # textcheck.ModuleImports.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -47,6 +47,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/textcheck",
         "//packages/envoy/testcheckout",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
@@ -56,10 +57,9 @@ go_test(
     ],
 )
 
-# TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...` in
-# the checkout (loadListing), so it reads the module's whole tree and the root go.work. It runs as
-# a part of its own, so the store contract tests above do not start on every change under
-# packages/envoy.
+# TestEachStoreStaysInItsPackage reads every non-test package of the envoy module in the checkout
+# via textcheck.ModuleImports, so it reads the module's whole tree. It runs as a part of its own,
+# so the store contract tests above do not start on every change under packages/envoy.
 # keep
 go_test_part(
     name = "backends_listing_test",
@@ -69,7 +69,6 @@ go_test_part(
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],
     data = [
-        "//:go_work",
         "//packages/envoy:tree",
     ],
 )

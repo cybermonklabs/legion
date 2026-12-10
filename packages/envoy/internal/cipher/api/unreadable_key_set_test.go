@@ -6,12 +6,16 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,7 +56,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	unreadable.podIssuer.FailKeys(http.StatusServiceUnavailable)
 	unreadableHold, refusedHold := newHoldRig(t), newHoldRig(t)
 	unreadableHold.issuer.FailKeys(http.StatusServiceUnavailable)
-	forger := neverPublished(t)
+	forger := neverPublished()
 	second := oidctest.New(t)
 	secondKey := second.PublishKey(t, "second-key")
 	second.FailDiscovery(http.StatusServiceUnavailable)
@@ -121,9 +126,9 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 // stops waiting for the set before the bound ends the request, and the route answers 503
 // ISSUER_UNAVAILABLE with Retry-After 5, the outage it is, never a refusal of the token.
 //
-// The named revert: verify the caller's token on the request's own context, with no keys deadline,
-// and each row is answered 401 ACCOUNT_TOKEN_INVALID at its bound, the answer of a check whose
-// request ended first.
+// The named revert: verify the caller's token on the request's own context, with no keys deadline.
+// Each row fails for the missing keys arm; with the real clock it would answer
+// 401 ACCOUNT_TOKEN_INVALID at its bound, the answer of a check whose request ended first.
 func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	t.Parallel()
 	var bounded []api.KeySetRoute
@@ -137,7 +142,6 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	}
 	for _, route := range bounded {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			// Each row waits for most of its route's bound, so the rows wait at once.
 			t.Parallel()
 			// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
 			// other class reaches its own list only once the token has verified.
@@ -149,11 +153,15 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 			default:
 				t.Fatalf("api.KeySetRoutes names a bounded route of the class %q, which this test has no rig for: give it one", route.Class)
 			}
-			ts := newTestServer(t)
+			fake := clocktest.New(time.Now())
+			ts := newTestServerOf(t, "", fake, func(*api.Deps) {})
 			ts.podIssuer.HoldKeys(t)
 			path := concretePath(route.Pattern)
-			answeredIssuerUnavailable(t, fmt.Sprintf("%s %s, bounded to %s, with its key-set read held past that bound", route.Method, path, route.Bound),
-				bearerCall(t, ts.URL, route.Method, path, ts.accountToken(t, account, "", time.Hour)))
+			req := httptest.NewRequest(route.Method, ts.URL+path, nil)
+			req.Header.Set("Authorization", "Bearer "+ts.accountToken(t, account, "", time.Hour))
+			got := answerAtKeysDeadline(t, ts, fake, req, route.Bound,
+				route.Bound-min(2*time.Second, route.Bound/2))
+			answeredIssuerUnavailable(t, fmt.Sprintf("%s %s, bounded to %s, with its key-set read held past that bound", route.Method, path, route.Bound), got)
 		})
 	}
 }
@@ -170,11 +178,12 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 // does not reach it.
 //
 // The named revert: exchangeKeysContext (internal/cipher/oauth) answering the exchange's context
-// unchanged, so the key lookup waits with no keys deadline, and the exchange is answered at its
-// bound, not before it.
+// unchanged, so the row fails for the missing keys arm. With the real clock the key lookup would
+// wait until the route's bound, not answer before it.
 func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	fake := clocktest.New(time.Now())
+	ts := newTestServerOf(t, "", fake, func(*api.Deps) {}, ciphertest.WithExchangeClock(fake))
 	ts.podIssuer.HoldKeys(t)
 	subject := ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour)
 	// A set the server read at its start would hold the pod's key and answer the check from its
@@ -183,13 +192,110 @@ func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *test
 		t.Fatalf("the server's start read the issuer's key set %d times, want none: the exchange's set must hold no key yet", reads)
 	}
 	const what = "a pod's token exchange whose key set was never read, its read held past the route's bound"
-	start := time.Now()
-	got := ts.exchangeCall(t, subject)
-	if elapsed := time.Since(start); elapsed >= wire.OAuthDeadline {
-		t.Errorf("%s was answered after %s, want before the route's bound, %s: the exchange stops waiting for the key set at its keys deadline, inside the bound",
-			what, elapsed, wire.OAuthDeadline)
-	}
+	got := answerAtKeysDeadline(t, ts, fake, ts.keySetExchangeRequest(t, subject), wire.OAuthDeadline, 3*time.Second)
 	answeredTemporarilyUnavailable(t, what, got)
+}
+
+// TestAnEarlierParentDeadlineKeepsTheKeyReadInsideItsReserve: the API records its full route
+// bound, but the parent can end first. Both caller authentication and a token exchange must
+// leave their reserve before that earlier end, not before the recorded route end alone.
+func TestAnEarlierParentDeadlineKeepsTheKeyReadInsideItsReserve(t *testing.T) {
+	t.Parallel()
+	for _, exchange := range []bool{false, true} {
+		name := "caller"
+		if exchange {
+			name = "exchange"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// A parent deadline is an instant on the fake too. Keep its wall instant far ahead,
+			// so only the fake's move, not the wall clock, can decide the key-set wait.
+			fake := clocktest.New(time.Now().Add(time.Hour))
+			ts := newTestServerOf(t, "", fake, func(*api.Deps) {}, ciphertest.WithExchangeClock(fake))
+			ts.podIssuer.HoldKeys(t)
+			parent, cancel := context.WithDeadline(t.Context(), fake.Now().Add(2500*time.Millisecond))
+			defer cancel()
+			if exchange {
+				subject := ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour)
+				req := ts.keySetExchangeRequest(t, subject).WithContext(parent)
+				got := answerAtKeysDeadline(t, ts, fake, req, wire.OAuthDeadline, 500*time.Millisecond)
+				answeredTemporarilyUnavailable(t, "the exchange under an earlier parent deadline", got)
+			} else {
+				req := httptest.NewRequest(http.MethodGet, ts.URL+"/v1/pending", nil).WithContext(parent)
+				req.Header.Set("Authorization", "Bearer "+ts.accountToken(t, dispatchAccount, "", time.Hour))
+				got := answerAtKeysDeadline(t, ts, fake, req, wire.RelayedDeadline, 1250*time.Millisecond)
+				answeredIssuerUnavailable(t, "the caller under an earlier parent deadline", got)
+			}
+			if err := parent.Err(); err != nil {
+				t.Fatalf("the key-set read ended its parent: %v", err)
+			}
+		})
+	}
+}
+
+// keysBoundWriter reads the route's pending bound as the handler writes its answer, before
+// handle's deferred cancellation removes it. Reading after the HTTP call would race that cancel.
+type keysBoundWriter struct {
+	http.ResponseWriter
+	fake         *clocktest.Fake
+	bound        time.Time
+	armedAtReply bool
+}
+
+func (w *keysBoundWriter) WriteHeader(status int) {
+	for _, at := range w.fake.Armed() {
+		if at.Equal(w.bound) {
+			w.armedAtReply = true
+		}
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// answerAtKeysDeadline runs the real registered handler, with the issuer's key set held, and
+// moves only to the keys deadline after the held read proves both timers have been armed.
+func answerAtKeysDeadline(t *testing.T, ts *testServer, fake *clocktest.Fake, req *http.Request, bound, keysWait time.Duration) answered {
+	t.Helper()
+	boundEnd, keysEnd := fake.Now().Add(bound), fake.Now().Add(keysWait)
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	recorder := httptest.NewRecorder()
+	writer := &keysBoundWriter{ResponseWriter: recorder, fake: fake, bound: boundEnd}
+	done := make(chan answered, 1)
+	go func() {
+		ts.handler.ServeHTTP(writer, req.WithContext(ctx))
+		done <- answered{status: recorder.Code, header: recorder.Header(), body: recorder.Body.Bytes()}
+	}()
+	// Each keys deadline is armed before the verifier asks the issuer. Waiting for the actual
+	// held fetch also rules out a cached answer and makes a missing keys arm fail here by name.
+	testwait.Until(t, "the bounded route's held key-set read to reach its issuer", func() (int, bool) {
+		reads := ts.podIssuer.JWKSFetches()
+		return reads, reads > 0
+	})
+	armed := fake.Armed()
+	if !slices.ContainsFunc(armed, keysEnd.Equal) || !slices.ContainsFunc(armed, boundEnd.Equal) {
+		t.Fatalf("the held key-set read armed %v; want its keys deadline %s and the route bound %s on the same clock", armed, keysEnd, boundEnd)
+	}
+	fake.Set(keysEnd)
+	got := testwait.Receive(t, "the issuer-unavailable answer at the keys deadline, before the route bound", done)
+	if !writer.armedAtReply {
+		t.Fatal("the route answered with no route bound still armed: its own bound must not end the key-set wait")
+	}
+	if !fake.Now().Before(boundEnd) {
+		t.Fatalf("the route answered at %s; want before its bound %s", fake.Now(), boundEnd)
+	}
+	return got
+}
+
+// keySetExchangeRequest is the same pod trade as exchangeCall, for the registered handler to
+// serve directly so the test can observe its pending bound at the answer.
+func (ts *testServer) keySetExchangeRequest(t *testing.T, subject string) *http.Request {
+	t.Helper()
+	target := ts.URL + "/v1/oauth/token"
+	form := podExchangeForm(subject, ciphertest.ExchangeSession)
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("DPoP", signedDPoPProof(t, newSigningKey(t), target))
+	return req
 }
 
 // bodyTokenRow is one route of TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503, each
@@ -204,9 +310,9 @@ type bodyTokenRow struct {
 	// issuer the broker names.
 	undiscovered func(t *testing.T) answered
 	// refused sends it with the body's token signed by a key the issuer never published, the set
-	// readable, on ts, the one server the refused rows share; the actor row's runs on a Google rig
-	// of its own.
-	refused func(t *testing.T, ts *testServer) answered
+	// readable, on ts, the one server the refused rows share, whose token exchange also takes a
+	// Google issuer, for the actor row's.
+	refused func(t *testing.T, ts *googleRig) answered
 	// oauthRoute is the token endpoint, which answers in OAuth's error object.
 	oauthRoute bool
 	// status and code are the route's refusal of today for refused's token.
@@ -229,16 +335,21 @@ type bodyTokenRow struct {
 // while the set fails: the cached set answers every other token of the request, and the body's
 // is the one whose check must read the set and cannot (oidc.Keys.Key). With the set failing
 // alone, the registration's bearer would fail first, and the row would prove only the service
-// class. The token exchange's actor row runs on a provider with a Google issuer
+// class. The token exchange's actor row's unreadable call runs on a provider with a Google issuer
 // (ciphertest.WithGoogleIssuer) whose set fails from the start: the library checks the actor
 // token before the subject, so the actor's check is the one that answers. The actor's token is
 // Google's, whose issuer the broker reads at boot and names no Kubernetes issuer for, so that row
-// has no "undiscovered" call. Every other refused row runs on one server, as
+// has no "undiscovered" call. Every refused row runs on one server, as
 // TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused rows do: each sets up what
-// it sends itself, and the set stays readable.
+// it sends itself, and the sets stay readable. That server is a Google rig (newGoogleRig), so the
+// actor row's refusal is checked against the Google issuer's set there; no other row's token is
+// checked against that set.
 func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
-	shared := newTestServer(t)
+	// No refused row signs in on a page, and the exchange reads the cluster issuer's keys through
+	// the server's own key set: the refused rows' tokens are all refused for a key the issuer
+	// never published, whichever reader misses it.
+	shared := newGoogleRigOf(t, serverParts{noPage: true, provider: sharedKeysProvider})
 	for _, row := range []bodyTokenRow{
 		{
 			name: "service token login",
@@ -247,8 +358,8 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
 				return ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, uuid.NewString(), time.Hour))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
-				return ts.tokenLoginCall(t, ts.tokenSignedBy(t, neverPublished(t), daemonAccount, uuid.NewString(), podAudience))
+			refused: func(t *testing.T, ts *googleRig) answered {
+				return ts.tokenLoginCall(t, ts.tokenSignedBy(t, neverPublished(), daemonAccount, uuid.NewString(), podAudience))
 			},
 			status: http.StatusUnauthorized, code: "TOKEN_INVALID",
 			undiscovered: func(t *testing.T) answered {
@@ -263,9 +374,9 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
 				return ts.enrolPodCall(t, launcherKey, credentialID, ts.rotatedWhileUnreadable(t))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
-				return ts.enrolPodCall(t, launcherKey, credentialID, neverPublished(t))
+				return ts.enrolPodCall(t, launcherKey, credentialID, neverPublished())
 			},
 			status: http.StatusForbidden, code: "POD_IDENTITY_MISMATCH",
 			undiscovered: func(t *testing.T) answered {
@@ -285,9 +396,9 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				podUID, pod := ts.enrolDaemonPod(t)
 				return ts.renewCall(t, pod, podUID, ts.rotatedWhileUnreadable(t))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				podUID, pod := ts.enrolDaemonPod(t)
-				return ts.renewCall(t, pod, podUID, neverPublished(t))
+				return ts.renewCall(t, pod, podUID, neverPublished())
 			},
 			status: http.StatusForbidden, code: "POD_IDENTITY_MISMATCH",
 			undiscovered: func(t *testing.T) answered {
@@ -304,9 +415,9 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				registrar := ts.cachedRegistrar(t)
 				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, ts.rotatedWhileUnreadable(t), ciphertest.ExchangeRolesAccount, "pod-uid-rotated", podAudience))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				registrar := ts.cachedRegistrar(t)
-				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, neverPublished(t), ciphertest.ExchangeRolesAccount, "pod-uid-forged", podAudience))
+				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, neverPublished(), ciphertest.ExchangeRolesAccount, "pod-uid-forged", podAudience))
 			},
 			status: http.StatusUnauthorized, code: "POD_TOKEN_INVALID",
 			undiscovered: func(t *testing.T) answered {
@@ -321,8 +432,8 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
 				return ts.exchangeCall(t, ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
-				return ts.exchangeCall(t, ts.tokenSignedBy(t, neverPublished(t), ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
+			refused: func(t *testing.T, ts *googleRig) answered {
+				return ts.exchangeCall(t, ts.tokenSignedBy(t, neverPublished(), ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
 			undiscovered: func(t *testing.T) answered {
@@ -337,9 +448,8 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				google.issuer.FailKeys(http.StatusServiceUnavailable)
 				return google.signInCall(t, google.key)
 			},
-			refused: func(t *testing.T, _ *testServer) answered {
-				google := newGoogleRig(t)
-				return google.signInCall(t, neverPublished(t))
+			refused: func(t *testing.T, ts *googleRig) answered {
+				return ts.signInCall(t, neverPublished())
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
 		},
@@ -427,10 +537,14 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 		})
 	}
 	t.Run("refused", func(t *testing.T) {
-		g := newGoogleCallerServer(t)
+		// The issuer publishes no key: the forged token names one it never published either way,
+		// and the caller's check reads a real, empty key set. The token endpoint is never reached,
+		// but its provider stays, since the introspection route is mounted only with one.
+		google := oidctest.New(t)
+		g := newGoogleCallerServerOf(t, google, serverParts{noPage: true, provider: deviceProvider, noSigningKey: true})
 		g.keys.FailureSpacing = 2500 * time.Millisecond
 		answeredRefusal(t, "introspection with the listed Google caller's token signed by a key the issuer never published",
-			introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(t), listenerGoogleAccount)),
+			introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(), listenerGoogleAccount)),
 			http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 	})
 }
@@ -455,7 +569,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 		t.Run("refused", func(t *testing.T) {
 			g := newGoogleCallerServer(t)
 			answeredRefusal(t, "introspection with the listed Google caller's token signed by a key the issuer never published",
-				introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(t), listenerGoogleAccount)),
+				introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(), listenerGoogleAccount)),
 				http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 		})
 	})
@@ -475,7 +589,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 			google.PublishKey(t, "google-key")
 			ts, _ := googleEdgeServerOf(t, google, services)
 			answeredRefusal(t, "the Google edge listener's repositories with its token signed by a key the issuer never published",
-				bearerCall(t, ts.URL, http.MethodGet, path, googleIdentityToken(t, google, neverPublished(t), edgeGoogleAccount)),
+				bearerCall(t, ts.URL, http.MethodGet, path, googleIdentityToken(t, google, neverPublished(), edgeGoogleAccount)),
 				http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 		})
 	})
@@ -486,26 +600,23 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 // address request it spent before its token was checked. "unreadable": eleven logins from one
 // address, one more than its bucket holds (api.DefaultLauncherLimits), are each answered 503
 // ISSUER_UNAVAILABLE with Retry-After 5 and none 429; once the set answers again and
-// oidc.DefaultKeysFailureSpacing has passed since its last failed read, the next login from that
-// address is answered 200. "refused": a token signed by a key the issuer never published, the set
-// readable, is 401 TOKEN_INVALID and keeps its address request: once the bucket's ten are spent,
-// the eleventh such login is 429.
+// oidc.DefaultKeysFailureSpacing has passed on the cache's owned clock since its last failed read,
+// the next login from that address is answered 200. "refused": a token signed by a key the issuer
+// never published, the set readable, is 401 TOKEN_INVALID and keeps its address request: once the
+// bucket's ten are spent, the eleventh such login is 429.
 func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T) {
 	t.Parallel()
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
 	t.Run("unreadable", func(t *testing.T) {
-		ts := newTestServer(t)
+		age := clocktest.New(time.Now())
+		ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider, keysNow: age.Now}, nil)
 		ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
-		var answeredAt time.Time
 		for i := range burst + 1 {
 			got := ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, "", time.Hour))
-			answeredAt = time.Now()
 			answeredIssuerUnavailableAfter(t, fmt.Sprintf("the daemon's token login %d of %d from one address", i+1, burst+1), got, unreadableRetryAfter)
 		}
 		ts.podIssuer.FailKeys(0)
-		testwait.Eventually(t, "the key set's FailureSpacing to pass since the last login's answer", func() bool {
-			return time.Since(answeredAt) >= oidc.DefaultKeysFailureSpacing
-		})
+		age.Advance(oidc.DefaultKeysFailureSpacing)
 		if got := ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, "", time.Hour)); got.status != http.StatusOK {
 			t.Fatalf("the daemon's token login once the key set answers again = %d %s, want 200: the %d logins the outage answered 503 spent none of the address's bucket of %d",
 				got.status, got.body, burst+1, burst)
@@ -513,7 +624,7 @@ func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T)
 	})
 	t.Run("refused", func(t *testing.T) {
 		ts := newTestServer(t)
-		forger := neverPublished(t)
+		forger := neverPublished()
 		for i := range burst {
 			answeredRefusal(t, fmt.Sprintf("the daemon's token login %d of %d signed by a key the issuer never published", i+1, burst),
 				ts.tokenLoginCall(t, ts.tokenSignedBy(t, forger, daemonAccount, "", podAudience)), http.StatusUnauthorized, "TOKEN_INVALID")
@@ -534,10 +645,15 @@ func bearerCall(t *testing.T, base, method, path, token string) answered {
 	return send(t, http.DefaultClient, request(t, method, base+path, nil, map[string]string{"Authorization": "Bearer " + token}))
 }
 
+// neverPublishedSigningKey is made on its first use and then only read. It stays RS256 with the
+// same unpublished key id, so every forgery reaches the key cache's key-id check.
+var neverPublishedSigningKey = sync.OnceValue(func() *oidctest.Key {
+	return oidctest.NewKey(floodKeysTB{}, "never-published")
+})
+
 // neverPublished is a signing key no issuer publishes.
-func neverPublished(t *testing.T) *oidctest.Key {
-	t.Helper()
-	return oidctest.NewKey(t, "never-published")
+func neverPublished() *oidctest.Key {
+	return neverPublishedSigningKey()
 }
 
 // tokenSignedBy is a projected ServiceAccount token of ts's issuer for account, podUID ("" for
@@ -657,10 +773,16 @@ type googleRig struct {
 // takes it.
 func newGoogleRig(t *testing.T) *googleRig {
 	t.Helper()
+	return newGoogleRigOf(t, serverParts{})
+}
+
+// newGoogleRigOf is newGoogleRig on a test server leaving out the parts parts names.
+func newGoogleRigOf(t *testing.T, parts serverParts) *googleRig {
+	t.Helper()
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
 	return &googleRig{
-		testServer: newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithGoogleIssuer(google)),
+		testServer: newLeanTestServer(t, parts, nil, ciphertest.WithGoogleIssuer(google)),
 		issuer:     google, key: key,
 	}
 }

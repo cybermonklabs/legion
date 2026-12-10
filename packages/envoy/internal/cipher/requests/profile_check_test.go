@@ -172,7 +172,9 @@ var appNames = []string{"APP_KEY", "OTHER_APP_KEY", "AUTO_APP_KEY", "UNLISTED_AP
 func newProfileFixture(t *testing.T, installations map[string]int64, github map[string]string) *profileFixture {
 	t.Helper()
 	st := storetest.Open(t)
-	value := standInAppValue(t)
+	// The stand-in checks the App's JWT only at /app, which the minter never calls, so the key the
+	// minter signs with is the one policytest makes once for the test binary.
+	value := policytest.TypeValue(policy.TypeGitHubApp)
 	unlisted := policytest.TypeSecret("UNLISTED_APP_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubApp, value)
 	unlisted.Tags[policy.TagRequesters] = checkOutsider
 	local := memory.New(

@@ -267,7 +267,8 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 // tokens: a broker whose Google account verifier reads through a key cache with no minimum refresh
 // (MinRefresh 0, every miss free to read again, which is what go-oidc's own RemoteKeySet does)
 // pays the issuer one key-set read for every forged token. The one read the test above counts is
-// that bound working, not an issuer nobody asked.
+// that bound working, not an issuer nobody asked. The broker builds no page and gives its provider
+// no identity registry: the flood reaches GET /v1/pending and the introspection route alone.
 func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
@@ -279,13 +280,12 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	keys.MinRefresh = 0
 
 	var counting *countingAccountTokens
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider, noSigningKey: true}, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
 		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, dispatchCaller)
 		d.Callers = []identity.CallerVerifier{googleCaller(t, issuer.URL(), keys, machineAudience)}
 		counting = countVerifications(d)
 	})
-
 	// A valid token of this issuer first, as above: it caches the set, so the reads counted below
 	// are the misses' own and not a cold cache's.
 	if status, _, body := accountCall(t, ts, false, googleIdentityToken(t, issuer, published, listenerGoogleAccount), listedAddress); status != http.StatusOK {

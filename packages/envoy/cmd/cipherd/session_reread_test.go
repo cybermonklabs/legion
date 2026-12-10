@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -44,10 +45,22 @@ func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (i
 		p.failReread(t, ctx, "a connection to the broker's database", err)
 	}
 	defer conn.Close(ctx)
+	enrollmentID, key := p.insertRereader(t, ctx, conn)
+	return p.rereadAs(t, ctx, enrollmentID, key, name)
+}
+
+// insertRereader writes a fresh rereader session through conn under the caller's bounded context.
+func (p *brokerProcess) insertRereader(t *testing.T, ctx context.Context, conn *pgx.Conn) (string, *ecdsa.PrivateKey) {
+	t.Helper()
 	insert := execUnder{ctx: ctx, conn: conn, failed: func(err error) {
 		p.gaveUp(t, ctx, "the session's insert into the broker's database", err)
 	}}
-	enrollmentID, key := ciphertest.InsertSession(t, insert, ciphertest.RereaderOperator)
+	return ciphertest.InsertSession(t, insert, ciphertest.RereaderOperator)
+}
+
+// rereadAs signs a fresh proof and asks the broker to reread name as the given session.
+func (p *brokerProcess) rereadAs(t *testing.T, ctx context.Context, enrollmentID string, key *ecdsa.PrivateKey, name string) (int, http.Header, map[string]any) {
+	t.Helper()
 	url := "http://" + p.Addr + "/v1/secrets/" + name + "/reread"
 	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, url, time.Now())
 	if err != nil {

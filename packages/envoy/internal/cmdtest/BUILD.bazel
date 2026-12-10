@@ -59,6 +59,7 @@ go_test(
         "build_test.go",
         "cmdtest_test.go",
         "parallel_rule_test.go",
+        "selected_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],

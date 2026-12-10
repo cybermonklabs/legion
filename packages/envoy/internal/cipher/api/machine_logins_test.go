@@ -199,7 +199,9 @@ func TestAPersonRevokesTheirOwnMachineLogin(t *testing.T) {
 // it leaves everyone's list, and the audit row names bob, the service and both pods.
 func TestAnyoneRevokesAServiceLogin(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// The service login is written straight into the store, so nothing here reaches the OAuth
+	// provider or the page, and the broker builds neither.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: noProvider}, nil)
 	credentialID, launcherKey := ts.mintOutstandingServiceCredential(t, testApprover)
 	podUID := uuid.NewString()
 	token := ts.podToken(t, workerAccount, podUID)

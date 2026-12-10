@@ -103,7 +103,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			access := newFakeAccess()
 			access.kinds[person] = projectaccess.MemberRestricted
-			f := newExchangeFixture(t, func(cfg *oauth.Config) {
+			f := newExchangeFixture(t, withNoIssuer, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = access
 				cfg.AccessLifetime = c.lifetime
 			})
@@ -158,7 +158,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	fake.Set(fake.Now().Add(-hold))
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
-	f := newExchangeFixture(t, func(cfg *oauth.Config) {
+	f := newExchangeFixture(t, withNoIssuer, func(cfg *oauth.Config) {
 		cfg.Exchange.Projects = access
 		cfg.Exchange.Clock = fake
 		cfg.AccessLifetime = time.Hour
@@ -245,7 +245,7 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			access := newFakeAccess()
 			access.kinds[person] = kind
-			f := newExchangeFixture(t, func(cfg *oauth.Config) {
+			f := newExchangeFixture(t, withNoIssuer, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = access
 				cfg.AccessLifetime = time.Hour
 			})
@@ -281,7 +281,7 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
-	f := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(cfg *oauth.Config) { cfg.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 

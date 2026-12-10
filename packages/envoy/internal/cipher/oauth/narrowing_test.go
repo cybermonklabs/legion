@@ -143,14 +143,12 @@ var narrowingRows = map[string]narrowingRow{
 	}},
 }
 
-// newNarrowingFixture is a sign-in fixture whose exchange lists every kind of trade tradeKinds
-// names: the exchange fixture's accounts, personlessAccount's entry, which names no person and no
-// project, the read entry and workflows, the sign-in fixture's fleet, whose entry names no person,
-// and pinnedMachine's fleet, whose entry names person and project. adjust is applied to the
-// configuration last.
-func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
+// newNarrowingFixture lists every kind of trade tradeKinds names: the exchange fixture's
+// accounts, personlessAccount, the read entry and workflows, the sign-in fleet and pinnedMachine.
+// Each row selects only the issuers of the kinds it trades. adjust runs last.
+func newNarrowingFixture(t *testing.T, starts standIns, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, adjust, listingWithReads(
+	return newSignInFixtureWith(t, starts, adjust, listingWithReads(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
 			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
@@ -338,7 +336,7 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 // credential. A machine login's trade that names a cut is held to its own golden answer.
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster|withGitHub|withGoogle, func(*oauth.Config) {})
 	type kindCase struct{ answer, kind, cut string }
 	var cases []kindCase
 	for _, kind := range slices.Sorted(maps.Keys(narrowingRows)) {
@@ -398,7 +396,7 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 // are each refused 400 invalid_request naming as_of, and no token is stored in either table.
 func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster, func(*oauth.Config) {})
 	row := narrowingRows["pod-entry"]
 	for _, c := range []struct{ name, cut, want string }{
 		{"in UTC to the microsecond", narrowedGoldenCut, narrowedGoldenCut},
@@ -436,7 +434,7 @@ func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
 // for approve, alone or beside read, is invalid_scope and mints nothing.
 func TestTheMachineLoginTradeMayAskForRead(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withNoIssuer, func(*oauth.Config) {})
 	row := narrowingRows["machine-login"]
 	for _, scope := range []string{oauthwire.ScopeRead, oauthwire.ScopeRead + " " + oauthwire.Scope, oauthwire.Scope + " " + oauthwire.ScopeRead} {
 		t.Run(scope, func(t *testing.T) {
@@ -495,13 +493,13 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		t.Parallel()
 		t.Run("with no check", func(t *testing.T) {
 			t.Parallel()
-			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			f := newNarrowingFixture(t, withCluster, func(*oauth.Config) {})
 			_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 			f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeReadNamed, []string{project})
 		})
 		t.Run("with a check that sees it", func(t *testing.T) {
 			t.Parallel()
-			f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.Projects = newFakeAccess() })
+			f := newNarrowingFixture(t, withCluster, func(c *oauth.Config) { c.Exchange.Projects = newFakeAccess() })
 			_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 			f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeReadNamed, []string{project})
 		})
@@ -510,7 +508,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		t.Parallel()
 		access := newFakeAccess()
 		access.sees[person] = []string{"PRIV"}
-		f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+		f := newNarrowingFixture(t, withCluster, func(c *oauth.Config) { c.Exchange.Projects = access })
 		_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
 	})
@@ -519,7 +517,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		down := newFakeAccess()
 		down.kinds[person] = projectaccess.MemberRestricted
 		down.down = true
-		f := newSignInFixtureWith(t, func(c *oauth.Config) {
+		f := newSignInFixtureWith(t, withCluster, func(c *oauth.Config) {
 			c.Exchange.Projects = down
 		}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
 		f.registers(t, account, "pod-uid-public", "public-session-1")
@@ -533,7 +531,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	})
 	t.Run("a person's trade naming a project with no check is refused naming the setting", func(t *testing.T) {
 		t.Parallel()
-		f := newNarrowingFixture(t, func(*oauth.Config) {})
+		f := newNarrowingFixture(t, withNoIssuer, func(*oauth.Config) {})
 		_, status, body := both(t, f, func() narrowingTrade {
 			tr := narrowingRows["machine-login"].trade(t, f)
 			tr.form = withProjects(tr.form, "PRIV")
@@ -543,7 +541,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	})
 	t.Run("a narrowed named token stored with no list of projects is not live", func(t *testing.T) {
 		t.Parallel()
-		f := newNarrowingFixture(t, func(*oauth.Config) {})
+		f := newNarrowingFixture(t, withCluster, func(*oauth.Config) {})
 		plain, _, read := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 		for _, table := range []string{"oauth_access_tokens", "oauth_narrowed_access_tokens"} {
 			tag, err := f.pool.Exec(context.Background(), `update `+table+` set request = request #- '{session,extra,projects}'
@@ -567,7 +565,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 // its own tokens, and every one of these is the exchange client's.
 func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster, func(*oauth.Config) {})
 	mint := func(kind, scope, cut string) (string, *ecdsa.PrivateKey) {
 		tr := narrowingRows[kind].trade(t, f)
 		status, body := f.send(t, tr, scope, cut)
@@ -610,7 +608,7 @@ func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
 // lifetime is fifteen minutes.
 func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster|withGitHub|withGoogle, func(*oauth.Config) {})
 	expires := func(claims map[string]any, at time.Time) { claims["exp"] = at.Unix() }
 	googleToken := func(t *testing.T, account, audience, sub string, at time.Time, extra map[string]any) string {
 		claims := map[string]any{

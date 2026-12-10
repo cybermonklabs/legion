@@ -15,6 +15,9 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -22,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// KeysFunc reads an issuer's published key set at boot, a failed read refusing the boot:
-// oidc.NewKeys in production, a seam for a test that must not reach a real issuer.
+// KeysFunc reads an issuer's published key set on the provider's context: oidc.NewKeys in
+// production, a seam for a test's shared cache or owned cache clock.
 type KeysFunc func(ctx context.Context, issuer string) (*oidc.Keys, error)
 
 // Boot is what Open built: the registry, the pod verifiers enrollment and the pod-session
@@ -424,23 +427,53 @@ func ParsePodPrincipal(setting, text, principal string) (string, error) {
 }
 
 // Open builds every provider of this build from its own settings, in listingRank order, reading
-// each issuer's keys once through keysFor, but for the issuers a provider reads itself in the
-// background until ctx ends, and the registry of them with the caller verifiers each use is
-// authenticated with. A provider refuses an entry it cannot serve as it is built, so two entries
-// of different providers that fix one session name are refused for the one built first
-// (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
+// each issuer's keys through keysFor (nil for oidc.NewKeys) and retaining successful reads across
+// providers. Different issuers read concurrently; an issuer's overlapping reads share one
+// attempt. A failed read stays retryable, so a provider that discovers its issuers in the
+// background keeps serving the others. A provider refuses an entry it cannot serve as it is
+// built, so two entries of different providers that fix one session name are refused for the one
+// built first (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
+	if keysFor == nil {
+		keysFor = func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+			return oidc.NewKeys(ctx, issuer)
+		}
+	}
 	read := map[string]*oidc.Keys{}
-	keys := func(issuer string) (*oidc.Keys, error) {
-		if k, ok := read[issuer]; ok {
+	var mu sync.Mutex
+	var reading singleflight.Group
+	keys := func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+		mu.Lock()
+		cached, ok := read[issuer]
+		mu.Unlock()
+		if ok {
+			return cached, nil
+		}
+		pending := reading.DoChan(issuer, func() (any, error) {
+			mu.Lock()
+			k, ok := read[issuer]
+			mu.Unlock()
+			if ok {
+				return k, nil
+			}
+			k, err := keysFor(ctx, issuer)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			read[issuer] = k
+			mu.Unlock()
 			return k, nil
+		})
+		select {
+		case result := <-pending:
+			if result.Err != nil {
+				return nil, result.Err
+			}
+			return result.Val.(*oidc.Keys), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		k, err := keysFor(ctx, issuer)
-		if err != nil {
-			return nil, err
-		}
-		read[issuer] = k
-		return k, nil
 	}
 	var b Boot
 	providers := make([]identity.Provider, 0, len(entries))

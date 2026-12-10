@@ -438,12 +438,16 @@ func releasedNames(read []releasedName) []string {
 // reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
 // writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
 // from now(), the transaction's start, so a lease that lapses only during the lock wait is not
-// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
-// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
+// caught. The grant's expiry is compared with one clock_timestamp(), which the statement takes
+// once (a materialized CTE) after the lock is held, so a grant that expires while the lock is
+// waited on is not released. That one moment is the release's judgment, and the statement reads
+// it beside the expiry it compared. A release answers both (Release.JudgedAt, Release.Expires),
+// as does a refusal (*GrantNotLiveError). A grant or an enrollment whose row is gone answers
+// ErrGrantNotLive alone, since the statement then judged nothing. It locks no enrollment row: an
 // end of a claim's pod hands what it held to a live pod of the claim that no other transaction
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) (time.Time, *time.Time, error) {
 	fields := use.recorded(checked.reason)
 	detail := make(auditDetail, len(fields))
 	attrs := make([]any, 0, 6+2*len(fields))
@@ -456,28 +460,34 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return err
+		return time.Time{}, nil, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
-		return err
+		return time.Time{}, nil, err
 	}
 	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
+	var judgedAt time.Time
+	var expires *time.Time
+	err = tx.QueryRow(ctx, `with judgment as materialized (select clock_timestamp() as judged_at)
+		select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > judgment.judged_at)
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at), judgment.judged_at, g.expires_at
+		from judgment, grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live, &judgedAt, &expires)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil, ErrGrantNotLive
 	}
 	if err != nil {
-		return err
+		return time.Time{}, nil, err
+	}
+	if !live {
+		return time.Time{}, nil, &GrantNotLiveError{JudgedAt: judgedAt, Expires: expires}
 	}
 	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
-		return err
+		return time.Time{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return err
+		return time.Time{}, nil, err
 	}
 	m.logger().Info(ReleasedMessage, attrs...)
-	return nil
+	return judgedAt, expires, nil
 }

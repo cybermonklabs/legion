@@ -1,0 +1,64 @@
+kind: Changed
+body: |-
+  The agent-secrets and broker tests start selected shared binary builds before the tests
+  need them. The agent-secrets backoff build and its consumers use the checkout's package
+  directory under Go and Bazel, rather than Bazel's runfiles directory.
+  The broker tests' early ordinary CLI build stays niced; the outage test
+  starts its two tagged builds without nice and uses the tagged CLI for key generation
+  and fetching too.
+  The outage test waits for every selected early build before its setup and timing checks.
+  The outage test's TCP forwarder uses the shared listener fixture: a kernel-chosen port
+  at its own loopback address on Linux.
+  The store-free build checks run in parallel. Each consumer still checks its build result,
+  and both test harnesses wait for background builds before they remove the binaries.
+  The sign-in renewal tests observe live renewals and detached-process restarts instead
+  of fixed lease spans. The killed-renewer fixture waits for a fresh live renewal by the
+  same sole detached process before each kill, separate from its post-restart checks.
+  Pending-request checks exclude recent use, and the idle test keeps its real-clock bound.
+  Key-set reads honor the API and exchange clocks and any earlier parent deadline.
+  Their tests advance fake clocks while keeping the route bound armed. Request reserve
+  tests retain their checks with shorter fixtures. The grant-expiry test retains its
+  checks and sets the expiry only after the release waits behind the held grant row.
+  It commits that expiry after the database clock passes it. Unknown-key controls
+  share one unpublished signing key without changing its ID or algorithm.
+  Helper version checks share their stamped binary. Provider and store boundary checks
+  read default-build imports without loading dependencies and retain their import
+  restrictions. Proxy log waits wake after captured records are published; key-cache
+  ages and rate-counter resets use the clocks that their checks control.
+  The reuse-lookup plan fixture uses smaller noise populations while preserving its live
+  rows, index checks and every frozen-query control.
+  The list fan-out cap check holds calls at a test-owned gate instead of timed stalls.
+  It retains every row, question and peak-concurrency bound.
+  Grant-reader comparisons reuse one reference answer per call under one database
+  snapshot, with writes rolled back before the next comparison.
+  OAuth test fixtures start and key only the issuers their checks use, including
+  listing and refusal paths; replicas keep the selected issuer objects.
+  API checks reuse test-owned brokers across sequential configurations. Judge and field
+  cases keep separate sessions or pods, and the fixtures remove duplicate issuer setup
+  and unused signing keys without replacing the real refusal paths.
+  Selected API fixtures also omit unused pages, exchange registries and CLI files through
+  explicit options. Existing constructor defaults and real authentication checks remain.
+  Session-only renewal rows omit unused pages, CLI files, account tokens and cluster issuers.
+  Login tables share an owning test's signing key while keeping separate device-flow state
+  and every poll. Login refusal rows omit the issuer or metadata server the refusal never reaches.
+  Approval and launcher-key races omit unused exchange registries; launcher
+  API readers share one cluster verifier cache, and race rounds reuse their immutable subject
+  token. Request races load their fixture secrets in one initial policy load.
+  The helper session-key rig omits its approval page and listener token but keeps its operator
+  file; the CLI grant-list rig omits all three because its helper writes its own operator file.
+  The NATS prepare-operator row creates only ENVOY_NOTIFICATIONS, retaining its three-member
+  cluster and every permission-refusal assertion.
+  Compiled broker fixtures reuse their own rereader session and connection, immutable store-move
+  inputs, shared issuer signing keys and Dispatch token. Status checks read each process directly,
+  and cross-process sign-in reuses the parent's front. The hold fixture supplies its real
+  secrets file directly, and overridden sign-in files are not written.
+  The invalid-template test copies through its private cluster's existing
+  admin connection and leaves removal to that cluster's teardown.
+  Required environment surfaces, constructor defaults, timing bounds, migrations, race rounds
+  and case matrices remain unchanged, including every per-person compiled hold probe.
+  The kept-answer release and revoke fixtures run serially because they enforce wall-clock
+  route deadlines. Their one-second kept-answer read timeouts, reserves and assertions
+  remain unchanged.
+time: 2026-12-08T07:50:01Z
+custom:
+  Issue: pr8126

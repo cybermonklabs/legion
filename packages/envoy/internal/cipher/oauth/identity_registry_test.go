@@ -25,7 +25,7 @@ import (
 // while a sound token of each type trades.
 func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 	t.Parallel()
-	s := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) {
+	s := newSignInFixtureWith(t, withCluster|withGitHub|withGoogle, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = []kubernetes.AccountEntry{{Account: account, Project: project, Person: person}}
 		id.workflows = []github.WorkflowEntry{{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person}}
 	})
@@ -112,7 +112,7 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 // the stray actor token to anything.
 func TestAnActorTokenBesideAPodsTokenIsIgnoredAsBefore(t *testing.T) {
 	t.Parallel()
-	s := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) {
+	s := newSignInFixtureWith(t, withCluster|withGoogle, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = []kubernetes.AccountEntry{{Account: account, Project: project, Person: person}}
 	})
 	s.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -129,7 +129,7 @@ func TestAnActorTokenBesideAPodsTokenIsIgnoredAsBefore(t *testing.T) {
 // registry.
 func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	store := oauthstore.New(f.pool)
 	if _, err := oauth.New(oauth.Config{
 		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,

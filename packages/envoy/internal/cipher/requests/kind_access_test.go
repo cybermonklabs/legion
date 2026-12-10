@@ -90,8 +90,7 @@ func TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints(t *testing.T) {
 // each succeeds, and none sees another's token.
 func TestConcurrentReleasesOfOneTypeSecretAllMint(t *testing.T) {
 	t.Parallel()
-	machine, enrollmentID, key, _ := newAppFixture(t, "BUSY_APP_KEY")
-	retag(t, machine, requestTypeSecret("BUSY_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
+	machine, enrollmentID, key, _ := newFixtureWithSecrets(t, append(fixtureSecrets(), requestTypeSecret("BUSY_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, "")), "BUSY_APP_KEY")
 	var calls atomic.Int32
 	machine.Minters = map[string]Minter{
 		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {

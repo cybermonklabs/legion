@@ -97,15 +97,20 @@ const testMachineLoginURL = "https://dispatch.example/credentials/machine"
 // cluster, unless its row names KUBERNETES_SERVICE_HOST itself.
 func productionEnv(t *testing.T, env []string) []string {
 	t.Helper()
-	store := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
-	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SECRETS_STORE=") }) {
-		store = nil
+	has := func(prefix string) bool {
+		return slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, prefix) })
 	}
-	return append(store,
+	settings := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
+	if has("BROKER_SECRETS_STORE=") {
+		settings = nil
+	}
+	if !has("BROKER_SIGNIN_CLIENT_SECRET_FILE=") {
+		settings = append(settings, "BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t))
+	}
+	return append(settings,
 		"BROKER_SECRETS_PREFIX="+testSecretsPrefix,
 		"BROKER_SIGNIN_ISSUER="+testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID="+ciphertest.SignInClientID,
-		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN="+ciphertest.SignInDomain,
 		"KUBERNETES_SERVICE_HOST=",
 	)
@@ -574,18 +579,26 @@ func noAWSEnv(t *testing.T) []string {
 // buildBroker builds cmd/cipherd into a temporary directory and returns its path.
 func buildBroker(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	return cmdtest.BuildCommand(t, brokerCommand())
+}
+
+func brokerCommand() cmdtest.Command {
+	return cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")}
 }
 
 // buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
 // run the broker on BROKER_TEST_SECOND or BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL can use it.
 func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
+	return cmdtest.BuildCommand(t, brokerWithTestTimeUnitCommand())
+}
+
+func brokerWithTestTimeUnitCommand() cmdtest.Command {
+	return cmdtest.Command{
 		Name:  "cipherd-test-time-unit",
 		Flags: []string{"-tags", "cipher_test_time_unit"},
 		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	}
 }
 
 // refusedBrokerEnv is the environment of a broker start that must be refused: the test's own
