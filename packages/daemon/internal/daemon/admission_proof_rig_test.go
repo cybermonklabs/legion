@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -315,15 +316,26 @@ func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {
 	}
 }
 
+// forbidden fails the test where any of keys started a new run: forbiddenFrom over every call the
+// runtime took.
 func (r *admissionProject) forbidden(keys ...string) {
+	r.t.Helper()
+	r.forbiddenFrom(0, keys...)
+}
+
+// forbiddenFrom fails the test where any of keys started a new run: its record holds a permit, of
+// any generation, or the daemon's state gives it a slot; the runtime took a Spawn or a Resume of it
+// among its calls from index from on; or the outbox holds a queued start of it. A launch of an
+// earlier run of a key, before from, passes.
+func (r *admissionProject) forbiddenFrom(from int, keys ...string) {
 	r.t.Helper()
 	state := r.d.state()
 	for _, key := range keys {
 		issue := recordOf(r.t, r.st.Pool(), r.records, key)
-		if record.Continues(issue) || state.Issues[key].Slot != nil {
+		if issue.RunPermit != nil || state.Issues[key].Slot != nil {
 			r.t.Fatalf("forbidden new run %s started: permit %+v, slot %+v", key, issue.RunPermit, state.Issues[key].Slot)
 		}
-		for _, call := range r.rt.Calls() {
+		for _, call := range r.rt.Calls()[from:] {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key {
 				r.t.Fatalf("forbidden runtime start of %s: %s %s", key, call.Method, call.Spec.Claim)
 			}
@@ -335,6 +347,39 @@ func (r *admissionProject) forbidden(keys ...string) {
 		if starts != 0 {
 			r.t.Fatalf("forbidden new run %s has %d queued starts", key, starts)
 		}
+	}
+}
+
+// awaitIdleRelease waits until the daemon's own idle tick releases token's claim on issue: the
+// claim stands suspended by the release and issue_releases holds no row of issue. It then holds
+// that the release reached pods' issue-release teardown (ReleaseIssue) during the wait. It
+// backdates only this scratch fixture's quiet observations, the claims of issue and the project's
+// listener report; the daemon's periodic idle tick, store mark, outbox boundary and ReleaseIssue
+// all run unchanged, including the workspace read.
+func (r *admissionProject) awaitIdleRelease(token claim.Token, issue string, pods *releaseRuntime) {
+	r.t.Helper()
+	before := len(pods.teardownsAsked())
+	admissionWait(r.t, "the real idle producer releases "+issue, func() bool {
+		_, err := r.st.Pool().Exec(r.t.Context(), `update claims set updated_at = now() - interval '30 minutes',
+			activity_at = now() - interval '25 minutes', activity_background = false, activity_kinds = '',
+			activity_next_reminder_at = null where issue = $1`, issue)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		_, err = r.st.Pool().Exec(r.t.Context(), `insert into listener_reports(project, ready_at) values ($1, now())
+			on conflict(project) do update set ready_at = excluded.ready_at`, r.project)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		held := r.d.claim(token)
+		var releasing bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from issue_releases where issue = $1)`, issue).Scan(&releasing); err != nil {
+			r.t.Fatal(err)
+		}
+		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByReleased) && !releasing
+	})
+	if !slices.Contains(pods.teardownsAsked()[before:], "ReleaseIssue") {
+		r.t.Fatalf("the idle release of %s never reached the runtime's issue-release teardown", issue)
 	}
 }
 

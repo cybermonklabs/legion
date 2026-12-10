@@ -2,6 +2,8 @@
 Its way back deletes queued rows, the kind row and its own version row, idempotently.
 Run it before the outbox-kinds rollback drops that table.
 
+A rollback of a store that the release that admits by signals migrated runs the seven ways back ordered in [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) first, and where the rollback goes on past those seven, then the ways back of the other order lines in [`docs/rollbacks/`](README.md), newest first, down to the way back of `20261203085337_phase_step_key` ([Rolling back the release that keys a phases row by its step](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)) where that release migrated the store, then that of `20261203030347_outbox_kinds` ([Rolling back the release that keeps the outbox's kinds in a table](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table)), and then the rest (`internal/store`'s `TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySignalsAndItsRollForward` runs this order through `20261203030347_outbox_kinds`).
+
 # Rolling back the release that admits by signals
 
 The seven migrations add signal inputs, runtime settings, change records and one outbox kind.

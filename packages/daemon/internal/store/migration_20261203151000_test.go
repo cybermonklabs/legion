@@ -77,11 +77,11 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 }
 
 // A rollback of a store that the release that admits by signals migrated runs this release's seven
-// ways back in the order docs/kubernetes.md gives in "Rolling back the release that admits by
-// signals", its steps 1 to 7, and then the ways back of the releases below them, newest first,
-// through 20261203030347_outbox_kinds', in the order of that file's line for this release among
-// its order lines, the one that begins "A rollback of a store that the release that admits by
-// signals migrated" and names this test. After each chain 1 to k and the roll forward (Migrate),
+// ways back in the order docs/rollbacks/20261203151000_outbox_kind_queue_timeline_read.md gives in
+// "Rolling back the release that admits by signals", its steps 1 to 7, and then the ways back of
+// the releases below them, newest first, through 20261203030347_outbox_kinds', in the order that
+// page's order line gives, the one that begins "A rollback of a store that the release that admits
+// by signals migrated" and names this test. After each chain 1 to k and the roll forward (Migrate),
 // the outbox must take a row of every lane kind (laneKinds), the three of the close among them,
 // with a row of every one of them queued before the chain. The ways back
 // of 20261201135504_slot_binding and 20261201090000_run_retro_beside_merge stand below
@@ -109,7 +109,8 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{queueEventsVersion, queueEventsRelease},
 		{memoryKillsVersion, memoryKillsRelease},
 		// Going on past this release's seven ways back: the releases below them, newest first, as
-		// docs/kubernetes.md's line for this release orders them.
+		// the order line of docs/rollbacks/20261203151000_outbox_kind_queue_timeline_read.md
+		// orders them.
 		{releaseHoldsVersion, releaseHoldsRelease},
 		{claimStartingSinceVersion, claimStartingSinceRelease},
 		{capPromptVersion, capPromptRelease},

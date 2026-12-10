@@ -555,6 +555,15 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
 		}
 	}
+	// capPromptStands is tableKindsStand and the read of main's pending cap_prompt row after the
+	// upgrade: the check of a database on which main recorded 20261204085751_cap_prompt.
+	capPromptStands := func(t *testing.T, store *Store) {
+		tableKindsStand(t, store)
+		const pending = `select kind from outbox where kind = 'cap_prompt'`
+		if got, want := rowsAsText(t, store, pending), []string{"cap_prompt"}; !slices.Equal(got, want) {
+			t.Errorf("the cap prompts after the upgrade = %v, want %v: the one main's daemon left pending", got, want)
+		}
+	}
 	// readmittedApprovalArtifactVersion is cybermonklabs/legion#3712's 20261122212816, the document
 	// a kept approval names (readmitted_approvals.artifact), which main recorded after dc18a1fed31c;
 	// no test file of its own declares it.
@@ -711,26 +720,14 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: releaseHoldsVersion,
 			lacks:  append([]int{queueTimelineReadKindVersion, claimStartingSinceVersion}, admitsBySignals...),
 			seed:   queueTableKinds,
-			check: func(t *testing.T, store *Store) {
-				tableKindsStand(t, store)
-				const pending = `select kind from outbox where kind = 'cap_prompt'`
-				if got, want := rowsAsText(t, store, pending), []string{"cap_prompt"}; !slices.Equal(got, want) {
-					t.Errorf("the cap prompts after the upgrade = %v, want %v: the one main's daemon left pending", got, want)
-				}
-			},
+			check:  capPromptStands,
 		},
 		{
 			name:   "main at 5106334c",
 			newest: releaseHoldsVersion,
 			lacks:  append([]int{queueTimelineReadKindVersion}, admitsBySignals...),
 			seed:   queueTableKinds,
-			check: func(t *testing.T, store *Store) {
-				tableKindsStand(t, store)
-				const pending = `select kind from outbox where kind = 'cap_prompt'`
-				if got, want := rowsAsText(t, store, pending), []string{"cap_prompt"}; !slices.Equal(got, want) {
-					t.Errorf("the cap prompts after the upgrade = %v, want %v: the one main's daemon left pending", got, want)
-				}
-			},
+			check:  capPromptStands,
 		},
 		{
 			name:   "this branch at 10e98a85ef53",

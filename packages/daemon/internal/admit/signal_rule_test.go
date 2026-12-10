@@ -36,6 +36,27 @@ func killsSnapshot(kills, limit float64) signals.Snapshot {
 	}}
 }
 
+// killsReader is what the reader useKillsReader registers gives each pass: the kills against their
+// limit, with the cap as a ceiling (signals.Ceiling), and whether admission by signals is on. A
+// test may change any of them between passes.
+type killsReader struct {
+	kills, limit float64
+	bySignals    bool
+}
+
+// useKillsReader registers as a's reader of the signals (Admission.UseSignals) one whose every pass
+// reads the snapshot of kills against limit (killsSnapshot) with the cap as a ceiling, with
+// admission by signals on where bySignals is. It answers what that reader reads.
+func useKillsReader(a *Admission, kills, limit float64, bySignals bool) *killsReader {
+	reader := &killsReader{kills: kills, limit: limit, bySignals: bySignals}
+	a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
+		snapshot := killsSnapshot(reader.kills, reader.limit)
+		snapshot.Mode = signals.Ceiling
+		return snapshot, reader.bySignals, nil
+	})
+	return reader
+}
+
 // signalsRule is record.MainRule admitting new runs by signals with the cap as a ceiling
 // (signals.Ceiling): the rule the rows below name signals.
 func signalsRule() record.SlotRule {
@@ -204,7 +225,7 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 // That release changes the line, so no new run starts until the daemon has a current decision.
 // With that decision, a tick still starts no new run, the P0 issue as the P1 issue. The signal
 // deadline's pass then starts both.
-func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
+func TestASignalTickReleasesWaitersAndADeadlineAdmitsNewRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const waiter, blocker, ranked, urgent = "ACME-280", "ACME-281", "ACME-282", "ACME-283"
@@ -494,12 +515,7 @@ func TestAControlledSignalReaderReplacesLivePassBookkeeping(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-	kills := 1.0
-	lt.admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
-		snapshot := killsSnapshot(kills, 1)
-		snapshot.Mode = signals.Ceiling
-		return snapshot, true, nil
-	})
+	reader := useKillsReader(lt.admission, 1, 1, true)
 	acmeQueuedRoot(t, pool, gateQueued, "b")
 
 	lt.resume(t, pool, "held-by-the-controlled-reader")
@@ -510,7 +526,7 @@ func TestAControlledSignalReaderReplacesLivePassBookkeeping(t *testing.T) {
 		t.Errorf("held lines = %q, want %q: the reader's own value and limit", got, want)
 	}
 
-	kills = 0
+	reader.kills = 0
 	applyThrough(t, pool, lt.admission, "signals", "uncommitted-deadline", intake.SignalDeadline{At: fixedNow, Fence: 1})
 	if got, want := lt.passesFrom(0), []signals.PassKind{signals.PassEvent, signals.PassDeadline}; !slices.Equal(got, want) {
 		t.Errorf("committed passes = %v, want %v: the firing runs its pass where admission keeps no live signals", got, want)
@@ -547,9 +563,8 @@ func TestNewRunSignalsEveryClassificationAndLimit(t *testing.T) {
 			}{{"below", row.under, true}, {"equal", row.value, false}, {"above", row.value / 2, false}} {
 				t.Run(priority.String()+"/"+name+"/"+tc.name, func(t *testing.T) {
 					pool := migratedPool(t)
-					lt := newLiveTest(t, 4, nil, on(map[string]float64{name: tc.limit}))
 					// Classification and permission are the real persisted record, not a phase/slot seam.
-					lt.admission.store = record.NewStore()
+					lt := newPersistedLiveTest(t, 4, on(map[string]float64{name: tc.limit}))
 					row.arrange(t, pool, lt)
 					acmeQueuedRoot(t, pool, gateQueued, "z")
 					queued := issue(t, pool, gateQueued)
@@ -601,11 +616,7 @@ func TestNewRunSignalsUseTheJudgedLine(t *testing.T) {
 				i.Priority = priority
 				putIssue(t, pool, i)
 			}
-			a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
-				snapshot := killsSnapshot(1, 2)
-				snapshot.Mode = signals.Ceiling
-				return snapshot, true, nil
-			})
+			useKillsReader(a, 1, 2, true)
 			seedFixtureRank(t, pool, a)
 			rank := readTestRank(t, pool, a)
 			rank.Decision.ReadSet.Issues["ACME-862"] = 1
@@ -659,7 +670,6 @@ func TestNewRunSignalsCeilingAndSwitch(t *testing.T) {
 		for _, held := range []int{0, 1, 2} {
 			for _, priority := range p0Priorities {
 				t.Run(fmt.Sprintf("on=%t/held=%d/%s", enabled, held, priority), func(t *testing.T) {
-					bySignals := enabled
 					pool := migratedPool(t)
 					a := ruledAdmission(t, 1, record.MainRule, silent())
 					for i := range held {
@@ -672,18 +682,14 @@ func TestNewRunSignalsCeilingAndSwitch(t *testing.T) {
 					i := issue(t, pool, queued)
 					i.Priority = priority
 					putIssue(t, pool, i)
-					a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
-						snapshot := killsSnapshot(2, 2)
-						snapshot.Mode = signals.Ceiling
-						return snapshot, bySignals, nil
-					})
+					reader := useKillsReader(a, 2, 2, enabled)
 					applyThrough(t, pool, a, "test", "binding-signal", intake.ProjectResumed{})
 					want := held == 0 && !enabled
 					if got := record.Continues(issue(t, pool, queued)); got != want {
 						t.Fatalf("new run has permit %t, want %t", got, want)
 					}
 					// Turning off removes only the signal restriction; it cannot enlarge the ceiling.
-					bySignals = false
+					reader.bySignals = false
 					applyThrough(t, pool, a, "test", "switch-off", intake.ProjectResumed{})
 					if got := record.Continues(issue(t, pool, queued)); got != (held == 0) {
 						t.Fatalf("after off: permit %t at count %d, want %t", got, held, held == 0)
@@ -705,11 +711,7 @@ func TestNewRunSignalsKeepEligibilityHolds(t *testing.T) {
 				pool := migratedPool(t)
 				a := ruledAdmission(t, row.cap, record.MainRule, silent())
 				row.arrange(t, pool, a)
-				a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
-					snapshot := killsSnapshot(1, 2)
-					snapshot.Mode = signals.Ceiling
-					return snapshot, enabled, nil
-				})
+				useKillsReader(a, 1, 2, enabled)
 				applyThrough(t, pool, a, "test", "eligibility", intake.ProjectResumed{})
 				if got := issue(t, pool, row.held); record.Continues(got) || holdsSlot(t, pool, row.held) || len(startedOf(t, pool, []string{row.held})) != 0 {
 					t.Fatalf("%s admitted held new run %s: permit %+v", row.hold, row.held, got.RunPermit)
@@ -721,13 +723,7 @@ func TestNewRunSignalsKeepEligibilityHolds(t *testing.T) {
 
 func TestNewRunSignalsUseSharedPermission(t *testing.T) {
 	t.Parallel()
-	bind := func(a *Admission) {
-		a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
-			snapshot := killsSnapshot(2, 2)
-			snapshot.Mode = signals.Ceiling
-			return snapshot, true, nil
-		})
-	}
+	bind := func(a *Admission) { useKillsReader(a, 2, 2, true) }
 	t.Run("resolved waits and send-back", func(t *testing.T) {
 		testContinuationNeedsNoFreeSlot(t, bind)
 	})

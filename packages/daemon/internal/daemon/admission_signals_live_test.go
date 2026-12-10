@@ -402,6 +402,12 @@ func seriesOf(t *testing.T, state api.State, signal, part string) store.SignalSe
 	return store.SignalSeriesReading{}
 }
 
+// sameSettings says whether was and now hold one setting: the same limit, set by the same change
+// (Limit, LimitSet).
+func sameSettings(was, now store.SignalSeriesReading) bool {
+	return reflect.DeepEqual(was.Limit, now.Limit) && reflect.DeepEqual(was.LimitSet, now.LimitSet)
+}
+
 func changesOf(state api.State, what store.SignalChangeKind, signal string) []store.SignalChange {
 	var entries []store.SignalChange
 	for _, entry := range slices.Backward(state.Admission.SignalChanges) {
@@ -585,29 +591,7 @@ func (r *admissionSignalsLive) idleRelease(c *stepClaimant) {
 	r.pods.mu.Lock()
 	r.pods.sandboxName = sandbox.SandboxName(c.token)
 	r.pods.mu.Unlock()
-	before := len(r.pods.teardownsAsked())
-	admissionWait(r.t, "the real idle producer releases "+c.issue, func() bool {
-		_, err := r.st.Pool().Exec(r.t.Context(), `update claims set updated_at = now() - interval '30 minutes',
-			activity_at = now() - interval '25 minutes', activity_background = false, activity_kinds = '',
-			activity_next_reminder_at = null where issue = $1`, c.issue)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		_, err = r.st.Pool().Exec(r.t.Context(), `insert into listener_reports(project, ready_at) values ($1, now())
-			on conflict(project) do update set ready_at = excluded.ready_at`, r.project)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		state := r.d.claim(c.token)
-		var marked bool
-		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from issue_releases where issue = $1)`, c.issue).Scan(&marked); err != nil {
-			r.t.Fatal(err)
-		}
-		return state.State == string(supervise.StateSuspended) && state.SuspendedBy == string(supervise.SuspendedByReleased) && !marked
-	})
-	if !slices.Contains(r.pods.teardownsAsked()[before:], "ReleaseIssue") {
-		r.t.Fatal("idle release never reached the runtime teardown")
-	}
+	r.awaitIdleRelease(c.token, c.issue, r.pods.releaseRuntime)
 	r.trace.put("idle-released", map[string]any{"issue": c.issue, "claim": c.token, "permit": r.permit(c.issue)})
 }
 
@@ -666,9 +650,19 @@ func (r *admissionSignalsLive) cameBack(c *stepClaimant) {
 
 func (r *admissionSignalsLive) assertHeld(keys ...string) {
 	r.t.Helper()
-	until := time.Now().Add(liveSettle)
-	for {
+	holdThrough(r.t, liveSettle, func() {
+		r.t.Helper()
 		r.forbidden(keys...)
+	})
+}
+
+// holdThrough runs check at once and then every 25 milliseconds until span has passed, the last
+// run after its end; check fails the test itself where what it checks does not hold.
+func holdThrough(t *testing.T, span time.Duration, check func()) {
+	t.Helper()
+	until := time.Now().Add(span)
+	for {
+		check()
 		if !time.Now().Before(until) {
 			return
 		}
@@ -879,27 +873,7 @@ func (r *admissionSignalsLive) architectReopen() {
 	r.state("reopened generation needs fresh admission", func(s api.State) bool {
 		return s.Issues[r.reopened.Key].Generation > permit.Generation && slices.Contains(s.Admission.Waiting, r.reopened.Key)
 	})
-	until := time.Now().Add(liveSettle)
-	for {
-		r.noReopenedStart(r.reopenMark)
-		if !time.Now().Before(until) {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
-
-func (r *admissionSignalsLive) noReopenedStart(mark int) {
-	r.t.Helper()
-	issue := recordOf(r.t, r.st.Pool(), r.records, r.reopened.Key)
-	if record.Continues(issue) || issue.RunPermit != nil || r.d.state().Issues[issue.Key].Slot != nil {
-		r.t.Fatalf("reopened run inherited permission: %+v", issue.RunPermit)
-	}
-	for _, call := range r.rt.Calls()[mark:] {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue.Key {
-			r.t.Fatal("reopened run received a runtime task without fresh admission")
-		}
-	}
+	holdThrough(r.t, liveSettle, func() { r.forbiddenFrom(r.reopenMark, r.reopened.Key) })
 }
 
 func (r *admissionSignalsLive) forceAnswer(issue scratchIssue, credential string) (int, []byte) {
@@ -1032,7 +1006,7 @@ func (r *admissionSignalsLive) rankIsCurrent() {
 	})
 	r.limit(queueLimitRaised, "rank alone must hold ordinary admission")
 	r.assertHeld(r.ordinary.Key, r.urgent.Key, candidate.Key)
-	r.noReopenedStart(r.reopenMark)
+	r.forbiddenFrom(r.reopenMark, r.reopened.Key)
 	held.open()
 	// The admission changes the line, so the decision can read as not current again until
 	// Dispatch's next answer, and the CLI's read may land there: name the admitted issue instead.
@@ -1087,7 +1061,7 @@ func (r *admissionSignalsLive) settings() {
 			part = store.PartHeadroom
 		}
 		was, now := seriesOf(r.t, s, name, part), seriesOf(r.t, after, name, part)
-		if !reflect.DeepEqual(was.Limit, now.Limit) || !reflect.DeepEqual(was.LimitSet, now.LimitSet) {
+		if !sameSettings(was, now) {
 			r.t.Fatalf("restart changed %s settings", name)
 		}
 	}
@@ -1209,7 +1183,7 @@ func (r *admissionSignalsLive) refuseInvalidLimits() {
 			part = *was.Part
 		}
 		now := seriesOf(r.t, after, was.Signal, part)
-		if !reflect.DeepEqual(was.Limit, now.Limit) || !reflect.DeepEqual(was.LimitSet, now.LimitSet) {
+		if !sameSettings(was, now) {
 			r.t.Fatalf("invalid limit changed %s", was.Signal)
 		}
 	}

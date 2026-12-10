@@ -205,30 +205,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 
 	admissionRetiredConfiguration(t, board, broker, trace, standin)
 
-	// Backdate only this scratch fixture's quiet observations. The daemon's periodic idle tick,
-	// store mark, outbox boundary and ReleaseIssue all run unchanged, including the workspace read.
-	admissionWait(t, "the real idle producer releases the new project's pod", func() bool {
-		_, err := current.st.Pool().Exec(t.Context(), `update claims set updated_at = now() - interval '30 minutes',
-			activity_at = now() - interval '25 minutes', activity_background = false, activity_kinds = '',
-			activity_next_reminder_at = null where issue = $1`, newHolder.Key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = current.st.Pool().Exec(t.Context(), `insert into listener_reports(project, ready_at) values ($1, now())
-			on conflict(project) do update set ready_at = excluded.ready_at`, current.project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held := current.d.claim(token)
-		var releasing bool
-		if err := current.st.Pool().QueryRow(t.Context(), `select exists(select 1 from issue_releases where issue = $1)`, newHolder.Key).Scan(&releasing); err != nil {
-			t.Fatal(err)
-		}
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByReleased) && !releasing
-	})
-	if !slices.Contains(podRuntime.teardownsAsked(), "ReleaseIssue") {
-		t.Fatal("idle tick never reached the runtime's actual issue-release boundary")
-	}
+	current.awaitIdleRelease(token, newHolder.Key, podRuntime)
 	current.keepsPermit(newHolder.Key, newPermit)
 	current.unchangedHolder(newHolder.Key, newSlot, len(current.rt.Calls()))
 	current.forbidden(newUrgent.Key)

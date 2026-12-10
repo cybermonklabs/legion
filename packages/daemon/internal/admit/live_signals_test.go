@@ -65,13 +65,22 @@ type liveTest struct {
 	passes    []signals.PassKind
 }
 
-// newLiveTest is a liveTest under the daemon's own rule, whose issues read the priorities named
-// (prioritized), and whose model provider has a token limit of 6,000 a minute.
+// newLiveTest is newPersistedLiveTest whose issues read the priorities named (prioritized) in
+// place of the ones their records persist.
 func newLiveTest(t *testing.T, cap int, priorities map[string]record.Priority, sw SignalSwitch) *liveTest {
+	t.Helper()
+	lt := newPersistedLiveTest(t, cap, sw)
+	lt.admission.store = prioritized{Store: lt.admission.store, of: priorities}
+	return lt
+}
+
+// newPersistedLiveTest is a liveTest under the daemon's own rule, whose issues read the priority
+// and permission their records persist through the daemon's own store, and whose model provider
+// has a token limit of 6,000 a minute.
+func newPersistedLiveTest(t *testing.T, cap int, sw SignalSwitch) *liveTest {
 	t.Helper()
 	lt := &liveTest{settings: &settingsOf{sw: sw}, logged: &testlog.Buffer{}}
 	lt.admission = ruledAdmission(t, cap, record.MainRule, slog.New(slog.NewJSONHandler(lt.logged, nil)))
-	lt.admission.store = prioritized{Store: lt.admission.store, of: priorities}
 	lt.admission.UseModelRequests(6000, nil)
 	lt.live = lt.admission.UseLiveSignals(lt.settings, 0, func(deadline record.SignalDeadline) {
 		lt.mu.Lock()
