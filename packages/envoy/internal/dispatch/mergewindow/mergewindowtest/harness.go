@@ -128,6 +128,9 @@ type GitHub struct {
 	// RefuseInstallationLookups'.
 	installationLookupRepo                               string
 	installationLookupStatus, installationLookupFailures int
+
+	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
+	requiredChecks []string
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -499,7 +502,7 @@ type Harness struct {
 	Clock     *clocktest.Fake
 	Evaluator *mergewindow.Evaluator
 	client    *githubapp.Client
-	work      string // Commit's worktree, cloned at its first call (workClone), under mu
+	work      string // Work and Commit's worktree, cloned on first use (workClone), under mu
 	mu        sync.Mutex
 	heads     map[int]*headRow
 	reviews   int
@@ -513,7 +516,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
-	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}}
+	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.client = appClient(t, gh)
@@ -524,7 +527,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 			return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 		},
 	}
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
 	return h
 }
 
@@ -537,6 +540,17 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
 	return tag
+}
+
+// RequireChecks sets the repository's required checks, in the recorded read and in the fake
+// GitHub's rules answer, so a reconcile keeps them.
+func (h *Harness) RequireChecks(names ...string) {
+	h.t.Helper()
+	names = append([]string{}, names...)
+	h.GitHub.mu.Lock()
+	h.GitHub.requiredChecks = names
+	h.GitHub.mu.Unlock()
+	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
 // Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
@@ -810,15 +824,19 @@ func (h *Harness) MergeGroup(head string) {
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": head, "head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
 }
 
+// Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
+// which Commit commits. The first Work or Commit call clones it.
+func (h *Harness) Work() string { return h.workClone() }
+
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// It commits in a worktree of the harness's own, which its first call clones of the origin
-// (Origin.Clone), so a harness that never commits clones nothing.
+// It commits in a worktree of the harness's own, cloned from the origin (Origin.Clone) on the first
+// Work or Commit call, so a harness that calls neither clones nothing.
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
 	return h.Origin.Commit(h.t, h.workClone(), parent, message, files)
 }
 
-// workClone is Commit's worktree, cloned at the first call, once, under h.mu.
+// workClone returns Work and Commit's worktree, cloned once on first use under h.mu.
 func (h *Harness) workClone() string {
 	h.t.Helper()
 	h.mu.Lock()
@@ -1079,7 +1097,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}})
+		checks := make([]map[string]string, 0, len(g.requiredChecks))
+		for _, name := range g.requiredChecks {
+			checks = append(checks, map[string]string{"context": name})
+		}
+		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}})
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
 			Name, Status, Conclusion string
