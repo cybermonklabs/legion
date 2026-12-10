@@ -41,3 +41,4 @@ cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2
 cmd . bazel-select bazel/bazel-select.test.sh -- bash bazel/bazel-select.test.sh
 cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh
 e2e scripts/e2e/dispatch-broker.sh TestARoleWritesEveryKindWithItsOwnToken scripts/e2e/dispatch-broker.sh packages/daemon/internal/daemon/dispatch_broker_live_test.go
+go packages/daemon/internal/intake ^TestEveryDispatchFactIsReadBackBeforeItApplies$ packages/daemon/internal/intake/dispatch_readback_inventory_test.go packages/daemon/internal/intake/dispatch_readback_rig_test.go packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
