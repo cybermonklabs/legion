@@ -145,17 +145,3 @@ no SHA256SUMS, where a release published since dispatch_grant has its document s
 Its `if:` calls `always()` and tests ref's and render's results, as
 .github/scripts/check-release-credentials.sh's rule 5 holds a job below a job that can be skipped:
 render skips off main.
-
-## The inline stop-commands block
-
-The list, render and upload steps carry self-contained guards.
-upload holds release credentials, and render changes to historical worktrees that may predate the library.
-No logging helper is sourced from those trees.
-Every open marker starts with a newline; markers and guarded text share stderr.
-The step's own errors and render's group markers remain outside each block on stderr.
-
-The two release lookups retain stdout and save gh's stderr to gh-error for the HTTP-404 decision.
-The only log copies of that file go through the inline guard.
-The go run and release-download commands send all log output through it; their files and exit statuses remain the renderer's and gh's.
-The checker audits the exact lookup command identities, not every gh in the step.
-The common guarantee, later-use audit and limits are in docs/research/ci-log-guard-audit.md.

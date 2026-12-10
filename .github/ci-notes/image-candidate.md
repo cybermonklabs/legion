@@ -79,13 +79,3 @@ It refuses a digest that does not match the read-back bytes.
 The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.
 After both platform copies pass, `docker buildx imagetools create` writes their index under `<image>:<full head sha>`, the tag that the load test reads.
 The job checks the index's digest and writes `<image>:<sha> is <image>@<digest>` to the run summary.
-
-## The inline stop-commands block
-
-The archive-list and push steps each define the guard inline: this credentialed workflow checks out nothing.
-Each open marker starts with a newline, so an unterminated stderr prefix cannot consume it.
-The artifact names and raw manifest stay in captures or files under stderr-only guards.
-The copy and index-create commands send their stdout to stderr too.
-The step's own errors stay outside each block on stderr.
-The checker verifies every definition, and ci-log-guard.test.sh executes every actual copy.
-The guarantee covers each helper and its immediate consumer; docs/research/ci-log-guard-audit.md records the later-use audit and limits.

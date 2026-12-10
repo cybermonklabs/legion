@@ -143,7 +143,8 @@ jobs:
       - name: Read the contract entries' merge order
         id: contract_order
         run: |
-          # why: .github/ci-notes/ci-job-worker-image.md#the-inline-stop-commands-block
+          # Inline: an older calling checkout's scripts may lack .github/scripts/ci-log-guard.sh.
+          # check-image-trigger-paths.sh pins this template as INLINE_GUARD.
           ci_log_guard_stderr() {
             local t s=0
             t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

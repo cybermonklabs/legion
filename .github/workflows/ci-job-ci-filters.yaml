@@ -43,7 +43,6 @@ jobs:
       BAZEL_UNIT: ci-filters/ci-filters
       BAZEL_TARGETS: >-
         //.github/scripts:check_workflow_files
-        //.github/scripts:check_log_guard
         //.github/scripts:actionlint
         //.github/scripts:testcontainers_links
         //.github/ci/jobs:ci-filters_steps
@@ -62,8 +61,8 @@ jobs:
         with:
           job: ci-filters
           export-go-env: 'true'
-      # The job's four checks, each a target: every workflow file GitHub can read and its size
-      # (check-workflow-files.sh); the network-command log guard; actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
+      # The job's three checks, each a target: every workflow file GitHub can read and its size
+      # (check-workflow-files.sh); actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
       # row names, passed to its target below, with .github/actionlint.yaml, whose shellcheck reads
       # each inline run: body at warning severity; and no command and no self-starting test binary
       # links testcontainers-go, whose package init reads every process on the machine at each

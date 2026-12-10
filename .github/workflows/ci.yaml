@@ -14,10 +14,9 @@ on:
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations, text-checks'
-          move registry and test's shell-reader differential with the branch's merge base with
-          main, and the clone gate of dispatch-ui compares the head's clone baseline with the
-          head's own.
+          With none, a run on another branch compares envoy-go-build's migrations and
+          text-checks' move registry with the branch's merge base with main, and the clone gate
+          of dispatch-ui compares the head's clone baseline with the head's own.
         type: string
         required: false
       every-job:
@@ -428,7 +427,6 @@ jobs:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: test
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
   tooling-checks:
@@ -443,7 +441,6 @@ jobs:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: tooling-checks
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-is-a-job-of-its-own
   daemon-go:

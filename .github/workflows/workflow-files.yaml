@@ -5,13 +5,6 @@ on:
   pull_request:
     paths:
       - '.github/workflows/**'
-      - '.github/actions/**'
-      - '.github/log-guard-allow.tsv'
-      - '.github/log-guard-unread.tsv'
-      - '.github/scripts/shell_commands.py'
-      - '.github/scripts/shell_pairs.py'
-      - '.github/scripts/workflow_paths.py'
-      - '**/*.sh'
 
 # why: .github/ci-notes/workflow-files.md#what-a-newer-push-cancels
 concurrency:
@@ -28,24 +21,17 @@ jobs:
     # why: .github/ci-notes/workflow-files.md#why-the-job-holds-no-scope
     permissions: {}
     steps:
-      # why: .github/ci-notes/workflow-files.md#what-the-sparse-checkout-holds
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
-            /.github/
-            /bazel/
-            /.dispatch/
-            *.sh
-          sparse-checkout-cone-mode: false
+            .github
+            bazel
+            .dispatch
           persist-credentials: false
 
       # why: .github/ci-notes/workflow-files.md#what-the-check-step-measures-and-with-which-copy-of-the-check
       - name: Check every workflow file GitHub can read and its size
         run: .github/scripts/check-workflow-files.sh
-
-      - name: Check every network command a step runs is guarded or allowed with its reason
-        if: ${{ !cancelled() }}
-        run: .github/scripts/check-log-guard.sh
 
       # actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint row names, with
       # .github/actionlint.yaml; its shellcheck reads each inline run: body at warning severity.

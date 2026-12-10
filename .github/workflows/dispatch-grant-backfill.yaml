@@ -65,7 +65,8 @@ jobs:
           FIRST: ${{ inputs.first }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # why: .github/ci-notes/dispatch-grant-backfill.md#the-inline-stop-commands-block
+          # Inline, as in render and upload: render runs in release worktrees that may predate
+          # .github/scripts/ci-log-guard.sh, and upload holds release credentials.
           ci_log_guard_stderr() {
             local t s=0
             t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

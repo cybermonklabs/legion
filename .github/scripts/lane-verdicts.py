@@ -22,6 +22,10 @@ of the answer, each of which bazel-select.sh's header lists, or the first job's 
 cannot be read is an `::error::` and exit 1, and each line that would say the tool reached its
 suite says instead that whether it runs whole is UNKNOWN.
 
+ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to, checks that its
+SELECT is the answer step's outputs and its ANSWER_FILE the file that step writes, and holds each
+line to the output it is about.
+
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; EVERY_JOB, the scope step's
 every_job; PULL_REQUEST and LABELS, the event step's pull_request and labels outputs, whether this
 run selects as a pull request and with which labels (bazel/bazel-select.sh event-fields, which reads

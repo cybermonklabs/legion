@@ -30,6 +30,12 @@
 # where they stay in order with the block: the runner promises no order between the two streams
 # (src/Runner.Common/ProcessInvoker.cs:103-109).
 #
+# Limits: the guard covers only a command a caller sends through it, and only until CMD returns,
+# so a process CMD leaves running in the background writes after the close, unguarded. In a block
+# the runner acts on none of CMD's own workflow commands either: an `::error file=…` annotation or
+# an `::add-mask::` that CMD writes is lost. ci_log_guard_stderr leaves CMD's standard output bare,
+# and a value it captures or a file CMD writes needs a guard of its own when a step prints it later.
+#
 # Functions:
 #
 #   ci_log_token                  prints a fresh 32-character hex token from 16 bytes of

@@ -50,7 +50,6 @@ tree's file and module.
 
 import os
 import re
-import secrets
 import subprocess
 import sys
 import zlib
@@ -273,13 +272,6 @@ def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) ->
     return found
 
 
-def raw_diagnostics(text: str) -> None:
-    """Replay retained Go output as text; this script's own annotations stay outside the block."""
-    if text:
-        token = secrets.token_hex(16)
-        sys.stderr.write(f"\n::stop-commands::{token}\n{text}\n::{token}::\n")
-
-
 def go_packages(module: str) -> list:
     """The packages `go list ./...` prints in the module, as directories under it. It lists them as
     `go list -e -find -f {{.Dir}} ./...` with GOPROXY=off and GOFLAGS empty, as
@@ -295,7 +287,7 @@ def go_packages(module: str) -> list:
     listing = subprocess.run(["go", "list", "-e", "-find", "-f", "{{.Dir}}", "./..."], cwd=directory,
                              capture_output=True, text=True, env={**os.environ, "GOPROXY": "off", "GOFLAGS": ""})
     if listing.returncode != 0:
-        raw_diagnostics(listing.stderr)
+        sys.stderr.write(listing.stderr)
         raise RuntimeError(f"`go list ./...` in {module} failed (its errors are above), so which packages the "
                            f"legs must run is unknown")
     found = []
@@ -315,7 +307,7 @@ def go_tests(module: str, package: str, flags: list) -> list:
     listing = subprocess.run(["go", "test", "-list", ".", *flags, target], cwd=ROOT / module,
                              capture_output=True, text=True)
     if listing.returncode != 0:
-        raw_diagnostics(listing.stdout + listing.stderr)
+        sys.stderr.write(listing.stdout + listing.stderr)
         raise RuntimeError(f"`go test -list . {' '.join(flags + [target])}` in {module} failed (its output is "
                            f"above), so which tests the groups must run is unknown")
     found = [line for line in listing.stdout.splitlines() if TEST_NAME.match(line)]

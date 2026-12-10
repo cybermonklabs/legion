@@ -59,7 +59,8 @@ and `.github/scripts/ci-ok.jq#selection` reads the job as selected only on a mer
 selected job's does. On every other run it is not selected, whatever its output, and its line
 says `it runs only on merge_group, and this run is <event>`. Its skip there passes with no "not
 run at this head" line: that line names a job a pull request held back, and no pull request runs
-this one. ci-ok.test.sh and ci-ok-report.test.sh hold the class.
+this one. ci-router-outputs.test.sh holds the job across the events and the tool's answers, its
+`if:` and ci-ok's verdict on each; ci-ok.test.sh and ci-ok-report.test.sh hold the class.
 
 The runs that skip it. A pull request, the approval run and a dispatch of a branch skip it,
 whatever their change, and so does a dispatch that selects as a pull request: its verdict step's
@@ -369,15 +370,4 @@ The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothin
 
 The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
 A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
-
-
-## The inline stop-commands block
-
-The contract_order step keeps a self-contained ci_log_guard_stderr template.
-It can run against an older calling checkout, whose scripts need not hold the library.
-The git fetch sends stdout to stderr, where its text and both markers stay ordered.
-The open marker starts with a newline, and the step's own error remains outside the block on stderr.
-check-image-trigger-paths.sh mirrors the same template in INLINE_GUARD and pins the fetch with it.
-ci-log-guard.test.sh reads each actual workflow/action definition rather than a fixed copy count.
-The guarantee and later-use limits are in docs/research/ci-log-guard-audit.md.
 

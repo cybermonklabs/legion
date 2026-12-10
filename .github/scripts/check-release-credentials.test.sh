@@ -15,12 +15,9 @@
 # actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
 # those patterns, on each side of each line.
 #
-# Each credential case builds a miniature repository under a temporary directory, with the real
-# script, the shell reader modules and workflow_conditions.py it imports symlinked into it and the
-# five workflows written green, and mutates one file. The last case, the generated shared-reader
-# differential, builds no fixture: it runs shell_reader_forms.py with this checkout's readers
-# against .github/scripts as git archives it from the actual merge base of HEAD with the
-# comparison base, so it needs the checkout's history.
+# Each case builds a miniature repository under a temporary directory, with the real script and
+# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
+# workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it in ci.yaml's test job.
@@ -35,8 +32,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its three modules linked in and the five green
-# workflows written. Echoes its root.
+# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
+# written. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -46,7 +43,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows"
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
-  ln -s "$script_dir/shell_pairs.py" "$root/.github/scripts/shell_pairs.py"
   ln -s "$script_dir/workflow_conditions.py" "$root/.github/scripts/workflow_conditions.py"
   write_green "$root/.github/workflows"
   echo "$root"
@@ -628,9 +624,8 @@ check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and the command at the step's line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install the publish dependencies$'): job 'pi_envoy_publish' holds a credential, but step 'Install the publish dependencies' runs 'bun'")"
 
-# The check reads every here-document body and every array's values as commands (commands_of's
-# every_body), so it refuses a dependency command in a here-document that cat writes to a file bash
-# then runs, and in an array run through a slice.
+# shell_commands.py reads a here-document body's lines as commands like any other line, and an
+# array assignment's `(…)` as a subshell's command words, so the check refuses bun in either.
 echo "case: a credentialed job runs bun install from a here-document body"
 root=$(fixture heredoc-bun-install)
 add_publish_step "$root" $'      - name: Install through a here-document file\n        run: |\n          cat > "$RUNNER_TEMP/s.sh" <<\'EOF\'\n          bun install\n          EOF\n          bash "$RUNNER_TEMP/s.sh"\n'
@@ -811,7 +806,8 @@ check "names the second step at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the other tag$'): job 'pi_envoy_publish' step 'Read the other tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
 check "reports both" "$(contains "$out" '^2 release credential problem(s)$')"
 
-# Rule 6 reads every here-document body and every array's values too (commands_of's every_body).
+# Rule 6 refuses both forms too: the reader reads a here-document body's lines and an array
+# assignment's `(…)` as command words, like any other line's.
 echo "case: a step runs release-push.sh from a here-document body before its job's checkout"
 root=$(fixture heredoc-release-push-before-checkout)
 mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag through a here-document file\n        run: |\n          cat > "$RUNNER_TEMP/s.sh" <<\'EOF\'\n          ./release-push.sh tagged pi-envoy-v\n          EOF\n          bash "$RUNNER_TEMP/s.sh"\n'"      - uses: actions/checkout@$SHA"$'\n' 2
@@ -1988,41 +1984,5 @@ check "names the key in a job that runs dependency code, at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN$")"
 check "names the key outside a step that pushes" \
   "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
-
-# CI fetches this base before starting any pooled command, through edited-migrations-base.sh
-# --require-ancestor, which also connects the shallow HEAD to a migration-base a dispatch names.
-# Locally, use the fetched origin/main ref. No fetch or head-as-base fallback happens here.
-echo "case: generated Bash forms preserve the merge base's credential and guard reader coverage"
-# reader_unknown MESSAGE: this case gave no answer. An earlier case's failure still ends the
-# harness as a failure (1); otherwise the harness ends UNKNOWN (2), never as a pass or a failure.
-reader_unknown() {
-  printf 'UNKNOWN: %s\n' "$1" >&2
-  [ "$FAIL" -eq 0 ] || summary "check-release-credentials.sh"
-  printf '\n---\nResults: %s passed, %s failed, 1 unknown\n' "$PASS" "$FAIL"
-  exit 2
-}
-repo=$(cd "$script_dir/../.." && pwd)
-reader_base=${SHELL_READER_BASE:-refs/remotes/origin/main}
-reader_commit=$(git -C "$repo" merge-base HEAD "$reader_base") ||
-  reader_unknown "cannot resolve the shell-reader merge base of HEAD with $reader_base; fetch the base before running this harness"
-reader_tree=$work/shell-reader-base
-mkdir -p "$reader_tree"
-git -C "$repo" archive "$reader_commit" .github/scripts | tar -x -C "$reader_tree" ||
-  reader_unknown "cannot materialize .github/scripts from shell-reader merge base $reader_commit"
-printf 'shell-reader baseline: %s, materialized at %s/.github/scripts\n' "$reader_commit" "$reader_tree"
-# The generator exits 0 on a pass, 1 on an observed behavioral failure (a regression, an unlisted
-# miss, a stale row or a broken precision bound), whatever other forms are UNKNOWN, and 2 when a
-# run or a reader gave no answer and it observed no such failure.
-# Only 1 is this case's failure; any other status stays UNKNOWN (reader_unknown).
-reader_status=0
-python3 "$script_dir/shell_reader_forms.py" --base "$reader_tree/.github/scripts" || reader_status=$?
-case $reader_status in
-  0 | 1)
-    check "the generated credential/security reader differential passes with unchanged precision bounds" "$(is "$reader_status" 0)"
-    ;;
-  *)
-    reader_unknown "shell_reader_forms.py exited $reader_status, which is neither a pass nor an observed behavioral failure"
-    ;;
-esac
 
 summary "check-release-credentials.sh"

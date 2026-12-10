@@ -222,7 +222,7 @@ def unguarded(script: str) -> str:
 def script_lines(text: str) -> list:
     """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
     comments and blank lines aside."""
-    stripped = (line.strip(" \t") for line in unguarded(text).split("\n"))
+    stripped = (line.strip(" \t") for line in text.split("\n"))
     return [line for line in stripped if line and not line.startswith("#")]
 
 

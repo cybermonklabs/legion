@@ -349,7 +349,7 @@ jobs:
         env:
           ARCHIVE: ${{ runner.temp }}/oci/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
         run: |
-          # why: .github/ci-notes/release-envoy-listener.md#the-inline-stop-commands-block
+          # Inline: this credentialed step sources no checked-out script for logging.
           ci_log_guard_stderr() {
             local t s=0
             t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

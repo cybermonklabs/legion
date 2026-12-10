@@ -15,9 +15,8 @@ name: CI job test
 # them, runs there only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The two are the halves of what was one job; each step runs wherever its job runs.
-# The reader differential's base-resolution step reads the event, and on a dispatch ci.yaml's
-# migration-base, to choose its comparison commit.
+# The two are the halves of what was one job, and no step of either reads the event or a label:
+# each step runs wherever its job runs.
 # tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
@@ -55,15 +54,6 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
-      migration-base:
-        description: >-
-          On a workflow_dispatch run, the commit main pointed at before the push the run tests
-          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the commit the
-          test job's shell-reader differential compares with. A dispatch on main must name it; a
-          dispatch on another branch that names none reads the branch's merge base with main.
-        type: string
-        required: false
-        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -90,17 +80,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - uses: ./.github/actions/install-changie
-
-      # Fetch before any pool starts: depth-limited fetches share .git/shallow.lock.
-      # The credential harness materializes this commit's scripts for the reader differential.
-      # why: .github/ci-notes/ci-job-test.md#what-the-shared-reader-differential-compares
-      - name: Find and fetch the shell-reader comparison base
-        timeout-minutes: 3
-        env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: |
-          base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
-          echo "SHELL_READER_BASE=$base" >> "$GITHUB_ENV"
 
       # These three harnesses run on the step's shell before the pool starts any other work.
       # The first reads Runner.Worker among its parents; the first two judge real-clock waits.
@@ -274,6 +253,8 @@ jobs:
       # After setup-go: the build harness builds and lists a scratch legion for two targets.
       - name: Test the legion release build
         run: .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
+      - name: Test the router outputs' label terms
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
 
       # After setup-go, which installs the root workspace's pinned Go toolchain.
       # The check also holds each module's go.mod to that workspace's resolution.

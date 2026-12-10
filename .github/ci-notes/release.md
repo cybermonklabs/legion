@@ -179,14 +179,12 @@ committed: a Go module carries no version file, so the tag alone records the ver
 `legion version` names it. Only main releases one: a workflow_dispatch from another branch skips
 this job, and the worker image job, worker_image, then publishes that commit's sha- tag alone, as it does
 for any branch.
-A workflow_dispatch on main runs it as a push does.
 
 legion_build versions, builds and smoke-tests the archives and hands them to publish as an
 artifact. It runs the module's code and every third-party module it links, so it holds no write
 scope and no secret: whatever that code does to this VM (a planted binary on the path, an
 environment variable for later steps, the runner's memory) never meets the deploy key, the write
 token or the OIDC token, which publish holds on a VM of its own.
-Its contents: read is for the checkout; nothing in it writes to the repository, a registry or a release.
 
 ## Why legion_build reads the tags before setup-go
 
@@ -240,7 +238,6 @@ The Envoy Oh My Pi plugin, @sjawhar/pi-envoy. pi_envoy_build versions it, instal
 workspace and packs it (the dependencies' code, so no write scope and no secret), and hands the
 tarball to publish, which publishes those bytes to npm, tags the release and creates the
 GitHub release. Nothing is committed: the tag records the version.
-Its contents: read is for the checkout; nothing in it writes to the repository, a registry or a release.
 
 ## Why only main publishes a plugin
 
@@ -294,8 +291,6 @@ own, built from the same source and released with this one.
 .claude-plugin/marketplace.json names this package as an `npm` source with the range
 `>=1.0.0`, so Claude Code installs the newest release and never the 0.0.0 placeholder that
 `latest` points at until the first one.
-Only main publishes it, as "Why only main publishes a plugin" says.
-Its contents: read is for the checkout; nothing in it writes to the repository, a registry or a release.
 
 ## Why claude_envoy_build reads the tags before setup-bun
 
@@ -372,7 +367,6 @@ No archive comes from another job or an Actions cache.
 If the script cannot read the archive or verify its pinned digest, it refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
-It restores no cache, because it holds a credential.
 
 A package's first step runs when its build released and its names job succeeded, and each later
 step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
@@ -395,11 +389,6 @@ the legion archives' provenance attestation, which attestations: write stores. T
 use the deploy key, held only by the env of each plugin's "Push tag" step and of legion's
 "Tag release", which pushes its own tag, not any scope.
 
-## What publish's checkout holds
-
-The checkout is for release-push.sh and the tags, and holds every tag, since legion's existing-tag check reads them.
-No credential is left in the checkout: the deploy key reaches the push steps alone.
-
 ## What the Envoy plugin's hand-over check refuses
 
 pi_envoy_build chooses the tarball's bytes, and hands over only it and the version. This
@@ -409,11 +398,6 @@ sjawhar-pi-legion-1.2.3.tgz); release-push.sh handed refuses a version that is n
 an artifact that is not exactly that one regular file, and prints the tag. The "pi-envoy: Publish to npm" and "pi-envoy: Create GitHub release" steps
 take the name's stem and spell the `.tgz` themselves, so each reads as the publish of a
 tarball (check-release-credentials.sh allows `npm publish` of nothing else).
-
-## Why publish never repacks a plugin tarball
-
-The tarball the "pi-envoy: Publish to npm" step publishes is pi_envoy_build's bytes, never a repack here.
-npm publish is handed the .tgz, so no package script (prepack) runs in this job.
 
 ## Why the deploy key reaches the Envoy plugin's tag push alone
 
@@ -601,50 +585,3 @@ the job unless the tag names exactly the digest the release note and the attesta
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
-
-## Why the packed tarball's repository URL is checked in the build jobs
-
-Each check reads repository.url from the tarball publish will hand npm, not the working tree.
-npm provenance requires that URL to name the publishing repository, case for case.
-The build writes the run's repository into its disposable tree and checks the packed result before the credentialed job sees it.
-The publish job never repacks it.
-
-## Why pi_legion_build writes the contract number
-
-The committed manifest declares no contract number.
-The pack writes this tree's number from scripts/daemon-contract.sh, and prepack inlines that manifest with its release version.
-
-## Where publish keeps its downloads
-
-Each artifact goes under the runner's temporary directory, outside the checkout.
-No package's reset removes it and no git command sees it.
-
-## The inline stop-commands block
-
-The four npm publish steps and the worker image's attestation-verify and version-tag steps define the guard inline.
-These inline steps hold credentials and source no branch script for logging; release-push.sh still sources the repository library.
-Each copy is the template checked by check-log-guard.sh and executed by ci-log-guard.test.sh.
-Its open marker starts with a newline, so an unterminated stderr line cannot swallow it.
-Markers and guarded text share stderr, in order; the step's own annotations stay outside each block on stderr.
-
-The npm existence reads discard both streams.
-codex-envoy's first npm view instead retains both streams in read_name and prints a failed read only through the inline guard.
-The worker image's inspect retains stdout and guards stderr, then requires a sha256 digest before quoting the value in an annotation.
-The library and checker prove each helper call and its immediate consumer, not arbitrary later printing.
-The later-use audit and limits are in docs/research/ci-log-guard-audit.md.
-
-## Why pi-envoy points extensions at the packed bundle
-
-The committed manifest keeps extensions/envoy.ts so development checkouts load the source without a build.
-The published manifest points its extension entry points at the self-contained dist bundle.
-scripts/pi-plugin-prepack.sh refuses to pack any other omp.extensions.
-Nothing restores the manifest: this job's tree is discarded, and no job commits a version.
-The committed manifest therefore keeps whatever it last held.
-
-
-## What the release trigger reads
-
-tools is the one module go.work uses outside the other paths here (packages/envoy/** holds packages/envoy/infra).
-Its go.mod and go.sum take part in the versions legion builds with.
-The trigger includes the notices each artifact ships: the bundles', the Go binaries' and the worker image's, and the Go archives' target list.
-The daemon API contract's two scripts supply legion_build's stamp and pi_legion_build's number; the worker image reads both.

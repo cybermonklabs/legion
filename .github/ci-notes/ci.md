@@ -509,7 +509,9 @@ run keeps that run's id, so no two scheduled runs share a group either. No run o
 can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
 a commit, and a dispatch of any other ref on that ref. ci-image-build.yaml's group keys a
 scheduled run on its run id the same way (`ci-image-build-<Dockerfile>-schedule-<run id>`), since a called
-workflow's `github` context is its caller's.
+workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the group of a
+scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
+schedule arm, which keys a scheduled run on its commit.
 A `formal-models-deep` dispatch is the exception to the dispatch rule above: of main or of another
 branch, it uses `ci-formal-models-deep-<run id>`.
 
@@ -522,7 +524,9 @@ pull request: find-pr-payload.sh, which reads one for a merge group alone, would
 check-pr-text.sh the schedule's own payload, and that script would fail on it. So the job is named
 `pr-title (schedule)`, which no ruleset reads: a pr-title that checks nothing never carries the
 plain name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Rule 16 of
-check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) holds that name.
+check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) holds that name,
+and ci-router-outputs.test.sh holds the scope step's schedule arm, with a copy of this file
+without it, which selects no job on a scheduled run when `steps.select.outputs` are all false.
 
 private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
 tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
@@ -609,9 +613,10 @@ does so on a dispatch that names `two-builds-previous`, which selects the two-bu
 On every other run it writes each of them empty, which an expression reads as false; it never writes
 `false`, a non-empty string an expression reads as true. Every output that selects a job or a step opens with
 `steps.scope.outputs.every_job && 'true' ||`, and every Bazel step is skipped when `every_job`,
-`two_builds_alone` or `formal_models_deep` is set.
-A dispatch of main selects every job; a dispatch of a branch selects what a merge group with the same answer selects.
-A tag dispatch, `every-job` and a scheduled run select every job with no Bazel step.
+`two_builds_alone` or `formal_models_deep` is set. `.github/scripts/ci-router-outputs.test.sh` evaluates ci.yaml's own
+steps and outputs (`.github/scripts/ci_router_outputs.py`) and holds them to this: a dispatch of
+main selects every job; a dispatch of a branch selects what a merge group with the same answer
+selects; a tag dispatch, `every-job` and a scheduled run select every job with no Bazel step.
 
 The changes job's step "Find the commit this run's change is measured against" runs on a branch
 dispatch, on a pull request, on an approval's `pull_request_review` and on a merge group
@@ -627,6 +632,13 @@ commit under it, its merge base with main, which the script finds the same way.
 `bazel/affected.sh <base> <head>`.
 The base step stays off a dispatch of main, where `edited-migrations-base.sh` exits 2 for want of
 a `migration-base`, and comes before `plan` so `steps.base.outputs.sha` is already written.
+`ci-router-outputs.test.sh` holds the base handed to `plan` on each event (its `--group-base` is a
+merge group event's own base_sha, apart from the base step's commit), and the `migration-base`
+handed to the base step, and these copies of ci.yaml fail it: one whose plan step reads no
+`steps.base.outputs.sha`, one whose plan step reads the merge group event's own `base_sha` first,
+one whose plan step reads the pull request event's own `base.sha` first, one whose base step runs
+on no pull request, on no approval's run or on no merge group, one whose base step runs on a
+dispatch of main, and one whose base step comes after the plan step.
 
 ## A dispatch that selects as a pull request
 
@@ -665,6 +677,9 @@ It refuses a value that is no JSON array of label names too.
 A refused value fails the run's first job, `changes`, so the fail-open jobs run whole (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken), `test`, `daemon-go` and `step-models-chain` among them, where the same dispatch without the input runs only what the tool reaches, and `ci-ok` fails the run.
 Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
 
+`.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
+Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the two only a pull request runs, and each selection is that pull request's.
+It also holds the refusals, the two jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 `.github/scripts/ci_router_outputs.py#interpolate` reads step environments, concurrency keys and matrix values.
@@ -720,7 +735,8 @@ this run" are skipped, `bazel/bazel-select.sh plan` chooses `two-builds`, and `a
 after the every-job term. `lint`, `priority-conflicts`, `pr-title (dispatch)` and
 `ci-ok (dispatch)` run as on any dispatch off main. The step refuses the input on a dispatch of
 main, whose `ci-ok` is the bypass check's and sets every other `ci-ok` on main's head, and beside
-`every-job`, which asks for the opposite. `bazel/bazel-select.test.sh` holds these choices.
+`every-job`, which asks for the opposite. `ci-router-outputs.test.sh` and `bazel/bazel-select.test.sh`
+hold all of this.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
@@ -1310,8 +1326,11 @@ graph reach and any whole-job reason from `answer.json`, or complete native exec
 For a held-back native suite, it says that the merge queue runs the complete suite.
 For a modelled suite, it says the merge queue runs reached targets from its own base.
 Whether a line says its suite runs is the output's own expression, evaluated by `ci_router_outputs.py`'s
-evaluator over what the step is handed.
-The step writes no notice, since `ci-ok`'s notice names the suites a run held back; it writes one `::error::` for an
+evaluator over what the step is handed. `ci-router-outputs.test.sh` hands the script the env
+`ci.yaml`'s step evaluates to on pull requests with and without a label, a merge group, and
+dispatches of main and of a branch, checks that its `SELECT` is `steps.select.outputs` and its
+`ANSWER_FILE` is `answer.json`, and holds each suite's line to its output. The step writes no
+notice, since `ci-ok`'s notice names the suites a run held back; it writes one `::error::` for an
 output it cannot evaluate, for a line that would contradict the output, or for an unreadable
 `answer.json`. A failure of the step is its own red mark and fails no job (`continue-on-error`):
 it only reads.
@@ -1425,7 +1444,9 @@ workflow takes no `labeled` trigger. On a head with no new commit to push, close
 request and reopen it. For when to remove the label, see
 [How a slow suite is held back on a pull request](#how-a-slow-suite-is-held-back-on-a-pull-request).
 A dispatch that selects as a pull request reads its labels from `as-pull-request-labels` instead (#a-dispatch-that-selects-as-a-pull-request).
-Each lane label turns on its own output, and every other output stays as an unlabelled pull request has it, but for
+.github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
+(.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
+its own output, and every other output stays as an unlabelled pull request has it, but for
 dispatch_browser_pr: `lane:dispatch_browser` turns it off when Bazel selects the full lane,
 since the full lane covers that subset. Bazel's selection still holds under a label. A label
 naming no such output, `full-ci` among them, turns on nothing.
@@ -1525,8 +1546,9 @@ Two workflows make it:
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
-    selector's verdict (its unit in `bazel_units`), as on a merge group.
-    This file's own ci-ok judges that run as `approval / ci-ok`, a name no ruleset reads.
+    selector's verdict (its unit in `bazel_units`), as on a merge group. ci-router-outputs.test.sh holds a review run's
+    outputs equal to a merge group's for the same selection. This file's own ci-ok judges
+    that run as `approval / ci-ok`, a name no ruleset reads.
   - `ci-ok` is the check main's ruleset reads. GitHub creates the check run of a job with no
     needs when it creates the run, and that of a job with needs only once they have ended: on
     run 45314504563, read at 2026-11-24T02:45:31Z, the `changes` and `pr-title` check runs were
@@ -4171,51 +4193,6 @@ What stays the same: a branch's test code still runs in the job that writes the 
 still print a false verdict, as it could when the job wrote its results through the broker. The
 commit, the job and the check of each result are read from GitHub's record of the run and from
 the files at its commit, never from the job.
-
-## The inline stop-commands guard of the ci-results workflow
-
-ci-results.yaml runs main's workflow against a selected checkout, which may predate ci-log-guard.sh.
-Its program-check selection and Go-test steps therefore keep the verified template inline.
-The service read-back uses that template only to fetch a missing workflow revision before running the selected script bare.
-An older script then finds the commit and fetches nothing; a failed guarded prefetch ends the step rather than allowing a bare retry.
-The script's own service-setting errors remain active annotations outside the block in both paths.
-The template opens on a new stderr line and closes on that same stream.
-Data stdout goes to the same captures, event files and reports as before.
-The reporting pipeline is guarded as a group after tee has kept the unmodified test2json stream.
-The read model removes only the guard wrapper and keeps REPORT_FORMS' exact pipeline and `|| status=1`.
-The result action's add-mask remains outside the build step's separate blocks.
-
-## What the log-guard check proves and what its audit must cover
-
-The checker proves routing for each discovered helper call and its immediate consumer.
-docs/research/ci-log-guard-audit.md#limits-and-measurements records its limits, the live later-use audit and command-specific exception evidence.
-A known leaking caller must be fixed rather than put in that limits list.
-
-The workflow shape rules read only output guard wrappers transparently.
-The native local end-to-end step guards the complete log-only `packages/envoy/scripts/e2e-local.sh` driver, including retained response files.
-The refusal harness, refill proof and callout proof run as Bazel units; bazel-test guards their test logs.
-These drivers print plain PASS, FAIL and ERR text, not workflow annotations.
-File-store readiness guards retained server logs; one-collection.sh keeps the verified template inside its embedded, no-checkout script.
-Its own error remains outside the blocks.
-The ShellCheck pool command pulls its image through the guard, then runs local containers with --pull=never so ShellCheck's own annotations remain active without an implicit registry pull.
-
-Go-leg steps finish go_legs.py's stdout into an owned temporary file before starting guarded xargs.
-The producer's own annotations are therefore outside consumer blocks without relying on xargs waiting for EOF of small input.
-Both raw Go diagnostic sites in go_legs.py have their own stderr blocks.
-Even a failed producer's partial output is passed to xargs unchanged; a consumer failure takes precedence, otherwise the producer's status is returned, matching pipefail.
-EXIT removes the temporary file.
-
-## The log guard after the Bazel cutover
-
-The ci-filters unit includes `//.github/scripts:check_log_guard` beside its workflow, actionlint and link checks.
-That target runs the checker in the checkout and declares `//:tree`, because the checker reads workflows, actions and every shell script they reach.
-The standalone workflow-files job runs the same checker with main's `bazel/` and `.dispatch/` inputs plus shell scripts at every depth.
-The native test job queues the `ci-log-guard.test.sh` behavior cases.
-`//.github/scripts:ci_log_guard_test` declares those cases and their workflow/action fixtures for the test inventory.
-
-The shared bazel-test action guards Bazel's log streams and retains converted Go events through `ci_log_guard_stderr`.
-Direct Bazel build, test and run steps use the same log-only guard; a captured cquery keeps stdout and guards stderr.
-The ci-image-build workflow takes over browser-image's inline guards because its selected checkout can predate the library.
 
 ## Changelog base
 

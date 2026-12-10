@@ -465,18 +465,3 @@ release_build's entries become the release body's one "## Changelog" section, be
 sentence the release step writes. release-section replaces a section that heading already holds, and
 says there why the write is a replace and not an append. The artifact holds the one file fold-notes
 wrote, under the name release_build gave it, `envoy-release-notes`.
-
-## The inline stop-commands block
-
-The credentialed push, index and release_publish steps keep self-contained guard definitions.
-The push_steps and index_steps YAML aliases give the merge-window jobs the same guarded run text.
-The other definitions protect Determine latest, Advance latest image and the two workflow dispatches.
-The checker and library harness enumerate the actual job/step copies, aliases included, without a fixed count.
-
-Each marker and its text share stderr, and each open marker begins with a newline.
-The step's own notices, errors and warnings remain outside each block on stderr.
-Captures and raw-manifest files keep data stdout unchanged.
-image_digest retains buildx's stderr privately so its missing-tag decision still reads the unmodified last line.
-It prints that file only through its inline guard on a real refusal.
-The revision annotation must be a full lowercase commit SHA before git or a log line uses it.
-docs/research/ci-log-guard-audit.md records later retained-data uses and the local guarantee's limits.

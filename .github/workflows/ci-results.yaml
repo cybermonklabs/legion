@@ -106,7 +106,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
-          # why: .github/ci-notes/ci.md#the-inline-stop-commands-guard-of-the-ci-results-workflow
+          # Inline: the selected checkout may predate .github/scripts/ci-log-guard.sh.
           ci_log_guard_stderr() {
             local t s=0
             t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

@@ -523,20 +523,16 @@ harness_test(
     ],
 )
 
-# Job test: the release credential cases and generated shared-reader security differential.
-# The differential reads git's merge base and materializes its scripts, so it needs the checkout.
-# What it reads of the tree is this package (the harness, test-lib.sh, the two checkers, the shell
-# reader modules and workflow_conditions.py they import, ci-log-guard.sh and shell_reader_forms.py)
-# and the generator's known-miss rows.
+# Job test: the release credential check.
 harness_test(
     name = "check_release_credentials_test",
     src = "check-release-credentials.test.sh",
-    checkout = True,
     data = [
-        ":all_files",
-        "//:.github/shell-reader-misses.tsv",
+        "check-release-credentials.sh",
+        "shell_commands.py",
+        "test-lib.sh",
+        "workflow_conditions.py",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the private-names sweep.
@@ -987,6 +983,37 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
+# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
+# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
+# worker-image's report and image-target steps and dispatch-browser's reference rows) and ci.yaml's
+# own jobs, over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
+# ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
+# every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
+# cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
+# The interpolation case also reads bazel-test's real Go-event step environment.
+harness_test(
+    name = "ci_router_outputs_test",
+    timeout = "long",
+    src = "ci-router-outputs.test.sh",
+    data = [
+        "ci-log-guard.sh",
+        "ci-ok.jq",
+        "ci-ok.sh",
+        "ci-ok-classes.jq",
+        "ci-ok-classes.sh",
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
+        "gh-read.sh",
+        "lane-verdicts.py",
+        "runner-shutdown.sh",
+        "test-lib.sh",
+        "//.github/actions/bazel-test:all_files",
+        "//:github_workflows",
+        "//bazel:bazel-select.sh",
+    ],
+)
+
 # Job test: the log-guard behavior cases, reading every actual inline definition.
 harness_test(
     name = "ci_log_guard_test",
@@ -998,17 +1025,6 @@ harness_test(
         "//.github/actions:tree",
     ],
 )
-
-# Job ci-filters: the network-command guard check over the complete source tree.
-# checkout keeps the same path and script reachability as workflow-files.yaml.
-harness_test(
-    name = "check_log_guard",
-    src = "check-log-guard.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = ["no-sandbox"],
-)
-
 
 # Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
 # tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so

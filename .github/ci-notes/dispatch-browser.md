@@ -31,14 +31,6 @@ each of which has the wall time for them. The reference rows are a preview on a 
 gates nothing; the pull-request lane's own legs run them after their rows
 ([their section](#the-third-lane-references)).
 
-Each input's description in this file says what the input is; how each one is read is here.
-Each caller passes `lane` as a literal: ci.yaml's dispatch-browser-pr job `pull-request`, its dispatch-browser job and the nightly's `full`.
-The shard job reads it for the browser step of its lane, and the jobs only one lane runs read it to skip themselves; no job reads it to install a browser, since the image the shard and alone jobs run in carries all three engines.
-In a call that passes `ci-ok-changes`, the shard job's browser step runs the job's own unit whatever `lane` says; in a call that passes none, `lane` names the leg's target, and a value that names no target fails that step before it starts a row.
-GitHub names each job of this file `<that id> / <job>`, the id being the `job` input, or `<outer> / <that id> / <job>` where ci.yaml is itself called (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs under it.
-Every artifact name starts with that id, so callers that share a run upload and download none of each other's, and the merge job's ci-ok report, where its caller asks for one, names it.
-`ci-ok-changes` is empty for the nightly workflow, which reports no check and lists no unit, so every leg of its lane runs its target by name.
-
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
 timeout-minutes, and this file needs the second, on its steps; no job of it holds `services:` since

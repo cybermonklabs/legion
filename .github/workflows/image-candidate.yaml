@@ -62,7 +62,7 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ARTIFACT: ${{ matrix.artifact }}
         run: |
-          # why: .github/ci-notes/image-candidate.md#the-inline-stop-commands-block
+          # Inline: this credentialed workflow checks out nothing, so it has no guard script to source.
           ci_log_guard_stderr() {
             local t s=0
             t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -97,7 +97,7 @@ jobs:
       - name: Push the candidate
         if: steps.archives.outputs.absent != 'true'
         run: |
-          # why: .github/ci-notes/image-candidate.md#the-inline-stop-commands-block
+          # Inline, as above: this workflow checks out nothing.
           ci_log_guard_stderr() {
             local t s=0
             t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

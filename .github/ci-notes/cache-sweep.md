@@ -30,10 +30,9 @@ runs it only where `github.ref` is `refs/heads/main`. A schedule always runs mai
 file. A `workflow_dispatch` runs the copy of the file on the ref it names, so the guard holds only
 where that copy keeps it: a dispatch on a ref whose copy keeps the guard skips the job, so the
 sweep's own steps run only from main, and a dispatch on a ref whose copy dropped it runs that
-copy's steps.
-On main, the checkout is main's head, sparse to `tools/`, `.github/scripts/` and the root's files.
-The job sources ci-log-guard.sh and builds bazel-sweep inside its block, so a module proxy's text stays text.
-The program uses GitHub's REST API alone and imports no bucket client, so the job builds none every ten minutes.
+copy's steps. On main, the checkout is main's head, sparse to `tools/` and the root's files, and
+the job builds `bazel-sweep` from it: a program of GitHub's REST API alone, which imports no client
+of the bucket, so the job builds none every ten minutes.
 
 ## What the sweep brings, and what it leaves
 
