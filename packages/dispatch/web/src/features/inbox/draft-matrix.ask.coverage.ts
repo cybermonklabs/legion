@@ -15,7 +15,7 @@ const TYPED = ["typed"];
 
 /** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
-  1: "1. Which side of the ask's thread the answer field sits on, and which end of the thread the reply composer sits at (`answerFirst`, `composerFirst`), is the reader's thread order (`useThreadOrder`), which the card never sets: a pick in the Inbox's display menu changes it for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). The card hands its body the thread with the order's side (`AskBodyProps.thread`, `AskBodyProps.answerFirst`), and the body draws, under the question, the form that holds its answer field and the thread as one list of two blocks, each keyed by a literal of its own (`answer`, `thread`), so a pick moves the answer field past the thread on screen with both still mounted. Which list the body draws turns on the order alone while it holds a thread, and a body holds the card's thread for as long as it draws its form (7); a body handed none (Dashboard's) draws its form alone, in the same keyed place. Inside a thread a pick moves the reply composer to the thread's other end, which ends its mount at one end and starts it at the other, for the same ask, and the composer drawn there holds the ask's one draft (`useReplyDraft(ask.id)`), as the composer of a card ended and drawn again does; the shell draws no card before it knows who is signed in, and another person's sign-in forgets every ask draft (`DraftStore.signedIn`).",
+  1: "1. Which side of the ask's thread the answer field sits on, and which end of the thread the reply composer sits at (`answerFirst`, `composerFirst`), is the reader's thread order (`useThreadOrder`), which the card never sets: a pick in the Inbox's display menu changes it for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). The card hands its body the thread with the order's side (`AskBodyProps.thread`, `AskBodyProps.answerFirst`), and the body draws, under the question, the form that holds its answer field and the thread as one list of two blocks, each keyed by a literal of its own (`answer`, `thread`), so a pick moves the answer field past the thread on screen with both still mounted. Inside a thread a pick moves the reply composer to the thread's other end, which ends its mount at one end and starts it at the other, for the same ask, and the composer drawn there holds the ask's one draft (`useReplyDraft(ask.id)`), as the composer of a card ended and drawn again does; the shell draws no card before it knows who is signed in, and another person's sign-in forgets every ask draft (`DraftStore.signedIn`).",
   2: '2. Each host draws its cards with one thread, a literal of its own (`thread="collapsed"` in the Conversation and a decision block, `thread="inline"` or the default elsewhere), so no card moves its reply composer between its inline thread and its collapsed one (the card draws `AskThreadDisclosure` or `AskThread` by its `thread` alone); both composers hold the ask\'s one draft (`useReplyDraft(ask.id)`).',
   3: "3. Each host draws its card in one frame, a literal of its own (`frame=\"block\"` in a decision block, the default `card` everywhere else), so no card moves its answer field, or the thread its body draws beside the field, between the decision block, which draws the question, and the row its bullet starts (`inBlock`); the field holds the ask's one draft (`useAnswerDraft(ask.id)`) in either, as the upload behind it is the form's rather than the field's (`useAskAnswerForm`, `AskAnswerArea`), and a reply composer in that thread holds the ask's one reply draft (`useReplyDraft(ask.id)`).",
   4: "4. The card draws the ask's record in place of its form once the ask is settled (`completed`). An answer the server records for the reader ends the draft with the form, since it is no longer unsent (`answer-drafts.ts`); a question settled otherwise draws the reader's text under the record, read-only (`unsentAnswer`; `AskCard.test.tsx`, \"a question closed under the reader keeps their unsent answer, out of the form\"), and the draft stays the ask's, so a form drawn for the ask again holds it. A change of the reader's recorded answer (`changing`) draws the form over that answer's own text, which is the form's and no draft (`changeAnswer` in `useAskAnswerForm.ts`).",
@@ -46,12 +46,8 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(`${ANSWER_FIELD} | conditional | (inBlock) ? …`, { reason: REASONS[3] }),
   ...answers(`${ANSWER_FIELD} | conditional | !(inBlock) ? …`, { reason: REASONS[3] }),
-  ...answers(`${ANSWER_FIELD} | conditional | (thread !== undefined && !answerFirst) ? …`, {
-    reason: REASONS[1],
-  }),
-  ...answers(`${ANSWER_FIELD} | conditional | !(thread !== undefined && !answerFirst) ? …`, {
-    reason: REASONS[1],
-  }),
+  ...answers(`${ANSWER_FIELD} | conditional | (answerFirst) ? …`, { reason: REASONS[1] }),
+  ...answers(`${ANSWER_FIELD} | conditional | !(answerFirst) ? …`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | key | <form key="answer">`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | early return | if (completed !== null) return …`, {
     reason: REASONS[4],
@@ -183,12 +179,8 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AskBody | AskThread | conditional | !(thread === undefined) ? …", {
     reason: REASONS[7],
   }),
-  ...answers("AskBody | AskThread | conditional | (thread !== undefined && !answerFirst) ? …", {
-    reason: REASONS[1],
-  }),
-  ...answers("AskBody | AskThread | conditional | !(thread !== undefined && !answerFirst) ? …", {
-    reason: REASONS[1],
-  }),
+  ...answers("AskBody | AskThread | conditional | (answerFirst) ? …", { reason: REASONS[1] }),
+  ...answers("AskBody | AskThread | conditional | !(answerFirst) ? …", { reason: REASONS[1] }),
   ...answers('AskBody | AskThread | key | <div key="thread">', { reason: REASONS[1] }),
   ...answers(
     "AskBody | AskThread | early return | if (completed !== null) return …",
@@ -204,14 +196,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AskBody | AskThreadDisclosure | conditional | !(thread === undefined) ? …", {
     reason: REASONS[7],
   }),
-  ...answers(
-    "AskBody | AskThreadDisclosure | conditional | (thread !== undefined && !answerFirst) ? …",
-    { reason: REASONS[1] }
-  ),
-  ...answers(
-    "AskBody | AskThreadDisclosure | conditional | !(thread !== undefined && !answerFirst) ? …",
-    { reason: REASONS[1] }
-  ),
+  ...answers("AskBody | AskThreadDisclosure | conditional | (answerFirst) ? …", {
+    reason: REASONS[1],
+  }),
+  ...answers("AskBody | AskThreadDisclosure | conditional | !(answerFirst) ? …", {
+    reason: REASONS[1],
+  }),
   ...answers('AskBody | AskThreadDisclosure | key | <div key="thread">', { reason: REASONS[1] }),
   ...answers(
     "AskBody | AskThreadDisclosure | early return | if (completed !== null) return …",

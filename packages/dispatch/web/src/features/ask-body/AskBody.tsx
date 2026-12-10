@@ -952,7 +952,7 @@ export function AskBody({
           reply box (`AskBodyProps.thread`). The two are one keyed list, so a change of order moves
           the thread past the form rather than drawing either again: the thread's fold stays as
           the reader left it. */}
-      {thread !== undefined && !answerFirst ? [threadBlock, answerForm] : [answerForm, threadBlock]}
+      {answerFirst ? [answerForm, threadBlock] : [threadBlock, answerForm]}
       {menu.overlays}
     </>
   );

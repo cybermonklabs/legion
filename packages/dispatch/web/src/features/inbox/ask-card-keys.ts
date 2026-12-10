@@ -20,7 +20,8 @@ export interface AskCardActions {
   /** Absent while the reader changes a recorded answer. */
   handOn?: () => void;
   /** Whether Define takes the words selected now: words of the body outside any field, none of
-   *  them in the anchor (`[data-ask-anchor]`). */
+   *  them in the anchor (`AskAnchorHeader`'s `data-ask-anchor`) or the ask's thread (`AskBody`'s
+   *  `data-ask-body-thread`). */
   canDefine: () => boolean;
   /** Opens Define on the words selected in the card; false when none are. */
   define: () => boolean;

@@ -455,18 +455,19 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         button(body, surface.changing ? "Cancel" : "More actions"),
       ]);
 
+      // The Inbox Reply row's open ask draws its thread inside its body, under the question and
+      // above the options and the answer box, which stand where the default order, Oldest first,
+      // puts a reply box: at the thread's end.
       if (surface.multiple) {
-        const thread = card.getByTestId(`thread-${surface.id(data)}`);
+        const thread = body.getByTestId(`thread-${surface.id(data)}`);
+        await expect(thread).toHaveCount(1);
         await expect(thread).toContainText(ASK_TODAY.reply);
-        await expect(body.getByTestId(`thread-${surface.id(data)}`)).toHaveCount(0);
-        const [bodyBox, threadBox] = await Promise.all([body.boundingBox(), thread.boundingBox()]);
-        expect(
-          bodyBox !== null &&
-            threadBox !== null &&
-            (threadBox.y + threadBox.height <= bodyBox.y ||
-              bodyBox.y + bodyBox.height <= threadBox.y),
-          "AskCard's thread must sit wholly above or below its body"
-        ).toBe(true);
+        await expectOrdered([
+          ...(surface.block ? [] : [body.getByText(surface.question, { exact: true }).first()]),
+          thread,
+          body.locator(OPTION).first(),
+          body.locator(ANSWER),
+        ]);
       }
     });
   }

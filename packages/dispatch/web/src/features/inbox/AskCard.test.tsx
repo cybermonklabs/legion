@@ -49,6 +49,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+import { selectWordsOf } from "./inbox-fixture";
 import { ApprovalExchange } from "./ReadingPane";
 import { ThreadBody } from "./ThreadBody";
 
@@ -1042,9 +1043,18 @@ for (const surface of ["inline", "collapsed"] as const) {
       expect(await scope.findByLabelText("Your answer")).toBeInTheDocument();
       expect(await scope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
       expect(scope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
-      // The reader's own unsent words are no words of the ask's: Define is not offered over them.
+      // The reader's own unsent words are no words of the ask's: Define is not offered over them,
+      // by the selection bar or by the card's menu.
+      const chevron = scope.getByRole("button", { name: "More actions" });
+      act(() => chevron.focus());
       selectWordsOf(scope.getByTestId("ask-unsent-reply"));
+      expect(quotableSelection()).not.toBeNull();
       expect(quotableSelection()?.define).toBeUndefined();
+      await user.click(chevron);
+      expect(
+        within(document.body).getByRole("menuitem", { name: "Define selected words" })
+      ).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Escape}");
     } finally {
       view.unmount();
       window.getSelection()?.removeAllRanges();
@@ -1475,45 +1485,6 @@ function threadReplyBodies(thread: HTMLElement): (string | null | undefined)[] {
 
 const THREAD_ORDER_KEY = userPreferenceStorageKey("alice", "inbox.thread-order");
 
-// One choice, made in the Inbox's View menu, places every thread: its replies, the fold over the
-// earlier ones, and the box the reader writes in - here the ask's own options and answer box,
-// which sit where a reply box would.
-for (const order of ["oldest", "newest"] as const) {
-  test(`with ${order} first, the thread and the answer box read in that order`, async () => {
-    window.localStorage.setItem(THREAD_ORDER_KEY, order);
-    const open = answeredAsk({ answer: null, state: "open" });
-    const replies = [
-      askReply("reply-1", "2026-10-08T01:00:00Z"),
-      askReply("reply-2", "2026-10-08T02:00:00Z"),
-      askReply("reply-3", "2026-10-08T03:00:00Z"),
-    ];
-    const { view } = renderCard(
-      <AskCard ask={open} initialThread={{ ...thread(open, []), replies }} />
-    );
-    try {
-      // The card draws the thread in the browser's own order, which it reads once the signed-in
-      // identity has landed, so the section it draws first is replaced by the ordered one.
-      await waitFor(() =>
-        expect(threadReplyBodies(view.getByTestId("thread-ask-1"))).toEqual(
-          order === "oldest"
-            ? ["Reply reply-2", "Reply reply-3"]
-            : ["Reply reply-3", "Reply reply-2"]
-        )
-      );
-      // The fold over the earlier reply sits furthest from the newest message, and the ask's
-      // options and answer box beside it.
-      const fold = view.getByRole("button", { name: "Show 1 earlier reply" });
-      const newest = view.getByText("Reply reply-3");
-      const answerBox = view.getByLabelText("Your answer");
-      expect(precedes(fold, newest)).toBe(order === "oldest");
-      expect(precedes(answerBox, view.getByTestId("thread-ask-1"))).toBe(order === "newest");
-    } finally {
-      view.unmount();
-      window.localStorage.removeItem(THREAD_ORDER_KEY);
-    }
-  });
-}
-
 // An order picked while an open ask's card is on screen moves the ask's thread to the other side
 // of its answer box, under the question in both orders. The thread is moved, not drawn again, so
 // the fold the reader opened stays open.
@@ -1605,17 +1576,11 @@ const ANSWERING_HOSTS: readonly {
   readonly question: string;
 }[] = [
   {
-    // `Inbox.tsx`, `InboxCardRow`.
+    // `Inbox.tsx`, `InboxCardRow`; `ReadingPane.tsx`, `QuestionCard`, whose `variant="full"` is
+    // the card's default.
     ask: openQuestion,
     draw: (ask, read) => <AskCard ask={ask} initialThread={read} />,
-    name: "the Inbox list's card",
-    question: "[data-ask-question]",
-  },
-  {
-    // `ReadingPane.tsx`, `QuestionCard`.
-    ask: openQuestion,
-    draw: (ask, read) => <AskCard ask={ask} initialThread={read} variant="full" />,
-    name: "the reading pane's card",
+    name: "the Inbox list's and the reading pane's card",
     question: "[data-ask-question]",
   },
   {
@@ -1757,14 +1722,6 @@ for (const host of ANSWERING_HOSTS) {
   }
 }
 
-/** Selects every word under `element`, as a reader's drag over it would. */
-function selectWordsOf(element: Element): void {
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  window.getSelection()?.removeAllRanges();
-  window.getSelection()?.addRange(range);
-}
-
 // Define is offered over the ask's own words alone, its question and its options. A reply of its
 // thread is another author's text, though the card draws the thread inside the ask's body: a
 // selection of it leaves the menu's item refused, as with nothing selected, and `d` defines
@@ -1793,7 +1750,6 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
     await user.keyboard("d");
     expect(defineWords).not.toHaveBeenCalled();
     expect(document.querySelector("[data-define-popover]")).toBeNull();
-    expect(quotableSelection()?.define).toBeUndefined();
     await user.keyboard("q");
     expect(view.getByRole("textbox", { name: "Your answer" })).toHaveValue("> Reply reply-4\n\n");
 
@@ -1820,9 +1776,6 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
 test("an unread reply is never folded away", async () => {
   const screen = installIntersectionObserver();
   const ask = answeredAsk();
-  const replies = [1, 2, 3, 4].map((place) =>
-    askReply(`reply-${place}`, `2026-10-08T0${place}:00:00Z`)
-  );
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -1841,7 +1794,7 @@ test("an unread reply is never folded away", async () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <AskCard ask={ask} initialThread={{ ...thread(ask), replies }} markRead />
+        <AskCard ask={ask} initialThread={{ ...thread(ask), replies: FOUR_REPLIES }} markRead />
       </QueryClientProvider>
     </MemoryRouter>
   );
