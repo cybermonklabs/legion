@@ -11313,6 +11313,10 @@ Each item below names a path with its method and identity, then its purpose.
   `{id}` must be a UUID.
   Every version on every artifact read and list (this route, the issue and project artifact lists, the issue read, the reference reads, and each version write's answer and event) carries `size`:
   the bytes it stores, a file's or an image's bytes or a document's markdown, read from the row's own length without rendering the document or loading its history.
+  A retired document (`docs.RetireDocument`) answers as any other, with `Dispatch-Document-Retired: ?1` (`contracts.DispatchDocumentRetiredHeader`) beside the same body, which `model.Artifact.Retired` decides from its retirement record, at a cut from that record as it stood then (`getArtifact`).
+  No list of its owner's documents names it, it takes no new text, and each of its versions stays readable.
+  Writes remain refused: `409 DECISIONS_ARE_NODES` for an issue's decisions document and `409 DOCUMENT_RETIRED` for other retired documents.
+  Any other answer, and every refusal, carries no such header.
   A document's `approval` holds its latest review's `carries_version` (`/api/v1/artifacts/{id}/reviews`, below), null where that review is no carry or no review stands.
 
 - `/api/v1/artifacts/{id}/rebuild` (POST; cookie, trusted header, or bearer; needs the `person` scope)
@@ -11798,6 +11802,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read an issue artifact and its incoming references.
   `{slug}` is resolved within `{key}`.
+  A retired document is read here by its slug, and answers with `Dispatch-Document-Retired: ?1`, as `/api/v1/artifacts/{id}` does; a filename finds only a document the issue still lists.
 
 - `/api/v1/issues/{key}/artifacts/{slug}/text` (GET; cookie, trusted header, or bearer)
 
@@ -11824,6 +11829,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read an unlinked project artifact and its incoming references.
   `{slug}` is resolved within `{key}`.
+  A retired document is read here by its slug, and answers with `Dispatch-Document-Retired: ?1`, as `/api/v1/artifacts/{id}` does; a filename finds only a document the project still lists.
 
 - `/api/v1/projects/{key}/artifacts/{slug}/summary` (GET; cookie, trusted header, or bearer)
 

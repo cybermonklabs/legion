@@ -244,8 +244,14 @@ const asOfRemovedDocumentAtACut = "A document made after the cut, or removed aft
 const asOfRemovedDocumentNotListed = "A document removed after the cut is not listed: a removal keeps no row of the document."
 
 // asOfDocumentAtACut is what a read of one document answers at a cut.
-const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. " +
-	asOfRemovedDocumentAtACut
+const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
+	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
+
+// documentRetiredText is what a read of one document answers for a retired one (getArtifact), on
+// each route that reads one document.
+const documentRetiredText = "A retired document answers as any other, with " + contracts.DispatchDocumentRetiredHeader + ": " +
+	contracts.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
+	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
 
 // asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
 const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +

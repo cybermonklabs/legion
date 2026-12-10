@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -438,8 +439,14 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // whose statement is not one idempotent concurrent index build or drop is refused at its turn,
 // after the pending migrations before it have been applied (pgmigrate.LoadBuilt says why the
 // start reads the set that way).
+//
+// It loads and checks the embedded set once per process (embeddedMigrations): every later call of
+// it, or of MigrateThrough, applies the set that load read, or refuses with the error that load
+// gave. The files are fixed in the binary, so a second load would read the same set, and a process
+// that runs many database subcommands, as cmd/dispatch's tests do, would otherwise read, hash and
+// check every file again at each, about 100 ms of each run on a database that owes no migration.
 func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrate(ctx, migrationFiles)
+	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
 }
 
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves
@@ -448,7 +455,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // migration carries, which names no release. Tests read a store as an earlier release left it
 // through it (cmd/dispatch's supertag node tests).
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
-	return s.migrateThrough(ctx, migrationFiles, version)
+	return s.migrateSet(ctx, embeddedMigrations, version)
 }
 
 // MigrateSet is Migrate over set, a directory laid out as the embedded one (its files under
@@ -465,6 +472,16 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 func Migrations() fs.FS {
 	return migrationFiles
 }
+
+// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, or LoadBuilt's
+// refusal of it and no migration, and makes that load once per process, at its first call: every
+// later call answers the same slice, or the same error. Every Migrate and MigrateThrough of the
+// process shares the slice, so nothing that applies it writes to the slice or to its elements'
+// fields: prepareVersionTable, applyMigration and the pgmigrate functions they hand it to only
+// read them.
+var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+})
 
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
@@ -546,15 +563,26 @@ func refuseAnotherSchema(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// migrate is Migrate of the migrations in fsys, a set of a test's own, which it loads at each call.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateThrough(ctx, fsys, math.MaxInt)
 }
 
+// migrateThrough is MigrateThrough of the migrations in fsys, which it loads at each call.
 func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) error {
+	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
+		return pgmigrate.LoadBuilt(fsys, "migrations")
+	}, version)
+}
+
+// migrateSet applies the set load answers through version, or the whole set where version is
+// math.MaxInt. It refuses a store without a pool before it calls load, whatever the set, and a set
+// load refuses before it touches the database.
+func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
 	}
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	migrations, err := load()
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
