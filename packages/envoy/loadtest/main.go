@@ -113,8 +113,11 @@ commands:
                    the run as the driver applies it (envoyload/run.go)
   envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
                    harness Job's cluster and answer the driver's control requests (envoyload/node.go)
-  envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>: stage
-                   a git bundle of the harness commit as a run's input, written once (envoyload/stage.go)
+  envoy-corpus     -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]:
+                   build a byte-for-byte corpus from the committed GitHub and Slack fixtures
+  envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>,
+                   or corpus -dir <dir> -bucket <bucket> -results-folder <folder> -name <name>:
+                   verify and stage a run input, written once (envoyload/stage.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -220,6 +223,8 @@ func main() {
 		err = envoyload.RunCommand(os.Args[2:])
 	case "envoy-node":
 		err = envoyload.RunNodeCommand(os.Args[2:])
+	case "envoy-corpus":
+		err = envoyload.RunCorpusCommand(os.Args[2:])
 	case "envoy-stage":
 		err = envoyload.RunStageCommand(os.Args[2:])
 	case "trigger-sql":

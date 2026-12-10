@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 )
 
@@ -15,12 +16,15 @@ const stageUsage = `usage: loadgen envoy-stage <subcommand> [flags]
   bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit> [-repo <checkout>]
          stage a git bundle of the harness commit as
          gs://<bucket>/in/<folder>/envoy-harness/<run id>/harness-<commit>.bundle, written once;
-         pass its object, generation and SHA-256 to envoy-job render -bundle-*, with -run-id <run id>`
+         pass its object, generation and SHA-256 to envoy-job render -bundle-*, with -run-id <run id>
+  corpus -dir <corpus-dir> -bucket <bucket> -results-folder <folder> -name <name>
+         verify every corpus file, then stage it under in/<folder>/envoy-harness/corpus/<name>/`
 
 // stageCommands are the subcommands of `loadgen envoy-stage`, each staging one kind of input a run
 // reads.
 var stageCommands = map[string]func(args []string) error{
 	"bundle": runStageBundle,
+	"corpus": runStageCorpus,
 }
 
 // RunStageCommand is `loadgen envoy-stage`: it stages an input of a run under the run's input
@@ -133,4 +137,67 @@ func runStageBundle(args []string) error {
 	}
 	fmt.Printf("%s\nrender with: -run-id %s -bundle-object %s -bundle-generation %s -bundle-sha256 %s\n", out, *run, staged.Object, staged.Generation, staged.SHA256)
 	return nil
+}
+
+func runStageCorpus(args []string) error {
+	fs := flag.NewFlagSet("envoy-stage corpus", flag.ContinueOnError)
+	dir := fs.String("dir", "", "the corpus directory (required)")
+	bucket := fs.String("bucket", "", "the destination bucket (required)")
+	folder := fs.String("results-folder", "", "the input folder (required)")
+	name := fs.String("name", "", "the staged corpus folder name (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *dir == "" {
+		return fmt.Errorf("envoy-stage corpus: -dir is required and positional arguments are not accepted\n%s", stageUsage)
+	}
+	client := &StorageClient{Tokens: MetadataTokenSource{}}
+	staged, err := stageCorpus(context.Background(), client, *dir, *bucket, *folder, *name)
+	if err != nil {
+		return fmt.Errorf("envoy-stage corpus: %w", err)
+	}
+	out, err := json.Marshal(staged)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s\n", out)
+	return nil
+}
+
+// stageCorpus uploads only the byte snapshot LoadAndVerifyCorpus checked. It
+// writes the manifest last, after all of its files were accepted with InsertOnce.
+func stageCorpus(ctx context.Context, client *StorageClient, dir, bucket, folder, name string) ([]StagedObject, error) {
+	if !bucketPattern.MatchString(bucket) || !folderPattern.MatchString(folder) || !folderPattern.MatchString(name) {
+		return nil, errors.New("corpus staging requires a bucket, one plain results folder and one plain corpus name")
+	}
+	_, files, err := LoadAndVerifyCorpus(dir)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		if name != "manifest.json" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	names = append(names, "manifest.json")
+	staged := make([]StagedObject, 0, len(names))
+	for _, file := range names {
+		object := StageInputPrefix(folder, "corpus/"+name) + file
+		contentType := octetStream
+		if file == "manifest.json" {
+			contentType = "application/json"
+		}
+		data := files[file]
+		obj, err := client.InsertOnce(ctx, bucket, object, contentType, data)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, StagedObject{
+			Object: object, Generation: strconv.FormatInt(obj.Generation, 10),
+			Bytes: obj.Size, SHA256: sha256Hex(data),
+		})
+	}
+	return staged, nil
 }
