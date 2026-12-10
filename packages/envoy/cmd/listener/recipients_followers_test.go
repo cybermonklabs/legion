@@ -19,14 +19,18 @@ const (
 	followersMachines   = 3
 )
 
-// TestARecipientCountVisitsOnlyTheTopicsFollowers: a publish's recipient count does work that
-// follows the topic's followers, not the sessions remembered. Of 20,000 sessions, each with a
-// known-session record and an interest row on one of three machines (broadTopicRecords), 50 follow
-// each of broadTopics: a team topic as it is spelled and a GitHub topic through a wildcard. The
-// count of a publish on either visits the record and the row of each of the 50 and of no other
-// session (countVisitsKey), and its two counts equal the counts made over every record with the
-// same judgment (judgmentOf), and with the session registry's state of each session counted. A
-// count that walked the whole known-session copy would visit 20,000 records.
+// TestARecipientCountVisitsOnlyTheTopicsFollowers: a publish's recipient count is handed the
+// records of the topic's followers, not of the sessions remembered. Of 20,000 sessions, each with
+// a known-session record and an interest row on one of three machines (broadTopicRecords), 50
+// follow each of broadTopics: a team topic as it is spelled and a GitHub topic through a wildcard.
+// For a publish on either, each store's matcher emits to the count (countVisitsKey) exactly one
+// record for each of the 50 and none for any other session: exactly 50 known-session records and
+// exactly 50 interest rows, 100 in all, of exactly the 50 followers' session ids. Its two counts
+// equal the counts made over every record with the same judgment (judgmentOf), and with the
+// session registry's state of each session counted. A count that walked the whole known-session
+// copy would be handed 20,000 known-session records. Each call is a record or row a matcher
+// emitted, not a node of the topic index it walked nor other work it did before it emitted one,
+// so this test measures no cost: BenchmarkRecipientCountsOnBroadTopics does.
 func TestARecipientCountVisitsOnlyTheTopicsFollowers(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -37,18 +41,32 @@ func TestARecipientCountVisitsOnlyTheTopicsFollowers(t *testing.T) {
 		followers = append(followers, fmt.Sprintf("ses_bench_follower_%02d", i))
 	}
 	for _, topic := range broadTopics {
-		var visited []string
-		ctx := context.WithValue(t.Context(), countVisitsKey{}, func(sessionID string) { visited = append(visited, sessionID) })
+		emitted := map[countStore][]string{}
+		ctx := context.WithValue(t.Context(), countVisitsKey{}, func(from countStore, sessionID string) {
+			emitted[from] = append(emitted[from], sessionID)
+		})
 		recipients, connected := recipientCounts(ctx, deps, topic, broadSender, true)
 		wantRecipients, wantConnected := countOverEveryRecord(deps, records, topic, broadSender)
 		if recipients == nil || connected == nil || *recipients != wantRecipients || *connected != wantConnected || wantRecipients != broadFollowers {
 			t.Errorf("a publish on %s counts %s recipients, %s of them connected; a count over every record counts %d and %d, and %d sessions follow it",
 				topic, countText(recipients), countText(connected), wantRecipients, wantConnected, broadFollowers)
 		}
-		sessions := slices.Compact(slices.Sorted(slices.Values(visited)))
-		if len(visited) != 2*broadFollowers || !slices.Equal(sessions, followers) {
-			t.Errorf("the count of a publish on %s visited %d records of %d sessions; want the record and the row of each of its %d followers alone, of %d sessions remembered",
-				topic, len(visited), len(sessions), broadFollowers, followersRemembered)
+		for _, matcher := range []struct {
+			from    countStore
+			records string
+		}{
+			{knownSessionRecords, "known-session records"},
+			{interestRows, "interest rows"},
+		} {
+			// followers is sorted, so a sorted list equal to it holds each follower exactly once
+			// and no other session: broadFollowers calls, of broadFollowers distinct followers.
+			ids := slices.Sorted(slices.Values(emitted[matcher.from]))
+			if len(ids) != broadFollowers || !slices.Equal(ids, followers) {
+				distinct := slices.Compact(slices.Clone(ids))
+				others := slices.DeleteFunc(slices.Clone(distinct), func(id string) bool { return slices.Contains(followers, id) })
+				t.Errorf("the count of a publish on %s was handed %d %s, of %d sessions, %d of them no follower; want exactly %d, one for each of its %d followers and none for any other of the %d sessions remembered",
+					topic, len(ids), matcher.records, len(distinct), len(others), broadFollowers, broadFollowers, followersRemembered)
+			}
 		}
 	}
 }

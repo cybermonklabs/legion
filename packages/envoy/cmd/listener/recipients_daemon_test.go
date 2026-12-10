@@ -59,8 +59,8 @@ func newCountedBrokerRig(t *testing.T, topic string) *brokerRig {
 // countedPublishOf is one publish of a message on topic, from no source session as the Legion
 // daemon publishes its notices, through handler: under token, a broker access token the rig's
 // broker answers for, or, where token is empty, under the shared bearer listenerTestToken. It
-// returns the answer and the session id of each record the publish's count visited
-// (countVisitsKey).
+// returns the answer and the session id of each record either store's matcher emitted to the
+// publish's count (countVisitsKey), so a publish that makes no count returns none.
 func countedPublishOf(t *testing.T, rig *brokerRig, handler http.Handler, token, topic string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
 	body := messageJSON(t, map[string]any{"topic": topic, "message": "who reads the daemon"}, nil)
@@ -77,7 +77,7 @@ func countedPublishOf(t *testing.T, rig *brokerRig, handler http.Handler, token,
 		mu      sync.Mutex
 		visited []string
 	)
-	request = request.WithContext(context.WithValue(request.Context(), countVisitsKey{}, func(sessionID string) {
+	request = request.WithContext(context.WithValue(request.Context(), countVisitsKey{}, func(_ countStore, sessionID string) {
 		mu.Lock()
 		defer mu.Unlock()
 		visited = append(visited, sessionID)

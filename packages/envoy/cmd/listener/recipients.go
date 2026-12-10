@@ -121,11 +121,11 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		holders = read
 	}
 	judged := judgmentOf(topic, holders)
-	visited, _ := ctx.Value(countVisitsKey{}).(func(sessionID string))
+	visited, _ := ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
 	counted := map[string]struct{}{}
-	count := func(sessionID string, topics []string) {
+	count := func(from countStore, sessionID string, topics []string) {
 		if visited != nil {
-			visited(sessionID)
+			visited(from, sessionID)
 		}
 		if sessionID == sender {
 			return
@@ -141,19 +141,34 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 			*connected++
 		}
 	}
-	d.known.MatchEach(topic, func(record session.KnownSession) { count(record.SessionID, record.Topics) })
+	d.known.MatchEach(topic, func(record session.KnownSession) { count(knownSessionRecords, record.SessionID, record.Topics) })
 	for _, interest := range d.registry.MatchAllMachines(topic) {
-		count(interest.SessionID, interest.Topics)
+		count(interestRows, interest.SessionID, interest.Topics)
 	}
 	total := len(counted)
 	return &total, connected
 }
 
 // countVisitsKey is the key a count's context carries a func under, which the count calls with the
-// session id of each record a store's matcher hands it, before it judges the record
-// (recipientCounts): the count's work, which a test holds to the topic's followers. No production
-// caller sets one.
+// store and the session id of each record that store's matcher emits to it (countStore), before it
+// excludes the sender, dedups the two stores' sessions or judges the record (recipientCounts). A
+// call is one record or row a matcher emitted, not a node of the topic index the matcher walked nor
+// any other work it does before it emits a record, so the calls bound what the count is handed,
+// which a test holds to the topic's followers in each store, and measure no cost: the benchmark
+// (BenchmarkRecipientCountsOnBroadTopics) and the interest index's own tests
+// (internal/store's TestMatchAllMachinesCostsOneWalkWhateverTheMachines) do. No production caller
+// sets one, and a count whose context carries none calls nothing.
 type countVisitsKey struct{}
+
+// countStore is the store whose matcher emitted a record to a count (countVisitsKey): a
+// known-session record (session.KnownSessions.MatchEach) or an interest row
+// (store.Registry.MatchAllMachines).
+type countStore uint8
+
+const (
+	knownSessionRecords countStore = iota
+	interestRows
+)
 
 // recipientJudgment is what recipientCounts judges each matched session's topics by: the holders
 // of the lane subject is published on (store.Registry.ReadLaneHolders), whether a session naming
