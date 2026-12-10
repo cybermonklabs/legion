@@ -649,9 +649,187 @@ test('all action require calls name node: standard-library modules, with no pack
   }
   for (const name of ['package.json', 'node_modules', 'dist']) assert.equal(fs.existsSync(path.join(root, name)), false);
 });
-test('the action has only the matrix, job-workflow and github-token inputs', () => {
+test('the action has only the matrix, job-workflow, github-token, mode, upload-path and artifact-name inputs', () => {
   const text = fs.readFileSync(path.join(root, 'action.yml'), 'utf8');
-  assert.deepEqual([...text.matchAll(/^ {2}([a-z-]+):$/gm)].map(m => m[1]), ['matrix', 'job-workflow', 'github-token']);
+  assert.deepEqual([...text.matchAll(/^ {2}([a-z-]+):$/gm)].map(m => m[1]), ['matrix', 'job-workflow', 'github-token', 'mode', 'upload-path', 'artifact-name']);
+});
+
+// The check-upload mode. Declared sentinels stand for each credential the check hands the reader.
+const JOB = 'check-job-token-sentinel';
+const GITHUB = 'check-github-token-sentinel';
+const RUNTIME = 'check-runtime-token-sentinel';
+const OIDC = 'check-oidc-token-sentinel';
+const UPLOAD_CHECK_FAILED = '::error::API recorder: upload_check_failed\n';
+const UNKNOWN_MODE = '::error::API recorder: unknown_mode\n';
+// The reader of this action's own checkout, named from the repository's layout apart from check.cjs.
+const READER = path.resolve(root, '..', '..', '..', 'tools', 'ci-reading', 'ci-reading.py');
+// A stand-in python3 first on the PATH of a check-upload step. Its environment is the closed one
+// under test, so it keeps each call's argv and environment in its own directory, prints a sentinel
+// and the job token on both streams, and exits with the status its directory names.
+function standIn(t, status = 0) {
+  const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'api-record-check-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const bin = path.join(temp, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'status'), String(status));
+  fs.writeFileSync(path.join(bin, 'python3'), [
+    `#!${process.execPath}`,
+    "'use strict';",
+    "const fs = require('node:fs'), path = require('node:path');",
+    "fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + '\\n');",
+    "process.stdout.write('stand-in-stdout ' + process.env.GH_TOKEN + '\\n');",
+    "process.stderr.write('stand-in-stderr ' + process.env.GH_TOKEN + '\\n');",
+    "process.exitCode = Number(fs.readFileSync(path.join(__dirname, 'status'), 'utf8'));",
+    ''].join('\n'), { mode: 0o755 });
+  const upload = path.join(temp, 'upload');
+  fs.mkdirSync(upload);
+  fs.writeFileSync(path.join(upload, 'index.json'), '{}');
+  const calls = () => {
+    const file = path.join(bin, 'calls.jsonl');
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  };
+  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: temp, RUNNER_TEMP: path.join(temp, 'runner'),
+    INPUT_MODE: 'check-upload', 'INPUT_UPLOAD-PATH': `${upload}/`, 'INPUT_ARTIFACT-NAME': 'ci-reading-report',
+    'INPUT_GITHUB-TOKEN': JOB, INPUT_MATRIX: 'null', 'INPUT_JOB-WORKFLOW': '.github/workflows/caller.yaml',
+    GITHUB_TOKEN: GITHUB, ACTIONS_RUNTIME_TOKEN: RUNTIME, ACTIONS_ID_TOKEN_REQUEST_TOKEN: OIDC,
+    NODE_OPTIONS: '--no-warnings', API_RECORD_TEST: '1', UNRELATED: 'unrelated-environment-sentinel' };
+  return { temp, bin, upload, calls, env };
+}
+function entrypoint(file, env) { return spawnSync(process.execPath, [path.join(root, file)], { env, encoding: 'utf8' }); }
+
+test('an unset, empty or record mode keeps the record open and its close', t => {
+  for (const mode of [undefined, '', 'record']) {
+    const x = rig(t); fs.rmSync(x.dir, { recursive: true });
+    const env = { ...x.env };
+    if (mode === undefined) delete env.INPUT_MODE; else env.INPUT_MODE = mode;
+    const opened = entrypoint('main.cjs', env);
+    assert.equal(opened.status, 0, opened.stderr); assert.equal(opened.stdout + opened.stderr, '');
+    const r = new api.Recorder({ env: x.env });
+    assert.equal(rows(r).filter(row => row.kind === 'job_open').length, 1, `mode ${mode}`);
+    const closed = entrypoint('post.cjs', env);
+    assert.equal(closed.status, 0, closed.stderr); assert.equal(closed.stderr, '');
+    assert.equal(outputRows(closed.stdout).filter(row => row.kind === 'job_close').length, 1, `mode ${mode}`);
+  }
+});
+test('an unknown mode fails main and post with one fixed line, and neither opens, checks nor closes', t => {
+  for (const mode of ['check', 'Record', 'check-upload ', 'upload']) {
+    const s = standIn(t);
+    for (const file of ['main.cjs', 'post.cjs']) {
+      const result = entrypoint(file, { ...s.env, INPUT_MODE: mode });
+      assert.equal(result.status, 1, `${file} ${mode}`); assert.equal(result.stdout, ''); assert.equal(result.stderr, UNKNOWN_MODE);
+    }
+    assert.equal(fs.existsSync(path.join(s.env.RUNNER_TEMP, 'api-record')), false);
+    assert.deepEqual(s.calls(), []);
+    const x = rig(t);
+    const post = entrypoint('post.cjs', { ...x.env, INPUT_MODE: mode });
+    assert.equal(post.status, 1); assert.equal(post.stdout, ''); assert.equal(post.stderr, UNKNOWN_MODE);
+    assert.equal(rows(x.recorder).some(row => row.kind === 'job_close'), false);
+  }
+});
+test("a check opens no recorder and its post writes no close, so the record step's post alone closes", t => {
+  const s = standIn(t);
+  const x = rig(t);
+  const env = { ...x.env, ...s.env, RUNNER_TEMP: x.temp };
+  const before = rows(x.recorder);
+  const checked = entrypoint('main.cjs', env);
+  assert.equal(checked.status, 0, checked.stderr); assert.equal(checked.stdout + checked.stderr, '');
+  assert.equal(s.calls().length, 1);
+  assert.deepEqual(rows(x.recorder), before);
+  const checkPost = entrypoint('post.cjs', env);
+  assert.equal(checkPost.status, 0, checkPost.stderr); assert.equal(checkPost.stdout + checkPost.stderr, '');
+  assert.equal(rows(x.recorder).some(row => row.kind === 'job_close'), false);
+  const recordPost = entrypoint('post.cjs', { ...env, INPUT_MODE: 'record' });
+  assert.equal(recordPost.status, 0, recordPost.stderr);
+  assert.equal(outputRows(recordPost.stdout).filter(row => row.kind === 'job_close').length, 1);
+  // In a job whose record step never opened, a check opens no late recorder.
+  const lone = standIn(t);
+  const result = entrypoint('main.cjs', lone.env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(path.join(lone.env.RUNNER_TEMP, 'api-record')), false);
+});
+test('an empty or absent path or name, or a missing root, fails with the fixed line before any child starts', t => {
+  for (const [label, change] of [['empty path', { 'INPUT_UPLOAD-PATH': '' }], ['empty name', { 'INPUT_ARTIFACT-NAME': '' }],
+    ['no path input', { 'INPUT_UPLOAD-PATH': null }], ['no name input', { 'INPUT_ARTIFACT-NAME': null }], ['missing root', 'missing']]) {
+    const s = standIn(t);
+    const env = { ...s.env, ...(change === 'missing' ? { 'INPUT_UPLOAD-PATH': `${path.join(s.temp, 'never-written')}/` } : change) };
+    for (const key of Object.keys(env)) if (env[key] === null) delete env[key];
+    const result = entrypoint('main.cjs', env);
+    assert.equal(result.status, 1, label); assert.equal(result.stdout, '', label); assert.equal(result.stderr, UPLOAD_CHECK_FAILED, label);
+    assert.deepEqual(s.calls(), [], label);
+  }
+});
+test("the check starts the checkout's reader once, with only the path and name in argv and a closed environment", t => {
+  const s = standIn(t);
+  const result = entrypoint('main.cjs', s.env);
+  assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout + result.stderr, '');
+  const [call, ...more] = s.calls();
+  assert.deepEqual(more, []);
+  assert.deepEqual(call.argv, [READER, '--check-upload', `${s.upload}/`, '--artifact-name', 'ci-reading-report']);
+  assert.deepEqual(call.env, { PATH: s.env.PATH, HOME: s.env.HOME, GH_TOKEN: JOB, GITHUB_TOKEN: GITHUB,
+    ACTIONS_RUNTIME_TOKEN: RUNTIME, ACTIONS_ID_TOKEN_REQUEST_TOKEN: OIDC });
+  // A step with no OIDC request token and no GITHUB_TOKEN hands the child neither.
+  const bare = standIn(t);
+  const env = { ...bare.env };
+  delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN; delete env.GITHUB_TOKEN;
+  assert.equal(entrypoint('main.cjs', env).status, 0);
+  assert.deepEqual(Object.keys(bare.calls()[0].env).sort(), ['ACTIONS_RUNTIME_TOKEN', 'GH_TOKEN', 'HOME', 'PATH']);
+});
+test('a failing or unstartable checker leaves only the fixed line: its output, its status and the token stay out of the log', t => {
+  const s = standIn(t, 3);
+  const result = entrypoint('main.cjs', s.env);
+  assert.equal(result.status, 1); assert.equal(result.stdout, ''); assert.equal(result.stderr, UPLOAD_CHECK_FAILED);
+  assert.equal(s.calls().length, 1);
+  const lost = standIn(t);
+  fs.rmSync(path.join(lost.bin, 'python3'));
+  const unstarted = entrypoint('main.cjs', { ...lost.env, PATH: lost.bin });
+  assert.equal(unstarted.status, 1); assert.equal(unstarted.stdout, ''); assert.equal(unstarted.stderr, UPLOAD_CHECK_FAILED);
+});
+test('checkUpload deletes the github-token input from the action environment first, and makes no connection', t => {
+  const attempts = [];
+  t.mock.method(net.Socket.prototype, 'connect', function (...args) {
+    attempts.push(args);
+    throw new Error('network disabled by the independent witness');
+  });
+  const { checkUpload } = local('../check.cjs');
+  const s = standIn(t);
+  const env = { ...s.env };
+  assert.equal(checkUpload({ env }), true);
+  assert.equal('INPUT_GITHUB-TOKEN' in env, false);
+  assert.equal(s.calls()[0].env.GH_TOKEN, JOB);
+  const early = { ...s.env, 'INPUT_UPLOAD-PATH': '' };
+  assert.equal(checkUpload({ env: early }), false);
+  assert.equal('INPUT_GITHUB-TOKEN' in early, false);
+  assert.equal(s.calls().length, 1);
+  assert.equal(attempts.length, 0, 'outbound connection attempted');
+});
+// This case starts the real reader beside this action, as a checkout holds it; the Bazel target
+// api_record_gh_test (.github/scripts/BUILD.bazel) carries the reader's package in its runfiles.
+test("through the real reader, the check refuses a held value, the job token's Basic form, a gzip member, a linked root and an unlisted name, and passes clean bytes", t => {
+  const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'api-record-reader-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const upload = path.join(temp, 'upload');
+  fs.mkdirSync(upload);
+  const index = path.join(upload, 'index.json');
+  const env = { PATH: process.env.PATH, HOME: temp, RUNNER_TEMP: path.join(temp, 'runner'), INPUT_MODE: 'check-upload',
+    'INPUT_UPLOAD-PATH': `${upload}/`, 'INPUT_ARTIFACT-NAME': 'ci-reading-report', 'INPUT_GITHUB-TOKEN': JOB, ACTIONS_RUNTIME_TOKEN: RUNTIME };
+  const check = (more = {}) => entrypoint('main.cjs', { ...env, ...more });
+  const passes = label => { const result = check(); assert.equal(result.status, 0, label); assert.equal(result.stdout + result.stderr, '', label); };
+  const refused = (result, label) => {
+    assert.equal(result.status, 1, label); assert.equal(result.stdout, '', label); assert.equal(result.stderr, UPLOAD_CHECK_FAILED, label);
+  };
+  fs.writeFileSync(index, '{"name":"build (JDK-17)","head_branch":"legion/LEGION-17"}');
+  passes('public GitHub text');
+  fs.writeFileSync(index, `{"leak":"${JOB}"}`);
+  refused(check(), 'the job token');
+  fs.writeFileSync(index, Buffer.from(`x-access-token:${JOB}`).toString('base64'));
+  refused(check(), "the job token's Basic form");
+  fs.writeFileSync(index, zlib.gzipSync(`runtime ${RUNTIME}`));
+  refused(check(), 'the runtime token in a gzip member');
+  fs.writeFileSync(index, '{}');
+  fs.symlinkSync(upload, path.join(temp, 'link'));
+  refused(check({ 'INPUT_UPLOAD-PATH': `${path.join(temp, 'link')}/` }), 'a linked root, with its trailing slash');
+  refused(check({ 'INPUT_ARTIFACT-NAME': 'not-a-reader-artifact' }), 'an unlisted artifact name');
+  passes('the clean artifact again');
 });
 
 test('eight concurrent processes writing through a test channel pipe yield every line whole: none lost, none interleaved, each line parses', { timeout: 30000 }, async t => {

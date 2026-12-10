@@ -523,7 +523,7 @@ callers:
   - &w73 {<<: [*checkout, *base], workflow: .github/workflows/ci-reading.yaml, events: [push, schedule, workflow_dispatch], job: slice-1, step: 'uses:actions/checkout#1'}
   - {<<: [*reading_gh, *w73], job: slice-1, step: 'id:prepare'}
   - {<<: [*reading_gh, *w73], job: slice-1, step: 'id:slice'}
-  - &reading_upload {<<: *w73, job: slice-1, step: 'id:lease_guard', client: none, recorder: none, route: exact held-credential byte comparison of local artifact files only; no subprocess or network request, evidence: "`.github/ci-notes/ci-reading.md#Held credentials stay out of artifacts`"}
+  - &reading_upload {<<: *w73, job: slice-1, step: 'id:lease_guard', client: none, recorder: none, route: one local python3 checker subprocess; no network request, evidence: "`.github/ci-notes/ci-reading.md#Held credentials stay out of artifacts`"}
   - {<<: *reading_upload, job: slice-1, step: 'id:state_guard'}
   - {<<: [*checkout, *w73], job: slice-2, step: 'uses:actions/checkout#1'}
   - {<<: [*artifact, *w73], job: slice-2, step: 'uses:actions/download-artifact#1'}
@@ -570,6 +570,20 @@ callers:
   - {<<: [*checkout, *w73], job: read, step: 'uses:actions/checkout#1'}
   - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#1'}
   - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#2'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#3'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#4'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#5'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#6'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#7'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#8'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#9'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#10'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#11'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#12'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#13'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#14'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#15'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#16'}
   - {<<: *reading_upload, job: read, step: 'id:run_report_guard'}
   - {<<: *reading_upload, job: read, step: 'id:report_guard'}
   - &w46 {<<: [*checkout, *base], workflow: .github/workflows/ci-results.yaml, events: [push, schedule], job: go-checks, step: 'uses:actions/checkout#1'}

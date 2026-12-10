@@ -27,7 +27,7 @@ The checker reports the shared loader's action-input refusals without discarding
 It also checks the `private-names` check's conditions and permitted posting jobs, so another job cannot substitute a passing check for the private-name guard.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test the local 64,000-byte or 46-call margins, timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
-It also holds rule 20, the API census and its recorder routes, over miniature trees of its own: missing and stale rows, the action, release and inline routes, the Node preload, bare gh calls and the record markers in run text.
+It also holds rule 20, the API census and its recorder routes, over miniature trees of its own: missing and stale rows, the action, release and inline routes, the Node preload, bare gh calls, the record markers in run text, and each check-upload step with its upload; and it reads the real `ci-reading.yaml` through the router's evaluator for the conditions of its uploads and downloads.
 The same job runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12 to 19.
 
 The same job runs `.github/scripts/workflow_paths.test.sh` only for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, not for the CI path model.

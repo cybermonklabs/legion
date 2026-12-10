@@ -21,6 +21,14 @@ is checked for its request function, body-free header reads and terminal contrac
 its real-run proof, not this source check, establishes that the observations match requests.
 GitHub prints each step's run text in the job log, and the reading takes the first record marker
 on a log line for a record, so a recorded job's run texts must not hold a literal one (case g).
+
+is_recorder matches every api-record action step, whatever its mode; is_recording, only one whose
+with.mode is absent or the literal record. Only a recording invocation needs no row of its own and
+counts as the action route's one recorder, so a check-upload invocation is never evidence that
+recording is active, and the release and listener routes still refuse every api-record step. A
+check-upload invocation needs its own client: none, recorder: none row with CHECK_ROUTE, and the
+step right after it must be the pinned upload-artifact of its exact upload-path and artifact-name,
+whose if: requires that check's success (requires_success); any other mode is refused (case h).
 """
 import json
 import re
@@ -29,6 +37,7 @@ from pathlib import Path
 
 import yaml
 from bun_test_steps import first_line
+from ci_router_outputs import Refused, expression_of, tokens
 from shell_commands import command_lines
 from workflow_paths import mapping_get, scalar
 
@@ -55,6 +64,10 @@ WRITE_SCOPES = ('contents', 'id-token', 'attestations', 'actions', 'packages')
 DEPLOY_KEY_REF = re.compile(r"secrets\s*(\.\s*DEPLOY_KEY\b|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.IGNORECASE)
 RELEASE_PUSH = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh"'
 MATRIX = '${{ toJSON(matrix) }}'
+# The route of a check-upload invocation's row: the action runs the reader's --check-upload once.
+CHECK_ROUTE = 'one local python3 checker subprocess; no network request'
+# The upload a check-upload invocation guards, pinned as rule 19 (j) of ci_workflow_rules.py pins one.
+UPLOAD_USES = re.compile(r'actions/upload-artifact@[0-9a-f]{40}')
 # The record markers the reading reads a log line by.
 RECORD_MARKERS = ('api-record: ', 'api-inline: ')
 # A checkout ref read from env, which own_checkout resolves through the step's, job's and workflow's env.
@@ -322,7 +335,7 @@ class ApiCallerCheck:
                 self.seen.add(identity)
                 rows = self.rows.get(identity, [])
                 rows_by_index[index] = rows
-                if not rows and self.reach.needs_row(step, path) and not self.is_recorder(step):
+                if not rows and self.reach.needs_row(step, path) and not self.is_recording(step):
                     self.refuse(path, job_id, index + 1, node, f'{key} grants a GitHub token or runs an action with a token default, but has no row in {CENSUS}.', 'c')
                 bare = list(self.reach.bare_calls(step, path))
                 inline = path.name == 'image-candidate.yaml' and job_id == 'listener'
@@ -338,6 +351,7 @@ class ApiCallerCheck:
                                    if is_credentialed(path, document, job) else '.'), 'c')
                 if is_credentialed(path, document, job) and re.search(r'api-record/bin/gh|\b(?:gh_read|gh_wait_reset)\s', str(step.get('run', ''))):
                     self.refuse(path, job_id, index + 1, node, f'this credentialed job must call gh through {RELEASE_PUSH} gh.', 'c')
+            self.check_uploads(path, job_id, steps, steps_node, rows_by_index)
             active = [(index, row) for index, rows in rows_by_index.items() for row in rows if row['client'] != 'none']
             listed = [index for index, rows in rows_by_index.items() if rows]
             if TOKEN.search(inherited) and not listed:
@@ -376,9 +390,9 @@ class ApiCallerCheck:
                 own = next((s for s in steps if self.own_checkout(s, env)), {})
                 self.check_node_steps(job, steps, active, str((own.get('with') or {}).get('path', '')).strip('/'), refuse)
                 continue
-            recorders = [index for index, step in enumerate(steps) if self.is_recorder(step)]
+            recorders = [index for index, step in enumerate(steps) if self.is_recording(step)]
             if len(recorders) != 1:
-                refuse(first, 'the action route needs exactly one api-record step immediately after its own-commit checkout, or the two-build jobs\' exact checkout-recovery sequence.', 'a')
+                refuse(first, 'the action route needs exactly one recording api-record step (with no mode, or mode: record) immediately after its own-commit checkout, or the two-build jobs\' exact checkout-recovery sequence.', 'a')
                 continue
             recorder = recorders[0]
             own = [(i, s) for i, s in enumerate(steps) if self.own_checkout(s, env)]
@@ -455,6 +469,75 @@ class ApiCallerCheck:
     @staticmethod
     def is_recorder(step):
         return bool(re.search(r'(?:^|/)\.github/actions/api-record/?$', str(step.get('uses', ''))))
+
+    @staticmethod
+    def mode(step):
+        """An api-record step's with.mode, where an absent one is record."""
+        return (step.get('with') or {}).get('mode', 'record')
+
+    @classmethod
+    def is_recording(cls, step):
+        return cls.is_recorder(step) and cls.mode(step) == 'record'
+
+    @staticmethod
+    def requires_success(condition, step_id):
+        """Whether an if: requires steps.<step_id>.outcome == 'success': that comparison, written so, is one
+        term of the condition's top-level && chain, and no || stands at that level. A term under ! or in
+        parentheses, or beside a top-level ||, requires nothing. It reads the forms written here with the
+        router's tokenizer and evaluates nothing; any other form is no requirement."""
+        if not isinstance(condition, str):
+            return False
+        text = condition.strip()
+        expression = expression_of(text)
+        try:
+            items = tokens(expression if expression is not None else text)
+        except Refused:
+            return False
+        terms, term, depth = [], [], 0
+        for kind, value in items:
+            depth += (value == '(') - (value == ')')
+            if depth < 0 or (depth == 0 and value == '||'):
+                return False
+            if depth == 0 and value == '&&':
+                terms.append(term)
+                term = []
+            else:
+                term.append((kind, value))
+        terms.append(term)
+        return depth == 0 and [('name', f'steps.{step_id}.outcome'), ('op', '=='), ('string', "'success'")] in terms
+
+    def check_uploads(self, path, job_id, steps, steps_node, rows_by_index):
+        """Case h, in every job: each check-upload invocation's own row, and its upload right after it."""
+        for index, step in enumerate(steps):
+            if not self.is_recorder(step):
+                continue
+            mode = self.mode(step)
+            if mode == 'record':
+                continue
+            refuse = lambda message, case='h': self.refuse(path, job_id, index + 1, steps_node.value[index], message, case)
+            if mode != 'check-upload':
+                refuse(f'unknown api-record mode {mode!r}: a step records with no mode or mode: record, or checks with mode: check-upload.')
+                continue
+            rows = rows_by_index[index]
+            row_message = (f'a check-upload invocation needs its own row in {CENSUS}: client: none, recorder: none '
+                           f'and route: {CHECK_ROUTE}.')
+            if not rows:
+                if not self.reach.needs_row(step, path):   # otherwise case c already names the missing row
+                    refuse(row_message, 'c')
+            elif len(rows) != 1 or (rows[0]['client'], rows[0]['recorder'], rows[0]['route']) != ('none', 'none', CHECK_ROUTE):
+                refuse(row_message)
+            upload = steps[index + 1] if index + 1 < len(steps) else {}
+            if not UPLOAD_USES.fullmatch(str(upload.get('uses', ''))):
+                refuse('the step right after a check-upload invocation must be its upload, actions/upload-artifact '
+                       'pinned by a full commit SHA, with no step between them.')
+                continue
+            inputs, given = step.get('with') or {}, upload.get('with') or {}
+            if (not inputs.get('upload-path') or inputs.get('upload-path') != given.get('path')
+                    or not inputs.get('artifact-name') or inputs.get('artifact-name') != given.get('name')):
+                refuse("upload-path and artifact-name must be the next upload's path and name, written exactly as it writes them.")
+            if not step.get('id') or not self.requires_success(upload.get('if'), step['id']):
+                refuse("the next upload's if: must require steps.<this check's id>.outcome == 'success' as a term of "
+                       "its top-level && chain, with no || and no ! around it; always() may stand beside it.")
 
     @staticmethod
     def own_checkout(step, env=None):

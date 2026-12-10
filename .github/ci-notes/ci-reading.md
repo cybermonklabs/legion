@@ -30,7 +30,7 @@ Before any request, the prepare and slice steps refuse a `--gh` that is not that
 The reader also writes its own requests into the report, as `own-requests.jsonl`.
 A reading outside Actions, under another identity, is a diagnostic that names that identity, and passes no check.
 No step receives a repository or organization secret.
-The credential checks before upload receive the same job token as `GH_TOKEN`; they make no request.
+The checks before upload, the recorder action's check-upload mode, hand the reader the same job token as `GH_TOKEN`; they make no request.
 
 The reader admits each request before it sends it, across slices, windows and runs: at most 1,000 core requests and 1,000 GraphQL points in every rolling 3,600 seconds, a GraphQL query reserving its point bound before the send.
 Each resource also pauses at 80% of the limit its newest current-window rate headers show, and is probed when those headers are missing or stale; each probe is one request of its own that spends no primary unit.
@@ -80,7 +80,11 @@ Both artifacts are kept 30 days, which is how long a later run can recover them.
 ## The read job and its artifacts
 
 `read` needs all eight slices and runs whatever they did (`if: always()`), within `timeout-minutes: 60`.
-It downloads every closed state and every lease of this attempt, each into a directory named for its artifact.
+It downloads each closed state and each lease of this attempt by its exact name, one step for each, into a fixed directory named for that artifact: `states/ci-reading-state-a<attempt>-s<k>` and `leases/ci-reading-lease-a<attempt>-s<k>` under `$RUNNER_TEMP/ci-reading`.
+No step downloads by a pattern, so the number of matches never changes the layout the reader reads, and no step takes a `github-token`.
+A state is downloaded only for a slice whose result is `success` or `failure`, the slices whose closed state the reading expects; a cancelled or skipped slice's state is never downloaded, so nothing in the report comes from it.
+A lease is downloaded for a slice whose result is `success`, `failure` or `cancelled`, never `skipped`: a cancelled slice's lease names the attempts it may have left unread, which the report keeps UNKNOWN, and it is evidence of that uncertainty, not a source of the report's GitHub text.
+Each condition holds `!cancelled()`, so a download runs after an earlier step failed too, and each step continues on error, so a missing expected state reaches the reader's own check instead of ending the job before the reader accounts for every slice.
 It makes no API request, and its recorder's close shows none.
 Its step `reader` takes every slice's result (`toJSON(needs)`), checks the closed states and the leases, and writes the `ci-reading-report` tree: `index.json`, and for each window `reading.md`, `detail.json`, `execution-part.json`, `own-requests.jsonl` and `coverage.json`.
 For a run that read job logs it writes the three replay exports, `api-replay/traces.json`, `api-replay/bindings.json` and `api-replay/reference.jsonl`, under `reading-run-report/`, and for a run with a part it writes `reading-run-report.json` beside them, last.
@@ -92,14 +96,21 @@ Both artifacts are kept 30 days.
 
 ## Held credentials stay out of artifacts
 
-Before each lease, closed-state, run-report or report upload, the job runs the reader's `--check-upload PATH --artifact-name NAME` on that artifact's files.
-It checks that the artifact name and every non-hidden member path match the delivered templates in `tools/ci-reading/diagnostic-templates.json`, then compares the packed bytes and every uncompressed gzip or ZIP member against the exact values of `GH_TOKEN`, `GITHUB_TOKEN`, `ACTIONS_RUNTIME_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` where present in the step's environment.
-`GH_TOKEN` is this job's `github.token`; the workflow gives these steps no other secret and grants no new permission.
-An artifact with an unlisted name or containing a held value is refused without printing or retaining that value, and the upload requires its check to have succeeded.
-The closed-state check runs even after a failed slice, but its upload cannot run after a failed check.
+The step right before each lease, closed-state, run-report or report upload is the recorder action, `./.github/actions/api-record`, with `mode: check-upload`.
+Its `upload-path` and `artifact-name` are the upload's own `path` and `name`, written the same way, trailing `/` included.
+That step opens no recorder: it runs the reader's `--check-upload PATH --artifact-name NAME` once, as [the recorder's notes](api-record.md#the-check-before-an-upload) describe, and fails when the reader refuses.
+An empty path or name, or an upload directory that does not exist, fails the step before the reader starts.
+The reader checks that the artifact name and every non-hidden member path match the delivered templates in `tools/ci-reading/diagnostic-templates.json`, then compares the packed bytes and every uncompressed gzip or ZIP member against the exact values of `GH_TOKEN`, `GITHUB_TOKEN`, `ACTIONS_RUNTIME_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` where present.
+It also compares `base64("x-access-token:" + value)` for each non-empty `GH_TOKEN` and `GITHUB_TOKEN`, the form `actions/checkout` derives from the job token, and derives no form from the runtime or OIDC token.
+`GH_TOKEN` is this job's `github.token`, the action's `github-token` input; the runtime token, and an OIDC request token where a job has one, come from the step's own environment.
+The workflow gives these steps no other secret and grants no new permission.
+A symbolic link is refused wherever it is: the upload directory itself, with or without its trailing `/`, before any member name is read, and any link below it.
+An artifact with an unlisted name or containing a held value is refused without printing or retaining that value, and the step's log holds one fixed line.
+Each upload's `if:` requires its check's `outcome` to be `success`, beside `always()` where the upload has it, so a failed, skipped or missing check publishes nothing.
+The closed-state check runs even after a failed slice, but its upload cannot run after a failed check; a slice that wrote no state directory shows a failed check rather than an empty upload.
 The byte scan crosses file-read boundaries, covers retained GitHub source members with no exemption, and never filters public GitHub text by a token shape, project name or issue-key pattern.
 It scans the same directory as the upload, excluding hidden files and directories as the upload's default `include-hidden-files: false` does.
-If a future step receives another secret, that exact value must also reach the upload checks and be checked before any upload.
+A future step that receives another credential needs an approved interface of its own before any upload, never an undeclared environment input.
 
 ## How CI tests the reader
 

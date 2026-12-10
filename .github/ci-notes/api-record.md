@@ -41,7 +41,7 @@ They are not charged to the repository token.
 ## The job log, the only transport
 
 The owner declined a table and every other store outside GitHub, so each job writes its records to its own job log, as they are made, and the reading reads them back from GitHub.
-The recorder action takes only `matrix`, `job-workflow` and `github-token`; it has no uploader, settings input, secret or identity grant, and no job gains `id-token: write` for it.
+The recorder action takes six inputs: `matrix`, `job-workflow` and `github-token`, and for its check before an upload (below) `mode`, `upload-path` and `artifact-name`; it has no uploader, settings input, secret or identity grant, and no job gains `id-token: write` for it.
 The census does not freeze OIDC grants or add a permission gate; existing CI security checks still apply.
 The two cancel jobs keep their grants and permissions unchanged, as do the credentialed release jobs and the isolated listener.
 
@@ -86,6 +86,31 @@ A force-cancel before the job writes its close leaves its coverage incomplete.
 The isolated listener writes its own `api-inline:` observations as each call is made, with a contract close from its EXIT trap.
 It builds each line from a variable, `marker=api-inline`: GitHub prints every step's `run:` text in the job log, and a literal `api-inline: ` or `api-record: ` there reads as a record that does not parse, which makes the job unreadable.
 Rule 20 of `.github/scripts/check-workflow-files.sh` therefore refuses either literal in the `run:` text of a job the census records, or of a composite action such a job runs.
+
+## The check before an upload
+
+The action's `mode` input is `record` by default, and its main and post parts both read an unset or empty `INPUT_MODE` as `record`, so `release-push.sh api-record-open` and `api-record-close`, which run those parts directly, keep recording.
+Record mode opens and closes the job's recorder as the sections above describe, and its failures only warn.
+`mode: check-upload` opens no recorder, and its post part writes no close: a check step's post runs before the record step's post, so it cannot close the job early, and a check cannot open a recorder late.
+Any other mode fails both parts with the one line `::error::API recorder: unknown_mode`.
+
+A check step names the upload's exact `upload-path` and `artifact-name`.
+`.github/actions/api-record/check.cjs#checkUpload` fails the step before any child starts when either is empty or the path does not exist, since the reader reads a missing path as an artifact with no bytes.
+Otherwise it runs `python3 tools/ci-reading/ci-reading.py --check-upload PATH --artifact-name NAME` from the action's own checkout once, through `node:child_process` with no shell, and discards the child's output.
+The child's environment is closed: `PATH`, `HOME`, the `github-token` input as `GH_TOKEN`, and `GITHUB_TOKEN`, `ACTIONS_RUNTIME_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` where the step's environment holds them.
+The action deletes `INPUT_GITHUB-TOKEN` from its own environment before the child starts, and puts no credential in an argument, a file or a line it prints.
+Any failure, a refusal by the reader among them, prints only `::error::API recorder: upload_check_failed` and exits 1, outside the record mode's warning-only handling.
+[The reading's notes](ci-reading.md#held-credentials-stay-out-of-artifacts) describe the reader's check: its names, its credential values with the job token's Basic form, and its refusal of every symbolic link.
+The check sends no request, adds no permission, and installs or builds nothing; the action still loads only `node:` modules.
+
+Rule 20 keeps two predicates apart: `.github/scripts/api_caller_steps.py#is_recorder` matches every `api-record` step, and `.github/scripts/api_caller_steps.py#is_recording` only one with no mode or `mode: record`.
+Only a recording step needs no census row and counts as the action route's one recorder, so a check step is never evidence that recording is active.
+The release and listener routes still refuse every `api-record` step, a check step among them.
+A check step needs its own `client: none`, `recorder: none` row whose route is `one local python3 checker subprocess; no network request`.
+The step right after it must be its upload, `actions/upload-artifact` pinned by a full commit SHA, whose `path` and `name` equal the check's `upload-path` and `artifact-name` as written.
+That upload's `if:` must hold `steps.<check id>.outcome == 'success'` as a term of its top-level `&&` chain, with no `||` at that level and no `!` or parentheses around the term; `always()` may stand beside it.
+`.github/scripts/api_caller_steps.py#requires_success` reads that form with the router's tokenizer and evaluates nothing, so any other form is refused, not read as a requirement.
+Each of these refusals, and that of an unknown mode, is case (h).
 
 ## The shared clock
 
@@ -512,7 +537,9 @@ Keep an existing Node option when adding the preload.
 For a new default-token action, update `.github/scripts/api_caller_steps.py#DEFAULT_ACTIONS` after checking the pinned source.
 When a workflow or step moves, migrate its rows rather than leaving aliases for the old path.
 Run `bash .github/scripts/check-workflow-files.test.sh` and `bash .github/scripts/check-workflow-files.sh`.
-The rule's fixtures cover the action, release and isolated inline routes, missing rows and refusals (a), (b), (c), (e) and (f).
+The rule's fixtures cover the action, release and isolated inline routes, missing rows and refusals (a), (b), (c), (e), (f) and (h).
+The check-upload cases refuse a missing or wrong row, an unknown mode, a check that stands in for the recorder, a path or name that differs from the upload's, an upload whose `if:` lacks the check's success or reaches it only through `||` or `!`, a step between check and upload, an unpinned or absent upload, and a check step in a helper or listener job.
+The same harness reads `.github/workflows/ci-reading.yaml` itself through the router's evaluator: under `always()`, each upload runs only after its check's `success`, never after a failed, skipped, cancelled or missing one, and the read job's sixteen downloads run only for the slice results [the reading's notes](ci-reading.md#the-read-job-and-its-artifacts) name.
 A tree containing `.github/actions/api-record/action.yml` must also contain `.github/api-callers.yaml`; deleting the census is a refusal, not a way to disable rule 20.
 Fixtures of other rules that contain neither file remain outside that rule.
 A source-check pass does not replace the row's real-run proof or turn unobserved setup into measured requests.

@@ -1331,6 +1331,254 @@ for fault in post json-extra census-extra; do
   check "the allowlist refusal says why" "$(contains "$out" "API census (g):.*$expected")"
 done
 
+# api_upload_fixture <root> <variant>: an action-route job whose check-upload step guards the
+# pinned upload right after it, with rows for its checkout, its caller and its check. Each variant
+# changes one thing in the workflow or, for the rows, in the census.
+api_upload_fixture() {
+  local root=$1 variant=$2
+  local caller_row="  - {<<: *row, step: 'id:caller', client: gh, recorder: action, route: fixture recording route}"
+  local guard_row="  - {<<: *row, step: 'id:guard', route: 'one local python3 checker subprocess; no network request'}"
+  case "$variant" in
+    no-caller*) caller_row='' ;;
+    missing-row|tokenless) guard_row='' ;;
+    wrong-row) guard_row="  - {<<: *row, step: 'id:guard', route: 'no subprocess or network request'}" ;;
+  esac
+  cat > "$root/.github/workflows/api.yaml" <<'YAML'
+name: Upload fixture
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - id: checkout
+        uses: actions/checkout@pin
+        with:
+          persist-credentials: false
+      - id: recorder
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/api.yaml
+      - id: caller
+        run: gh_read gh api repos/example/repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: guard
+        uses: ./.github/actions/api-record
+        with:
+          mode: check-upload
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/api.yaml
+          github-token: ${{ github.token }}
+          upload-path: ${{ runner.temp }}/out/
+          artifact-name: example-a${{ github.run_attempt }}
+      - id: upload
+        if: ${{ always() && steps.guard.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: example-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out/
+YAML
+  python3 - "$root/.github/workflows/api.yaml" "$variant" <<'PY'
+import sys
+import yaml
+path, variant = sys.argv[1:]
+document = yaml.safe_load(open(path))
+steps = document['jobs']['build']['steps']
+guard, upload = steps[3], steps[4]
+changes = {
+    'record-mode': lambda: steps[1]['with'].update(mode='record'),
+    'conjunction': lambda: upload.update({'if': "${{ steps.caller.outcome == 'success' && steps.guard.outcome == 'success' }}"}),
+    'no-caller': lambda: steps.pop(2),
+    'no-caller-path': lambda: (steps.pop(2), upload['with'].update(path='${{ runner.temp }}/other/')),
+    'path': lambda: upload['with'].update(path='${{ runner.temp }}/out'),
+    'name': lambda: upload['with'].update(name='example'),
+    'no-if': lambda: upload.pop('if'),
+    'always': lambda: upload.update({'if': '${{ always() }}'}),
+    'other-step': lambda: upload.update({'if': "${{ always() && steps.caller.outcome == 'success' }}"}),
+    'or-bypass': lambda: upload.update({'if': "${{ steps.guard.outcome == 'success' || always() }}"}),
+    'negated': lambda: upload.update({'if': "${{ always() && !(steps.guard.outcome == 'success') }}"}),
+    'grouped-or': lambda: upload.update({'if': "${{ always() && (steps.guard.outcome == 'success' || failure()) }}"}),
+    'between': lambda: steps.insert(4, {'run': 'echo between the check and its upload'}),
+    'last': lambda: steps.pop(4),
+    'unpinned': lambda: upload.update(uses='actions/upload-artifact@v7'),
+    'unknown-mode': lambda: guard['with'].update(mode='check'),
+    'empty-mode': lambda: guard['with'].update(mode=''),
+    'tokenless': lambda: guard['with'].pop('github-token'),
+    'check-only': lambda: steps.pop(1),
+}
+if variant in changes:
+    changes[variant]()
+    with open(path, 'w') as output:
+        yaml.safe_dump(document, output, sort_keys=False, width=1000)
+PY
+  cat > "$root/.github/api-callers.yaml" <<YAML
+version: 1
+callers:
+  - &row
+    workflow: .github/workflows/api.yaml
+    job: build
+    step: id:checkout
+    client: none
+    recorder: none
+    route: git at these inputs
+    events: [push]
+    budget_owner_kind: actions_repository
+    proof_route: pull_request
+    evidence: fixture.sh${colon}1
+$caller_row
+$guard_row
+YAML
+}
+
+for variant in pass record-mode conjunction no-caller; do
+  echo "case: a check-upload step bound to the upload right after it passes ($variant)"
+  root=$(fixture "api-upload-$variant")
+  api_upload_fixture "$root" "$variant"
+  run_check "$root"
+  check "the $variant check passes" "$(is "$status" 0)"
+done
+for fault in no-caller-path path name no-if always other-step or-bypass negated grouped-or between last unpinned unknown-mode empty-mode wrong-row; do
+  echo "case: a check-upload step refuses $fault (h)"
+  root=$(fixture "api-h-$fault")
+  api_upload_fixture "$root" "$fault"
+  run_check "$root"
+  case "$fault" in
+    no-caller-path|path|name) expected="must be the next upload's path and name" ;;
+    no-if|always|other-step|or-bypass|negated|grouped-or) expected="must require steps.<this check's id>.outcome == 'success'" ;;
+    between|last|unpinned) expected='the step right after a check-upload invocation must be its upload' ;;
+    unknown-mode|empty-mode) expected='unknown api-record mode' ;;
+    wrong-row) expected='a check-upload invocation needs its own row' ;;
+  esac
+  check "exits 1" "$(is "$status" 1)"
+  check "names the check step, clause h and why" \
+    "$(contains "$out" "^::error file=.github/workflows/api.yaml,line=[0-9]*::.github/workflows/api.yaml${colon}[0-9]*: job build, step [0-9] (guard): API census (h): .*$expected")"
+done
+for fault in missing-row tokenless check-only; do
+  echo "case: a check-upload step refuses $fault (c or a)"
+  root=$(fixture "api-upload-$fault")
+  api_upload_fixture "$root" "$fault"
+  run_check "$root"
+  case "$fault" in
+    missing-row) expected='API census (c): id:guard grants a GitHub token or runs an action with a token default, but has no row' ;;
+    tokenless) expected='API census (c): a check-upload invocation needs its own row' ;;
+    check-only) expected='API census (a): the action route needs exactly one recording api-record step' ;;
+  esac
+  check "exits 1" "$(is "$status" 1)"
+  check "names why" "$(contains "$out" "$expected")"
+done
+
+# upload_steps <workflow>: a check-upload step and the upload it guards, bound as rule 20 requires,
+# so a refusal of the job they stand in comes from that job's own route.
+upload_steps() {
+  cat <<YAML
+      - id: guard
+        uses: ./.github/actions/api-record
+        with:
+          mode: check-upload
+          matrix: \${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/$1
+          github-token: \${{ github.token }}
+          upload-path: \${{ runner.temp }}/out/
+          artifact-name: example
+      - id: upload
+        if: \${{ always() && steps.guard.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: example
+          path: \${{ runner.temp }}/out/
+YAML
+}
+guard_row() {
+  printf "  - {workflow: .github/workflows/%s, job: %s, step: 'id:guard', client: none, recorder: none, route: 'one local python3 checker subprocess; no network request', events: [push], budget_owner_kind: actions_repository, proof_route: pull_request, evidence: fixture}\n" "$1" "$2"
+}
+
+echo "case: the helper route still refuses every api-record step, a bound check-upload step among them (e)"
+root=$(fixture api-e-check-upload)
+cat > "$root/.github/workflows/ci-image-build.yaml" <<YAML
+name: Native attest fixture
+on: push
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write, attestations: write}
+    steps:
+      - id: checkout
+        uses: actions/checkout@pin
+      - env:
+          GH_TOKEN: \${{ github.token }}
+          API_RECORD_MATRIX: \${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/ci-image-build.yaml
+        run: '"\$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+      - id: caller
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
+        env:
+          NODE_OPTIONS: '--max-http-header-size=32768 --require=\${{ github.workspace }}/.github/actions/api-record/preload.cjs'
+$(upload_steps ci-image-build.yaml)
+      - if: \${{ always() }}
+        run: '"\$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
+YAML
+api_manifest "$root" ci-image-build.yaml attest node release-push
+guard_row ci-image-build.yaml attest >> "$root/.github/api-callers.yaml"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "the helper route names its no-recorder-action rule" \
+  "$(contains "$out" 'job attest, step [0-9] (caller): API census (e): the credentialed release route needs .* and no recorder action')"
+check "the check is bound, so no case h is named" "$(is "$(contains "$out" 'API census (h)')" false)"
+
+echo "case: the isolated listener still refuses every api-record step, a bound check-upload step among them (f)"
+root=$(fixture api-f-check-upload)
+api_inline_fixture "$root" pass
+upload_steps image-candidate.yaml >> "$root/.github/workflows/image-candidate.yaml"
+guard_row image-candidate.yaml listener >> "$root/.github/api-callers.yaml"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "the listener names its no-recorder-action rule" \
+  "$(contains "$out" 'API census (f): the isolated listener keeps actions: read and packages: write, no checkout and no recorder action.')"
+check "the check is bound, so no case h is named" "$(is "$(contains "$out" 'API census (h)')" false)"
+
+# The real workflow's conditions, read by the router's evaluator (always() true, as on a run whose
+# earlier steps succeeded): each upload runs after its own check's success alone, and each of the
+# read job's downloads runs for exactly the slice results the reading takes it from.
+echo "case: ci-reading.yaml publishes only after its own check succeeded, and downloads only the expected slices"
+gates_status=0
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$script_dir/../workflows/ci-reading.yaml" <<'PY' || gates_status=$?
+import sys
+import yaml
+from api_caller_steps import ApiCallerCheck
+from ci_router_outputs import Evaluator, Skipped, runs
+document = yaml.safe_load(open(sys.argv[1]))
+checks = 0
+for job_id, job in document['jobs'].items():
+    steps = job['steps']
+    for index, step in enumerate(steps):
+        if not ApiCallerCheck.is_recorder(step) or ApiCallerCheck.mode(step) != 'check-upload':
+            continue
+        upload = steps[index + 1]
+        for outcome in ('success', 'failure', 'skipped', 'cancelled', None):
+            guard = Skipped() if outcome is None else {'outcome': outcome}
+            context = {'steps': {'reader': {'outcome': 'success', 'outputs': {'wrote': 'true'}}, step['id']: guard}}
+            ran = runs(upload, Evaluator(context), f"{job_id} {upload['name']}")
+            assert ran == (outcome == 'success'), (job_id, step['id'], outcome, ran)
+        checks += 1
+assert checks == 18, checks
+downloads = [s for s in document['jobs']['read']['steps'] if str(s.get('uses', '')).startswith('actions/download-artifact@')]
+assert len(downloads) == 16, len(downloads)
+for k in range(1, 9):
+    for kind, step, expected in (('state', downloads[k - 1], {'success', 'failure'}),
+                                 ('lease', downloads[7 + k], {'success', 'failure', 'cancelled'})):
+        name = f'ci-reading-{kind}-a${{{{ github.run_attempt }}}}-s{k}'
+        assert step['with'] == {'name': name, 'path': f'${{{{ runner.temp }}}}/ci-reading/{kind}s/{name}'}, step['with']
+        assert step['continue-on-error'] is True, step['name']
+        for result in ('success', 'failure', 'cancelled', 'skipped'):
+            needs = {f'slice-{j}': {'result': 'success'} for j in range(1, 9)}
+            needs[f'slice-{k}'] = {'result': result}
+            assert runs(step, Evaluator({'needs': needs}), step['name']) == (result in expected), (kind, k, result)
+print(f'{checks} upload gates and {len(downloads)} downloads hold their conditions')
+PY
+check "every gate and download condition holds" "$(is "$gates_status" 0)"
+
 echo "case: only the named temporary proof workflows are excluded"
 root=$(fixture api-probe-exclusion)
 for file in api-record-proof api-record-container-probe; do

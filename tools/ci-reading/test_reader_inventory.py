@@ -4,6 +4,7 @@
 Every response here is derived test data, not a captured GitHub answer. No network or subprocess is allowed: the
 actual client's process seam is replaced, and the actual pagination, projections, attempt reader and exporter run.
 """
+import base64
 import copy
 import gzip
 import importlib.util
@@ -464,6 +465,85 @@ class ReaderInventoryTests(unittest.TestCase):
             Path(root, "metadata.gz").write_bytes(packed.getvalue())
             with self.assertRaises(ValueError):
                 reader.check_upload(root, held)
+
+    def test_upload_checks_the_job_tokens_basic_forms(self):
+        """actions/checkout writes base64("x-access-token:" + token) into git's config. The check derives that form
+        from each non-empty job-token spelling, GH_TOKEN and GITHUB_TOKEN, never from the runtime or OIDC token."""
+        held = dict(GH_TOKEN="job-basic-sentinel-a", GITHUB_TOKEN="job-basic-sentinel-b",
+                    ACTIONS_RUNTIME_TOKEN="runtime-basic-sentinel", ACTIONS_ID_TOKEN_REQUEST_TOKEN="oidc-basic-sentinel")
+        basic = lambda value: base64.b64encode(b"x-access-token:" + value.encode())
+
+        def zipped(members):
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name, data in members.items():
+                    archive.writestr(name, data)
+            return packed.getvalue()
+        with tempfile.TemporaryDirectory() as root:
+            artifact = Path(root, "artifact.bin")
+            for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+                form = basic(held[name])
+                # The plain copy straddles a 64 KiB read: only an overlap as long as the form finds it.
+                for kind, data in (("plain", b"x" * (65536 - 30) + form + b"end"),
+                                   ("gzip", gzip.compress(b"extraheader " + form)),
+                                   ("zip", zipped({"config": b"AUTHORIZATION: basic " + form})),
+                                   ("nested", zipped({"inner.gz": gzip.compress(form)}))):
+                    with self.subTest(credential=name, form=kind):
+                        artifact.write_bytes(data)
+                        with self.assertRaises(ValueError) as caught:
+                            reader.check_upload(root, held)
+                        self.assertNotIn(held[name], str(caught.exception))
+                        self.assertNotIn(form.decode(), str(caught.exception))
+            for name in ("ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
+                with self.subTest(underived=name):
+                    artifact.write_bytes(basic(held[name]))
+                    reader.check_upload(root, held)
+            artifact.write_bytes(basic(""))   # an empty job token derives no value
+            reader.check_upload(root, dict(held, GH_TOKEN="", GITHUB_TOKEN=""))
+
+    def test_upload_refuses_a_symbolic_link_root_with_or_without_a_trailing_slash(self):
+        """A linked root is refused before any member name is read. Otherwise the walk and the name check keep the
+        uploader's exact spelling, trailing slash included."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp, "target")
+            target.mkdir()
+            Path(target, "index.json").write_text("{}")
+            reader.check_upload(str(target) + "/", {}, artifact_name="ci-reading-report")
+            Path(target, "unlisted.json").write_text("{}")   # the name check refuses it if names are read first
+            Path(tmp, "link").symlink_to(target, target_is_directory=True)
+            Path(tmp, "file-link").symlink_to(Path(target, "index.json"))
+            for root in ("link", "link/", "link//", "file-link"):
+                for name in (None, "ci-reading-report"):
+                    with self.subTest(root=root, artifact_name=name):
+                        with self.assertRaises(ValueError) as caught:
+                            reader.check_upload(os.path.join(tmp, root), {}, artifact_name=name)
+                        self.assertIn("symbolic link", str(caught.exception))
+            errors = io.StringIO()
+            argv = [str(PATH), "--check-upload", os.path.join(tmp, "link") + "/", "--artifact-name", "ci-reading-report"]
+            with patch.object(sys, "stderr", errors), patch.object(sys, "argv", argv):
+                with self.assertRaises(SystemExit) as stopped:
+                    reader.main()
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertIn("symbolic link", errors.getvalue())
+
+    def test_upload_refuses_a_nested_symbolic_link_at_any_depth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "upload")
+            deep = Path(root, "a", "b")
+            deep.mkdir(parents=True)
+            Path(root, "index.json").write_text("{}")
+            outside = Path(tmp, "outside.json")
+            outside.write_text("{}")
+            for kind, target in (("file", outside), ("directory", Path(tmp))):
+                link = Path(deep, "link")
+                link.symlink_to(target, target_is_directory=kind == "directory")
+                for spelling in (str(root), str(root) + "/"):
+                    with self.subTest(kind=kind, trailing_slash=spelling.endswith("/")):
+                        with self.assertRaises(ValueError) as caught:
+                            reader.check_upload(spelling, {})
+                        self.assertIn("symbolic link", str(caught.exception))
+                link.unlink()
+            reader.check_upload(str(root) + "/", {})
 
     def test_diagnostic_template_table_matches_writers(self):
         table = diagnostics.load_table()

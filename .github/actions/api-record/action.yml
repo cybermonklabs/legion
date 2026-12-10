@@ -1,6 +1,7 @@
-# Job-local API request observations; no package install or build step.
+# Job-local API request observations, or the reader's check of an artifact before its upload; no
+# package install or build step.
 name: Record GitHub API requests
-description: Record this job's API requests without changing its clients or access.
+description: Record job API requests or check an artifact before upload.
 inputs:
   matrix:
     description: The job matrix as JSON, or null for a non-matrix job.
@@ -9,8 +10,17 @@ inputs:
     description: The literal path of the workflow that defines this job.
     required: true
   github-token:
-    description: The job credential, used only for a local SHA-256 comparison.
+    description: The job credential, used locally for record identity or an exact-value upload check.
     default: ${{ github.token }}
+  mode:
+    description: record (default) or check-upload.
+    default: record
+  upload-path:
+    description: The upload action's exact selected artifact path. Required in check-upload mode.
+    default: ''
+  artifact-name:
+    description: The exact upload artifact name. Required in check-upload mode.
+    default: ''
 runs:
   using: node24
   main: main.cjs

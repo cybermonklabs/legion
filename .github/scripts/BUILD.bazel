@@ -69,6 +69,7 @@ harness_test(
 
 # Job test: gh request recording through the recorder's unix-socket forwarder: the recorder's
 # node tests, then the real gh on PATH against a stand-in GitHub, through gh-read.sh and bin/gh.
+# The reader's package is here for the check-upload mode's case that runs the real reader.
 harness_test(
     name = "api_record_gh_test",
     src = "api-record-gh.test.sh",
@@ -79,6 +80,7 @@ harness_test(
         "gh-read-stand-in.py",
         "test-lib.sh",
         "//.github/actions/api-record:all_files",
+        "//tools/ci-reading:all_files",
     ],
 )
 

@@ -163,7 +163,11 @@
 #      gh-read's bridge; a credentialed release job without release-push.sh's open/close pair;
 #      image-candidate's isolated listener without its inline observations; or a literal
 #      `api-record: ` or `api-inline: ` in a run text of a recorded job or of a composite action
-#      it runs, which GitHub prints in the log where the reading takes it for a record.
+#      it runs, which GitHub prints in the log where the reading takes it for a record; or an
+#      api-record step of an unknown mode, or a check-upload one without its own client: none,
+#      recorder: none row, or not followed at once by its SHA-pinned upload-artifact of the same
+#      path and name whose if: requires that check's success. Only a recording step (no mode, or
+#      mode: record) counts as a job's recorder.
 #      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names
 #      the workflow file, job, step and line; .github/ci-notes/api-record.md describes the routes.
 #      A tree with neither .github/actions/api-record/action.yml nor the census is outside rule 20;

@@ -10674,6 +10674,9 @@ def json_bytes(value):
 
 
 UPLOAD_CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+# The two spellings of the job token. actions/checkout writes base64("x-access-token:" + token) into git's config
+# (src/git-auth-helper.ts), so that form of each is compared too; checkout derives none from the runtime or OIDC token.
+UPLOAD_BASIC_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
 
 
 _DIAGNOSTIC_TABLE = None
@@ -10760,20 +10763,27 @@ def artifact_members(path):
 def check_upload(path, environ=None, artifact_name=None):
     """Refuse an artifact containing an exact credential value held by its producing job. The workflow passes its
     job token as GH_TOKEN; the runtime and OIDC credentials are checked where present. This workflow receives no
-    other secret. Scan packed bytes and every uncompressed gzip/ZIP member without retaining or printing a value,
+    other secret. Each non-empty job-token spelling also counts in the Basic form actions/checkout derives from it.
+    Scan packed bytes and every uncompressed gzip/ZIP member without retaining or printing a value,
     including across read boundaries and inside nested members. Retained GitHub source gets no exemption.
+    A symbolic link is refused wherever it is: the root, with or without a trailing slash, before any name is read,
+    and at any depth below it. The root test reads a copy without trailing slashes; the walk and the names keep
+    the uploader's exact spelling.
     A missing artifact has no bytes to publish; the upload step keeps its own if-no-files-found policy and its
     default include-hidden-files=false. The same hidden files and directories are excluded here."""
+    import base64
     env = os.environ if environ is None else environ
     values = {os.fsencode(env[name]) for name in UPLOAD_CREDENTIAL_ENV if env.get(name)}
+    values |= {base64.b64encode(b"x-access-token:" + os.fsencode(env[name]))
+               for name in UPLOAD_BASIC_ENV if env.get(name)}
+    if os.path.islink(os.fspath(path).rstrip("/") or os.fspath(path)):
+        raise ValueError("upload refused: an artifact path is a symbolic link")
     if artifact_name is not None:
         _, matcher = diagnostic_table()
         members = artifact_members(path) if os.path.exists(path) else []
         matcher.check_names(artifact_name, members)
     overlap = max((len(value) for value in values), default=1) - 1
     def files():
-        if os.path.islink(path):
-            raise ValueError("upload refused: an artifact path is a symbolic link")
         if os.path.isfile(path):
             yield path
         elif os.path.exists(path):
