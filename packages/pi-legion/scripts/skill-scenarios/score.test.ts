@@ -3,6 +3,12 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import {
+  baseWithout,
+  cleanAncestor,
+  packageCache,
+  UNQUOTED_WORD_REFUSES,
+} from "@legion/pi-shared/test/test-paths";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
@@ -25,7 +31,20 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // files, made in that one hook and removed in the fixture's one `afterAll`, so it is on the memory
 // root (memoryRoot): on the dev box's shared disk the staging hook took 3,065 ms to 14,537 ms and
 // timed out against Bun's 5 s. pushWork, a small git repository, stays under tmpdir().
-const work = temporaryDirectory("skill-scenarios-score", { real: true, root: memoryRoot() });
+// The transcripts below record bash commands that name paths under it as an agent writes them,
+// unquoted (`cat <run>/home/skills/dispatch/SKILL.md`), and score.ts finds each skill read in that
+// text, so the directory's path holds no blank, `'`, `?` or `\`: where the memory root is tmpdir()
+// and holds one, the work directory is under its closest ancestor that holds none, else this
+// package's .cache/test-tmp (test-paths.ts).
+const memory = memoryRoot();
+const work = temporaryDirectory("skill-scenarios-score", {
+  real: true,
+  root: baseWithout(UNQUOTED_WORD_REFUSES, [
+    memory,
+    ...cleanAncestor(memory, UNQUOTED_WORD_REFUSES),
+    packageCache(import.meta.dir, "test-tmp"),
+  ]),
+});
 const runs = path.join(work, "runs");
 const mapRuns = path.join(work, "maps", "runs");
 // The repository the pushed-code run below is cloned from. Reserved here, above the hook that
