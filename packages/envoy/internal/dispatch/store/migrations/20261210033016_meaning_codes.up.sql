@@ -483,40 +483,72 @@ begin
 end;
 $body$;
 
--- meaning_owner_removed deletes a removed document's windows from each set's source. It locks
--- them in key order first, the order the queue claims and commits one document's windows in (its
--- claim orders by next_attempt_at, kind and id, and one document's windows are enqueued together),
--- so a removal and a store of that document's vectors wait on each other in one order, never in
--- a cycle; the delete alone would take them in the order the index holds them. Both statements
--- read embeddings_window_owner, as refs' windowsStatement does: the kind list matches the index's
+-- meaning_owner_removed deletes a removed document's windows from each set's source. It never
+-- waits on a window row another transaction holds, because no order of taking them is shared with
+-- every writer of embeddings: the queue's commit, renewal and retry write a batch of rows in
+-- whatever order the plan of `update ... from unnest(...)` walks them - the claim's key order
+-- through embeddings_pkey on a large table, the heap's order through a hash join on a small one -
+-- and a removal that waited for one of a document's windows while holding another could close a
+-- cycle with such a batch (TestARemovalBesideAStoreDoesNotDeadlock, api, measured it: 40P01 in 2
+-- of 10 runs with the windows taken in key order and stored against it). So it takes them all or
+-- none: inside a subtransaction it locks every window of the document `for update skip locked`,
+-- and where any is held it rolls the subtransaction back, which lets go of the ones it took, so the
+-- writer holding the other goes on and commits, and it tries again a few milliseconds later. A
+-- writer never holds a window row for longer than its statement, so the tries end; the removal
+-- holds the document's owner lock, so no window of the document is added meanwhile. The reads
+-- use embeddings_window_owner, as refs' windowsStatement does: the kind list matches the index's
 -- predicate. The delete of embedding_set_rows runs only where a set of that store is registered,
 -- and so only once that table exists.
 create function public.meaning_owner_removed() returns trigger
 language plpgsql as $body$
+declare
+  v_sets boolean := exists (select 1 from public.meaning_codes_sets s where s.store = 'embedding_set_rows');
+  v_tries integer := 0;
 begin
-  perform 1 from public.embeddings
-   where kind = 'document_block'
-     and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-     and split_part(id, '#', 1) = old.id::text
-   order by id
-     for update;
-  delete from public.embeddings
-   where kind = 'document_block'
-     and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-     and split_part(id, '#', 1) = old.id::text;
-  if exists (select 1 from public.meaning_codes_sets s where s.store = 'embedding_set_rows') then
-    perform 1 from public.embedding_set_rows
-     where kind = 'document_block'
-       and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-       and split_part(id, '#', 1) = old.id::text
-     order by id, set_id
-       for update;
-    delete from public.embedding_set_rows
-     where kind = 'document_block'
-       and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-       and split_part(id, '#', 1) = old.id::text;
-  end if;
-  return null;
+  loop
+    begin
+      if (select count(*) from public.embeddings
+           where kind = 'document_block'
+             and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+             and split_part(id, '#', 1) = old.id::text)
+         <> (select count(*) from (select 1 from public.embeddings
+                                    where kind = 'document_block'
+                                      and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+                                      and split_part(id, '#', 1) = old.id::text
+                                      for update skip locked) held) then
+        raise exception 'a window of the removed document is held' using errcode = 'MC001';
+      end if;
+      -- Nested, not `v_sets and ...`: PL/pgSQL plans an expression whole, so the read of
+      -- embedding_set_rows may stand only where the branch runs, after that table exists.
+      if v_sets then
+        if (select count(*) from public.embedding_set_rows
+             where kind = 'document_block'
+               and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+               and split_part(id, '#', 1) = old.id::text)
+           <> (select count(*) from (select 1 from public.embedding_set_rows
+                                      where kind = 'document_block'
+                                        and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+                                        and split_part(id, '#', 1) = old.id::text
+                                        for update skip locked) held) then
+          raise exception 'a window of the removed document is held' using errcode = 'MC001';
+        end if;
+      end if;
+      delete from public.embeddings
+       where kind = 'document_block'
+         and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+         and split_part(id, '#', 1) = old.id::text;
+      if v_sets then
+        delete from public.embedding_set_rows
+         where kind = 'document_block'
+           and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+           and split_part(id, '#', 1) = old.id::text;
+      end if;
+      return null;
+    exception when sqlstate 'MC001' then
+      v_tries := v_tries + 1;
+      perform pg_catalog.pg_sleep(least(0.002 * v_tries, 0.05));
+    end;
+  end loop;
 end;
 $body$;
 

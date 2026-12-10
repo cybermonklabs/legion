@@ -71,14 +71,31 @@ func TestADocumentRemovalDeletesItsWindowsAndCodes(t *testing.T) {
 	}
 }
 
-// T29b. Removals of documents and stores of their windows' vectors, interleaved, all commit: the
-// removal trigger locks a document's windows in key order before it deletes them, the order the
-// queue claims and commits a document's windows in, so a removal and a store that both reach one
-// document's windows wait on each other in one order and never in a cycle. 200 documents of three
-// windows each, their windows pending again, are removed one transaction each in a random order
-// while two workers drain the queue (embedqueue.ProcessBatch, the store's own path) beside them.
+// T29b. Removals of documents and stores of their windows' vectors, interleaved, all commit. The
+// removal trigger (meaning_owner_removed) takes a document's windows all or none and never waits
+// for one, so it closes no cycle with a store, whatever order the store's statement takes a batch
+// in. 200 documents of three windows each, their windows pending again, are removed one
+// transaction each in a random order while two workers drain the queue (embedqueue.ProcessBatch,
+// the store's own path) beside them, once with each document's windows stored in key order and
+// once in the opposite order, since the order a statement takes rows in follows the heap where it
+// does not follow a key.
+//
+// Negative control (run by hand, its lines in the PR): the trigger that locked a document's windows
+// in key order and waited for them deadlocks here, 40P01, with the windows stored in the opposite
+// order: the store's commit takes them in heap order on a table this small.
 func TestARemovalBesideAStoreDoesNotDeadlock(t *testing.T) {
 	t.Parallel()
+	for _, order := range []string{"w", "w desc"} {
+		t.Run("windows stored by "+order, func(t *testing.T) {
+			t.Parallel()
+			removalsBesideStores(t, order)
+		})
+	}
+}
+
+// removalsBesideStores is TestARemovalBesideAStoreDoesNotDeadlock over one database whose
+// documents' windows are stored in order (an order by of the window's number w).
+func removalsBesideStores(t *testing.T, order string) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, statement := range []string{
@@ -89,7 +106,7 @@ func TestARemovalBesideAStoreDoesNotDeadlock(t *testing.T) {
 		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
 		 select 'document_block', a.id || '#b-' || w, 'window ' || w || ' of ' || a.slug, 'old', 'old', 'seed-embed',
 		        (select array_agg(sin(w + i * 1.3)::real order by i) from generate_series(1, 1536) i)::vector, now()
-		   from artifacts a, generate_series(1, 3) w where a.project_key = 'RACE'`,
+		   from artifacts a, generate_series(1, 3) w where a.project_key = 'RACE' order by a.id, ` + order,
 		// Their texts changed, so the queue claims each window again and commits a new vector.
 		`update embeddings set content_hash = md5(id), next_attempt_at = now() where kind = 'document_block'`,
 	} {

@@ -81,6 +81,17 @@ func TestASetOfAnotherStoreIsCodedFromItsOwnRows(t *testing.T) {
 		t.Errorf("the rewritten row's code is not its new key")
 	}
 
+	// A removal of the document takes its windows out of both stores, every set's rows of them
+	// (meaning_owner_removed), and their codes with them.
+	execMeaning(t, database.Pool, `delete from artifacts where id = $1::uuid`, seeded.document)
+	if left := countMeaningRows(t, database, `select count(*) from embedding_set_rows where split_part(id, '#', 1) = $1`, seeded.document); left != 0 {
+		t.Errorf("the removed document leaves %d rows in embedding_set_rows; want none", left)
+	}
+	if left := countMeaningRows(t, database, `select count(*) from meaning_codes_document_s7`); left != 0 {
+		t.Errorf("the removed document leaves %d codes in set _s7; want none", left)
+	}
+	requireMeaningCodesTrue(t, database, set, "after the document's removal")
+
 	_, err = database.Pool.Exec(ctx, `create trigger named_model after update of embedding, model on public.embedding_set_rows
 		for each row execute function public.meaning_codes_s7_sync()`)
 	var pgErr *pgconn.PgError
