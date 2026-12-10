@@ -14,8 +14,11 @@
 // whether a CI record's change is declined and the revision its retry writes at,
 // and whether a settlement's claim still holds before it is published (internal/cistore's
 // Store.casState and Store.ClaimStillHeld, each passing context.Background, so RequestTimeout
-// alone bounds it), and which session holds a Legion controller's notice lane, which decides a
-// session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders);
+// alone bounds it), which session holds a Legion controller's notice lane, which decides a
+// session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders), and
+// whether a release of a role claim deletes it, marks it handed back or leaves it standing (store's
+// roleClaimFromLeader again, under Registry.releaseRoleClaim and writeRoleClaim's read after a
+// lost write);
 // KeyValue.NewestFromLeader and KeyValue.ReadFromLeader, whose callers decide a delete or the
 // revision a write is fenced on, and who holds a role, for the session relay's judgement of a role
 // message and the kept lane's handover (store.Registry.RoleClaimFromLeader); and

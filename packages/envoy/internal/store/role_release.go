@@ -125,18 +125,27 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 // (RoleReleaseAuthority.handsBack, releaseReadRoleClaim), which is the one thing it leaves on a
 // claim it may not free.
 //
+// The claim is read from the role bucket stream's leader (roleClaimFromLeader), never by a direct
+// get: on a replicated bucket a direct get may be answered by a copy that has not applied the
+// newest write of the key (bus.KeyValue.Get), and the release decides on what it reads. A copy
+// that has not applied the claim answers a role no record claims, and one a write behind a
+// takeover answers another session's claim; either way the release sent no delete, left the
+// claim standing for the process that gave the role up, and still took the role's lane topic off
+// the session's record (Registry.Remove), so the caller was told the role was released.
+//
 // It answers whether the claim stands as sessionID's, which releaseReadRoleClaim decides.
 //
 // A claim stored under a key NATS refuses (bus.ErrRefused: too long, or outside its key
-// alphabet) has a holder nothing can tell, so it is left to the role reaper, which deletes it,
-// or skips one no KV call can delete. Nothing can say whose that claim is either, so it stands
-// for no topic, and the one the caller named is removed from the record like any other.
+// alphabet; bus.KeyValue.RefusesRead, the refusal a read of it would answer before sending) has a
+// holder nothing can tell, so it is left to the role reaper, which deletes it, or skips one no KV
+// call can delete. Nothing can say whose that claim is either, so it stands for no topic, and the
+// one the caller named is removed from the record like any other.
 func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string, release RoleReleaseAuthority) (bool, error) {
-	claim, err := r.RoleClaim(ctx, role)
-	if errors.Is(err, bus.ErrRefused) {
+	if err := r.roles().RefusesRead(role); err != nil {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
 	}
+	claim, err := r.roleClaimFromLeader(ctx, role)
 	if err != nil {
 		return false, err
 	}

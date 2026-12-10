@@ -84,7 +84,11 @@ const (
 // the count, not the clock, is what says the sweep read the roles the session holds rather than
 // the bucket. Counting and delaying are on one handle because a count is only evidence while the
 // calls counted are the calls the deregistration made, and a delay that applied to some other
-// handle's calls would prove nothing about these.
+// handle's calls would prove nothing about these. A release reads its claim from the bucket
+// stream's leader (Registry.releaseRoleClaim, roleClaimFromLeader, which reads through a handle
+// that answers that read itself, leaderReader): the handle answers it through leader, the handle
+// it replaces, and counts and delays it as a Get, since it is the one read of the key the
+// release makes.
 //
 // failDelete fails the named key's delete with an error of the test's own, as a bus that refuses
 // one call of many does, and beforeFirstDelete runs before the first delete reaches the bucket,
@@ -104,6 +108,7 @@ type sweepRoleKeyValue struct {
 	delay             time.Duration
 	failDelete        map[string]error
 	beforeFirstDelete func(key string)
+	leader            func(ctx context.Context, key string) (natsgo.KeyValueEntry, error)
 
 	mu          sync.Mutex
 	gets        map[string]int
@@ -114,12 +119,22 @@ type sweepRoleKeyValue struct {
 }
 
 func (kv *sweepRoleKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
+	kv.countGet(key)
+	return kv.KeyValue.Get(key)
+}
+
+func (kv *sweepRoleKeyValue) GetFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	kv.countGet(key)
+	return kv.leader(ctx, key)
+}
+
+// countGet counts one read of key and pays the handle's delay for it.
+func (kv *sweepRoleKeyValue) countGet(key string) {
 	kv.mu.Lock()
 	kv.gets[key]++
 	kv.getTotal++
 	kv.mu.Unlock()
 	time.Sleep(kv.delay)
-	return kv.KeyValue.Get(key)
 }
 
 func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
@@ -218,13 +233,14 @@ func swapRoleBucketHandle[H natsgo.KeyValue](t *testing.T, reg *Registry, build 
 
 // countRoleBucketCalls installs handle over reg's role bucket handle for the rest of the test
 // (swapRoleBucketHandle). Both halves of that handle are wrapped: handle itself counts the Gets
-// and Deletes the legacy half takes, and a sweepRoleWatchHandle over the jetstream half counts
-// the scans, so a sweep that reads the bucket by watching it is counted rather than passing
-// straight through.
+// and Deletes the legacy half takes, and the reads from the stream's leader it answers through
+// the handle it replaces, and a sweepRoleWatchHandle over the jetstream half counts the scans, so
+// a sweep that reads the bucket by watching it is counted rather than passing straight through.
 func countRoleBucketCalls(t *testing.T, reg *Registry, handle *sweepRoleKeyValue) *sweepRoleKeyValue {
 	t.Helper()
 	handle.gets = map[string]int{}
 	handle.deletes = map[string]int{}
+	handle.leader = reg.roles().GetFromLeader
 	return swapRoleBucketHandle(t, reg,
 		func(legacy natsgo.KeyValue) *sweepRoleKeyValue {
 			handle.KeyValue = legacy

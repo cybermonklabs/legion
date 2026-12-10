@@ -1114,6 +1114,12 @@ const (
 // error of a call that failed. The claim is the caller's own when nothing was re-read, and the
 // re-read's record otherwise, so a caller that must weigh the record it left reads it here
 // rather than reading the bucket again.
+//
+// The re-read is made from the role bucket stream's leader (roleClaimFromLeader). A write that
+// lost its condition proves the bucket holds a record newer than the one read, and a direct get
+// may be answered by a copy that has not applied it (bus.KeyValue.Get): that copy hands back the
+// revision the write just lost on, or no record at all, which a release reads as a role already
+// free and a hand-back's mark as a claim already gone.
 func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleClaimWrite) (roleClaimWriteOutcome, RoleClaim, error) {
 	for attempt := 1; ; attempt++ {
 		if claim.Revision == 0 || !w.writes(claim) {
@@ -1135,7 +1141,7 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		case attempt == w.attempts:
 			return roleClaimWriteRaced, claim, nil
 		}
-		if claim, err = r.RoleClaim(ctx, w.role); err != nil {
+		if claim, err = r.roleClaimFromLeader(ctx, w.role); err != nil {
 			return roleClaimWriteFailed, claim, err
 		}
 	}

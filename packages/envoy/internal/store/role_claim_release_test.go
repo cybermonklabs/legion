@@ -305,6 +305,144 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 	}
 }
 
+// roleCopyBehindKV is the role bucket as a direct get of a replicated bucket can answer it: a Get
+// of key answers older, a claim the bucket has since replaced, or that the bucket holds no claim
+// when older is nil, as a copy that has not applied the newest write of the key answers
+// (bus.KeyValue.Get says why such a copy can answer). Every other call is the bucket's own, and a
+// read from the stream's leader does not go through this handle (bus.KeyValue.GetFromLeader).
+// beforeFirstDelete, when it is set, runs before the first delete reaches the bucket; deletes
+// counts the deletes sent, so it runs once.
+type roleCopyBehindKV struct {
+	natsgo.KeyValue
+	key               string
+	older             natsgo.KeyValueEntry
+	beforeFirstDelete func()
+	deletes           int
+}
+
+func (kv *roleCopyBehindKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.KeyValue.Get(key)
+	}
+	if kv.older == nil {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return kv.older, nil
+}
+
+func (kv *roleCopyBehindKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	kv.deletes++
+	if kv.deletes == 1 && kv.beforeFirstDelete != nil {
+		kv.beforeFirstDelete()
+	}
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// A hand-back by the process a claim names frees the claim even where the copy of the role bucket
+// a direct get reaches is behind: the release reads the claim from the bucket stream's leader, and
+// reads it there again after a delete that lost its condition (Registry.releaseRoleClaim,
+// writeRoleClaim). A copy that has not applied the claim answers the role unclaimed, and a copy a
+// write behind the holder's takeover answers the claim of the session it took the role from:
+// either way the release sent no delete, the claim stood for the process that gave the role up,
+// and the role's lane topic still left the session's record, so the client read the role as
+// released. A copy a write behind the holder's renewal, which landed under the release's first
+// delete, answers the claim that delete lost on: the release sent its delete at that revision
+// again until its attempts ran out, and failed. Control: with a current copy the same release
+// frees the claim, so a row fails only for the copy behind.
+func TestAReleaseFreesTheClaimACopyBehindTheLeaderAnswers(t *testing.T) {
+	const (
+		role     = "legion-controller"
+		holder   = "ses_released_past_a_copy_behind"
+		previous = "ses_held_before_the_takeover"
+	)
+	roleTopic := contracts.RoleTopicPrefix + role
+	// stored is role's record in the bucket now, read past any copy.
+	stored := func(t *testing.T, raw natsgo.KeyValue) natsgo.KeyValueEntry {
+		t.Helper()
+		entry, err := raw.Get(role)
+		if err != nil {
+			t.Fatalf("read %s's claim from the bucket: %v", role, err)
+		}
+		return entry
+	}
+	for _, tc := range []struct {
+		name string
+		// seed gives holder the role and answers what the copy answers a direct get of it with:
+		// nil for no claim at all.
+		seed func(t *testing.T, reg *Registry, raw natsgo.KeyValue) natsgo.KeyValueEntry
+		// renews lands the holder's renewal under the release's first delete.
+		renews bool
+	}{
+		{
+			name: "a copy that has not applied the claim answers the role unclaimed",
+			seed: func(t *testing.T, reg *Registry, _ natsgo.KeyValue) natsgo.KeyValueEntry {
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				return nil
+			},
+		},
+		{
+			name: "a copy a write behind the takeover answers the claim of the session the holder took the role from",
+			seed: func(t *testing.T, reg *Registry, raw natsgo.KeyValue) natsgo.KeyValueEntry {
+				claimRoleAs(t, reg, previous, "example-host", role, roleClaimSecondInstance)
+				before := stored(t, raw)
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				return before
+			},
+		},
+		{
+			name: "a copy a write behind the holder's renewal answers the claim the release's first delete lost on",
+			seed: func(t *testing.T, reg *Registry, raw natsgo.KeyValue) natsgo.KeyValueEntry {
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				return stored(t, raw)
+			},
+			renews: true,
+		},
+		{
+			name: "control: a current copy answers the claim the bucket holds",
+			seed: func(t *testing.T, reg *Registry, raw natsgo.KeyValue) natsgo.KeyValueEntry {
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				return stored(t, raw)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			reg, _ := coldRegistry(t, conn)
+			if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, []string{releaseKeptTopic}); err != nil {
+				t.Fatalf("register %s's interests: %v", holder, err)
+			}
+			raw := reg.roleKV.Legacy()
+			older := tc.seed(t, reg, raw)
+			held := stored(t, raw)
+			if claim, err := DecodeRoleClaim(held.Value()); err != nil || claim.HolderSessionID != holder || !claim.HeldByProcess(roleClaimInstance) {
+				t.Fatalf("the bucket holds %s's claim %+v (%v), want %s's through %s", role, claim, err, holder, roleClaimInstance)
+			}
+			copyBehind := &roleCopyBehindKV{KeyValue: raw, key: role, older: older}
+			if tc.renews {
+				copyBehind.beforeFirstDelete = func() {
+					if renewed, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil || !renewed {
+						t.Errorf("the holder's renewal that lands under the release's first delete = %t, %v; want it written", renewed, err)
+					}
+				}
+			}
+			reg.roleKV = bus.NewKeyValue(copyBehind, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+
+			removed, err := reg.Remove(context.Background(), holder, []string{roleTopic}, releasedByItsProcess)
+			if err != nil {
+				t.Fatalf("hand %s's role back past the copy: %v", holder, err)
+			}
+			if entry, err := raw.Get(role); !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("the bucket holds %s's claim %v (%v) after its holder's process handed it back, want none: the release decided on what the copy answered", role, entry, err)
+			}
+			if len(removed) != 1 || removed[0] != roleTopic {
+				t.Fatalf("the release answered %v removed, want [%s]", removed, roleTopic)
+			}
+			assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic)
+		})
+	}
+}
+
 // A claim another claimant landed under the release's read is not the claim the release was
 // authorised over, and it is left exactly as that claimant wrote it: the release frees nothing,
 // as it frees nothing of a claim it never authorised, and reports no failure - the session is
