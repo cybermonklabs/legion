@@ -1,17 +1,20 @@
 -- 20261202155452_document_block_spans.up.sql
 -- Expand-phase schema for bounding document_block_texts by storing each block text of a version
 -- either whole or as a rune span of a longer text of the same version (document_block_spans).
--- Every statement here is catalog-only (create table, create index on a newly created table,
--- create view, create function, create trigger) so the pre-deploy census exempts this migration
--- from CensusTableLimit regardless of document_block_texts' size.
 
 create table document_block_spans (
   artifact_id uuid not null references artifacts (id) on delete cascade,
   block_id text not null,
+  -- Version matches document_block_texts.version and the integer writer argument.
+  -- squawk-ignore prefer-bigint-over-int
   version integer not null,
   text text,
   held_in text,
+  -- Character offsets use PostgreSQL substr's integer argument.
+  -- squawk-ignore prefer-bigint-over-int
   start integer,
+  -- Character lengths use PostgreSQL substr's integer argument.
+  -- squawk-ignore prefer-bigint-over-int
   length integer,
   primary key (artifact_id, block_id, version),
   foreign key (artifact_id, held_in, version) references document_block_spans (artifact_id, block_id, version),
@@ -31,6 +34,8 @@ create view document_block_history (artifact_id, block_id, version, present, tex
 create table document_block_spans_owed (
   artifact_id uuid primary key references artifacts (id) on delete cascade,
   generation bigint not null default 1,
+  -- Rehold names a document version, matching document_block_spans.version.
+  -- squawk-ignore prefer-bigint-over-int
   rehold integer,
   rehold_since timestamptz
 );

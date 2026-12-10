@@ -39,9 +39,9 @@ const mainBlockTextRead = `
 	order by version desc limit 1`
 
 // mainProcessRegisterInsert is an earlier release's registration insert into server_processes. It
-// writes no server_process_block_spans row, so C1's census counts its row, live or not yet pruned,
-// and C1's guard (document_block_spans_copy_every_process_registered) refuses C1 beside it. Once C1
-// has committed, nothing refuses the insert.
+// writes no server_process_block_spans row, so C1's explicit precondition query counts its row,
+// live or not yet pruned, and C1's guard (document_block_spans_copy_every_process_registered)
+// refuses C1 beside it. Once C1 has committed, nothing refuses the insert.
 const mainProcessRegisterInsert = `
 	insert into server_processes (instance, commit, dashboard_build, signing_keys,
 		schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
@@ -103,43 +103,15 @@ func seedBlockSpansDocument(t *testing.T, s *Store, slug string) string {
 	return artifactID
 }
 
-// seedLargeBlockTexts grows document_block_texts strictly larger than every small table Migration B
-// and C1 touch, and returns a TableLimit just below document_block_texts' total bytes.
-func seedLargeBlockTexts(t *testing.T, s *Store, artifactID string) int64 {
+// blockTextsAsStored includes the table's file, every row's xmin and every column in key order.
+// A table rewrite changes the file, and even an update that changes no value changes xmin.
+func blockTextsAsStored(t *testing.T, s *Store) string {
 	t.Helper()
-	ctx := context.Background()
-	if _, err := s.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
-		select $1::uuid, 'b-' || g::text, 1,
-			string_agg(md5(g::text || ':' || k::text), '')
-		from generate_series(1, 250) as g
-		cross join generate_series(1, 40) as k
-		group by g
-	`, artifactID); err != nil {
-		t.Fatalf("seed large document_block_texts: %v", err)
-	}
-	var blockTextsBytes int64
-	if err := s.Pool.QueryRow(ctx, `select pg_total_relation_size('public.document_block_texts')`).Scan(&blockTextsBytes); err != nil {
-		t.Fatalf("size document_block_texts: %v", err)
-	}
-	limit := blockTextsBytes - 1
-	for _, small := range []string{"server_process_block_spans", "document_block_spans_owed", "document_block_spans_copy"} {
-		var exists bool
-		if err := s.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+small).Scan(&exists); err != nil {
-			t.Fatalf("check %s: %v", small, err)
-		}
-		if !exists {
-			continue
-		}
-		var smallBytes int64
-		if err := s.Pool.QueryRow(ctx, `select pg_total_relation_size($1::regclass)`, "public."+small).Scan(&smallBytes); err != nil {
-			t.Fatalf("size %s: %v", small, err)
-		}
-		if smallBytes >= limit {
-			t.Fatalf("fixture sizing failed: %s is %d bytes >= limit %d (document_block_texts=%d)", small, smallBytes, limit, blockTextsBytes)
-		}
-	}
-	return limit
+	return readText(t, s, `
+		select pg_relation_filenode('public.document_block_texts')::text || ' ' ||
+		       coalesce(jsonb_agg(jsonb_build_array(b.xmin::text, to_jsonb(b))
+		                         order by b.artifact_id, b.block_id, b.version), '[]'::jsonb)::text
+		from document_block_texts b`)
 }
 
 func runContractCensus(t *testing.T, s *Store) int64 {
@@ -251,176 +223,213 @@ func readRegistryRows(t *testing.T, s *Store) registryRows {
 	return rows
 }
 
-func TestTheBlockSpansMigrationsAreExemptFromTheTableLimit(t *testing.T) {
+// Migrations 20261202155452 (A) and 20261202155453 (B) run through the boot's runner
+// (Store.migrate, applyMigrationOnce), and the contract migrations C1 and C2 through its
+// pgmigrate.Locking.Exec under its migration key, each in a transaction of its own, over a
+// database whose document_block_texts holds rows. A version record the test refuses rolls back
+// the migration it records whole, and B's leaves A committed; a statement that fails after C1's or
+// C2's own rolls that migration back whole. document_block_texts keeps its file and each row's
+// xmin and values through A, B and C1, which copy no row: the background copy fills
+// document_block_spans before C1, and the history reads the same after C1 and after C2.
+func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-
-	t.Run("Migration A is exempt as catalog-only", func(t *testing.T) {
-		t.Parallel()
-		s := openMigratedTestStore(t, blockSpansMigration-1)
-		doc := seedBlockSpansDocument(t, s, "spec")
-		limit := seedLargeBlockTexts(t, s, doc)
-
-		report, err := census(ctx, s.Pool.Config().ConnString(),
-			migrationsThrough(t, blockSpansMigration), pgmigrate.CensusOptions{TableLimit: limit})
-		if err != nil {
-			t.Fatalf("census Migration A: %v", err)
+	s := openMigratedTestStore(t, blockSpansMigration-1)
+	doc := seedBlockSpansDocument(t, s, "spec")
+	if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 1,
+		[]string{"b-outer", "b-inner"}, []string{"café naïve résumé", "naïve"}); err != nil {
+		t.Fatalf("seed pre-existing block texts: %v", err)
+	}
+	oldTexts := blockTextsAsStored(t, s)
+	requireOldTexts := func(when string) {
+		t.Helper()
+		if got := blockTextsAsStored(t, s); got != oldTexts {
+			t.Fatalf("%s changed document_block_texts' file, row versions or values:\nbefore %s\nafter  %s", when, oldTexts, got)
 		}
-		if report.Refused() {
-			t.Fatalf("Migration A was refused: %v", refusals(report))
-		}
-		if len(report.Pending) != 1 || report.Pending[0].TableSizeExemption == "" {
-			t.Fatalf("pending = %+v, want 1 pending migration exempt as catalog-only", report.Pending)
-		}
-		if out := reportText(report); !strings.Contains(out, "touches document_block_texts: ") ||
-			!strings.Contains(out, "from which the migration is exempt because its statements are only ") {
-			t.Errorf("unexpected Migration A census report:\n%s", out)
-		}
-	})
-
-	t.Run("Migration B is admitted by size of its small tables", func(t *testing.T) {
-		t.Parallel()
-		s := openMigratedTestStore(t, blockSpansMigration)
-		doc := seedBlockSpansDocument(t, s, "spec")
-		limit := seedLargeBlockTexts(t, s, doc)
-
-		report, err := census(ctx, s.Pool.Config().ConnString(),
-			migrationsThrough(t, blockSpansCopyMigration), pgmigrate.CensusOptions{TableLimit: limit})
-		if err != nil {
-			t.Fatalf("census Migration B: %v", err)
-		}
-		if report.Refused() {
-			t.Fatalf("Migration B was refused: %v", refusals(report))
-		}
-		if len(report.Pending) != 1 {
-			t.Fatalf("pending = %+v, want 1 pending migration", report.Pending)
-		}
-		if report.Pending[0].TableSizeExemption != "" {
-			t.Errorf("Migration B TableSizeExemption = %q, want empty (admitted by size)", report.Pending[0].TableSizeExemption)
-		}
-		for _, tbl := range report.Pending[0].Tables {
-			if tbl.Name == "document_block_texts" {
-				t.Errorf("Migration B should not list document_block_texts as a touched table: %+v", report.Pending[0].Tables)
+	}
+	requireRelations := func(want bool, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			var exists bool
+			if err := s.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+name).Scan(&exists); err != nil {
+				t.Fatalf("read whether %s exists: %v", name, err)
+			}
+			if exists != want {
+				t.Fatalf("%s exists = %v, want %v", name, exists, want)
 			}
 		}
-	})
+	}
+	// A's triggers are its last statements; nothing before A puts a trigger of its own on the table.
+	requireOwnTriggers := func(want int) {
+		t.Helper()
+		var got int
+		if err := s.Pool.QueryRow(ctx, `
+			select count(*) from pg_trigger
+			where tgrelid = 'public.document_block_texts'::regclass and not tgisinternal
+		`).Scan(&got); err != nil {
+			t.Fatalf("count the triggers on document_block_texts: %v", err)
+		}
+		if got != want {
+			t.Fatalf("document_block_texts holds %d triggers of its own, want %d", got, want)
+		}
+	}
+	set := migrationsThrough(t, blockSpansCopyMigration)
+	beforeVersion := schemaVersion(t, s)
 
-	t.Run("C1 is admitted by size of its small tables", func(t *testing.T) {
-		t.Parallel()
-		s := openMigratedTestStore(t, blockSpansCopyMigration)
-		doc := seedBlockSpansDocument(t, s, "spec")
-		limit := seedLargeBlockTexts(t, s, doc)
-		if _, err := s.Pool.Exec(ctx, `
-			delete from document_block_spans_owed;
-			update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now();
-		`); err != nil {
-			t.Fatalf("prepare drained state for C1 census: %v", err)
-		}
+	// Refuse only the version record, after A's SQL has run, without changing either file.
+	const refuseVersion = "block_spans_version_record_control"
+	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+		alter table schema_migrations add constraint %s check (version <> %d)
+	`, refuseVersion, blockSpansMigration)); err != nil {
+		t.Fatalf("refuse A's version record: %v", err)
+	}
+	requireConstraintError(t, s.migrate(ctx, set), refuseVersion)
+	if got := schemaVersion(t, s); got != beforeVersion {
+		t.Fatalf("after A failed, schema version = %d, want %d", got, beforeVersion)
+	}
+	requireRelations(false, "document_block_spans", "document_block_spans_held_in",
+		"document_block_spans_owed", "document_block_history", "document_block_spans_copy", "server_process_block_spans")
+	requireOwnTriggers(0)
+	requireOldTexts("A's failed version insert")
 
-		c1 := pgmigrate.Migration{
-			Version: blockSpansCopyMigration + 1,
-			Name:    fmt.Sprintf("%d_block_texts_contract_1_drained.up.sql", blockSpansCopyMigration+1),
-			SQL:     readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql"),
-			Census:  readBlockSpansTestdata(t, "block_texts_contract_1_drained.census.sql"),
-		}
-		report := censusOfHandBuiltMigrations(t, s.Pool.Config().ConnString(), []pgmigrate.Migration{c1}, pgmigrate.CensusOptions{TableLimit: limit})
-		if report.Refused() {
-			t.Fatalf("C1 was refused: %v", refusals(report))
-		}
-		if len(report.Pending) != 1 {
-			t.Fatalf("pending = %+v, want 1 pending migration", report.Pending)
-		}
-		if report.Pending[0].TableSizeExemption != "" {
-			t.Errorf("C1 TableSizeExemption = %q, want empty (admitted by size)", report.Pending[0].TableSizeExemption)
-		}
-		if report.Pending[0].Count == nil || *report.Pending[0].Count != 0 {
-			t.Errorf("C1 Count = %v, want 0", report.Pending[0].Count)
-		}
-	})
+	// A and B are pending in one run. B's failed record must undo B, not A.
+	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+		alter table schema_migrations drop constraint %s;
+		alter table schema_migrations add constraint %s check (version <> %d)
+	`, refuseVersion, refuseVersion, blockSpansCopyMigration)); err != nil {
+		t.Fatalf("refuse B's version record: %v", err)
+	}
+	requireConstraintError(t, s.migrate(ctx, set), refuseVersion)
+	if got := schemaVersion(t, s); got != blockSpansMigration {
+		t.Fatalf("after B failed, schema version = %d, want committed A (%d)", got, blockSpansMigration)
+	}
+	requireRelations(true, "document_block_spans", "document_block_spans_held_in",
+		"document_block_spans_owed", "document_block_history")
+	requireRelations(false, "document_block_spans_copy", "server_process_block_spans")
+	requireOwnTriggers(2)
+	requireOldTexts("committed A and B's failed version insert")
+	aRecordQuery := fmt.Sprintf(`select to_jsonb(m)::text || ' ' || m.xmin::text
+		from schema_migrations m where version = %d`, blockSpansMigration)
+	aRecord := readText(t, s, aRecordQuery)
 
-	t.Run("C2 is exempt as catalog-only", func(t *testing.T) {
-		t.Parallel()
-		s := openMigratedTestStore(t, blockSpansCopyMigration)
-		doc := seedBlockSpansDocument(t, s, "spec")
-		limit := seedLargeBlockTexts(t, s, doc)
+	if _, err := s.Pool.Exec(ctx, "alter table schema_migrations drop constraint "+refuseVersion); err != nil {
+		t.Fatalf("allow B's version record: %v", err)
+	}
+	if err := s.migrate(ctx, set); err != nil {
+		t.Fatalf("finish A and B through the current runner: %v", err)
+	}
+	if got := readText(t, s, aRecordQuery); got != aRecord {
+		t.Fatalf("retrying after B failed changed A's committed version record:\nbefore %s\nafter  %s", aRecord, got)
+	}
+	for _, migration := range []struct {
+		version int
+		name    string
+	}{
+		{blockSpansMigration, "20261202155452_document_block_spans.up.sql"},
+		{blockSpansCopyMigration, "20261202155453_document_block_spans_copy.up.sql"},
+	} {
+		var name, checksum, appliedChecksum string
+		if err := s.Pool.QueryRow(ctx, `
+			select name, checksum, applied_checksum from schema_migrations where version = $1
+		`, migration.version).Scan(&name, &checksum, &appliedChecksum); err != nil {
+			t.Fatalf("read migration %d's version record: %v", migration.version, err)
+		}
+		wantChecksum := pgmigrate.Checksum(set["migrations/"+migration.name].Data)
+		if name != migration.name || checksum != wantChecksum || appliedChecksum != wantChecksum {
+			t.Fatalf("migration %d recorded (%s, %s, %s), want (%s, %s, %s)",
+				migration.version, name, checksum, appliedChecksum, migration.name, wantChecksum, wantChecksum)
+		}
+	}
+	requireRelations(true, "document_block_spans_copy", "server_process_block_spans")
+	requireOldTexts("committed B")
+	var spans, owed int
+	var sweeping bool
+	var copiedAt, verifiedAt *time.Time
+	if err := s.Pool.QueryRow(ctx, `
+		select (select count(*) from document_block_spans),
+		       (select count(*) from document_block_spans_owed),
+		       sweeping, copied_at, verified_at from document_block_spans_copy
+	`).Scan(&spans, &owed, &sweeping, &copiedAt, &verifiedAt); err != nil {
+		t.Fatalf("read the state A and B left for the background copy: %v", err)
+	}
+	if spans != 0 || owed != 0 || !sweeping || copiedAt != nil || verifiedAt != nil {
+		t.Fatalf("after A and B: spans=%d owed=%d sweeping=%v copied_at=%v verified_at=%v; want no copied rows and a pending sweep",
+			spans, owed, sweeping, copiedAt, verifiedAt)
+	}
 
-		c2 := pgmigrate.Migration{
-			Version: blockSpansCopyMigration + 2,
-			Name:    fmt.Sprintf("%d_block_texts_contract_2_drop.up.sql", blockSpansCopyMigration+2),
-			SQL:     readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql"),
-			Census:  "select 0;",
+	// The deployment applies this build's later migrations, and then this build's background pass
+	// copies the old rows. Both contract transactions still run over the nonempty old table.
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("apply this build's later migrations: %v", err)
+	}
+	requireOldTexts("this build's later migrations")
+	if CopyBlockTextsToTheEnd == nil {
+		t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
+	}
+	CopyBlockTextsToTheEnd(t, s)
+	requireOldTexts("the background copy")
+	if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
+		"77777777-7777-4777-8777-777777777777", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
+		t.Fatalf("register a process of this build: %v", err)
+	}
+	if got := runContractCensus(t, s); got != 0 {
+		t.Fatalf("explicit contract precondition = %d, want 0 before C1", got)
+	}
+	wantHistory := readBlockHistory(t, s)
+	if len(wantHistory) != 2 {
+		t.Fatalf("history before C1 has %d rows, want both old rows", len(wantHistory))
+	}
+	// These are the definitions and constraints that C1 or C2 can change. The row snapshots
+	// also require the dropped tables to exist again after a failed C2.
+	const contractShape = `
+		select jsonb_build_array(
+			pg_get_viewdef('public.document_block_history'::regclass),
+			pg_get_functiondef('public.write_legacy_block_texts(uuid,integer,text[],text[])'::regprocedure),
+			pg_get_functiondef('public.owe_block_texts_copy()'::regprocedure),
+			(select jsonb_agg(jsonb_build_array(conname, pg_get_constraintdef(oid)) order by conname)
+			 from pg_constraint where conrelid in ('public.document_block_spans_owed'::regclass,
+			                                      'public.document_block_spans_copy'::regclass)),
+			to_regprocedure('public.block_texts_contract_unregistered_processes()')::text
+		)::text`
+	for i, name := range []string{"block_texts_contract_1_drained.sql", "block_texts_contract_2_drop.sql"} {
+		migration := pgmigrate.Migration{Name: name, SQL: readBlockSpansTestdata(t, name)}
+		shape := readText(t, s, contractShape)
+		rows := readRegistryRows(t, s)
+		apply := func(m pgmigrate.Migration) error {
+			return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return s.locking.Exec(ctx, tx, m, s.Pool.Config().BeforeConnect)
+			})
 		}
-		report := censusOfHandBuiltMigrations(t, s.Pool.Config().ConnString(), []pgmigrate.Migration{c2}, pgmigrate.CensusOptions{TableLimit: limit})
-		if report.Refused() {
-			t.Fatalf("C2 was refused: %v", refusals(report))
+		failed := migration
+		failed.SQL += "\nselect 1 / 0;"
+		err := apply(failed)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Fatalf("%s's final-statement control = %v, want division by zero after its SQL", name, err)
 		}
-		if len(report.Pending) != 1 || report.Pending[0].TableSizeExemption == "" {
-			t.Fatalf("pending = %+v, want 1 pending migration exempt as catalog-only", report.Pending)
+		if got := readText(t, s, contractShape); got != shape {
+			t.Fatalf("%s left changed definitions or constraints after rollback:\nbefore %s\nafter  %s", name, shape, got)
 		}
-		if out := reportText(report); !strings.Contains(out, "touches document_block_texts: ") ||
-			!strings.Contains(out, "from which the migration is exempt because its statements are only ") {
-			t.Errorf("unexpected C2 census report:\n%s", out)
+		if got := readRegistryRows(t, s); got != rows {
+			t.Fatalf("%s changed copy or registry rows after rollback: before %+v, after %+v", name, rows, got)
 		}
-	})
-
-	t.Run("C1 and C2 pending together: C1 is admitted by size, C2 keeps its exemption, and both apply", func(t *testing.T) {
-		t.Parallel()
-		s := openMigratedTestStore(t, blockSpansCopyMigration)
-		doc := seedBlockSpansDocument(t, s, "spec")
-		limit := seedLargeBlockTexts(t, s, doc)
-		if _, err := s.Pool.Exec(ctx, `
-			delete from document_block_spans_owed;
-			update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now();
-		`); err != nil {
-			t.Fatalf("prepare drained state for the census of C1 and C2: %v", err)
+		requireOldTexts(name + " rolled back")
+		if got := runContractCensus(t, s); got != 0 {
+			t.Fatalf("explicit contract precondition after %s rolled back = %d, want 0", name, got)
 		}
-		if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
-			"77777777-7777-4777-8777-777777777777", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
-			t.Fatalf("register a process of this build: %v", err)
+		if err := apply(migration); err != nil {
+			t.Fatalf("commit %s through Locking.Exec: %v", name, err)
 		}
-
-		c1 := pgmigrate.Migration{
-			Version: blockSpansCopyMigration + 1,
-			Name:    fmt.Sprintf("%d_block_texts_contract_1_drained.up.sql", blockSpansCopyMigration+1),
-			SQL:     readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql"),
-			Census:  readBlockSpansTestdata(t, "block_texts_contract_1_drained.census.sql"),
+		if i == 0 {
+			requireC1LeftNoGuard(t, s)
+			requireOldTexts("committed C1")
+		} else {
+			requireContractDropped(t, s)
 		}
-		c2 := pgmigrate.Migration{
-			Version: blockSpansCopyMigration + 2,
-			Name:    fmt.Sprintf("%d_block_texts_contract_2_drop.up.sql", blockSpansCopyMigration+2),
-			SQL:     readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql"),
-			Census:  "select 0;",
+		if got := readBlockHistory(t, s); !equalHistoryRows(got, wantHistory) {
+			t.Fatalf("history after %s = %+v, want %+v", name, got, wantHistory)
 		}
-		report := censusOfHandBuiltMigrations(t, s.Pool.Config().ConnString(), []pgmigrate.Migration{c1, c2}, pgmigrate.CensusOptions{TableLimit: limit})
-		t.Logf("census of C1 and C2 pending together:\n%s", reportText(report))
-		if report.Refused() {
-			t.Fatalf("the census refused C1 and C2: %v", refusals(report))
-		}
-		if len(report.Pending) != 2 {
-			t.Fatalf("pending = %+v, want C1 and C2", report.Pending)
-		}
-		first, second := report.Pending[0], report.Pending[1]
-		if first.Migration.Name != c1.Name || first.TableSizeExemption != "" || first.Count == nil || *first.Count != 0 {
-			t.Errorf("C1's entry = %s exempt %q count %v, want %s admitted by size with count 0",
-				first.Migration.Name, first.TableSizeExemption, first.Count, c1.Name)
-		}
-		if second.Migration.Name != c2.Name || second.TableSizeExemption == "" {
-			t.Errorf("C2's entry = %s exempt %q, want %s exempt as catalog-only", second.Migration.Name, second.TableSizeExemption, c2.Name)
-		}
-		if out := reportText(report); !strings.Contains(out, "touches document_block_texts: ") ||
-			!strings.Contains(out, "from which the migration is exempt because its statements are only ") {
-			t.Errorf("unexpected census report of C1 and C2:\n%s", out)
-		}
-
-		if err := execSQLTx(ctx, s, c1.SQL); err != nil {
-			t.Fatalf("apply C1: %v", err)
-		}
-		requireC1LeftNoGuard(t, s)
-		if err := execSQLTx(ctx, s, c2.SQL); err != nil {
-			t.Fatalf("apply C2: %v", err)
-		}
-		requireContractDropped(t, s)
-	})
+	}
 }
 
 func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
@@ -1019,11 +1028,12 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 
 // No migration of this change takes a lock on server_processes, which every page reads, above
 // ACCESS SHARE. Migrations 20261202155452 and 20261202155453 and the contract migrations C1 and C2
-// are each applied in a transaction of its own over a store migrated to just before the first, and
-// before each commits, its backend's rows of pg_locks on server_processes are read: the two
-// migrations and C2 must hold no mode there but ACCESS SHARE, and C1 exactly ACCESS SHARE, which
-// its guard's read of server_processes takes and holds until C1 commits, so a read of pg_locks
-// that matched no lock fails C1.
+// each run through the runner's Locking.Exec, its first lock (FirstLockTables) included, in a
+// transaction of its own under the migration key, over a store migrated to just before the first.
+// Before each commits, its backend's rows of pg_locks are read: it holds SHARE UPDATE EXCLUSIVE on
+// each table FirstLockTables names for it, so the first lock ran; the two migrations and C2 hold no
+// mode on server_processes but ACCESS SHARE, and C1 exactly ACCESS SHARE, which its guard's read
+// takes and holds until C1 commits, so a read of pg_locks that matched no lock fails C1.
 func TestNoBlockSpansMigrationLocksServerProcesses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1048,14 +1058,32 @@ func TestNoBlockSpansMigrationLocksServerProcesses(t *testing.T) {
 		{"C2", readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql"), false},
 	}
 	for _, step := range steps {
-		func() {
-			tx, err := s.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin %s: %v", step.name, err)
+		if err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			// The tables Exec's first lock takes, read as Exec reads them: on the pinned transaction,
+			// before the migration's statements run.
+			if err := s.locking.Pin(ctx, tx); err != nil {
+				return err
 			}
-			defer func() { _ = tx.Rollback(context.Background()) }()
-			if _, err := tx.Exec(ctx, step.sql); err != nil {
-				t.Fatalf("apply %s: %v", step.name, err)
+			firstLocks, err := pgmigrate.FirstLockTables(ctx, tx, step.sql)
+			if err != nil {
+				return err
+			}
+			if err := s.locking.Exec(ctx, tx, pgmigrate.Migration{Name: step.name, SQL: step.sql}, s.Pool.Config().BeforeConnect); err != nil {
+				return err
+			}
+			for _, table := range firstLocks {
+				var held bool
+				if err := tx.QueryRow(ctx, `
+					select exists (select from pg_locks
+						where pid = pg_backend_pid() and locktype = 'relation' and relation = $1::oid
+							and mode = 'ShareUpdateExclusiveLock' and granted)
+				`, table.OID).Scan(&held); err != nil {
+					t.Fatalf("read the first lock %s holds on %s: %v", step.name, table.Qualified, err)
+				}
+				if !held {
+					t.Errorf("%s holds no ShareUpdateExclusiveLock on %s, which its first lock takes", step.name, table.Qualified)
+				}
+				t.Logf("%s took its first lock on %s", step.name, table.Qualified)
 			}
 			var modes []string
 			if err := tx.QueryRow(ctx, `
@@ -1076,10 +1104,10 @@ func TestNoBlockSpansMigrationLocksServerProcesses(t *testing.T) {
 				t.Errorf("%s holds %s on server_processes before it commits, want no mode but AccessShareLock",
 					step.name, strings.Join(above, ", "))
 			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit %s: %v", step.name, err)
-			}
-		}()
+			return nil
+		}); err != nil {
+			t.Fatalf("apply and commit %s through Locking.Exec: %v", step.name, err)
+		}
 	}
 }
 

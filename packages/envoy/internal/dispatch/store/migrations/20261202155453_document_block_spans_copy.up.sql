@@ -3,9 +3,9 @@
 -- document_block_spans, and server_process_block_spans, the key-only table in which a process of
 -- this build registers, beside its server_processes row and in the same statement
 -- (processes.Register), that it writes every block text to document_block_spans as well. The
--- contract migration C1 and its census count each server_processes row that has no such row. The
--- table holds no foreign key to server_processes and no row is backfilled, so this migration takes
--- no lock on server_processes, which every page reads.
+-- contract migration C1 and its explicit precondition query count each server_processes row that
+-- has no such row. The table holds no foreign key to server_processes and no row is backfilled, so
+-- this migration takes no lock on server_processes, which every page reads.
 
 create table document_block_spans_copy (
   singleton boolean primary key default true check (singleton),
@@ -15,6 +15,8 @@ create table document_block_spans_copy (
   verifying boolean not null default false,
   verify_artifact uuid,
   verify_block text,
+  -- The verification cursor names the same integer version as document_block_texts.version.
+  -- squawk-ignore prefer-bigint-over-int
   verify_version integer,
   verified_at timestamptz,
   mismatches bigint not null default 0
