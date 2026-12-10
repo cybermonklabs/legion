@@ -1351,6 +1351,7 @@ type discardingCache struct{}
 func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
+func (discardingCache) CleanupFences(*kvwatch.Watcher)    {}
 
 // When a role holder's session cannot be read from the session bucket, every path that could take
 // the role from that holder takes nothing, and answers once the bound of that read has passed

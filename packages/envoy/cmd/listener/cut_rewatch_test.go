@@ -17,7 +17,9 @@ import (
 
 // cutRewatchCaches are the warm-up lines of the three caches the listener keeps. The reconnect
 // after a cut rewatches every one of them (rewatchListenerKVWatchers), and each replacement writes
-// one warm-up line, so all three say the caches came back.
+// one warm-up line, so all three say the caches came back. The cut is far shorter than any of their
+// resume ages (the interest registry's and the role claims' 100 s, none for the session registry,
+// whose bucket no program purges), so each replacement resumes after its copy's revision.
 var cutRewatchCaches = []string{
 	"interest registry cache warm-up",
 	"role claims cache warm-up",
@@ -69,12 +71,20 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	beforeThawTrace := len(server.Log())
 	thaw()
 
-	// Every cache is rewatched on the reconnect, and each replacement's warm-up line says so.
+	// Every cache is rewatched on the reconnect, and each replacement's warm-up line says it resumed.
 	for _, warmUp := range cutRewatchCaches {
-		testwait.Until(t, fmt.Sprintf("the listener to log %q after the thaw", warmUp), func() (string, bool) {
-			logged := output()[beforeThaw:]
-			return logged, strings.Contains(logged, `"msg":"`+warmUp+`"`)
+		line := testwait.Until(t, fmt.Sprintf("the listener to log %q after the thaw", warmUp), func() (map[string]any, bool) {
+			for logged := range strings.SplitSeq(output()[beforeThaw:], "\n") {
+				var record map[string]any
+				if json.Unmarshal([]byte(logged), &record) == nil && record["msg"] == warmUp {
+					return record, true
+				}
+			}
+			return nil, false
 		})
+		if line["outcome"] != "resumed" {
+			t.Fatalf("after the thaw the listener logged %q as %v, want a read resumed after the copy's revision", warmUp, line)
+		}
 	}
 
 	// The listener's cache follows the bucket again. Write a marker through a separate NATS

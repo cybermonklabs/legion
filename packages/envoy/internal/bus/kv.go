@@ -1094,10 +1094,10 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 }
 
 // StreamState is what one STREAM.INFO read says about the stream behind a KV bucket: its name, the
-// sequence space it holds, how many messages are in it, when it was created and how long it keeps
-// a message (its MaxAge, the bucket's TTL; 0 keeps them for good). A KV revision is a stream
-// sequence, so a caller comparing revisions against the bucket's sequence space reads them from
-// here.
+// sequence space it holds, how many messages are in it, when it was created, how long it keeps a
+// message (its MaxAge, the bucket's TTL; 0 keeps them for good) and the Raft group of a replicated
+// stream. A KV revision is a stream sequence, so a caller comparing revisions against the bucket's
+// sequence space reads them from here.
 type StreamState struct {
 	Name     string
 	FirstSeq uint64
@@ -1105,6 +1105,12 @@ type StreamState struct {
 	Msgs     uint64
 	Created  time.Time
 	MaxAge   time.Duration
+	// RaftGroup is the name of the Raft group that replicates the stream
+	// (jetstream.ClusterInfo.RaftGroup), empty for a stream the server answers with no group: a
+	// standalone server's, and some single-replica streams'. A restore through the cluster
+	// allocates a new group while it can keep Created, so the pair of Created and RaftGroup is the
+	// stream's identity (kvwatch.Watcher). A group keeps its name when its leader changes.
+	RaftGroup string
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
@@ -1128,14 +1134,18 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, Reconnecting(err)
 	}
 	info := stream.CachedInfo()
-	return StreamState{
+	state := StreamState{
 		Name:     info.Config.Name,
 		FirstSeq: info.State.FirstSeq,
 		LastSeq:  info.State.LastSeq,
 		Msgs:     info.State.Msgs,
 		Created:  info.Created,
 		MaxAge:   info.Config.MaxAge,
-	}, nil
+	}
+	if info.Cluster != nil {
+		state.RaftGroup = info.Cluster.RaftGroup
+	}
+	return state, nil
 }
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key

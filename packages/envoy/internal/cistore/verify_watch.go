@@ -239,6 +239,7 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 			kvwatch.WithRereadBackoff(verifyRereads),
 			kvwatch.WithStaleBound(verifyStaleBound),
 			kvwatch.WithLogger(v.logger.Slog()),
+			kvwatch.WithResumeAge(kvwatch.NoMarkerPurge),
 		}, v.options...)
 		v.watcher = kvwatch.New("ci verify requests", kv, verifyCache{v}, options...)
 		v.watcher.Start()
@@ -282,24 +283,32 @@ func (c verifyCache) BeginRead(read kvwatch.Read) {
 	c.v.requests.BeginRead(read)
 }
 
-// Apply takes one record of a verify key (kvwatch.Copy.Delivered). The copy makes no write of its
-// own (kvwatch.Copy.Put, Apply, Evict), so its revision fence guards nothing, and a key it keeps no
-// request for -- a delete or purge marker, a value that names another head -- is forgotten whole
-// (kvwatch.Copy.Forget): every answered request leaves a marker, and the fence would otherwise hold
-// one entry for each until a read of the whole set swept it.
+// Apply takes a verify record into the real copy. Absent-key fences are queued until ordered
+// proof and setup completion permit CleanupFences to forget them.
 func (c verifyCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
 	_ = c.v.requests.Delivered(entry) // decodeVerifyRequest answers no error
-	if _, kept := c.v.requests.Get(entry.Key); !kept {
-		c.v.requests.Forget(entry.Key)
-	}
 }
 
 func (c verifyCache) CompleteRead(read kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
-	c.v.requests.CompleteRead()
+	c.v.requests.CompleteRead(read)
 	c.v.stream = read.Stream
 	c.v.maxAge = read.MaxAge
+}
+
+// CleanupFences forgets absent request-key fences once ordered proof and setup completion permit it.
+func (c verifyCache) CleanupFences(w *kvwatch.Watcher) {
+	c.v.mu.Lock()
+	defer c.v.mu.Unlock()
+	c.v.requests.CleanupFences(w)
+}
+
+// FenceLen reads the real request fence for cross-package adapter lifecycle tests.
+func (c verifyCache) FenceLen() int {
+	c.v.mu.Lock()
+	defer c.v.mu.Unlock()
+	return c.v.requests.FenceLen()
 }

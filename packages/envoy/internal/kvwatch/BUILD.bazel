@@ -9,6 +9,7 @@ go_library(
         "marks.go",
         "options.go",
         "repair.go",
+        "resume.go",
         "scan.go",
         "serving.go",
         "shutdown.go",
@@ -29,6 +30,7 @@ go_test(
     srcs = [
         "abandoned_watch_test.go",
         "caught_up_test.go",
+        "copy_test.go",
         "end_test.go",
         "export_test.go",
         "keys_test.go",

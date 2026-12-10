@@ -506,6 +506,7 @@ type Store struct {
 
 type openOpts struct {
 	replicas        int
+	watch           []kvwatch.Option
 	ttl             time.Duration
 	clock           clock.Clock
 	verify          bool
@@ -554,6 +555,12 @@ func WithVerify(on bool) Option {
 	}
 }
 
+// WithWatch adds constructor options after the CI cache watcher's defaults.
+// Tests use it to observe its real adapter or control its clock.
+func WithWatch(options ...kvwatch.Option) Option {
+	return func(o *openOpts) { o.watch = append(o.watch, options...) }
+}
+
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
@@ -593,7 +600,9 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ttl:             o.ttl,
 	}
 	s.cache = newCICopy(s)
-	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
+	watchOptions := append([]kvwatch.Option{kvwatch.WithLogger(logger.Slog()),
+		kvwatch.WithResumeAge(kvwatch.NoMarkerPurge)}, o.watch...)
+	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, watchOptions...)
 	// The cache watcher holds the handle, so the seam asks it on every call: Rewatch moves the
 	// watcher's handle to the new connection on every reconnect. It reads the field rather than
 	// holding the watcher, as the calls it replaced did, so a watcher rebuilt over the same store
@@ -852,10 +861,17 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 	defer s.mu.Unlock()
 	s.cache.BeginRead(read)
 	if read.Recreated && s.feedAttached {
-		// The bucket was deleted and created again, so nothing the loop knew of it still stands:
-		// it drops what it knew at its next pass (takeChanges), and this read tells it afresh.
+		// Reset every queue from the old revision space. The copy's fence now names only the
+		// new space's accepted results, including writes taken before BeginRead. Refile those
+		// rows even if a summary pass already consumed their changes: reset discards that
+		// pass's queue, and replay of the same revision reports no change.
 		s.cacheReset = true
 		s.changed = nil
+		for key := range s.cache.All() {
+			if s.cache.FenceFor(read.Epoch, key) != 0 {
+				s.markChangedLocked(key)
+			}
+		}
 		s.wakeSummary()
 	}
 }
@@ -884,13 +900,29 @@ func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every record and fence entry the read found no evidence of: the bucket no
-// longer holds it.
-func (c ciCache) CompleteRead(kvwatch.Read) {
+// CompleteRead removes every record and fence entry a whole read found no evidence of: the bucket
+// no longer holds it. A resumed read removes nothing (kvwatch.Copy.CompleteRead).
+func (c ciCache) CompleteRead(read kvwatch.Read) {
 	s := c.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cache.CompleteRead()
+	s.cache.CompleteRead(read)
+}
+
+// CleanupFences forgets the fence of each record the bucket deleted that the copy is now complete
+// through (kvwatch.Copy.CleanupFences).
+func (c ciCache) CleanupFences(w *kvwatch.Watcher) {
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cache.CleanupFences(w)
+}
+
+// FenceLen reads the real record fence for cross-package adapter lifecycle tests.
+func (c ciCache) FenceLen() int {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	return c.s.cache.FenceLen()
 }
 
 // newCICopy is the copy of the CI bucket s keeps: the one place its records are decoded, each to

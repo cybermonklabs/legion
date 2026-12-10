@@ -67,14 +67,16 @@ type roleClaimRepair struct {
 }
 
 // begin starts the counts of read (roleCache.BeginRead). The read repairs the copy, and counts
-// what it repairs, when a read of its epoch completed before it and it is not the first read of a
-// recreated bucket: the copy it reads into was then filled by a complete read of that same bucket,
-// so what it changes there is drift. The first read of an epoch, the start's or a recreated
-// bucket's, fills the copy rather than repairing it and counts nothing, so a start does not report
-// every claim of the bucket put back. The counts of the read under way start at zero here, apart
-// from the last completed read's, which only complete moves.
+// what it repairs, when a read of its epoch completed before it, it is not the first read of a new
+// revision space (a recreated bucket, or a stream that went back), and it reads the whole bucket:
+// the copy it reads into was then filled by a complete read of that same space, so what it
+// changes there is drift. The first read of an epoch, the start's or a new space's, fills the copy
+// rather than repairing it and counts nothing, so a start does not report every claim of the
+// bucket put back; a resumed read (kvwatch.Read.Resumed) delivers only what changed while the copy
+// was away, which is no drift, and counts nothing either. The counts of the read under way start
+// at zero here, apart from the last completed read's, which only complete moves.
 func (repair *roleClaimRepair) begin(read kvwatch.Read) {
-	repair.repairing = repair.completed > 0 && repair.completedEpoch == read.Epoch && !read.Recreated
+	repair.repairing = !read.Resumed && repair.completed > 0 && repair.completedEpoch == read.Epoch && !read.Recreated
 	repair.read = roleClaimRepairCounts{}
 }
 
@@ -101,20 +103,24 @@ func (repair *roleClaimRepair) swept(role, _ string) {
 	}
 }
 
-// sweep runs holders' sweep at a read's completion (kvwatch.Copy.CompleteRead) with sweeping on,
-// so swept counts what that sweep removes and nothing the copy removes at any other time.
-func (repair *roleClaimRepair) sweep(holders *kvwatch.Copy[string]) {
+// sweep runs holders' completion of read (kvwatch.Copy.CompleteRead) with sweeping on, so swept
+// counts what a whole read's sweep removes and nothing the copy removes at any other time.
+func (repair *roleClaimRepair) sweep(holders *kvwatch.Copy[string], read kvwatch.Read) {
 	repair.sweeping = true
-	holders.CompleteRead()
+	holders.CompleteRead(read)
 	repair.sweeping = false
 }
 
-// complete records read, whose sweep is done, as the last read that completed, at the moment at
-// on the registry's clock, with what it repaired, which RoleClaimRepair reports and
+// complete records read, whose sweep is done, as the last whole read that completed, at the moment
+// at on the registry's clock, with what it repaired, which RoleClaimRepair reports and
 // RoleClaimRepairReport.Err ages. It returns what the read repaired, for the line its completion
-// logs.
+// logs. A resumed read (kvwatch.Read.Resumed) read no whole bucket and repaired nothing: it leaves
+// the count of whole reads, the last one's counts and its time as they were, and returns no counts.
 func (repair *roleClaimRepair) complete(read kvwatch.Read, at time.Time) roleClaimRepairCounts {
 	repair.repairing = false
+	if read.Resumed {
+		return roleClaimRepairCounts{}
+	}
 	repair.completed++
 	repair.completedEpoch = read.Epoch
 	repair.completedAt = at
@@ -170,10 +176,12 @@ type RoleClaimRepairReport struct {
 }
 
 // RoleClaimRepair reports the role claim watcher's last whole read of the bucket that completed:
-// when, how long ago, and what it put back and took out of the copy. Every read that completes
-// counts - the start's, a rewatch's, a re-read after a timed-out scan or a recreate, and the
-// scheduled read roleClaimRepairInterval after each of them - so the time is the copy's last repair
-// however it came. It makes no bucket call, so a report of the repair never waits on the bus.
+// when, how long ago, and what it put back and took out of the copy. Every whole read that
+// completes counts - the start's, a rewatch's that read in full, a re-read after a timed-out scan or
+// a recreate, and the scheduled read roleClaimRepairInterval after each read that completed - so the
+// time is the copy's last repair however it came. A rewatch that resumed read no whole bucket, and
+// leaves the report as it was. It makes no bucket call, so a report of the repair never waits on the
+// bus.
 func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 	r.holdersMu.RLock()
 	defer r.holdersMu.RUnlock()

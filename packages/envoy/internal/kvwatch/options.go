@@ -2,6 +2,7 @@ package kvwatch
 
 import (
 	"log/slog"
+	"math"
 	"time"
 )
 
@@ -123,12 +124,47 @@ func WithBeforeApply(before func(Read)) Option {
 	return func(w *Watcher) { w.beforeApply = before }
 }
 
+// WithCacheWrapper decorates the cache once, while New applies its options. It is a test seam:
+// the wrapper can observe the real adapter's hooks without replacing its copies or adding work
+// to the watcher's production record path. No deployment sets it.
+func WithCacheWrapper(wrap func(Cache) Cache) Option {
+	return func(w *Watcher) { w.cache = wrap(w.cache) }
+}
+
 // WithNow sets the clock the stale episode (Servable), the age of the latest stream confirmation
-// (streamConfirmMaxAge) and the time since a scan's last entry (idleExpired) are measured on,
-// time.Now by default, so a test moves past the stale bound, or a scan's idle timeout, without
+// (streamConfirmMaxAge), the time since a scan's last entry (idleExpired) and the wall-clock half
+// of an outage (the resume check and the resume deadline, resume.go) are measured on, time.Now by
+// default, so a test moves past the stale bound, a scan's idle timeout or a resume age without
 // waiting it out. Elapsed time is never read from record timestamps.
 func WithNow(now func() time.Time) Option {
 	return func(w *Watcher) { w.now = now }
+}
+
+// WithMonotonic sets the other half of an outage's measure: how long the process has run on a
+// clock that does not count a suspend, Go's monotonic clock by default. The resume check and the
+// resume deadline take the larger of its difference and WithNow's, so a suspend that the monotonic
+// clock skips still counts on the wall clock, and a wall clock that steps back still counts on the
+// monotonic one. It is a test seam that no deployment sets: a test moves the two clocks apart.
+func WithMonotonic(elapsed func() time.Duration) Option {
+	return func(w *Watcher) { w.monotonic = elapsed }
+}
+
+// NoMarkerPurge is the resume age of a watcher whose bucket no program purges the delete markers
+// of (WithResumeAge): a gap in its stream is only ever the MaxAge's or a purge by hand, which the
+// continuity check's first sequence sees, so a Rewatch resumes after any outage and a resumed read
+// has no deadline.
+const NoMarkerPurge = time.Duration(math.MaxInt64)
+
+// WithResumeAge has every Rewatch resume after the revision the copy is complete through, rather
+// than read the whole bucket, when the stream's continuity check passes (resume.go,
+// continuityLocked): age is the youngest at which a program purges the bucket's markers, and the
+// check passes only when the outage since the copy was last shown complete, plus one scan's idle
+// timeout, is shorter than it, and a resumed read that does not end within it completes nothing
+// and is read whole. NoMarkerPurge is a bucket whose markers no program purges. A watcher with no
+// resume age, whose bucket a program outside this code may purge, reads in full after every
+// outage. The watcher's own re-reads (reread) are whole reads whatever the age.
+func WithResumeAge(age time.Duration) Option {
+	return func(w *Watcher) { w.resumeAge = age }
 }
 
 // WithScanIdleTimeout sets how long a read's scan may deliver nothing before the read ends as timed

@@ -258,9 +258,10 @@ func (s *Store) stopVerify(key string, generation uint64, hash string, now int64
 	})
 }
 
-// streamIdentity is the identity of the stream kv's bucket is held in: its creation time in Unix
-// nanoseconds, which a bucket deleted and created again does not keep (kvwatch compares streams
-// the same way).
+// streamIdentity is the identity of the stream kv's bucket is held in, as the verification
+// request's integer field carries it: its creation time in Unix nanoseconds, which a bucket deleted
+// and created again does not keep. It is not a watcher's identity, which pairs that time with the
+// stream's Raft group (kvwatch.Read.RaftGroup), and a restore can keep it, so it proves no resume.
 func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {

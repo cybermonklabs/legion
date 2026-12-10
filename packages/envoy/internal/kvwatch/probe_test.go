@@ -132,8 +132,8 @@ func (k *countingKV) reads() int { return int(k.statuses.Load()) }
 // injecting is a watch whose watcher delivers the bucket's own records and, besides them, each
 // record the test sends on records, as the consumer nats.go moved onto a recreated bucket would.
 func injecting(records <-chan jetstream.KeyValueEntry) watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}

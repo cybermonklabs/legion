@@ -703,3 +703,40 @@ func TestARoleClaimRepairOlderThanItsBoundIsReportedLate(t *testing.T) {
 		t.Fatalf("after the late scheduled read the repair error = %v, want nil", err)
 	}
 }
+
+// A resumed read of the role claims is no repair. A whole read puts back a claim the copy lost; then
+// a disconnect and a rewatch resume after the revision the copy is complete through, and the
+// resumed read delivers a claim another listener wrote meanwhile. The report stays the whole read's:
+// its time, what it put back and took out, and the count of whole reads.
+func TestAResumedRoleReadIsNoRepair(t *testing.T) {
+	const (
+		role    = "planner"
+		holder  = "ses_lost_claim"
+		written = "ses_claim_written_while_away"
+	)
+	logs := captureRegistryLogs(t)
+	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
+		putRoleClaim(t, roles, role, holder)
+	})
+	loseRoleClaim(rig.reg, role)
+	repaired := rig.repair()
+	if repaired.PutBack != 1 || repaired.TookOut != 0 {
+		t.Fatalf("the whole read's report = %+v, want one claim put back", repaired)
+	}
+	rig.reg.roleWatcher.Disconnected()
+	putRoleClaim(t, rig.roles, "reviewer", written)
+	if err := rig.reg.roleWatcher.Rewatch(t.Context(), rig.conn); err != nil {
+		t.Fatalf("the rewatch after the disconnect: %v", err)
+	}
+	waitFor(t, 10*time.Second, func() bool {
+		roles, err := rig.reg.RolesHeldBy(written)
+		return err == nil && slices.Equal(roles, []string{"reviewer"}) && rig.reg.roleWatcher.Following()
+	})
+	if !strings.Contains(logs.String(), `msg="role claims cache warm-up"`) || !strings.Contains(logs.String(), "outcome=resumed") {
+		t.Fatalf("registry logs %q, want the role claims' warm-up to say the rewatch resumed", logs.String())
+	}
+	after := rig.reg.RoleClaimRepair()
+	if after.Completed != repaired.Completed || after.PutBack != repaired.PutBack || after.TookOut != repaired.TookOut || !after.CompletedAt.Equal(repaired.CompletedAt) {
+		t.Fatalf("after the resumed read the report = %+v, want the whole read's %+v unchanged", after, repaired)
+	}
+}

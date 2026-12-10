@@ -32,10 +32,12 @@ func (w *Watcher) Stop() {
 	w.clearScheduledArm()
 	w.clearProbeArm()
 	w.clearIdleArm()
+	w.clearDeadlineArm()
 	w.generation++
 	// A stopped watcher completes no read, so a caller waiting for a copy it can serve stops
-	// waiting (WaitComplete).
+	// waiting (WaitComplete), and a barrier under way proves nothing (WaitCaughtUp).
 	w.wakeComplete()
+	w.wakeApplied()
 	w.mu.Unlock()
 }
 
@@ -208,15 +210,39 @@ func (w *Watcher) logUnfinished(message string, cause error) {
 	w.logger().Log(context.Background(), level, message, slog.String("bucket", w.bucket), slog.String("error", bus.Reconnecting(cause).Error()))
 }
 
-// watchDone counts a watch out (watching), and wakes End once none is left.
+// watchDone counts a watch out (watching), and wakes End once none is left. The last setup to exit,
+// installed, discarded or failed, has the cache forget the fences that setup held back
+// (cleanupFences): with no setup left, no read can still install that the copy's gap evidence or a
+// held fence was kept for.
 func (w *Watcher) watchDone() {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.watching--
-	if w.watching == 0 && w.idle != nil {
+	last := w.watching == 0
+	if last && w.idle != nil {
 		close(w.idle)
 		w.idle = nil
 	}
+	cleanup := last && !w.stopped
+	w.mu.Unlock()
+	if cleanup {
+		w.cleanupFences()
+	}
+}
+
+// cleanupFences hands the cache its fence cleanup (Cache.CleanupFences) outside mu and under
+// applyMu, as every cache hook is called. A watch returns without waiting on a hook another
+// goroutine holds: when applyMu is taken, the cleanup runs once that hook lets it go.
+func (w *Watcher) cleanupFences() {
+	if !w.applyMu.TryLock() {
+		go func() {
+			w.applyMu.Lock()
+			defer w.applyMu.Unlock()
+			w.cache.CleanupFences(w)
+		}()
+		return
+	}
+	defer w.applyMu.Unlock()
+	w.cache.CleanupFences(w)
 }
 
 // subscription is one jetstream watcher and the cancel of the context its subscription lives in

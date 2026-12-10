@@ -27,6 +27,7 @@ type discardingCache struct{}
 func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
+func (discardingCache) CleanupFences(*kvwatch.Watcher)    {}
 
 // watchedBucket opens a bucket on client's connection and returns a watcher on it that has
 // finished its first scan, writing its lines through logger, with the server's own view of the

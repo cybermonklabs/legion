@@ -525,9 +525,12 @@ func (r *taskRelay) end(ctx context.Context) {
 // them.
 type taskCache struct{ r *taskRelay }
 
-// BeginRead starts a read of the bucket: its epoch is the bucket's as the read reads it, and a
-// recreated bucket's revisions number from 1 again, so the records of the earlier one, and what
-// was relayed of them, are dropped and every record the new one holds is relayed.
+// BeginRead starts a read of the bucket: its epoch is the bucket's as the read reads it
+// (legiontasks.Epoch, the stream's creation time), and the first read of a new revision space --
+// a recreated bucket, or a stream found back at a lower sequence under the same creation time
+// (kvwatch.Read.Recreated) -- numbers its revisions afresh, so the records of the old space, and
+// what was relayed of them, are dropped and every record the new space holds is relayed, a
+// restored lower revision among them.
 func (c taskCache) BeginRead(read kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
@@ -570,19 +573,30 @@ func (c taskCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r.enqueue(entry.Key)
 }
 
-// CompleteRead drops the record, and what was relayed, of every key the read delivered nothing
+// CompleteRead drops the record, and what was relayed, of every key a whole read delivered nothing
 // of: the bucket no longer holds the key at all, which is how a delete marker the daemon purged
-// leaves the relay (taskRelayReadInterval).
-func (c taskCache) CompleteRead(kvwatch.Read) {
+// leaves the relay (taskRelayReadInterval). A resumed read delivered only what changed after its
+// resume point, so it drops nothing; the relay's watcher has no resume age and reads in full after
+// every outage (kvwatch.WithResumeAge), so it never makes one.
+func (c taskCache) CompleteRead(read kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for key := range r.records {
-		if _, ok := r.seen[key]; !ok {
-			delete(r.records, key)
-			delete(r.relayed, key)
+	if !read.Resumed {
+		for key := range r.records {
+			if _, ok := r.seen[key]; !ok {
+				delete(r.records, key)
+				delete(r.relayed, key)
+			}
 		}
 	}
 	r.reading = false
 	r.seen = nil
 }
+
+// CleanupFences does nothing: the relay keeps no kvwatch.Copy, so it holds no fence, and its
+// records stay as the reads left them.
+func (taskCache) CleanupFences(*kvwatch.Watcher) {}
+
+// FenceLen is zero: this adapter owns task records, but no Copy or revision fence.
+func (taskCache) FenceLen() int { return 0 }

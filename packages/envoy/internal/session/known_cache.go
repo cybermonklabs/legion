@@ -39,11 +39,28 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every record and chunk the read found no evidence of, and each record's
-// topics from the index: the bucket no longer holds that key.
-func (c knownCache) CompleteRead(kvwatch.Read) {
+// CompleteRead removes every record and chunk a whole read found no evidence of, and each record's
+// topics from the index: the bucket no longer holds that key. A resumed read removes nothing
+// (kvwatch.Copy.CompleteRead).
+func (c knownCache) CompleteRead(read kvwatch.Read) {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	c.s.records.CompleteRead()
-	c.s.chunks.CompleteRead()
+	c.s.records.CompleteRead(read)
+	c.s.chunks.CompleteRead(read)
+}
+
+// CleanupFences forgets, in the copy of the records and the copy of the chunks, the fence of each
+// key the bucket deleted that the copy is now complete through (kvwatch.Copy.CleanupFences).
+func (c knownCache) CleanupFences(w *kvwatch.Watcher) {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	c.s.records.CleanupFences(w)
+	c.s.chunks.CleanupFences(w)
+}
+
+// FenceLen reads both real owned fences for cross-package adapter lifecycle tests.
+func (c knownCache) FenceLen() int {
+	c.s.mu.RLock()
+	defer c.s.mu.RUnlock()
+	return c.s.records.FenceLen() + c.s.chunks.Fenced()
 }

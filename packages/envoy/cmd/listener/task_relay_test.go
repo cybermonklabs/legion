@@ -567,6 +567,75 @@ func TestTaskRelayFrameNamesTheRevisionAndEpoch(t *testing.T) {
 	session.none(t, time.Second)
 }
 
+// A same-identity storage rollback relays a restored lower revision even to the session that
+// already received the newer one. The real task stream keeps both equally sized revisions; its
+// last message is cut away and the server restarts. The listener's reconnect repairs the task
+// watcher in a new revision space, while the task frame's creation-time epoch stays unchanged.
+func TestTaskRelayRelaysRestoredValuesAfterASameIdentityRollback(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	connect := func(role string) *natsgo.Conn {
+		conn, err := natsgo.Connect(uri, natsgo.Name(t.Name()+" "+role),
+			natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
+		if err != nil {
+			t.Fatalf("connect %s: %v", role, err)
+		}
+		t.Cleanup(conn.Close)
+		return conn
+	}
+	writer := connect("writer")
+	js, err := jetstream.New(writer, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{
+		Bucket: legiontasks.Bucket, History: 2, Storage: jetstream.FileStorage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := newTaskRigOn(t, uri, "test-machine", taskRelayReadInterval)
+	rig.relays.setOwned(true)
+	const sessionID = "ses_task_rollback"
+	const claim = "legion-acme-acme-41-1-planner"
+	session := startTaskStandInOn(t, connect("session"), sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	claimTaskRole(t, rig.sessionConsumerRig, sessionID, claim)
+	created := taskStreamInfo(t, js).Created
+	wireEpoch := legiontasks.Epoch(created)
+	first := putTask(t, kv, claim, 5)
+	session.next(t, 5*time.Second).require(t, claim, legiontasks.OpPut, wireEpoch, first, encodedTask(t, 5))
+	newer := putTask(t, kv, claim, 6)
+	session.next(t, 5*time.Second).require(t, claim, legiontasks.OpPut, wireEpoch, newer, encodedTask(t, 6))
+	if first != 1 || newer != 2 {
+		t.Fatalf("the two task writes are at %d and %d, want 1 and 2", first, newer)
+	}
+	var watcher *kvwatch.Watcher
+	waitFor(t, "the task watcher to apply the newer revision", func() bool {
+		rig.tasks.mu.Lock()
+		watcher = rig.tasks.watcher
+		rig.tasks.mu.Unlock()
+		return watcher != nil && watcher.Following() && watcher.ReadPoint().Through >= newer
+	})
+	epoch := watcher.Epoch()
+	before := writer.Stats().Reconnects
+	server.CutStream(t, legiontasks.Stream, func(size int64) int64 { return size / 2 })
+	waitFor(t, "the task writer to reconnect after the storage cut", func() bool {
+		return writer.Stats().Reconnects > before && writer.IsConnected()
+	})
+	info := taskStreamInfo(t, js)
+	if !info.Created.Equal(created) || info.State.LastSeq != first {
+		t.Fatalf("the cut stream has Created %v LastSeq %d, want the same Created %v and restored sequence %d",
+			info.Created, info.State.LastSeq, created, first)
+	}
+	session.next(t, 15*time.Second).require(t, claim, legiontasks.OpPut, wireEpoch, first, encodedTask(t, 5))
+	if watcher.Epoch() != epoch+1 {
+		t.Fatalf("the task watcher is in revision space %d after the rollback, want %d", watcher.Epoch(), epoch+1)
+	}
+	later := putTask(t, kv, claim, 7)
+	session.next(t, 5*time.Second).require(t, claim, legiontasks.OpPut, wireEpoch, later, encodedTask(t, 7))
+}
+
 // What the relay relayed of a key is kept only while it holds the key's record: a bucket deleted
 // and created again drops it for every key of the earlier bucket, a key the new one lacks
 // included, and a frame that was out when a read dropped its key's record records nothing.

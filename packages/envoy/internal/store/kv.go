@@ -214,6 +214,7 @@ type openOpts struct {
 	timers         clock.Clock
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
+	interestWatch  []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
@@ -269,6 +270,12 @@ func WithTimerClock(c clock.Clock) OpenOption {
 // a minute for it, without reaching into the registry. The listener passes none.
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 	return func(o *openOpts) { o.roleWatch = append(o.roleWatch, options...) }
+}
+
+// WithInterestWatch adds constructor options to the interest watcher, after its defaults.
+// Tests use it to observe the real adapter or control the watcher's clock.
+func WithInterestWatch(options ...kvwatch.Option) OpenOption {
+	return func(o *openOpts) { o.interestWatch = append(o.interestWatch, options...) }
 }
 
 // registryRequestWait is the wait every JetStream request the registry makes through the handles
@@ -358,7 +365,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
-	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
+	watchOptions := append([]kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait),
+		kvwatch.WithResumeAge(interestMarkerPurgeAge)}, opts.interestWatch...)
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, watchOptions...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	// No eager load: the watchers populate the caches asynchronously. A synchronous load of N
 	// individual kv.Get() calls blocks indefinitely when the KV stream leader is on a remote node.
@@ -367,14 +376,21 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	return r, nil
 }
 
+// roleMarkerPurgeAge is the youngest a role claim's delete marker may be when a listener purges it,
+// 100 seconds: ten request timeouts, the age the role bucket's watchers resume within
+// (kvwatch.WithResumeAge), so a resumed read of the role claims ends before any marker it still
+// needs is purged.
+const roleMarkerPurgeAge = 10 * bus.RequestTimeout
+
 // newRoleWatcher returns the watcher that feeds the holder view from kv. A read whose scan timed
 // out is read again by the watcher itself, so a view RolesHeldBy refuses becomes servable without
 // waiting for a Rewatch, and the bucket is read whole again roleClaimRepairInterval after each read
 // that completed, which repairs a copy that drifted from the bucket in either direction (roleCache
-// counts what each such read repaired). options follow the watcher's own, so one of them replaces
-// the scheduled read's interval (WithRoleClaimWatch).
+// counts what each such read repaired). A Rewatch resumes within the role markers' purge age
+// (roleMarkerPurgeAge). options follow the watcher's own, so one of them replaces the scheduled
+// read's interval (WithRoleClaimWatch).
 func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
-	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithRequestWait(r.requestWait)}, options...)
+	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithRequestWait(r.requestWait), kvwatch.WithResumeAge(roleMarkerPurgeAge)}, options...)
 	return kvwatch.New("role claims", kv, roleCache{r}, options...)
 }
 

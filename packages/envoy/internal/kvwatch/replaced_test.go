@@ -69,7 +69,7 @@ func (f *fakeWatcher) deliver(t *testing.T, entry jetstream.KeyValueEntry) {
 
 // step is the watch that hands out f, keeping the context it was created in.
 func (f *fakeWatcher) step() watchStep {
-	return func(ctx context.Context, _ jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+	return func(ctx context.Context, _ jetstream.KeyValue, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.ctx = ctx

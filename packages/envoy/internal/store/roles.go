@@ -881,17 +881,18 @@ func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every holder and fence entry the read found no evidence of: the bucket no
-// longer holds that role's claim. The repair runs that sweep (roleClaimRepair.sweep), so a read
+// CompleteRead removes every holder and fence entry a whole read found no evidence of: the bucket
+// no longer holds that role's claim. The repair runs that sweep (roleClaimRepair.sweep), so a read
 // that repairs counts each holder the sweep removes as taken out (roleClaimRepair.swept), and no
-// removal outside the sweep is counted so. Every completed read, whether it repaired or filled the
-// copy, is recorded as the last on the registry's clock, with what it repaired
-// (roleClaimRepair.complete); a read that repaired anything logs it at INFO, with the counts and
-// the first roleClaimRepairLoggedRoles of the roles it repaired.
+// removal outside the sweep is counted so; a resumed read sweeps nothing and repairs nothing. Every
+// completed whole read, whether it repaired or filled the copy, is recorded on the registry's
+// clock with what it repaired (roleClaimRepair.complete); a resumed read leaves that report
+// unchanged. A read that repaired anything logs it at INFO, with the counts and the first
+// roleClaimRepairLoggedRoles of the roles it repaired.
 func (c roleCache) CompleteRead(read kvwatch.Read) {
 	r := c.r
 	r.holdersMu.Lock()
-	r.roleRepair.sweep(&r.roleHolders)
+	r.roleRepair.sweep(&r.roleHolders, read)
 	found := r.roleRepair.complete(read, r.now())
 	r.unlockHoldersAndNotify()
 	if found.putBack > 0 || found.tookOut > 0 {
@@ -902,6 +903,22 @@ func (c roleCache) CompleteRead(read kvwatch.Read) {
 			slog.Any("took_out_roles", found.tookOutRoles),
 		)
 	}
+}
+
+// CleanupFences forgets the fence of each role whose claim the bucket deleted that the copy is now
+// complete through (kvwatch.Copy.CleanupFences). It changes no holder, so it tells no hook.
+func (c roleCache) CleanupFences(w *kvwatch.Watcher) {
+	r := c.r
+	r.holdersMu.Lock()
+	defer r.holdersMu.Unlock()
+	r.roleHolders.CleanupFences(w)
+}
+
+// FenceLen reads the real holder fence for cross-package adapter lifecycle tests.
+func (c roleCache) FenceLen() int {
+	c.r.holdersMu.RLock()
+	defer c.r.holdersMu.RUnlock()
+	return c.r.roleHolders.FenceLen()
 }
 
 // setOwnRoleHolder records a claim write this registry made through a handle of epoch

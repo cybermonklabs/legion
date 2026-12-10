@@ -107,8 +107,8 @@ func (h *heldScan) let() { h.once.Do(func() { close(h.release) }) }
 
 // step is the watch that holds its scan on h.
 func (h *heldScan) step() watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -148,8 +148,8 @@ func (h *heldCreate) let() { h.once.Do(func() { close(h.release) }) }
 
 // step is the watch that holds its create on h.
 func (h *heldCreate) step() watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		close(h.created)
 		<-h.release
 		return watcher, err

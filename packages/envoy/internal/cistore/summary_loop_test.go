@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -865,5 +867,228 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	}
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the pass over the recreated bucket published %d settlements, want none", got)
+	}
+}
+
+// A real same-identity storage cut loses the waiting record without a marker. The reconnect's
+// full read starts a new revision space and the next summary pass rebuilds from only the restored
+// heads. Neither the old queue nor its waiting deadline can publish a settlement later.
+func TestASameIdentityRollbackResetsTheSummaryLoopsOldWork(t *testing.T) {
+	server, uri := testnats.Start(t)
+	conn, err := natsgo.Connect(uri, natsgo.Name(t.Name()), natsgo.MaxReconnects(-1),
+		natsgo.ReconnectWait(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	store := openStore(t, conn)
+	pub := &recPub{}
+	logger := logging.New("test")
+	const debounce = time.Hour
+	z := testSummarizer(store, debounce)
+	stamped := func(st *State) { st.Schema = recordSchema }
+	now := time.Now().UnixMilli()
+	past := now - (debounce + handoverGrace + time.Minute).Milliseconds()
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "80", "01d080000000000000000000000000000000beef"}, past, nil)
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "81", "01d081000000000000000000000000000000beef"}, past, nil)
+	lost := head{"example-org", "example-repo", "82", "9e0e82000000000000000000000000000000beef"}
+	putHeadGatedRecord(t, store, lost, now, stamped)
+
+	held, next, queued := z.pass(pub, logger, now)
+	if held != 2 || !queued || next != now+debounce.Milliseconds() {
+		t.Fatalf("the pass before the rollback held back %d records and left next %d queued %v, want 2 held and the waiting record queued at %d",
+			held, next, queued, now+debounce.Milliseconds())
+	}
+
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := js.GetMsg("KV_"+bus.CIStateBucket, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := js.GetMsg("KV_"+bus.CIStateBucket, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.watcher.KV().ReadStreamState(t.Context())
+	if err != nil || state.LastSeq != 3 {
+		t.Fatalf("before the cut the stream is %+v, %v, want exactly three records", state, err)
+	}
+	epoch, reconnects := store.watcher.Epoch(), conn.Stats().Reconnects
+	store.Disconnected()
+	// Subjects and metadata have equal lengths. The first two values have the same shape;
+	// the last adds its schema field. Remove its actual size difference before dividing.
+	server.CutStream(t, "KV_"+bus.CIStateBucket, func(size int64) int64 {
+		return (size - int64(len(last.Data)-len(first.Data))) / 3 * 2
+	})
+	testwait.Until(t, "the CI connection to reconnect after the cut", func() (bool, bool) {
+		ready := conn.Stats().Reconnects > reconnects && conn.IsConnected()
+		return ready, ready
+	})
+	restored, err := store.watcher.KV().ReadStreamState(t.Context())
+	if err != nil || restored.LastSeq != 2 || !restored.Created.Equal(state.Created) || restored.RaftGroup != state.RaftGroup {
+		t.Fatalf("the restored stream is %+v, %v; want sequence two under the original identity %+v", restored, err, state)
+	}
+	if err := store.Rewatch(t.Context(), conn); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the rollback's whole read to complete in a new revision space", func() (string, bool) {
+		following, now := store.watcher.Following(), store.watcher.Epoch()
+		return fmt.Sprintf("following %v at epoch %d", following, now), following && now == epoch+1
+	})
+	if cached := store.List(); len(cached) != 2 {
+		t.Fatalf("the cache after the rollback holds %d records, want the 2 the restore kept", len(cached))
+	}
+
+	held, next, queued = z.pass(pub, logger, now)
+	if held != 2 {
+		t.Fatalf("the pass after the rollback held back %d records, want 2, the restored records once each", held)
+	}
+	if queued {
+		t.Fatalf("the pass after the rollback left a deadline queued at %d, want none for the lost waiting record", next)
+	}
+	// Pass the deadline the old waiting record had queued, without changing the restored heads.
+	z.pass(pub, logger, now+debounce.Milliseconds()+1)
+	if got := pub.count(); got != 0 {
+		t.Fatalf("the passes around the rollback published %d settlements, want none", got)
+	}
+}
+
+// summaryEpochGate pauses a recreated read before the adapter resets the summary feed, then
+// after that reset but before the watcher can deliver either its snapshot or live records.
+type summaryEpochGate struct {
+	kvwatch.Cache
+	installed chan struct{}
+	begin     chan struct{}
+	reset     chan struct{}
+	deliver   chan struct{}
+}
+
+func (g *summaryEpochGate) BeginRead(read kvwatch.Read) {
+	if !read.Recreated {
+		g.Cache.BeginRead(read)
+		return
+	}
+	close(g.installed)
+	<-g.begin
+	g.Cache.BeginRead(read)
+	close(g.reset)
+	<-g.deliver
+}
+
+// Resetting old summary work must refile accepted new-epoch writes, including a write a real
+// pass already consumed and queued before BeginRead. Old cached rows must not be refiled with
+// them. Delivery stays paused through both the reset and the new head's actual publication.
+func TestANewEpochWriteKeepsItsSummaryWorkAcrossBeginRead(t *testing.T) {
+	for _, consumed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("consumed_before_reset=%v", consumed), func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			gate := &summaryEpochGate{
+				installed: make(chan struct{}), begin: make(chan struct{}),
+				reset: make(chan struct{}), deliver: make(chan struct{}),
+			}
+			letBegin := sync.OnceFunc(func() { close(gate.begin) })
+			letDeliver := sync.OnceFunc(func() { close(gate.deliver) })
+			defer letDeliver()
+			defer letBegin()
+			fake := standingFake()
+			store := openStore(t, conn, WithClock(stampsOn(fake)), WithWatch(
+				kvwatch.WithStreamProbeInterval(0),
+				kvwatch.WithCacheWrapper(func(cache kvwatch.Cache) kvwatch.Cache {
+					gate.Cache = cache
+					return gate
+				})))
+			const debounce = time.Minute
+			pub := &recPub{}
+			logger := logging.New("test")
+			z := testSummarizer(store, debounce)
+			now := fake.Now().UnixMilli()
+			oldDue := now + 2*debounce.Milliseconds()
+			stamped := func(st *State) { st.Schema = recordSchema }
+			putHeadGatedRecord(t, store, head{"example-org", "example-repo", "90", "01d090000000000000000000000000000000beef"},
+				now-(debounce+handoverGrace+time.Minute).Milliseconds(), nil)
+			putHeadGatedRecord(t, store, head{"example-org", "example-repo", "91", "01d091000000000000000000000000000000beef"},
+				now+debounce.Milliseconds(), stamped)
+			if held, next, queued := z.pass(pub, logger, now); held != 1 || !queued || next != oldDue || pub.count() != 0 {
+				t.Fatalf("before recreation: held=%d next=%d queued=%v publications=%d, want one old held row and old deadline %d without publications",
+					held, next, queued, pub.count(), oldDue)
+			}
+
+			oldEpoch := store.watcher.Epoch()
+			store.Disconnected()
+			if err := store.watcher.KV().Streams().DeleteKeyValue(t.Context(), bus.CIStateBucket); err != nil {
+				t.Fatal(err)
+			}
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+				Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
+			})
+			rewatched := make(chan error, 1)
+			go func() { rewatched <- store.Rewatch(t.Context(), conn) }()
+			testwait.Receive(t, "the new CI epoch to install before BeginRead", gate.installed)
+			if epoch := store.watcher.Epoch(); epoch != oldEpoch+1 {
+				t.Fatalf("the recreated CI bucket installed epoch %d, want %d", epoch, oldEpoch+1)
+			}
+			fresh := head{"example-org", "example-repo", "92", "f2e592000000000000000000000000000000beef"}
+			if err := recordCheck(store, fresh.owner, fresh.repo, fresh.number, fresh.sha,
+				"build", "700", "https://example-host/runs/700", "completed", "success", "2026-09-25T10:00:00Z"); err != nil {
+				t.Fatal(err)
+			}
+			// casState is a real accepted write-through through the newly installed handle.
+			if _, accepted, err := store.casState(fresh.key(), func(st *State) (bool, error) {
+				st.LastEventAt = now
+				return true, nil
+			}); err != nil || !accepted {
+				t.Fatalf("the new-epoch write-through was accepted=%v, error=%v", accepted, err)
+			}
+			if row, held := store.cached(fresh.key()); !held || !row.ready || row.Schema != recordSchema {
+				t.Fatalf("the accepted new-epoch write left cached row %+v (%v), want the ready stamped new head", row, held)
+			}
+			newDue := now + debounce.Milliseconds()
+			if consumed {
+				if held, next, queued := z.pass(pub, logger, now); held != 1 || !queued || next != newDue || pub.count() != 0 {
+					t.Fatalf("the pass before BeginRead: held=%d next=%d queued=%v publications=%d, want the new head queued at %d beside old work",
+						held, next, queued, pub.count(), newDue)
+				}
+			}
+			letBegin()
+			testwait.Receive(t, "the CI adapter to reset old summary work", gate.reset)
+			if held, next, queued := z.pass(pub, logger, now); held != 0 || !queued || next != newDue || pub.count() != 0 {
+				t.Fatalf("the pass after reset: held=%d next=%d queued=%v publications=%d, want only the new head queued at %d and no old held rows",
+					held, next, queued, pub.count(), newDue)
+			}
+			fake.Set(time.UnixMilli(newDue))
+			z.pass(pub, logger, newDue)
+			if got := pub.count(); got != 1 {
+				t.Fatalf("the new head's due pass published %d settlements with watcher delivery still paused, want 1", got)
+			}
+			var summary Summary
+			if err := json.Unmarshal([]byte(pub.last().Payload), &summary); err != nil {
+				t.Fatal(err)
+			}
+			if summary.Number != fresh.number || summary.SHA != fresh.sha {
+				t.Fatalf("the reset published %+v, want only the new head %s", summary, fresh.key())
+			}
+
+			letDeliver()
+			if err := testwait.Receive(t, "the recreated CI watch to return", rewatched); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "the recreated CI read to complete", func() (bool, bool) {
+				following := store.watcher.Following()
+				return following, following
+			})
+			fake.Set(time.UnixMilli(oldDue + 1))
+			if held, next, queued := z.pass(pub, logger, oldDue+1); held != 0 || queued || pub.count() != 1 {
+				t.Fatalf("past the old deadline: held=%d next=%d queued=%v publications=%d, want no old work and exactly the new head's one publication",
+					held, next, queued, pub.count())
+			}
+		})
 	}
 }

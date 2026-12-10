@@ -161,6 +161,12 @@ func WithKnownSessionReplicas(n int) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.replicas = n }
 }
 
+// WithKnownSessionWatch adds constructor options after the known-session watcher's defaults.
+// Tests use it to observe its real row and chunk adapter or control its clock.
+func WithKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.watch = append(o.watch, options...) }
+}
+
 // WithKnownSessionLogger sets the logger the store and its cache watcher write through. The
 // listener passes its own, so their lines are JSON records with machine_id, as the session
 // registry's are (WithSessionLogger).
@@ -475,7 +481,7 @@ func (s *KnownSessions) startWatch(kv bus.KeyValue) {
 		return
 	default:
 	}
-	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log)}, s.watchOptions...)
+	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithResumeAge(kvchunk.MarkerGrace)}, s.watchOptions...)
 	s.watcher = kvwatch.New("known session store", kv, knownCache{s}, options...)
 	s.watcher.Start()
 }

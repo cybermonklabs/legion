@@ -55,6 +55,19 @@ func record(t *testing.T, records []map[string]any, msg string) map[string]any {
 	return found[0]
 }
 
+// causing is every record whose cause attribute is cause, in order: a line about a rollback, a
+// recreate or a resume names its cause there, so a test reads which event a line reports from it
+// rather than from the line's wording.
+func causing(records []map[string]any, cause string) []map[string]any {
+	var found []map[string]any
+	for _, r := range records {
+		if r["cause"] == cause {
+			found = append(found, r)
+		}
+	}
+	return found
+}
+
 // A cache's warm-up says what it cost and how it ended: an interest bucket can carry tens of
 // thousands of delete markers behind a few live keys, every warm-up streams them all, and the
 // restart's log has to say where that time went (LEGION-374). The two counts are disjoint, like
@@ -170,5 +183,26 @@ func TestATimedOutWarmUpSaysSoAndIsReadAgainByTheWatcher(t *testing.T) {
 	if err := w.Err(); err != nil || w.Servable() != nil || handle.watches() != 2 {
 		t.Fatalf("after the re-read: Err %v, Servable %v, %d watches; want no error, served, the re-read the watcher started itself",
 			err, w.Servable(), handle.watches())
+	}
+}
+
+// A resumed read's warm-up line says it resumed and from which revision, and counts the records of
+// its replay alone.
+func TestAResumedReadLogsItsWarmUpAsResumedFromItsRevision(t *testing.T) {
+	paused := newPausing(t)
+	r := newResumeRig(t, []string{"a", "b"}, nil, paused.step())
+	through := r.lastSeq(t)
+	paused.stop()
+	r.outage(time.Second)
+	r.put(t, "c", "c")
+	r.del(t, "a")
+	r.rewatch(t)
+	line := r.lastWarmUp(t)
+	if line["level"] != "INFO" || line["outcome"] != "resumed" || line["from_revision"] != float64(through+1) ||
+		line["entries"] != float64(1) || line["delete_markers"] != float64(1) || line["bucket"] != testBucketName {
+		t.Fatalf("the resumed read's warm-up = %v, want INFO, resumed from %d, one entry and one delete marker of bucket %s", line, through+1, testBucketName)
+	}
+	if first := r.warmUps()[0]; first["outcome"] != "completed" || first["from_revision"] != nil {
+		t.Fatalf("the start's warm-up = %v, want completed, with no from_revision", first)
 	}
 }
