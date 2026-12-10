@@ -314,6 +314,27 @@ func composedPieces(outer, inner []sourcePiece) []sourcePiece {
 	return composed
 }
 
+// pieceSpelled is markdown, which pieces map into a text it is cut from, spelled as a piece of
+// that text (PieceMarkdown) where its first byte stands past that text's first: a U+FEFF it starts
+// with is content there, which a read of markdown as a whole text would drop as a byte order mark.
+// The line feed the spelling puts in front stands at no byte of the other text, so each piece moves
+// on past it, written in place. Where the first byte is the other text's first, a U+FEFF it starts
+// with is that text's own byte order mark, and markdown comes back as it came, as it does where the
+// first byte stands nowhere in the other text, as a sentinel does.
+func pieceSpelled(markdown string, pieces []sourcePiece) (string, []sourcePiece) {
+	if len(pieces) == 0 || pieces[0].from > 0 || pieces[0].at == 0 {
+		return markdown, pieces
+	}
+	spelled := PieceMarkdown(markdown)
+	if lead := len(spelled) - len(markdown); lead > 0 {
+		for index := range pieces {
+			pieces[index].from += lead
+			pieces[index].to += lead
+		}
+	}
+	return spelled, pieces
+}
+
 // drawsOutside reports whether drawn, the places of an answer that pieces map into the source held
 // is the places of, draws code that is not the source's code byte for byte (drawsCodeOutside): its
 // code text where held draws no code text, a code text it joins across bytes it leaves out of it
