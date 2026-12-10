@@ -18,9 +18,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -80,7 +82,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
 	fake := clocktest.New(time.Now())
@@ -96,7 +98,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	}
 	server := serveLiveSockets(t, deps)
 
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", nil).servedBy(database).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
 	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
 
@@ -118,7 +120,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
 	source := agentstream.NewMemory()
@@ -134,7 +136,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	}
 	server := serveLiveSockets(t, deps)
 
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", nil).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
@@ -321,7 +323,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	}
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = rig.documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
