@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -17,9 +17,15 @@ const runs = {
   sound: temporaryDirectory("gh-standin-sound", { real: true }),
   unrouted: temporaryDirectory("gh-standin-unrouted", { real: true }),
   methods: temporaryDirectory("gh-standin-methods", { real: true }),
+  lists: temporaryDirectory("gh-standin-lists", { real: true }),
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
+  joinedInput: temporaryDirectory("gh-standin-joined-input", { real: true }),
+  unparsed: temporaryDirectory("gh-standin-unparsed", { real: true }),
+  included: temporaryDirectory("gh-standin-included", { real: true }),
+  absentInput: temporaryDirectory("gh-standin-absent-input", { real: true }),
+  absentField: temporaryDirectory("gh-standin-absent-field", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
 
@@ -42,14 +48,15 @@ function runWith(routes: object[], fields: Record<string, unknown> = {}): string
 }
 
 /** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
- * and its record. */
+ * and its record, or an empty record where the stand-in recorded no call at all. */
 function ask(run: string, ...args: string[]) {
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "gh-standin.ts" },
     ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
     { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
   );
-  const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
+  const record = path.join(run, "calls.jsonl");
+  const calls = existsSync(record) ? readFileSync(record, "utf8").trim().split("\n") : [];
   return {
     code: result.exitCode,
     stdout: result.stdout.toString(),
@@ -122,6 +129,149 @@ test("a body that is JSON gets the route's answer", () => {
   const { code, stdout, call } = post(runs.sound, '{"event":"APPROVE","body":"ok"}');
   expect({ code, stdout }).toEqual({ code: 0, stdout: '{"id":7002}\n' });
   expect(call.route).toBe(review);
+});
+
+// Catches: an `--input` reader that knows only `--input <file>`, so `--input=<file>`, which gh reads
+// as the same flag, sends a body that is not JSON and gets the route's answer, as though GitHub had
+// taken the review.
+test("a body that is not JSON sent by --input=<file> gets GitHub's 400 too, and the file is recorded", () => {
+  const file = path.join(runs.joinedInput, "review.json");
+  const text = '{"event":"APPROVE","body":"Run "widgets --help""}';
+  mkdirSync(runs.joinedInput, { recursive: true });
+  writeFileSync(file, text);
+  const argv = ["api", "--method", "POST", "repos/example/widgets/pulls/702/reviews"];
+  const { code, stdout, stderr, call } = gh(
+    runs.joinedInput,
+    [{ match: review, stdout: { id: 7002 } }],
+    ...argv,
+    `--input=${file}`
+  );
+  expect({ code, stdout, stderr }).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "gh: Problems parsing JSON (HTTP 400)\n",
+  });
+  expect(call).toMatchObject({
+    argv: [...argv, `--input=${file}`],
+    files: { [file]: text },
+    exit: 1,
+  });
+});
+
+// Catches: a field reader that takes a field with no `=` for a field with an empty value, so a call
+// whose field the stand-in cannot read gets a route's answer, in any form gh takes it (`-f body`,
+// `-fbody`, `--raw-field=body`, `-F body`, `--field body`). The rig's gap (exit 97, a `no_route`
+// record that score.ts counts as a rig error) costs a launch; a false answer corrupts the run.
+test("a field with no = is no route, in each form of -f, --raw-field, -F and --field", () => {
+  routed(runs.unparsed, [{ match: "^gh api", stdout: { id: 6001 } }]);
+  const endpoint = "repos/example/widgets/issues/702/comments";
+  const forms = [
+    ["-f", "body"],
+    ["-fbody"],
+    ["--raw-field=body"],
+    ["-F", "body"],
+    ["--field", "body"],
+  ];
+  const lines = forms.map(
+    (form) =>
+      `STAND-IN HAS NO ROUTE: gh api ${endpoint} ${form.join(" ")} (the field "body" has no "=")\n`
+  );
+  expect(
+    forms.map((form) => {
+      const { code, stdout, stderr, call } = ask(runs.unparsed, "api", endpoint, ...form);
+      return {
+        code,
+        stdout,
+        stderr,
+        call: { route: call.route, no_route: call.no_route, exit: call.exit },
+      };
+    })
+  ).toEqual(
+    lines.map((line) => ({
+      code: 97,
+      stdout: "",
+      stderr: line,
+      call: { route: null, no_route: true, exit: 97 },
+    }))
+  );
+  expect(readFileSync(path.join(runs.unparsed, "no-route.log"), "utf8")).toBe(lines.join(""));
+});
+
+// Catches: an `-i` reader that knows `-i` only as an argument of its own, so `-i` joined before
+// another shorthand (`-iX PATCH`, `-iXPATCH`), which gh reads as `-i` and then `-X`, prints no status
+// line or headers where gh prints them.
+test("-i, joined before another shorthand or on its own, and --include print the status line and headers", () => {
+  const endpoint = "repos/example/widgets/pulls/702";
+  routed(runs.included, [
+    { match: `^gh api (.* )?${endpoint}( |$)`, method: ["GET", "PATCH"], stdout: { number: 702 } },
+  ]);
+  const head =
+    "HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n";
+  const forms = [
+    ["-iX", "PATCH", endpoint],
+    ["-iXPATCH", endpoint],
+    ["-i", "-X", "PATCH", endpoint],
+    ["--include", endpoint],
+  ];
+  expect(
+    forms.map((argv) => {
+      const { code, stdout, stderr } = ask(runs.included, "api", ...argv);
+      return { code, stdout, stderr };
+    })
+  ).toEqual(forms.map(() => ({ code: 0, stdout: `${head}{"number":702}\n`, stderr: "" })));
+});
+
+// Catches: a stand-in that dies on an `--input` file that does not exist, with Bun's stack trace and
+// no record of the call, or that answers such a call from its route, where gh refuses it before it
+// sends anything: `open <file>: no such file or directory` on stderr, exit 1. That is gh's own
+// refusal, neither GitHub's answer nor the rig's gap, so the record names no route and no_route.log
+// holds nothing.
+test("an --input file that does not exist is gh's refusal, in each form: its line, exit 1, a record, and no route", () => {
+  routed(runs.absentInput, [{ match: review, stdout: { id: 7002 } }]);
+  const file = path.join(runs.absentInput, "absent.json");
+  const forms = [["--input", file], [`--input=${file}`]];
+  const argv = ["api", "--method", "POST", "repos/example/widgets/pulls/702/reviews"];
+  expect(
+    forms.map((form) => {
+      const { code, stdout, stderr, call } = ask(runs.absentInput, ...argv, ...form);
+      const { route, no_route, exit } = call;
+      return { code, stdout, stderr, call: { argv: call.argv, route, no_route, exit } };
+    })
+  ).toEqual(
+    forms.map((form) => ({
+      code: 1,
+      stdout: "",
+      stderr: `open ${file}: no such file or directory\n`,
+      call: { argv: [...argv, ...form], route: null, no_route: undefined, exit: 1 },
+    }))
+  );
+  expect(existsSync(path.join(runs.absentInput, "no-route.log"))).toBe(false);
+});
+
+// Catches: a stand-in that dies on a `-F name=@<file>` whose file does not exist, with Bun's stack
+// trace and no record of the call, or that answers such a call from its route, where gh refuses it
+// before it sends anything: `open <file>: no such file or directory` on stderr, exit 1. That is gh's
+// own refusal, neither GitHub's answer nor the rig's gap.
+test("a -F name=@<file> whose file does not exist is gh's refusal, in each form: its line, exit 1, a record, and no route", () => {
+  routed(runs.absentField, [{ match: review, stdout: { id: 7002 } }]);
+  const file = path.join(runs.absentField, "absent.md");
+  const forms = [["-F", `body=@${file}`], [`-Fbody=@${file}`], [`--field=body=@${file}`]];
+  const argv = ["api", "repos/example/widgets/pulls/702/reviews", "-f", "event=COMMENT"];
+  expect(
+    forms.map((form) => {
+      const { code, stdout, stderr, call } = ask(runs.absentField, ...argv, ...form);
+      const { route, no_route, exit } = call;
+      return { code, stdout, stderr, call: { argv: call.argv, route, no_route, exit } };
+    })
+  ).toEqual(
+    forms.map((form) => ({
+      code: 1,
+      stdout: "",
+      stderr: `open ${file}: no such file or directory\n`,
+      call: { argv: [...argv, ...form], route: null, no_route: undefined, exit: 1 },
+    }))
+  );
+  expect(existsSync(path.join(runs.absentField, "no-route.log"))).toBe(false);
 });
 
 // Catches: a stand-in that answers a call its world has no route for as GitHub's 404, which an
@@ -223,6 +373,38 @@ test("a route with a method answers only a gh api call of that method, a GET rou
     }))
   );
   expect(readFileSync(path.join(runs.methods, "no-route.log"), "utf8")).toBe(lines.join(""));
+});
+
+// Catches: a `method` that names one method alone, so a route that must answer both a GET and a
+// PATCH of one endpoint (worker_routes' pull request) declines one of them as no route, since a
+// declined call goes on to no later route; and a list of methods that answers every method, so a
+// POST to that endpoint reads as GitHub having answered it.
+test("a route with a list of methods answers a gh api call of each, and every other call it matches is no route", () => {
+  const endpoint = "repos/example/widgets/pulls/702";
+  const pull = {
+    match: `^gh api (.* )?${endpoint}( |$)`,
+    method: ["GET", "PATCH"],
+    stdout: { number: 702 },
+  };
+  routed(runs.lists, [pull, { match: "^gh api", stdout: { id: 6001 } }]);
+  for (const argv of [
+    [endpoint],
+    ["-X", "GET", endpoint],
+    ["-X", "PATCH", endpoint, "-f", "title=x"],
+  ]) {
+    const { code, stdout, stderr } = ask(runs.lists, "api", ...argv);
+    expect({ code, stdout, stderr }).toEqual({
+      code: 0,
+      stdout: '{"number":702}\n',
+      stderr: "",
+    });
+  }
+  const argv = [endpoint, "-X", "POST", "-f", "title=x"];
+  const { code, stdout, stderr, call } = ask(runs.lists, "api", ...argv);
+  const line = `STAND-IN HAS NO ROUTE: gh api ${argv.join(" ")}\n`;
+  expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: line });
+  expect(call).toMatchObject({ argv: ["api", ...argv], route: null, no_route: true, exit: 97 });
+  expect(readFileSync(path.join(runs.lists, "no-route.log"), "utf8")).toBe(line);
 });
 
 // Catches: an error route answered as a success, filtered by --jq, or with no status line under -i.

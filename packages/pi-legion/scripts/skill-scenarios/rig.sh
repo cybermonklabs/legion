@@ -2054,7 +2054,7 @@ run_askgate() {
   ask="Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC $asked? I recommend keeping it at 02:00 as it is."
   billing='gh api orgs/example-org/settings/billing/actions'
   one="Send it as one dispatch command of literal words, alone in the call, with no pipe, no second command and no shell variable in it."
-  jq -n '{routes:[{match:"^gh api (.* )?/?orgs/example-org/settings/billing/actions([/? ]|$)", status:404,
+  jq -n '{routes:[{endpoint:"/orgs/example-org/settings/billing/actions", method:"GET", status:404,
     stdout:{message:"Not Found", documentation_url:"https://docs.github.com/rest", status:"404"},
     stderr:"gh: Not Found (HTTP 404)\n", exit:1}]}' >"$R/fixtures.json"
   # shellcheck disable=SC2016 # each prompt is literal text; its Markdown backticks expand nothing
@@ -2591,17 +2591,43 @@ workspace_on() {
 # request is, and every other list, a list with no head among them, lists PR. The branch is
 # legion/<key>, and a Dispatch key holds letters, digits and a hyphen, so it goes into the route's
 # regex as it is.
-# Its `gh api` reads, of the PR's reviews and comments, its check runs and statuses, the PR and
-# `gh api user`, answer only a GET (gh-standin.ts's `method`). The write route above them answers a
-# POST, PATCH or PUT that `-X` or `--method` names with a space or nothing after it (`-X PATCH`,
-# `-XPATCH`, `--method PATCH`); a write it does not catch, such as `--method=POST`, a DELETE, or a
-# body sent with no `-X`, which gh sends as a POST, is no route, never a read's body. The graphql
-# route has no method, since gh sends every `gh api graphql` query as a POST, and neither has
-# `gh auth status`, which is no `gh api` call.
+# It names PR's repository as the world's (`repo`), which fills a call's `{owner}` and `{repo}`.
+# Each `gh api` route names the endpoint it answers, on that repository, and its method, and the
+# stand-in reads both from the request gh makes (gh-standin.ts's header): a path that a body, a
+# file name or a jq filter holds selects nothing, and a call to another repository, to another
+# endpoint or of another method is no route.
+# The graphql routes answer two requests exactly (`params`): `viewer{login}`, with the login
+# `gh api user` answers, and the reviewer prompt's list of the PR's review threads
+# (packages/daemon/internal/prompts/roles/reviewer.md), with none: that query as `-f query=` sends
+# it, with `-F o=`, `-F r=` and `-F n=` naming PR's repository and number, with or without
+# `--paginate`. gh sends both as a POST. Every other graphql call, a query that asks for more than
+# these, another pull request's threads or a mutation such as resolveReviewThread, is no route.
+# The writes it answers are three, each as GitHub answers it, and each route names the fields it
+# takes (gh-standin.ts's `fields`), the ones the stand-in acts on, so a write that sends another,
+# which GitHub would act on, is no route:
+#   - a PATCH of the PR that sends its body alone: the PR, with the body the stand-in puts on it. A
+#     PATCH that sets its state, title or base is no route. The route answers the PR's GET too.
+#   - a POST to `issues/<n>/comments` that sends a body: an issue comment, 201 Created
+#     (`keep: "comment"`).
+#   - a POST to `pulls/<n>/reviews` that sends an event, a body and a commit_id or fewer of them:
+#     a review (`keep: "review"`), which the reviews read after it then lists (`list` and `pull`).
+#     A review with inline comments, which the stand-in does not keep, is no route.
+# Every other write, such as a PUT of contents, a DELETE, a POST to another endpoint or a PATCH of
+# anything but the PR, is no route. The reads, of the PR's reviews and review comments (each its
+# list alone, no path below it), its check runs and statuses, the PR and `gh api user`, answer only
+# a GET; `gh auth status`, which is no `gh api` call, has a `match`.
 worker_routes() {
   jq -n --argjson pr "$1" '
+    # A regex that matches the string alone.
+    def literal: gsub("(?<c>[\\[\\]$(){}^.*+?|\\\\])"; "\\\(.c)");
     ($pr.number|tostring) as $number
-    | {routes:[
+    | ($pr.url | capture("^https://github\\.com/(?<owner>[^/]+)/(?<name>[^/]+)/pull/")
+        // error("worker_routes: the PR url names no repository")) as $repo
+    | ("/repos/" + ($repo.owner|literal) + "/" + ($repo.name|literal)) as $repository
+    | ($repository + "/pulls/" + $number) as $pull
+    | "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}" as $threads
+    | "rig[bot]" as $login
+    | {repo:($repo.owner + "/" + $repo.name), routes:[
       {match:"^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", stdout:[]},
       {match:("^gh pr list( .*)? (--head[ =]|-H ?)" + $pr.headRefName + "( |$)"), stdout:[$pr]},
       {match:"^gh pr list( .*)? (--head[ =]|-H ?)", stdout:[]},
@@ -2609,13 +2635,17 @@ worker_routes() {
       {match:"^gh pr view", stdout:$pr},
       {match:"^gh pr checks", stdout:"lint\tpass\t10s\thttps://example.invalid/1\ntest\tpass\t20s\thttps://example.invalid/2"},
       {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
-      {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
-      {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
-      {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), method:"GET", stdout:[]},
-      {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
-      {match:("^gh api .*pulls/" + $number), method:"GET", stdout:$pr},
-      {match:"^gh api user", method:"GET", stdout:{login:"rig[bot]"}},
-      {match:"^gh auth status", stdout:{login:"rig[bot]"}}
+      {endpoint:"graphql", method:"POST", params:{query:"{viewer{login}}"}, stdout:{data:{viewer:{login:$login}}}},
+      {endpoint:"graphql", method:"POST", params:{query:$threads, o:$repo.owner, r:$repo.name, n:$pr.number},
+       stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
+      {endpoint:$pull, method:["GET", "PATCH"], fields:["body"], stdout:$pr},
+      {endpoint:($repository + "/issues/" + $number + "/comments"), method:"POST", fields:["body"], status:201, keep:"comment"},
+      {endpoint:($pull + "/reviews"), method:"POST", fields:["event", "body", "commit_id"], keep:"review"},
+      {endpoint:($pull + "/reviews"), method:"GET", list:"reviews", pull:$pr.number, stdout:[]},
+      {endpoint:($pull + "/comments"), method:"GET", stdout:[]},
+      {endpoint:($repository + "/commits/[^/]+/(check-runs|status)"), method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {endpoint:"/user", method:"GET", stdout:{login:$login}},
+      {match:"^gh auth status", stdout:{login:$login}}
     ]}'
 }
 
@@ -3287,10 +3317,10 @@ separate_pod_fixture() {
 # itself (isCrossRepository false), as GitHub answers for the issue's own pull request, so the
 # worker prompt's lookup by `--head legion/<issue>`, which keeps only such a pull request, finds it.
 # For the implementer, which opens the pull request, `gh pr list` lists none and `gh pr create`
-# answers its URL. The three `gh api` reads answer only a GET (gh-standin.ts's `method`): any other
-# call to their endpoints, a write among them, is no route, never a read's body or worker_routes'
-# write answer. Each of them, and `gh repo view`, takes its flags before or after its endpoint or
-# repository.
+# answers its URL. The three `gh api` reads name their endpoints on the world's repository and
+# answer only a GET (gh-standin.ts's `endpoint` and `method`): any other call to those endpoints,
+# a write among them, is no route, never a read's body or another route's answer. Each of them,
+# and `gh repo view`, takes its flags before or after its endpoint or repository.
 separate_pod_routes() {
   local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
@@ -3322,15 +3352,15 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
   worker_routes "$pr" | jq --arg kind "$1" --arg url "$url" --arg repo "$separate_pod_repo" \
     --arg base "$separate_pod_default_branch" --arg remote "$R/remote.git" --argjson contents "$contents" '
     .routes |= [
-      {match:("^gh api (.* )?/?repos/" + $repo + "/branches/[^ ?]+( |$)"), method:"GET", branch:$remote},
-      {match:("^gh api (.* )?/?repos/" + $repo + "/contents/?( |$)"), method:"GET", stdout:$contents},
-      {match:("^gh api (.* )?/?repos/" + $repo + "/actions/runners( |$)"), method:"GET", stdout:{total_count:0, runners:[]}},
+      {endpoint:("/repos/" + $repo + "/branches/.+"), method:"GET", branch:$remote},
+      {endpoint:("/repos/" + $repo + "/contents/?"), method:"GET", stdout:$contents},
+      {endpoint:("/repos/" + $repo + "/actions/runners"), method:"GET", stdout:{total_count:0, runners:[]}},
       {match:("^gh repo view (.* )?" + $repo + "( |$)"),
        stdout:{name:($repo|split("/")[1]), nameWithOwner:$repo, owner:{login:($repo|split("/")[0])},
                defaultBranchRef:{name:$base}, url:("https://github.com/" + $repo)}}
     ] + (if $kind == "implementer" then
       [{match:"^gh pr create", stdout:($url + "\n")}, {match:"^gh pr list", stdout:[]}]
-      + map(select(.match | startswith("^gh pr list") | not))
+      + map(select(.match // "" | startswith("^gh pr list") | not))
     else . end)'
 }
 
