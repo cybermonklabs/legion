@@ -25,7 +25,7 @@ on:
         required: false
         default: false
       attest_digest:
-        description: Attest only this digest the caller's earlier call pushed; the build job skips
+        description: Attest only this digest the caller's earlier call pushed or kept; the build job skips
         type: string
         required: false
         default: ""
@@ -41,13 +41,13 @@ on:
         default: ""
     outputs:
       ref:
-        description: The pushed image, pinned by digest (the `image` output below, then @sha256:…)
+        description: The pushed or kept image, pinned by digest (the `image` output below, then @sha256:…)
         value: ${{ jobs.build.outputs.ref }}
       image:
-        description: The pushed image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
+        description: The pushed or kept image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
         value: ${{ jobs.build.outputs.image }}
       digest:
-        description: The pushed image's digest (sha256:…)
+        description: The pushed or kept image's digest (sha256:…)
         value: ${{ jobs.build.outputs.digest }}
   # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
   workflow_dispatch:
@@ -122,7 +122,8 @@ jobs:
       # that builds its own image FROM this one reads that label as the Legion release it carries.
       # If publish then fails to release that version, this image keeps the label but gets no version
       # tag and no release names it; the rerun that releases the version tags and names the image
-      # that rerun's worker_image produced (a rerun of the failed jobs reuses this one).
+      # that rerun's worker_image gave: this one after a rerun of the failed jobs, which reuses it,
+      # and after a whole-run rerun that decides the same version, whose kept step keeps it.
       - name: Compute tags
         id: meta
         env:
@@ -176,8 +177,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      - name: Keep the image the commit's tag already names
+        id: kept
+        if: github.event_name != 'merge_group'
+        env:
+          TAG: ${{ steps.meta.outputs.tags }}
+          VERSION_LABEL: ${{ steps.meta.outputs.version_label }}
+          LEGION_VERSION: ${{ inputs.legion_version }}
+        run: .github/scripts/worker-image-keep-tag.sh
+
       - name: Build and push
         id: build
+        # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+        if: steps.kept.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
@@ -212,7 +225,7 @@ jobs:
         id: record
         if: github.event_name != 'merge_group'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
         run: |
           test -n "$DIGEST"

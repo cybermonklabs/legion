@@ -68,8 +68,10 @@ EVENT is `pull_request` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pul
 `merge_group`. The daily run, every job a merge group can run
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), skips it too,
 as it did while the job ran on pull requests: its every-job term sets the output true, and the
-event term holds the job back. Main's image is `release.yaml`'s: its call of worker-image.yaml
-builds and probes the image on each push to main whose paths reach the build.
+event term holds the job back. Main's image comes from `release.yaml`'s call of worker-image.yaml,
+which builds and probes the image on each push to main whose paths reach the build, or keeps the
+image its commit's tag already names
+([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 
 ## Why the image target leaves out daemon test files and testdata
 
@@ -100,13 +102,13 @@ It passes the worker-image job over, since the job runs its image target with Ba
 ## Why the workflow has build-only and attest-only calls
 
 `release.yaml` calls this workflow twice in one run.
-Its build-only call sets `skip_attest`, builds the image and pushes its `sha-` tag.
+Its build-only call sets `skip_attest`, builds the image and pushes its `sha-` tag, or keeps the image that tag already names ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 Its attest-only call sets `attest_digest` to that digest and skips the build.
 It attests after the caller's own publish job.
 The attest-only call also sets `skip_attest` to its plugin-pair gate, so it attests nothing when the pair did not publish.
 
 `ci.yaml`'s merge-group call and a `workflow_dispatch` run leave both inputs unset and build in one run.
-A dispatch pushes and attests too, while a merge group pushes and attests nothing.
+A dispatch pushes, or keeps the image its commit's tag names, and attests too, while a merge group pushes and attests nothing.
 The build job runs when `attest_digest` is empty, including `release.yaml`'s build-only call.
 `.github/scripts/check-image-trigger-paths.sh` admits this call-mode term.
 
@@ -136,14 +138,15 @@ gets when the group merges: the queue lands a group by pushing its tested head o
 (.github/workflows/main-bypass-check.yaml says so), and main takes a group's commits as the group
 built them (scripts/daemon-contract-order.sh). A push from the group would publish a `sha-<12>`
 tag of main's next commit that no run of main attested, and release.yaml's run on that push would
-then build the commit and push the same tag again.
+then keep that image and attest it, or, where it releases legion, build the commit again and move
+the tag.
 
 Only ci.yaml runs on merge_group: rule 15 of check-workflow-files.sh refuses any other workflow that
-does. So the event alone names the router's call, and every other run pushes and attests as it
-did: release.yaml's two calls, on a push to main or a dispatch of release.yaml, and a dispatch of
-worker-image.yaml itself, of main or of a branch. The workflow's `permissions:` block keeps
-`packages: write` for those runs: GitHub holds every caller to the whole block, and the merge
-group's caller grants it too.
+does. So the event alone names the router's call, and every other run pushes, or keeps the image
+its commit's tag names, and attests as it did: release.yaml's two calls, on a push to main or a
+dispatch of release.yaml, and a dispatch of worker-image.yaml itself, of main or of a branch. The
+workflow's `permissions:` block keeps `packages: write` for those runs: GitHub holds every caller to
+the whole block, and the merge group's caller grants it too.
 
 ## Why the build is grouped by commit and never cancelled
 
@@ -164,13 +167,74 @@ group merges, so its build and the build of release.yaml's run on that push to m
 they never meet: ci-ok needs the merge-group build, so that build ends before ci-ok passes, the
 group merges and the push to main starts release.yaml. A re-run attempt of the group starts no
 build, since the job's `if:` holds `github.run_attempt == '1'`. A dispatch of worker-image.yaml at a
-commit another run is building waits for that build. GitHub keeps one running and one pending run a
+commit another run is building waits for that build, and then keeps the image that build pushed, if
+it pushed one ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
+GitHub keeps one running and one pending run a
 group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
 `gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
 release.yaml's worker_image then fails, so worker_image_attest and worker_image_release skip and
 nothing names an unattested image: that fails closed. Of a release run's two calls only the
 build-only one's build enters the group: the attest-only call's build skips on its `if:`, and a
 job its `if:` skips enters no job-level group.
+
+## Why the build keeps the image its commit's tag already names
+
+The step "Keep the image the commit's tag already names" (id `kept`) runs `.github/scripts/worker-image-keep-tag.sh` before the build step.
+It runs after the registry login because the read uses that credential.
+The script reads `sha-<12 hex of BUILT_SHA>`, the tag this run would push, from the `meta` step's `tags` output.
+It uses the runner's `docker buildx imagetools inspect`, then reads the image's labels by the digest that the tag names.
+Where it keeps that image, it writes the image's digest as the step's `digest` output.
+The build step's `if:` then skips the build.
+The Record digest step hands that digest on as the job's `digest`, `ref` and `image` outputs, as it hands on a build's.
+
+A tag moves when a second build of its commit pushes, and that build pushes another digest, since the build is not reproducible.
+A release names its image by digest, so after such a move the commit's tag names an image other than the one the release names.
+The step keeps two things true: a tag that a release names never moves, and a release never names an image that does not carry its version label.
+
+- The registry holds no such tag: the run builds, probes and pushes, as before.
+
+- The tag exists and the run is no release build: the run keeps the image.
+  It builds and pushes nothing, logs the tag and the digest it keeps, and hands that digest on.
+  A release build is a run whose caller passed `legion_version` and whose version label is that version.
+  The label comes from the `meta` step's `version_label` output.
+  `release.yaml`'s build-only call on main is such a run when `legion_build` decided a version.
+  A `workflow_dispatch` takes no `legion_version`, so every dispatch keeps the image its commit's tag names.
+  This includes the dispatch that the `.github/workflows/e2e.yaml#head-worker-image` job makes.
+
+- The tag exists and the run is a release build: the script reads the image's `org.opencontainers.image.version` label.
+  Where the label is the run's version, the run keeps the image, as above: that is a rerun of the release after a failed publish.
+  Where the label is another one, the run builds and pushes its own image, and the tag moves to it.
+  No release names the image it moves from.
+  `worker_image_release` names only the digest its own run's `worker_image` handed on, which carries that release's version as its label.
+  A commit is released under one legion version.
+  This is the one move of a tag, from a dispatch's build or a release run that released no legion to the release's own build.
+
+The script fails the job, and so hands no digest on, in these cases:
+
+- The image it would keep has an `org.opencontainers.image.revision` label that is not `BUILT_SHA`.
+  The tag names 12 hex digits of a commit and the label all 40, so the label must establish that the image is this commit's.
+
+- buildx refuses the read of the tag, and its last line is not its own line for a tag the registry does not hold, `ERROR: <image>:<tag>: not found`.
+  That is the reading of `release-envoy-listener.yaml`'s Determine latest step, and `.github/scripts/release-push.test.sh` records buildx's other answers, a 5xx and a token endpoint's 404 among them.
+  A read of either as no tag would build and move a tag a release names.
+
+- buildx answers a digest that is not `sha256:` and 64 lowercase hex digits.
+
+- buildx cannot read the image's labels, or its answer is not valid label JSON.
+
+A merge group skips the step, so its build runs whatever the registry holds.
+That build decides whether the group merges, and pushes nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
+The build job's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
+Two runs of one commit therefore never read the tag at once: the later run reads what the earlier one pushed.
+
+The `attest` job attests a kept digest as it attests a built one.
+A kept digest that a run on main attested before gets a second attestation of the same identity.
+`gh attestation verify` accepts a digest when one of its attestations verifies.
+So under `skip_attest`, a kept digest that an earlier run on main attested for this commit passes `worker_image_release`'s verify step.
+That attestation names the same workflow, ref, commit and digest.
+
+`.github/scripts/check-image-trigger-paths.sh` reads the build step's `if:` as a gate, and its PINNED_IMAGE_GATES entry for the term `steps.kept.outputs.digest == ''` gives the argument that admits it.
+`.github/scripts/worker-image-keep-tag.test.sh` runs the script against a stand-in `docker` for each case above.
 
 ## Why the contract-order step keeps its pre-cutover branch
 
@@ -214,7 +278,7 @@ The pinning check reads the script as an input computed into the image build.
 
 `.github/scripts/repo-paths.sh` derives the image repository from `$GITHUB_REPOSITORY` rather than a name written in this workflow.
 Moving the repository to another owner or name therefore moves the image with it.
-The build tags that image and pushes it on every run but a merge group's.
+The build tags that image and pushes it on every run but a merge group's and one that keeps the image its commit's tag already names.
 The `attest` job attests its digest.
 
 The build job derives the name because the `attest` job holds `id-token` and `attestations: write`.
@@ -281,8 +345,8 @@ The build checked out the run's own commit, whose `.github` holds the action, so
 
 ## Why the image has a GitHub attestation
 
-The `attest` job stores a GitHub artifact attestation of the digest the build pushed.
-A branch dispatch publishes its commit's `sha-` tag too, and a branch can edit this workflow.
+The `attest` job stores a GitHub artifact attestation of the digest the build pushed or kept.
+A branch dispatch publishes its commit's `sha-` tag too where no run pushed it first, and a branch can edit this workflow.
 A tag alone therefore cannot say which run published an image.
 The attestation's Sigstore certificate carries this workflow file's identity, ref and commit and the calling run's repository, ref and commit.
 Those come from the run's OIDC token, which no workflow edit can change.
@@ -294,12 +358,12 @@ A merge group's run pushes nothing and skips this job.
 The [permissions section](#why-the-workflow-declares-these-permissions) covers a change that removes that `if:`.
 This statement is GitHub's, separate from the BuildKit provenance the build job keeps off with `provenance: false`.
 
-The job attests this run's own build or, in an attest-only call, the digest `attest_digest` names, which this call did not build.
+The job attests this run's own build, the image this run kept, or, in an attest-only call, the digest `attest_digest` names, which this call did not build.
 A build-only call (`skip_attest`) skips it.
 Any repository can call this public reusable workflow with any `attest_digest`.
 Such an attestation names the caller's repository as its source and is stored there.
 The verification command refuses it through `--repo cybermonklabs/legion`, `--cert-identity …/worker-image.yaml@refs/heads/main` and `--source-ref refs/heads/main`.
-`release.yaml`'s own attest-only call attests only the digest its build-only call pushed in the same run.
+`release.yaml`'s own attest-only call attests only the digest its build-only call pushed or kept in the same run.
 `!cancelled()` lets it run past the build job an attest-only call skips.
 
 The subject's repository is the build job's `image` output, derived with `.github/scripts/repo-paths.sh`.
@@ -320,7 +384,7 @@ The router's job runs on merge groups alone ([its section](#why-the-job-runs-on-
 A branch commit may have no published `sha-` tag.
 The e2e run of a kind proof makes sure a build of its own commit runs, whether or not the tag exists: it waits on a dispatched build of that commit that is queued, in progress or has succeeded, and dispatches one when there is none.
 When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.
-That job builds the image, runs `legion probe-image` on it and pushes its tag.
+That job builds the image, runs `legion probe-image` on it and pushes its tag, or keeps the image the tag already names, which the build that pushed it probed ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 The script does not wait for the run's `attest` job, which gives the proof nothing it reads: the proof reads the `sha-` tag by digest and verifies no attestation.
 The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.

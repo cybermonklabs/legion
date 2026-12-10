@@ -2,12 +2,12 @@
 # Builds the worker image of an e2e.yaml run's head before a kind proof reads it, or waits on a
 # build of that head already started: reads worker-image.yaml's dispatched runs of SHA, every
 # page, and waits on the first one that is queued, in progress or completed with success; when
-# there is none, dispatches .github/workflows/worker-image.yaml on REF, which builds REF's head,
-# probes it and pushes its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> tag. It prints which
-# run it took, the reused or the dispatched one, with its id and URL, reads that run once to hold it
-# to SHA, then reads the run's jobs until its build job completes, and exits 0 only when that job
-# succeeded, printing the job's URL and the run's: that job builds the image, probes it and pushes
-# its tag, and the proof does not wait for the run's attest job, which gives it nothing it reads.
+# there is none, dispatches .github/workflows/worker-image.yaml on REF. Its build job builds,
+# probes and pushes REF's head, or keeps the image its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex>
+# tag already names. It prints which run it took, the reused or the dispatched one, with its id
+# and URL, reads that run once to hold it to SHA, then reads the run's jobs until its build job
+# completes, and exits 0 only when that job succeeded, printing the job's URL and the run's.
+# The proof does not wait for the run's attest job, which gives it nothing it reads.
 # e2e.yaml's head-worker-image job runs it when the select job writes head_worker_image=true, and
 # the proof job waits for that job.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
@@ -90,8 +90,8 @@ if [ "$head" != "$SHA" ]; then
   exit 1
 fi
 
-# The build job builds the image, probes it and pushes its tag; the attest job gives the proof
-# nothing it reads, so the wait ends at the build job's result.
+# The build job builds, probes and pushes the image or keeps the image its tag already names;
+# the attest job gives the proof nothing it reads, so the wait ends at the build job's result.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 while :; do
   if ! build=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
@@ -106,7 +106,7 @@ while :; do
         echo "::error::The build job of worker-image.yaml run $run_id of $SHA completed with conclusion $conclusion, not success: $job_url. The kind proof does not start."
         exit 1
       fi
-      echo "worker-image.yaml run $run_id's build job built, probed and pushed the image of $SHA: $job_url"
+      echo "worker-image.yaml run $run_id's build job built, probed and pushed the image of $SHA, or kept the image its tag already names: $job_url"
       echo "the kind proof does not wait for the run's attest job, which gives it nothing it reads; the run: $url"
       exit 0
     fi

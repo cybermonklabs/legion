@@ -500,7 +500,15 @@ version legion_build decided (`legion_version`; empty when legion_build skips or
 release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
 pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
 worker_image_release tags it with that version and names it on the legion release once publish
-released it and that attestation verifies.
+released it and that attestation verifies. Where the registry already holds the commit's sha- tag,
+the call keeps the image that tag names and builds nothing. The exception is a call with
+legion_version set whose tagged image carries another version label: it builds its own image and
+moves the tag to it. No release named the image the tag moves from
+(.github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names).
+So a whole-run rerun that decides the same version keeps the image the first attempt pushed. An
+image a dispatch pushed is kept only where legion_version is empty, so no legion release names it.
+That image carries the label `sha-<short>` and the plugin pair the dispatch passed: none for
+e2e.yaml's dispatch, which passes no pair.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
@@ -517,7 +525,7 @@ It needs packages: write for the legion version tag on ghcr.io.
 ## Why the image attestation is a second call of worker-image.yaml
 
 The worker image's GitHub attestation: a second call of worker-image.yaml, whose attest job
-attests the digest worker_image pushed (`attest_digest`; its build job then skips). It stays in
+attests the digest worker_image gave (`attest_digest`; its build job then skips). It stays in
 worker-image.yaml, whose file the consumers' `gh attestation verify --cert-identity` names
 (docs/kubernetes.md, "Pin by digest, never by tag"), and it holds id-token and attestations:
 write, so it cannot run in the job that ran the Dockerfile. It waits on publish so an image
@@ -554,7 +562,7 @@ A successful call is no proof that an attestation exists: under `skip_attest` th
 attest job skips and attests nothing, and the call's own result need not show it. The job's
 "Verify the image's attestation" step refuses that case too. After the registry login and before
 the steps that tag and name the image, it runs the consumers' `gh attestation verify`
-(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image pushed: the
+(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image gave: the
 attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
 its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest
 with no such attestation fails that step, and the steps after it, which carry no `if:`, do not

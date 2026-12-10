@@ -1295,7 +1295,7 @@ jobs:
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
+            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"

@@ -626,6 +626,34 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "whose recipe moved while its build was skipped is refused rather than merging quietly. "
         "Any failure of the prepare job's registry read leaves the term true and the build runs.",
     ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "steps.kept.outputs.digest == ''",
+        "the term reads the digest the build job's kept step writes, which "
+        ".github/scripts/worker-image-keep-tag.sh writes only where the registry already holds "
+        "the tag this build would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
+        "tags), the image that tag names carries BUILT_SHA as its "
+        "org.opencontainers.image.revision label, and the run is no release build or that "
+        "image's org.opencontainers.image.version label is the run's own. The kept step skips on "
+        "merge_group, so the term is true there: ci.yaml's worker-image job, which its Bazel "
+        "answer selects for every change to a build input, builds and probes the tree that lands "
+        "whatever the registry holds. Where the term is false, the job hands on as its digest an "
+        "image whose revision label is this very commit, so an image of every input the trigger "
+        "covers at this commit. What the trigger exists to guarantee, an image of the pushed "
+        "commit for every change to a build input, is therefore already true wherever the build "
+        "is skipped, and the term cannot hide a changed input: a changed input is a new commit, "
+        "whose tag the registry does not hold until a build of that commit pushes it. The other "
+        "half of the argument is the script and the release's verify step. The script fails the "
+        "job, so no digest is handed on, on a kept image whose revision label is not BUILT_SHA, "
+        "on a failed tag read whose last line is not buildx's exact not-found line for that tag, "
+        "on a failed labels read, and on a digest that is not sha256:<64 hex>, so a read it "
+        "cannot make never reads as an image to keep. A tag that a run of another branch's copy "
+        "of this workflow pointed at an image with a false revision label passes the script, and "
+        "release.yaml's worker_image_release refuses it: its `gh "
+        "attestation verify` accepts only a digest that a run of this workflow on main attested "
+        "as built from the run's commit.",
+    ),
 ]
 gate_excusals: list[str] = []
 gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
@@ -2099,8 +2127,9 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
             '} >> "$GITHUB_STEP_SUMMARY"',
         ),
-        "publishes what the push produced — the digest the build step output, as this job's "
-        "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
+        "publishes the digest the build step pushed, or the one the kept step read under the "
+        "commit's tag where the build skipped, as this job's outputs and as the run's summary: "
+        "it reads earlier steps' outputs and no file at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "contract_order",
