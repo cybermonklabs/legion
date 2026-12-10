@@ -179,8 +179,8 @@ func TestTheUppercaseNamesSwitchIsOnOrOff(t *testing.T) {
 		if row.set {
 			e["BROKER_UPPERCASE_NAMES"] = row.value
 		}
-		if cfg, err := Load(env(e)); err != nil || cfg.UppercaseNamesOff != row.off {
-			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.UppercaseNamesOff, err, row.off)
+		if cfg, err := Load(env(e)); err != nil || cfg.PolicyConfiguration.UppercaseNamesOff != row.off {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.PolicyConfiguration.UppercaseNamesOff, err, row.off)
 		}
 	}
 	for _, bad := range []string{"yes", "ON", " off", "false"} {
@@ -243,8 +243,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ServiceAccountSecrets != nil {
-		t.Fatalf("ServiceAccountSecrets = %v, want nil when BROKER_SERVICE_ACCOUNT_SECRETS is unset", cfg.ServiceAccountSecrets)
+	if len(cfg.PolicyConfiguration.ServiceAccounts) != 0 {
+		t.Fatalf("ServiceAccounts = %v, want no binding when BROKER_SERVICE_ACCOUNT_SECRETS is unset", cfg.PolicyConfiguration.ServiceAccounts)
 	}
 
 	e := validEnv()
@@ -253,8 +253,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
-		t.Fatalf("ServiceAccountSecrets = %v, want %v", cfg.ServiceAccountSecrets, want)
+	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.PolicyConfiguration.ServiceAccounts, want) {
+		t.Fatalf("ServiceAccounts = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
 	// Two secrets of one account: a person's own account may back both their dev secret and a
@@ -265,8 +265,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "DEV_PERSON_2": dev}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
-		t.Fatalf("ServiceAccountSecrets with one account on two secrets = %v, want %v", cfg.ServiceAccountSecrets, want)
+	if want := map[string]string{"DEV_PERSON": dev, "DEV_PERSON_2": dev}; !maps.Equal(cfg.PolicyConfiguration.ServiceAccounts, want) {
+		t.Fatalf("ServiceAccounts with one account on two secrets = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
 	for _, row := range []struct{ entry, want string }{
@@ -3830,8 +3830,8 @@ func TestLoadReadsTheSignInClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := approval.SignIn{Issuer: "https://accounts.example.com", ClientID: "broker-client", ClientSecret: signInSecret, Domain: "example.com", SessionLifetime: 86400 * time.Second}
-	if cfg.SignIn != want || cfg.SignInOff {
-		t.Fatalf("SignIn = %+v, SignInOff = %v; want %+v with sign-in on", cfg.SignIn, cfg.SignInOff, want)
+	if cfg.SignIn != want || cfg.PolicyConfiguration.SignInOff {
+		t.Fatalf("SignIn = %+v, SignInOff = %v; want %+v with sign-in on", cfg.SignIn, cfg.PolicyConfiguration.SignInOff, want)
 	}
 	e := validEnv()
 	e["BROKER_SIGNIN_SESSION_SECONDS"] = "600"
@@ -3985,8 +3985,8 @@ func TestLoadStartsABrokerWithSignInOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(BROKER_SIGNIN=off, no sign-in setting) = %v, want a broker that starts", err)
 	}
-	if !cfg.SignInOff || cfg.SignIn != (approval.SignIn{}) {
-		t.Fatalf("SignInOff = %v, SignIn = %+v; want sign-in off and no sign-in client", cfg.SignInOff, cfg.SignIn)
+	if !cfg.PolicyConfiguration.SignInOff || cfg.SignIn != (approval.SignIn{}) {
+		t.Fatalf("SignInOff = %v, SignIn = %+v; want sign-in off and no sign-in client", cfg.PolicyConfiguration.SignInOff, cfg.SignIn)
 	}
 }
 

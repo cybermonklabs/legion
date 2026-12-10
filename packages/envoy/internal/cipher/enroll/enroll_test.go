@@ -25,22 +25,34 @@ import (
 
 const testAudience = "broker"
 
+// RequestsPendingEnder is the requests package's PendingEnder, the writer of an ended enrollment's
+// pending requests, which serviceOn builds its Service with. pending_ender_test.go's TestMain, in
+// package enroll_test, sets it before any test runs: a test in this package cannot import
+// requests, which imports this package.
+var RequestsPendingEnder PendingEnder
+
 // newService opens a store on a fresh schema (params are extra connection parameters) and returns
 // a Service on it (serviceOn).
 func newService(t *testing.T, params ...string) *Service {
 	t.Helper()
-	return serviceOn(storetest.Open(t, params...))
+	return serviceOn(t, storetest.Open(t, params...))
 }
 
 // serviceOn returns a Service on st with no pod verifier configured, wired to the real
-// session-name binder and the identity registry as cmd/cipherd/main.go wires them, so every
-// enrollment these tests make is held to the rule that a session name belongs to one principal,
-// and every subject and principal is read and spelled by its identity provider. The registry lists
-// no machine; a test that needs one listed sets Policy (fleets). Tests that need a pod verifier
-// call withPodVerifier.
-func serviceOn(st *store.Store) *Service {
+// session-name binder, the identity registry and the requests package's PendingEnder as
+// cmd/cipherd/main.go wires them, so every enrollment these tests make is held to the rule that a
+// session name belongs to one principal, every subject and principal is read and spelled by its
+// identity provider, and every end cancels its pending requests as the broker's does. The registry
+// lists no machine; a test that needs one listed sets Policy (fleets). Tests that need a pod
+// verifier call withPodVerifier.
+func serviceOn(t testing.TB, st *store.Store) *Service {
+	t.Helper()
 	registry := registryOf(nil)
-	return &Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool), Subjects: registry, Policy: registry.Policy()}
+	svc, err := New(Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool), Subjects: registry, Policy: registry.Policy()}, RequestsPendingEnder)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return svc
 }
 
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {

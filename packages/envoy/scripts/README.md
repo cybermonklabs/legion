@@ -276,10 +276,11 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   the call succeeds; with the `ca` stand failing from day 4, the leaf at 6 days and 12 hours
   ends no later than the old intermediate; when the stand answers again the broker logs a
   new intermediate; a second process is not ready while the stand fails; a broker rolled onto
-  a profiles file with a new host before the stand's policy names it is not ready, and after
-  the policy is applied the call to the new host succeeds. Its negative control is a broker
-  with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`, which at 5 days and 1 minute still signs with its
-  first intermediate and logs no renewal.
+  a profiles file with a new host, at the generation after the stack's, before the stand's policy
+  names it is not ready, and after the policy is applied the call to the new host succeeds. From
+  that roll on, the stack's own broker, at the stack's generation, answers `503 POLICY_STALE`, and
+  no step calls it. Its negative control is a broker with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`,
+  which at 5 days and 1 minute still signs with its first intermediate and logs no renewal.
 - `k21`: a broker whose mounted `BROKER_AIRLOCK_CA_CERT_FILE` and `BROKER_AIRLOCK_CA_KEY_FILE`
   are an intermediate and its chain to its root starts, ready, and signs a leaf a client
   verifies against the root alone; its control, the same intermediate with no chain, is
@@ -301,7 +302,8 @@ and the run's work directory up.
 errors, `call`'s reading of a transcript shaped like `openssl s_client -showcerts` output, holding
 a chain made there (the client's exit, the HTTP status, the certificates presented, the leaf's
 start and end and the signer's serial), the reading of a broker's `proxy intermediate` lines, the
-clock file, and a report
+clock file, the profiles file step 6 rolls onto (the stack's with the new host, at the generation
+after the stack's), and a report
 that evaluated nothing saying UNKNOWN. CI runs it in the `envoy-go-checks` job.
 
 ## airlock-check.sh
@@ -329,9 +331,14 @@ minutes of connections and two stacks, about twenty-five minutes in all; `k47` b
 two control brokers and takes about ten; every other check takes a few minutes.
 
 `k8` runs `envoy-broker profiles check <copy> --against <the head's file> --secrets-json
-<store list>` on ten copies of the stack's profiles file, the store list being the fake
-store's tags in `gcloud secrets list`'s form, since a profile with no `proxy` string takes
-its kind from its source's tag and the check answers 3 without them: a kind with no host,
+<store list> --config <descriptor> --against-config <descriptor>` on ten copies of the stack's
+profiles file, each but the one that is no JSON at the head's generation plus one, as a changed
+file must be. The store list is the fake store's tags in `gcloud secrets list`'s form, since a
+profile with no `proxy` string takes its kind from its source's tag and the check answers 3
+without them, and the descriptor, on both sides, is the one `envoy-broker policy-config
+descriptor` makes of the stack broker's own settings, since the copies change the profiles file
+alone and the check answers 3 at an equal generation without it; a descriptor the broker cannot
+make, or one with no digest, fails the check there. The copies are a kind with no host,
 a kind's new host, header and variable, a kind's changed `fields` (an `UNKNOWN:` line: the
 named-fields slice builds them), a new row of a kind's `allow`, a new row of a profile's
 `allow` inside its kind's, a kind removed, a kind naming a secret, and a file that is no
@@ -399,12 +406,14 @@ broker reads its input's name by (lower-cased, each underscore a hyphen). These 
 identify the consumer's existing broker names and account; they do not rename the
 operator's logins. `bash packages/envoy/scripts/airlock-check.test.sh` calls the k7
 fixture, GitHub admin and Google consumer boundary directly under fakes. It checks
-required inputs, fake broker rules, store names, the name and reason each nested
+required inputs, fake broker rules, the k7 broker's profiles file at the generation after
+the stack's and the policy of its hosts posted to the `ca` stand, store names, the name and
+reason each nested
 `agent-secrets` call asks with, and consumer results without starting a stack, k8's
 broker start on its own, k6's login steps (the login, the command's exit status and
 the removal of their directory, after a TERM too), k6's az wrapper with an az shim
 first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
+wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every signed `scope_digest` field of a page that prints two records, and the same helper without either is refused `403 PAGE_TOKEN_INVALID`; the page's `503 POLICY_STALE` answer, which `approve_record` answers 1 after one post and the run's `policy_stale_approvals` fails naming the record, and the same helper without that reading, which fails nothing; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies, each at the head's generation plus one, its store list without a kind's proxy tags (`k8_untagged`) and its settings file (`k8_settings_json`) on fixtures, each with a control the reader must catch, and `k8`'s descriptor step (`k8_descriptor`) on a stand-in broker whose descriptor command answers, fails, or writes no digest, the last two of which fail the check; and it holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
 
 The programs the checks drive are files, not text a run writes out. The three Go
 clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`
@@ -433,14 +442,22 @@ none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k7` go
 furthest with that device: its names are the consumers' own and its hosts are the real
 services, so its broker has the stack's whole environment with its profiles file, its two
 ports and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
-point at it. `k5`'s control is a second stack under `--keep-values`, `k6`'s a second
-stack under `--no-kind`, and `k9`'s a second stack under `--idle-seconds 60`.
+point at it. Its profiles file is the stack's with the consumers' kinds added, at the
+generation after the stack's: its first load commits that generation as the policy head,
+and from then on the stack's own brokers answer `503 POLICY_STALE` to every request,
+decision and release, so every step after it goes through this broker. Before it starts,
+the `ca` stand is given that file's hosts as its policy, as a deploy applies the pool's
+issuance policy before a roll, and the broker is ready once it logs its intermediate: a
+broker takes only an intermediate that permits exactly its own bound hosts, and one with
+none completes no TLS handshake on its proxy port. `k5`'s control is a second stack under
+`--keep-values`, `k6`'s a second stack under `--no-kind`, and `k9`'s a second stack under
+`--idle-seconds 60`.
 
 `k6` approves its own human-tier grant the way a person does: a pod session has no
 operator, so the run signs in at the stack's issuer, which signs the approver in with
 no page to fill, reads the request's page and posts the decision back with an `Origin`
-header and each profile fingerprint the page printed, without which the broker refuses
-the approval as one whose profile changed. `k9` runs each broker with `GOMAXPROCS=1`
+header and each `printed` record and signed `scope_digest` the page printed, without which the
+broker refuses the form `403 PAGE_TOKEN_INVALID`. `k9` runs each broker with `GOMAXPROCS=1`
 by exporting it into the environment it starts the stack with, since `dev-airlock.sh`
 has no option for it, and reads each
 broker's CPU time from `utime` and `stime` in `/proc/<pid>/stat` and its peak memory

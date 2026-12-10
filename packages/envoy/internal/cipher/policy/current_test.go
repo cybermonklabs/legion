@@ -24,7 +24,7 @@ import (
 
 func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	loader := policytest.Loader(stale(t, store)) // the listing predates everything below
+	loader := policytest.Loader(policytest.Stale(t, store)) // the listing predates everything below
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -50,10 +50,10 @@ func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 }
 
 // TestRecentNamesExpireAfterListLag pins that the window is bounded: a reread outlives a lagging
-// listing until listLag has passed since it, and after that the listing wins again.
+// listing until policytest.ListLag has passed since it, and after that the listing wins again.
 func TestRecentNamesExpireAfterListLag(t *testing.T) {
 	store := memory.New()
-	loader := policytest.Loader(stale(t, store)) // never lists NEW_KEY
+	loader := policytest.Loader(policytest.Stale(t, store)) // never lists NEW_KEY
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -66,20 +66,20 @@ func TestRecentNamesExpireAfterListLag(t *testing.T) {
 		t.Fatal("reread must serve NEW_KEY")
 	}
 
-	now = reread.Add(listLag - time.Second)
+	now = reread.Add(policytest.ListLag - time.Second)
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cur.Get().Secrets["NEW_KEY"]; !ok {
-		t.Fatal("a full reload inside listLag of the reread dropped NEW_KEY")
+		t.Fatal("a full reload inside ListLag of the reread dropped NEW_KEY")
 	}
 
-	now = reread.Add(listLag + time.Second)
+	now = reread.Add(policytest.ListLag + time.Second)
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cur.Get().Secrets["NEW_KEY"]; ok {
-		t.Fatal("a full reload listLag after the reread still kept NEW_KEY over the listing")
+		t.Fatal("a full reload ListLag after the reread still kept NEW_KEY over the listing")
 	}
 }
 
@@ -88,8 +88,8 @@ func TestRecentNamesExpireAfterListLag(t *testing.T) {
 // minutes against a listing that has not caught up, so a stale listing cannot reinstate it.
 func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	lagging := stale(t, store)  // still lists OLD_KEY as agent tier
-	lagging.lag = 6 * time.Hour // a store whose metadata may lag a write for hours, as Secret Manager's
+	lagging := policytest.Stale(t, store) // still lists OLD_KEY as agent tier
+	lagging.Lag = 6 * time.Hour           // the driver's chosen six-hour anchor window
 	loader := policytest.Loader(lagging)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -112,11 +112,11 @@ func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 }
 
 // TestARefreshStraddlingListLagStillRereadsTheName pins that the window is measured from when the
-// listing was fetched: a reload whose lagging listing was read inside listLag of a reread, but
+// listing was fetched: a reload whose lagging listing was read inside ListLag of a reread, but
 // whose Load returns after it ran out, still rereads that name rather than trusting the listing.
 func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	lister := stale(t, store) // lists OLD_KEY and never NEW_KEY
+	lister := policytest.Stale(t, store) // lists OLD_KEY and never NEW_KEY
 	loader := policytest.Loader(lister)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -134,29 +134,29 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 		t.Fatal("reread must drop OLD_KEY")
 	}
 
-	// The listing is fetched inside listLag of the rereads, and Load returns after it ran out.
-	now = reread.Add(listLag - time.Second)
-	lister.fetched = func() { now = reread.Add(listLag + time.Second) }
+	// The listing is fetched inside ListLag of the rereads, and Load returns after it ran out.
+	now = reread.Add(policytest.ListLag - time.Second)
+	lister.Fetched = func() { now = reread.Add(policytest.ListLag + time.Second) }
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	set := cur.Get()
 	if _, ok := set.Secrets["NEW_KEY"]; !ok {
-		t.Fatal("a reload whose listing predates listLag's end dropped NEW_KEY")
+		t.Fatal("a reload whose listing predates ListLag's end dropped NEW_KEY")
 	}
 	if _, ok := set.Secrets["OLD_KEY"]; ok {
-		t.Fatal("a reload whose listing predates listLag's end resurrected deleted OLD_KEY")
+		t.Fatal("a reload whose listing predates ListLag's end resurrected deleted OLD_KEY")
 	}
 }
 
 // TestAReloadThatCatchesAChangeKeepsItForListLag pins that a reload which, rereading a recent
 // name, finds an answer the live policy did not hold re-anchors that name: a secret deleted after
 // a reread changed its answer, with no reread of its own, is dropped by the next reload's
-// re-describe, and a reload listLag after the reread, from a listing that still predates the
+// re-describe, and a reload ListLag after the reread, from a listing that still predates the
 // delete, keeps it out rather than serving it again.
 func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	lister := stale(t, store) // lists OLD_KEY, agent tier, throughout
+	lister := policytest.Stale(t, store) // lists OLD_KEY, agent tier, throughout
 	loader := policytest.Loader(lister)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -172,8 +172,8 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 
 	// Deleted (from the console, say) while the next reload lists: its listing still shows OLD_KEY,
 	// and its own re-describe finds it gone.
-	now = reread.Add(listLag / 2)
-	lister.fetched = func() { store.Delete(policytest.ID("OLD_KEY")) }
+	now = reread.Add(policytest.ListLag / 2)
+	lister.Fetched = func() { store.Delete(policytest.ID("OLD_KEY")) }
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -181,19 +181,19 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 		t.Fatal("the reload whose own re-describe found OLD_KEY deleted still served it")
 	}
 
-	lister.fetched = nil
-	now = reread.Add(listLag + time.Second)
+	lister.Fetched = nil
+	now = reread.Add(policytest.ListLag + time.Second)
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cur.Get().Secrets["OLD_KEY"]; ok {
-		t.Fatal("a reload listLag after the reread, but not after the reload that found OLD_KEY deleted, served it again from a lagging listing")
+		t.Fatal("a reload ListLag after the reread, but not after the reload that found OLD_KEY deleted, served it again from a lagging listing")
 	}
 }
 
 // TestARereadOfANameThatExistsNowhereCostsNoReload pins that a reread finding absent a name the
 // live policy did not serve is not kept for the next reload: anyone may ask for a reread, so
-// otherwise every name a caller invents would cost each reload in the next listLag one more
+// otherwise every name a caller invents would cost each reload in the next ListLag one more
 // DescribeSecret under the writer lock. TestRefreshKeepsWhatARecentRereadSettled pins the other
 // side: a served name a reread finds gone is still kept, so a lagging listing cannot bring it back.
 func TestARereadOfANameThatExistsNowhereCostsNoReload(t *testing.T) {
@@ -274,14 +274,14 @@ func TestARereadThatConfirmsAMaxGrantSecretCostsNoReload(t *testing.T) {
 func heldCurrent(t *testing.T) *policy.Current {
 	t.Helper()
 	store := memory.New()
-	lister := stale(t, store)
+	lister := policytest.Stale(t, store)
 	loader := policytest.Loader(lister)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listing, release := make(chan struct{}), make(chan struct{})
-	lister.fetched = func() { close(listing); <-release }
+	lister.Fetched = func() { close(listing); <-release }
 	refreshed := make(chan error, 1)
 	go func() { refreshed <- cur.Refresh(context.Background()) }()
 	<-listing
@@ -793,7 +793,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 			policytest.Secret("GOING_KEY", owner, "admin", "v"),
 			noOwner,
 		)}
-		loader := policy.Loader{Store: store, Prefix: policytest.Prefix}
+		loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 		logged := policytest.CaptureLog(t)
 		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
@@ -943,7 +943,7 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
 		registry := metrics.New()
-		loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+		loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 		logged := policytest.CaptureLog(t)
 		if _, err := policy.NewCurrent(t.Context(), loader, time.Minute); err != nil {
 			t.Fatal(err)

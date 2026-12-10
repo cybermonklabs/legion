@@ -1357,6 +1357,16 @@ func profilesFile(t *testing.T, profiles string) string {
 	return writeTempFile(t, "profiles.json", []byte(profiles))
 }
 
+// emptyProfilesAt is the BROKER_PROFILES_FILE setting of a file that serves no profile, at
+// generation: what a broker of no profiles file needs when it starts on a database another
+// configuration's broker committed the policy head of, with a configuration of its own, since a
+// changed configuration needs a greater generation (store.CommitPolicyRevision refuses it at the
+// head's).
+func emptyProfilesAt(t *testing.T, generation int64) string {
+	t.Helper()
+	return "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, `{"profiles": []}`, generation))
+}
+
 // airlockCAFiles writes a self-signed certificate authority and its key into files of t's own
 // and answers the two paths, the files BROKER_AIRLOCK_CA_CERT_FILE and
 // BROKER_AIRLOCK_CA_KEY_FILE name. Self-signed, since the boot reads the certificate as a

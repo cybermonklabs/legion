@@ -1,7 +1,7 @@
 // packages/envoy/internal/cipher/judge/judge_write_test.go
-// Round 5's minors on cybermonklabs/legion#4135, on the judge's write path: what a run logs when
-// its approval does not answer — the broker stopping under it, a COMMIT whose answer was lost after
-// it applied, and one where whether it applied could not be read.
+// On the judge's write path: what a run logs and writes when its approval or its refusal does not
+// answer — the broker stopping under it, a COMMIT whose answer was lost after it applied, one that
+// did not apply, and one where whether it applied could not be read.
 package judge
 
 import (
@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -205,5 +206,123 @@ func TestTheVerdictLineWaitsForTheRowItNames(t *testing.T) {
 	}
 	if line := lineWith(lines, "its own row shows"); line != "" {
 		t.Errorf("a line says %q; want none: no row was written to show anything", line)
+	}
+}
+
+// TestTheRefusalLineSaysWhatTheAgentWasTold: a refusal a final check of the run made that commits
+// as the fenced set's own denial records the policy's reason as the request's detail
+// (requests.PolicyDeniedActor), which is what the request's agent then reads, so the run's verdict
+// line names that reason as its refusal, and not the sentence the run gave DenyJudged. A refusal
+// that commits as the judge's own records that sentence, and the line names it.
+//
+// Control: log the run's own sentence whatever the refusal's transaction recorded, and the first
+// row fails.
+func TestTheRefusalLineSaysWhatTheAgentWasTold(t *testing.T) {
+	row := verdictRow{checks: []check{{Check: checkPolicy, Detail: "the policy denies " + testSecret + " to this session now", Final: true}}}
+	for _, c := range []struct{ name, recorded, want string }{
+		{"the fenced set's own denial", testSecret + ": " + policy.ReasonRequesterNotListed, testSecret + ": " + policy.ReasonRequesterNotListed},
+		{"the judge's own refusal", "", refusalOf(row)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			machine.denyDetail = c.recorded
+			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+			lines := capturedLog(t, func() { runner.write(t.Context(), pending(), row) })
+			if line := lineWith(lines, "wrote a verdict"); !strings.Contains(line, "decided=denied") || !strings.Contains(line, `refusal="`+c.want+`"`) {
+				t.Errorf("the verdict line is %q; want it decided denied, naming the refusal %q, the detail the refusal recorded", line, c.want)
+			}
+		})
+	}
+}
+
+// finalCheckRow is a run its policy check ended for good, which writes the judge's refusal
+// (requests.DeniedByCheck).
+func finalCheckRow() verdictRow {
+	return verdictRow{checks: []check{{Check: checkPolicy, Detail: "the policy denies " + testSecret + " to this session now", Final: true}}}
+}
+
+// TestARefusalWhoseAnswerWasLostWritesNoSecondRow: a refusal whose COMMIT applied and whose answer
+// was lost answers requests.ErrCommitUncertain, and its own request.judged row is there, saying
+// refused. The run's row says applied unknown, so LogJudged reads what that COMMIT left, finds the
+// refusal's own row and writes nothing (requests.JudgedAlreadyApplied): the request keeps the one
+// row that says what became of it, and the run says, at INFO, that the refusal committed.
+//
+// Control: leave the refusal's error out of the run's row, and LogJudged writes a second row
+// beside the refusal's, saying not pending.
+func TestARefusalWhoseAnswerWasLostWritesNoSecondRow(t *testing.T) {
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	machine.denyErr, machine.denyCommits = fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain), true
+	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+	lines := capturedLog(t, func() { runner.write(t.Context(), pending(), finalCheckRow()) })
+	denied, _ := machine.refused()
+	_, logged := machine.rows()
+	if len(denied) != 1 || denied[0]["verdict"] != requests.JudgedRefused || len(logged) != 0 {
+		t.Fatalf("the refusal wrote %v and LogJudged wrote %v; want the refusal's own row alone, refused, and no second row", denied, logged)
+	}
+	if line := lineWith(lines, "record=record-1", "refusal committed", "its answer was lost"); !strings.Contains(line, "level=INFO") {
+		t.Errorf("the refusal's line is %q; want an INFO line saying it committed and only its answer was lost (lines: %q)", line, lines)
+	}
+}
+
+// TestARefusalWhoseCommitFailedLeavesTheRequestToItsPerson: a refusal whose COMMIT failed and
+// applied nothing answers requests.ErrCommitUncertain too. LogJudged reads that the refusal left
+// no row, so the run's row says the refusal did not apply — applied false, and not_applied naming
+// what the refusal answered — and hands the request, still pending, to its person.
+//
+// Control: leave the refusal's error out of the run's row, and the row says nothing of whether the
+// refusal applied.
+func TestARefusalWhoseCommitFailedLeavesTheRequestToItsPerson(t *testing.T) {
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	machine.denyErr = fmt.Errorf("%w: conn closed", requests.ErrCommitUncertain)
+	New(t.Context(), testOptions(t, dispatch, model, machine)).write(t.Context(), pending(), finalCheckRow())
+	denied, _ := machine.refused()
+	_, logged := machine.rows()
+	if len(denied) != 1 || denied[0]["verdict"] != nil || len(logged) != 1 {
+		t.Fatalf("the refusal wrote %v and LogJudged wrote %v; want a refusal that wrote nothing and the run's one row", denied, logged)
+	}
+	row := logged[0]
+	if notApplied, _ := row["not_applied"].(string); row["verdict"] != requests.JudgedHandedOver || row["applied"] != false || !strings.Contains(notApplied, "conn closed") {
+		t.Errorf("the run's row reads verdict %v, applied %v, not_applied %q; want handed to the person, applied false and the refusal's own error", row["verdict"], row["applied"], row["not_applied"])
+	}
+}
+
+// TestARefusalCutByAStopOrItsCommitIsNoError: the broker stopping while the judge's refusal is in
+// its transaction (context.Canceled in what the refusal answered), and a refusal whose COMMIT
+// failed (requests.ErrCommitUncertain), are no refusal of the judge's refusal: each is logged at
+// the level the same outcome of an approval is, once the run's row is written — INFO for the stop
+// and for a COMMIT that applied, WARN for one that did not or whose outcome could not be read —
+// and never at ERROR.
+//
+// Control: have refuse log what DenyJudged answered at ERROR before it returns it, ahead of
+// LogJudged, and each row logs the ERROR. Letting these fall to refusalNotApplied's default case
+// fails only the "broker stopped" and "commit not applied" rows: "commit applied" ends at
+// requests.JudgedAlreadyApplied before refusalNotApplied runs, and "commit unread" at
+// refusalNotApplied's first case (requests.JudgedAppliedUnknown).
+func TestARefusalCutByAStopOrItsCommitIsNoError(t *testing.T) {
+	uncertain := fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain)
+	for _, c := range []struct {
+		name    string
+		err     error
+		commits bool
+		wrote   requests.JudgedWrite
+		level   string
+	}{
+		{"broker stopped", fmt.Errorf("decide record record-1: %w", context.Canceled), false, "", "level=INFO"},
+		{"commit applied", uncertain, true, "", "level=INFO"},
+		{"commit not applied", uncertain, false, "", "level=WARN"},
+		{"commit unread", uncertain, false, requests.JudgedAppliedUnknown, "level=WARN"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			machine.denyErr, machine.denyCommits, machine.wrote = c.err, c.commits, c.wrote
+			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+			lines := capturedLog(t, func() { runner.write(t.Context(), pending(), finalCheckRow()) })
+			if line := lineWith(lines, "level=ERROR"); line != "" {
+				t.Errorf("the run logged %q; want no ERROR: nothing refused the judge's refusal", line)
+			}
+			if line := lineWith(lines, "record=record-1", "refusal"); !strings.Contains(line, c.level) {
+				t.Errorf("the refusal's line is %q; want a %s line (lines: %q)", line, c.level, lines)
+			}
+		})
 	}
 }

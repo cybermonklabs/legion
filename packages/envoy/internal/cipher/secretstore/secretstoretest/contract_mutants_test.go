@@ -68,6 +68,9 @@ func (s *refStore) listing(id string, opts secretstore.ReadOptions) secretstore.
 		ID: id, Source: source, Tags: tags, HasCurrentValue: f.Value != "",
 		Unfilled: f.Unfilled && f.Value == "",
 	}
+	if s.mutant != "missing-key-reference" {
+		ls.KeyReference = fmt.Sprint(f.OffKey)
+	}
 	off := f.OffKey && s.mutant != "off-key-on"
 	ls.OnKey = func(context.Context) (bool, error) { return !off, nil }
 	if ls.HasCurrentValue {
@@ -155,14 +158,15 @@ func TestStoreContractOnMutant(t *testing.T) {
 // and fails where it should.
 func TestStoreContractOnMutants(t *testing.T) {
 	for mutant, breaks := range map[string]string{
-		"none":              "",
-		"lists-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
-		"describes-deleted": "a secret scheduled for deletion is absent unless the read asks for it",
-		"reads-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
-		"version-stays":     "a new value moves Version",
-		"mint-source":       "no source starts with mint:",
-		"off-key-on":        "OnKey answers the agent-secrets key",
-		"describe-differs":  "Describe answers what List answers for one name",
+		"none":                  "",
+		"lists-deleted":         "a secret scheduled for deletion is absent unless the read asks for it",
+		"describes-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
+		"reads-deleted":         "a secret scheduled for deletion is absent unless the read asks for it",
+		"version-stays":         "a new value moves Version",
+		"mint-source":           "no source starts with mint:",
+		"off-key-on":            "OnKey answers the agent-secrets key",
+		"missing-key-reference": "OnKey answers the agent-secrets key",
+		"describe-differs":      "Describe answers what List answers for one name",
 	} {
 		t.Run(mutant, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestStoreContractOnMutant$", "-test.count=1")

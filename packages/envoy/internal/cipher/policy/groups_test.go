@@ -232,7 +232,7 @@ func TestEvaluateReadsTheRequestersGroupBeforeTheProject(t *testing.T) {
 	tagged := policytest.ListedSecret("PRIV_LISTED", policy.OwnerShared, policy.TierAgent, approversOwner, "v")
 	tagged.Tags[policy.TagProject] = "PRIV"
 	loader := policytest.Loader(memory.New(tagged))
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loaded, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
