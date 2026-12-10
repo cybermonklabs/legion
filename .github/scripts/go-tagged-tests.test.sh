@@ -244,6 +244,25 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
+# vet_command <macro> <file>: writes to <file> the bash script of bazel/go/defs.bzl's <macro> for a
+# module at deep/module, as the step runs it: the file's top-level functions run as Python, with
+# native and step_test stood in for, and each $$ of the script read as Bazel reads it.
+vet_command() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$1" "$2" <<'PY'
+import ast
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+source = ast.parse(Path(sys.argv[1]).read_text())
+body = [node for node in source.body if isinstance(node, ast.FunctionDef)]
+steps = []
+scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_test": lambda **step: steps.append(step)}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), scope)
+scope[sys.argv[2]]("fixture")
+Path(sys.argv[3]).write_text(steps[0]["command"][-1].replace("$$", "$"))
+PY
+}
+
 echo "case: the replacement Darwin vet command vets the file under a negated tag"
 root=$(fixture vet-negated)
 mkdir -p "$root/.github/scripts" "$root/deep/module"
@@ -251,20 +270,7 @@ cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
 printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
 printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
 printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
-import ast
-import sys
-from pathlib import Path
-from types import SimpleNamespace
-source = ast.parse(Path(sys.argv[1]).read_text())
-function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "go_vet_darwin")
-steps = []
-scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_test": lambda **step: steps.append(step)}
-exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)
-scope["go_vet_darwin"]("fixture")
-command = steps[0]["command"]
-Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
-PY
+vet_command go_vet_darwin "$root/step.sh"
 status=0
 loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
 check "the actual vet command fails on the negated file" "$(is "$status" 1)"
