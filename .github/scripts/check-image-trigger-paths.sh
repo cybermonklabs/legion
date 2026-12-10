@@ -230,9 +230,12 @@ cd "$(dirname "$0")/../.."
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
+import ast
+import functools
 import json
 import posixpath
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -318,6 +321,88 @@ def step_files(job_name: str) -> set[str]:
         sources, _ = bazel_query(f'kind("source file", deps(//.github/ci/jobs:{job_name}_steps))')
         STEP_TARGETS[job_name] = source_paths(sources or [])
     return STEP_TARGETS[job_name]
+
+
+# The image target of a build that copies a directory whole may hold that directory by its
+# context_tree: bazel/tree-aggregates.sh writes one for each directory its CONTEXT_TREES names,
+# listing the context_files of every Bazel package under it, which are every file of the package
+# but those bazel/go/defs.bzl's CONTEXT_EXCLUDED matches. A package added under such a directory is
+# in no list until the script runs again, so the refusal of a file the target's data miss names the
+# script where the file is one that list can hold (data_remedy). Both lists are read from those two
+# files, which keep them.
+TREE_AGGREGATES = "bazel/tree-aggregates.sh"
+CONTEXT_RULES = "bazel/go/defs.bzl"
+
+
+def bash_array(text: str, name: str) -> list[str] | None:
+    """The words of the array `name=( ... )` that a line of the bash script `text` starts, as bash
+    splits them (quotes, comments), or None where no line assigns one or its words do not split."""
+    start = re.search(rf"^{name}=\(", text, re.M)
+    if start is None:
+        return None
+    words = []
+    try:
+        for word in shlex.shlex(text[start.end() :], posix=True, punctuation_chars="()"):
+            if word == ")":
+                return words
+            words.append(word)
+    except ValueError:  # a quote that does not close
+        return None
+    return None
+
+
+def starlark_strings(text: str, name: str) -> list[str] | None:
+    """The list of strings a top-level `name = [...]` of the Starlark file `text` assigns, or None
+    where the file does not parse as Python's grammar reads it or assigns no such list."""
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    for node in module.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in node.targets
+        ):
+            try:
+                value = ast.literal_eval(node.value)
+            except (TypeError, ValueError):
+                return None
+            if isinstance(value, list) and all(isinstance(each, str) for each in value):
+                return value
+            return None
+    return None
+
+
+@functools.cache
+def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
+    """(the directories CONTEXT_TREES names, CONTEXT_EXCLUDED's patterns as regexes), or None where
+    either file or either list is missing, which leaves every refusal its remedy of the data."""
+    try:
+        trees = bash_array(Path(TREE_AGGREGATES).read_text(), "CONTEXT_TREES")
+        excluded = starlark_strings(Path(CONTEXT_RULES).read_text(), "CONTEXT_EXCLUDED")
+    except OSError:
+        return None
+    if trees is None or excluded is None:
+        return None
+    return trees, [glob_regex(pattern) for pattern in excluded]
+
+
+def data_remedy(path: str) -> str:
+    """The remedy of a refusal for `path`, a file an image target's data miss: the script for a file
+    under a context tree that context_files hold, its path below the tree matched against
+    CONTEXT_EXCLUDED, and the data alone for any other."""
+    remedy = "add it to that target's data"
+    lists = context_trees()
+    if lists is None:
+        return remedy
+    trees, excluded = lists
+    tree = next((each for each in trees if path.startswith(f"{each}/")), None)
+    if tree is None or any(regex.fullmatch(path[len(tree) + 1 :]) for regex in excluded):
+        return remedy
+    return (
+        f"{path} is under {tree}, whose context_tree lists the context_files of every Bazel package "
+        f"under it: for a file of a package that list does not hold yet, run {TREE_AGGREGATES}, and "
+        f"add any other such file to that target's data"
+    )
 
 
 class Selected:
@@ -2000,7 +2085,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                     f"::error file={label.split()[0]}::{label} does not cover {name}: "
                     f"{uncovered[0]}{more} built into the image and no source file of the data of "
                     f"{', '.join(image[0])}, the build's image target, so a commit touching only that "
-                    f"reaches no target of the job and builds no image; add it to that target's data"
+                    f"reaches no target of the job and builds no image; {data_remedy(uncovered[0])}"
                 )
             else:
                 problems.append(

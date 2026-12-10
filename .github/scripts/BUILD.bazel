@@ -221,7 +221,8 @@ harness_test(
     ],
 )
 
-# Job test: the image trigger path check.
+# Job test: the image trigger path check. Its fixtures link the two files the check reads its
+# context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
 harness_test(
     name = "check_image_trigger_paths_test",
     src = "check-image-trigger-paths.test.sh",
@@ -230,6 +231,8 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:tree-aggregates.sh",
+        "//bazel/go:defs.bzl",
     ],
 )
 

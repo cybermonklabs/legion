@@ -31,11 +31,15 @@ fixture() {
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel" "$root/docker" \
+  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel/go" "$root/docker" \
     "$root/packages/app/src/deep" "$root/packages/app/dist" "$root/packages/other"
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+  # The two files the check reads its context trees from: CONTEXT_TREES of tree-aggregates.sh and
+  # CONTEXT_EXCLUDED of defs.bzl, linked as they stand.
+  ln -s "$script_dir/../../bazel/tree-aggregates.sh" "$root/bazel/tree-aggregates.sh"
+  ln -s "$script_dir/../../bazel/go/defs.bzl" "$root/bazel/go/defs.bzl"
   echo '{}' > "$root/package.json"
   echo 'export {};' > "$root/packages/app/src/index.ts"
   echo 'export {};' > "$root/packages/app/src/deep/nested.ts"
@@ -112,6 +116,9 @@ run_check() {
   status=$?
   set -e
 }
+
+# has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
+has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 drop_path() {
   local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
@@ -2965,7 +2972,162 @@ ci_router "$root"
 undeclare "$root" .dockerignore
 run_check "$root"
 check "an input the image target does not declare fails" "$(is "$status" 1)"
-check "  and names it under the merge group's trigger, the target and the remedy" "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover .dockerignore: .dockerignore is built into the image and no source file of the data of //:image, the build.s image target, .*add it to that target.s data')"
+check "  and names it under the merge group's trigger, the target and the remedy" \
+  "$(has_line "$out" "::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover .dockerignore: .dockerignore is built into the image and no source file of the data of //:image, the build's image target, so a commit touching only that reaches no target of the job and builds no image; add it to that target's data")"
+
+echo "case: a file under a directory whose context_tree the image target holds names bazel/tree-aggregates.sh"
+# bazel/tree-aggregates.sh writes the context_tree of each directory its CONTEXT_TREES names, the
+# context_files of every Bazel package under it, and the worker image's target holds those lists:
+# a package added under such a directory is in no list until the script runs again. A file that
+# context_files leave out (bazel/go/defs.bzl's CONTEXT_EXCLUDED: a Go test file, testdata) is in no
+# list whatever the script writes, so its refusal keeps the one remedy of the target's data, as the
+# refusal of a file outside every such directory does (the case above). The check reads both lists
+# from those two files, which every fixture links but the ones that replace them. The rows are
+# plan.md's decision table, rows 2 to 10; row 6 is the case above.
+# copied_file <root> <directory> <path>...: the Dockerfile's web stage copies <directory>, on its
+# line 3, and the tree holds each <path>, which the stand-in's data do not hold.
+copied_file() {
+  local root=$1 directory=$2
+  shift 2
+  sed -i "s|^COPY package.json ./\$|&\nCOPY $directory $directory|" "$root/docker/Dockerfile"
+  for path in "$@"; do
+    mkdir -p "$(dirname "$root/$path")"
+    echo 'package tool' > "$root/$path"
+  done
+}
+# set_source <root> <path> <how>: leaves the linked source <path> as it is (real), takes it away
+# (absent), puts an empty directory in its place (unreadable), or writes <how> in its place.
+set_source() {
+  case $3 in
+    real) ;;
+    absent) rm -f "$1/$2" ;;
+    unreadable) rm -f "$1/$2" && mkdir "$1/$2" ;;
+    *) rm -f "$1/$2" && printf '%s' "$3" > "$1/$2" ;;
+  esac
+}
+# refusal <directory> <what is built> <remedy>: the whole line that refuses <what is built>, the
+# files of copied_file's <directory> the message names, under ci_router's merge-group trigger.
+refusal() {
+  printf '%s' "::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover $1 (docker/Dockerfile${colon}3): $2 built into the image and no source file of the data of //:image, the build's image target, so a commit touching only that reaches no target of the job and builds no image; $3"
+}
+# tree_remedy <path> <tree>: the remedy for <path>, a file context_files hold under <tree>.
+tree_remedy() {
+  printf '%s' "$1 is under $2, whose context_tree lists the context_files of every Bazel package under it: for a file of a package that list does not hold yet, run bazel/tree-aggregates.sh, and add any other such file to that target's data"
+}
+data_remedy="add it to that target's data"
+
+root=$(fixture bazel-undeclared-context-tree)
+ci_router "$root"
+copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+run_check "$root"
+check "a file under a context tree that the image target's data do not hold fails" "$(is "$status" 1)"
+check "  naming bazel/tree-aggregates.sh for a package the context_tree does not list yet, and the target's data for any other file" \
+  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$(tree_remedy packages/daemon/newpkg/main.go packages/daemon)")")"
+
+root=$(fixture bazel-undeclared-context-tree-not-go)
+ci_router "$root"
+copied_file "$root" packages/pi-legion packages/pi-legion/src/new.ts
+run_check "$root"
+check "a file that is not Go under another context tree fails" "$(is "$status" 1)"
+check "  naming bazel/tree-aggregates.sh too" \
+  "$(has_line "$out" "$(refusal packages/pi-legion 'packages/pi-legion/src/new.ts is' "$(tree_remedy packages/pi-legion/src/new.ts packages/pi-legion)")")"
+
+root=$(fixture bazel-undeclared-context-tree-test-file)
+ci_router "$root"
+copied_file "$root" packages/daemon packages/daemon/newpkg/main_test.go
+run_check "$root"
+check "a Go test file under a context tree, which the .dockerignore keeps, fails" "$(is "$status" 1)"
+check "  with the target's data as its one remedy" \
+  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main_test.go is' "$data_remedy")")"
+
+for row in "packages/daemon packages/daemon/testdata/a" "packages/envoy packages/envoy/x/testdata/a.json"; do
+  read -r tree testdata <<<"$row"
+  root=$(fixture "bazel-undeclared-context-tree-testdata-${testdata//\//-}")
+  ci_router "$root"
+  copied_file "$root" "$tree" "$testdata"
+  run_check "$root"
+  check "a testdata file under a context tree, $testdata, which the .dockerignore keeps, fails" "$(is "$status" 1)"
+  check "  with the target's data as its one remedy" \
+    "$(has_line "$out" "$(refusal "$tree" "$testdata is" "$data_remedy")")"
+done
+
+for prefixed in packages/envoy-client/x.go packages/daemonx/a; do
+  root=$(fixture "bazel-undeclared-context-tree-prefix-${prefixed//\//-}")
+  ci_router "$root"
+  copied_file "$root" "${prefixed%/*}" "$prefixed"
+  run_check "$root"
+  check "a file whose path starts with a context tree's name but not its directory, $prefixed, fails" "$(is "$status" 1)"
+  check "  with the target's data as its one remedy" \
+    "$(has_line "$out" "$(refusal "${prefixed%/*}" "$prefixed is" "$data_remedy")")"
+done
+
+# Several files of one COPY: the message names the first the walk lists (workflow_paths.walk), which
+# takes the last subdirectory of a directory first, so packages/other's readme.md comes before
+# packages/daemon's files, and they before a file of packages/app.
+root=$(fixture bazel-undeclared-context-tree-several)
+ci_router "$root"
+copied_file "$root" packages packages/daemon/newpkg/main.go packages/app/extra.md
+declare_also "$root" packages/other/readme.md
+run_check "$root"
+check "several files, the first under a context tree and a later one outside every such tree, fail" "$(is "$status" 1)"
+check "  with the remedy of the file the message names, one context_files hold" \
+  "$(has_line "$out" "$(refusal packages 'packages/daemon/newpkg/main.go and 1 more are' "$(tree_remedy packages/daemon/newpkg/main.go packages/daemon)")")"
+
+root=$(fixture bazel-undeclared-context-tree-several-outside-first)
+ci_router "$root"
+copied_file "$root" packages packages/daemon/newpkg/main.go
+run_check "$root"
+check "several files, the first outside every context tree and a later one under one, fail" "$(is "$status" 1)"
+check "  with the remedy of the file the message names, which is outside" \
+  "$(has_line "$out" "$(refusal packages 'packages/other/readme.md and 1 more are' "$data_remedy")")"
+
+root=$(fixture context-tree-path-trigger)
+copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+run_check "$root"
+check "a file under a context tree that a path trigger leaves out fails" "$(is "$status" 1)"
+check "  with that trigger's remedy alone, since no image target holds the build" \
+  "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile${colon}3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+
+# Where the check cannot read either list, the refusal keeps the remedy of the target's data, and the
+# whole output is that of the run with neither file.
+# unread_lists <fixture> <what> <tree-aggregates.sh> <defs.bzl>: row 1's file, with each source as
+# set_source leaves it.
+unread_lists() {
+  local root
+  root=$(fixture "$1")
+  ci_router "$root"
+  copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+  set_source "$root" bazel/tree-aggregates.sh "$3"
+  set_source "$root" bazel/go/defs.bzl "$4"
+  run_check "$root"
+  check "$2: a file under a context tree fails" "$(is "$status" 1)"
+  check "  with the target's data as its one remedy" \
+    "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_remedy")")"
+}
+unread_lists context-lists-neither "with neither source file" absent absent
+neither=$out
+check "  and no other problem" "$(has_line "$out" '::error::1 image trigger problem(s)')"
+while IFS='|' read -r name what trees rules <&3; do
+  unread_lists "context-lists-$name" "$what" "$(printf '%b' "$trees")" "$(printf '%b' "$rules")"
+  check "  and the output of the run with neither file" "$(is "$out" "$neither")"
+done 3<<'ROWS'
+no-trees-file|with no bazel/tree-aggregates.sh|absent|real
+no-trees-assignment|with no CONTEXT_TREES assignment|TREES=(\n  packages/daemon\n)\n|real
+unreadable-trees|with bazel/tree-aggregates.sh unreadable|unreadable|real
+no-rules-file|with no bazel/go/defs.bzl|real|absent
+no-rules-assignment|with no CONTEXT_EXCLUDED assignment|real|EXCLUDED = ["**/*_test.go"]\n
+unreadable-rules|with bazel/go/defs.bzl unreadable|real|unreadable
+empty-trees|with CONTEXT_TREES=(), which names no directory|CONTEXT_TREES=()\n|real
+ROWS
+
+root=$(fixture bazel-undeclared-context-tree-nothing-excluded)
+ci_router "$root"
+copied_file "$root" packages/daemon packages/daemon/newpkg/main_test.go
+set_source "$root" bazel/go/defs.bzl $'CONTEXT_EXCLUDED = []\n'
+run_check "$root"
+check "with CONTEXT_EXCLUDED = [], a Go test file under a context tree fails" "$(is "$status" 1)"
+check "  naming bazel/tree-aggregates.sh, since context_files then hold it" \
+  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main_test.go is' "$(tree_remedy packages/daemon/newpkg/main_test.go packages/daemon)")")"
 
 root=$(fixture bazel-no-target)
 ci_router "$root"
