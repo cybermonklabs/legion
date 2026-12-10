@@ -1556,17 +1556,20 @@ effective_repo() {
   echo "$root"
 }
 
-# run_effective <root> [env...]: the effective verb after run_select (and answer_again), with the
-# inputs plan and answer read, the stand-in Bazel, and no GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT but as
+# run_effective <root> [env...] [-- effective args...]: the effective verb after run_select
+# (and answer_again), with their inputs, the stand-in Bazel, and no GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT but as
 # given. Sets effective_status, effective_out (its output) and effective (effective.json's path).
 run_effective() {
   local root=$1
   shift
+  local -a given=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do given+=("$1"); shift; done
+  [ "$#" -eq 0 ] || shift
   effective_status=0
-  effective_out=$(cd "$root" && env -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT BASE="$(git rev-parse base)" "$@" \
+  effective_out=$(cd "$root" && env -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT BASE="$(git rev-parse base)" "${given[@]}" \
     EVENT_FIELDS="$root.run/event-fields.json" BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" \
     STUB_TESTS="$testdata/tests.txt" BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached" \
-    "$select_script" effective 2>&1) || effective_status=$?
+    "$select_script" effective "$@" 2>&1) || effective_status=$?
   effective="$root.run/select/effective.json"
 }
 # pair <job>: that job's one pair in effective.json.
@@ -1711,6 +1714,46 @@ check "  its env reads steps.service-address: null and unresolved, so its forwar
     '[null,true,{"DISPATCH_TEST_DATABASE_URL":"unresolved","HOME":"inherited"}]')"
 check "  so it is not complete, while lint's pair, which reads no such fact, is" \
   "$(is "$(jq -c .complete <<<"$memory")/$(jq -c '.pairs[] | select(.job == "lint") | .complete' "$work/effective-local.json")" false/true)"
+
+echo "case: effective resolves runner.temp only when its caller supplies --runner-temp"
+effective_called "$root" lint lint //tools/... <<'YAML'
+      - name: Check a report under runner.temp
+        env:
+          CHECK_CLASS: quality
+          OUT: ${{ runner.temp }}/report
+        run: echo "$OUT"
+      - uses: ./.github/actions/bazel-test
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        with:
+          job: lint
+          unit: lint
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+YAML
+run_effective "$root"
+check "without --runner-temp the step env stays unresolved and the pair incomplete" \
+  "$(is "$effective_status/$(pair lint | jq -c '[.env.step.GOCACHE, .unresolved, .complete]')" '0/[null,["env.step.GOCACHE"],false]')"
+check "without --runner-temp the decision has no runner context" \
+  "$(is "$(jq '.decision | has("runner")' "$effective")" false)"
+run_effective "$root" -- --runner-temp '/some/dir with spaces'
+check "--runner-temp resolves the step env and makes its pair complete" \
+  "$(is "$effective_status/$(pair lint | jq -c '[.env.step.GOCACHE, .unresolved, .complete]')" '0/["/some/dir with spaces/go-build-darwin",[],true]')"
+check "--runner-temp is recorded in the decision" \
+  "$(is "$(jq -c '.decision.runner' "$effective")" '{"temp":"/some/dir with spaces"}')"
+check "the same runner context resolves marked plain steps" \
+  "$(is "$(jq -c '.plain_checks.lint.runs[0].steps[0] | [.env.OUT, .unresolved]' "$effective")" '["/some/dir with spaces/report",[]]')"
+for invalid in '' '${{ runner.temp }}'; do
+  run_effective "$root" -- --runner-temp "$invalid"
+  check "effective refuses an empty or unresolved runner directory through Failed" \
+    "$(is "$effective_status/$(contains "$effective_out" '^::error::bazel-select effective: --runner-temp requires')" 1/true)"
+done
+run_effective "$root" -- --unknown-option
+check "effective refuses unknown arguments through Failed" \
+  "$(is "$effective_status/$(contains "$effective_out" '^::error::bazel-select effective: unrecognized arguments: --unknown-option$')" 1/true)"
+run_effective "$root" -- --runner-temp
+check "effective refuses a missing runner directory through Failed" \
+  "$(is "$effective_status/$(contains "$effective_out" '^::error::bazel-select effective: argument --runner-temp: expected one argument$')" 1/true)"
 
 echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file, and fails a leg whose download failed while changes succeeded"
 # .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository

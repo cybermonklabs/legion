@@ -21,16 +21,17 @@
 #   plan                   with BASE and HEAD, or in the no-base mode with NO_BASE_REASON;
 #   bazel/affected.sh B H  in the plan's query mode, with H's bazel-diff;
 #   answer                 with OUTCOMES, as the select step runs it;
-#   effective              what CI runs on that answer, effective.json.
+#   effective --runner-temp <private dir>   what CI runs on that answer, effective.json.
 # A selection that fails, fails open (selector_failed) or answers for another head, base or event
 # is incomplete, and no check runs.
 #
-# The checks. Those that run are the quality checks of effective.json's pairs that are admitted and
-# complete: each bazel-test step CI runs on this answer, on its leg, the bazel-test steps of the
-# jobs CI runs on every change (always_run) among them. Of a test pair's targets only those tagged
-# quality run, the tag of a test target that is a quality check, and of those none also tagged
-# requires-docker, a quality check that runs Docker: one `bazel query --output=streamed_jsonproto`
-# of every test target of those pairs gives each target's tags. A target with no quality tag prints
+# The checks. Resolve the selected test targets' tags before requiring their pair's admission or
+# invocation: only a pair with a runnable quality target needs those facts. Each bazel-test step
+# CI runs on this answer, on its leg, is read, the jobs CI runs on every change (always_run) among
+# them. Only targets tagged quality run, the tag of a test target that is a quality check, and of
+# those none also tagged requires-docker, a quality check that runs Docker: one
+# `bazel query --output=streamed_jsonproto` gives every selected test target's tags.
+# A target with no quality tag prints
 # `prepush <H>: CI/builds work: <label> (<job>/<unit> leg <n>: no quality tag)` and changes no
 # verdict: CI and the builds run it. A quality check tagged requires-docker prints
 # `prepush <H>: not run here: <label> (<job>/<unit> leg <n>: needs Docker ...)`, and the verdict
@@ -50,7 +51,7 @@
 # target, so it does not run here either: each such step of a job CI runs on this answer prints
 # `prepush <H>: not run here: <job>/<step name> (<why>)`, and the commit's verdict is incomplete
 # while any such step remains. A step without the mark only prepares a run, and prints nothing. A
-# pair CI runs whose invocation or admission this run cannot read is incomplete, with its reason,
+# runnable pair whose invocation or admission this run cannot read is incomplete, with its reason,
 # and so is a query of the tags that fails or leaves out a target, after which no test pair runs.
 #
 # Bazel. Bazel and bazelisk are H's pins, installed by H's .github/actions/setup-bazel/bootstrap.sh
@@ -82,9 +83,12 @@
 # <that directory>/native-failures) receives each group's native failure records, which the
 # follower writes to <that directory>/groups/<n>/native-failures as each check fails and this
 # script then joins into it; PREPUSH_EVIDENCE_DIR (default <cache>/evidence/<H>/prepush.<random>)
-# receives each group's native files (bep.json, profile.json.gz, execution-log.binpb.zst,
-# verdict.json), the selection's files (select/) and bazel-diff's (affected/). Nothing else of the
-# caller's environment chooses anything: every GITHUB_*, ACTIONS_*, RUNNER_*, CI and each variable
+# receives head, the selection's files (select/) and bazel-diff's (affected/) before execution,
+# then each group's native files (bep.json, profile.json.gz, execution-log.binpb.zst, verdict.json),
+# argv and targets by atomic directory rename as that group ends. The final copy also retains an
+# interrupted group's files. runner.temp is this run's private runner-temp directory, supplied
+# to the evaluator, not exported as RUNNER_TEMP. Nothing else of the caller's environment chooses
+# anything: every GITHUB_*, ACTIONS_*, RUNNER_*, CI and each variable
 # the selection, the bazel-test action or this script reads as an input is taken out first. When
 # it ends it removes its worktree and its directory, unless a native failure record there may not
 # yet be joined into the marker (an interruption), where it leaves the directory and says so.
@@ -364,8 +368,8 @@ def aggregate():
         aggregated.add(path)
 
 
-def select(verb, output=None):
-    return run(["bash", workspace / "bazel/bazel-select.sh", *verb.split()], output=output)
+def select(*arguments, output=None):
+    return run(["bash", workspace / "bazel/bazel-select.sh", *arguments], output=output)
 
 
 def bootstrap(with_diff):
@@ -472,12 +476,9 @@ def tags_of(labels):
 
 
 def groups_of(record):
-    """The groups of checks CI runs on this answer, from effective.json: each admitted, complete
-    pair's labels, grouped by invocation inputs and environment, a test pair's those tagged
-    quality and not requires-docker alone. A pair CI runs whose admission or invocation this run
-    cannot read is incomplete; a pair CI does not run is counted, not run; a test target without
-    the quality tag is named as CI's and the builds' work, and a quality check tagged
-    requires-docker as not run here, which is incomplete."""
+    """Group runnable checks by invocation and environment after querying the selected tests' tags.
+    Untagged targets need no admission or invocation; Docker quality checks remain incomplete.
+    A runnable or unreadable pair needs all CI admission and invocation facts."""
     if type(record.get("schema")) is not int or record["schema"] != 1:
         raise ValueError("H's effective.json has a schema this script does not read")
     decision = record["decision"]
@@ -495,13 +496,51 @@ def groups_of(record):
     if not isinstance(pairs, list):
         raise ValueError("H's effective.json holds no list of pairs")
     held = unknown = 0
-    runnable = []
+    grouped, needs_docker = {}, set()
     go_environments = {}
+    tags = tags_of(sorted({label for pair in pairs if pair.get("admitted") is not False
+                           and (pair.get("inputs") or {}).get("command") == "test"
+                           and isinstance(pair.get("labels"), list)
+                           and all(isinstance(label, str) and label for label in pair["labels"])
+                           and "labels" not in (pair.get("unresolved") or [])
+                           for label in pair["labels"]}))
     for pair in pairs:
         name = f"{pair['job']}/{pair['unit']} leg {pair.get('leg')}"
         admitted = pair.get("admitted")
         if admitted is False:
             held += 1
+            continue
+        inputs = pair.get("inputs") or {}
+        labels = pair.get("labels")
+        unresolved = pair.get("unresolved") or []
+        readable_labels = (isinstance(labels, list)
+                           and all(isinstance(label, str) and label for label in labels)
+                           and "labels" not in unresolved)
+        if inputs.get("command") == "test" and readable_labels:
+            if not labels:
+                say(f"{name}: its leg takes no target ({pair.get('why') or pair.get('source')})")
+                continue
+            if tags is None:
+                if admitted is not True:
+                    unknown += 1
+                continue
+            here = []
+            for label in labels:
+                if QUALITY_TAG not in tags[label]:
+                    print(f"prepush {head}: CI/builds work: {label} ({name}: no quality tag)", file=sys.stderr, flush=True)
+                elif DOCKER_TAG in tags[label]:
+                    needs_docker.add(label)
+                    print(f"prepush {head}: not run here: {label} ({name}: needs Docker, as its tag {DOCKER_TAG} says, "
+                          "until a native target replaces it)", file=sys.stderr, flush=True)
+                else:
+                    here.append(label)
+            if not here:
+                say(f"{name}: no target of its leg runs here")
+                continue
+            labels = here
+        elif (labels == [] and readable_labels and pair.get("source") is not None
+              and inputs.get("command") == "build"):
+            say(f"{name}: its leg takes no target ({pair.get('why') or pair.get('source')})")
             continue
         if admitted is not True:
             unknown += 1
@@ -509,17 +548,15 @@ def groups_of(record):
             missing(f"{name}: whether CI runs it cannot be read on this run: {'; '.join(map(str, why))}")
             continue
         if pair.get("complete") is not True:
-            missing(f"{name}: CI runs it, and its invocation is not known here: unresolved {pair.get('unresolved')}"
-                    f"{'; ' + pair['why'] if pair.get('why') else ''}")
+            missing(f"{name}: CI runs it, and its invocation is not known here: unresolved {pair.get('unresolved')}; "
+                    f"inputs {inputs}{'; ' + pair['why'] if pair.get('why') else ''}")
             continue
-        labels = pair.get("labels")
         if not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels):
             missing(f"{name}: its targets are not a list of labels")
             continue
         if not labels:
             say(f"{name}: its leg takes no target ({pair.get('why') or pair.get('source')})")
             continue
-        inputs = pair["inputs"]
         if not words(inputs["startup-flags"]) or not words(inputs["flags"]):
             missing(f"{name}: its flags cannot round-trip through the invocation verb without changing its argv")
             continue
@@ -560,36 +597,14 @@ def groups_of(record):
             missing(f"{name}: no test runtime identity (the runtime-id verb's) for its workflow")
             continue
         started["LEGION_TEST_RUNTIME_ID"] = runtime
-        runnable.append((name, inputs, started, labels))
-    say(f"CI's bazel-test steps on this answer: {len(pairs)} on their legs; {len(pairs) - held - unknown} admitted, "
-        f"{held} not admitted (CI does not run them on this run), {unknown} whose admission this run cannot read")
-    tags = tags_of(sorted({label for _, inputs, _, labels in runnable if inputs["command"] == "test"
-                           for label in labels}))
-    grouped, needs_docker = {}, set()
-    for name, inputs, started, labels in runnable:
-        if inputs["command"] == "test":
-            if tags is None:
-                continue
-            here = []
-            for label in labels:
-                if QUALITY_TAG not in tags[label]:
-                    print(f"prepush {head}: CI/builds work: {label} ({name}: no quality tag)", file=sys.stderr, flush=True)
-                elif DOCKER_TAG in tags[label]:
-                    needs_docker.add(label)
-                    print(f"prepush {head}: not run here: {label} ({name}: needs Docker, as its tag {DOCKER_TAG} says, "
-                          "until a native target replaces it)", file=sys.stderr, flush=True)
-                else:
-                    here.append(label)
-            if not here:
-                # No Bazel command: one would find no test target to run (exit 4), and a pair that
-                # runs nothing passes nothing.
-                say(f"{name}: no target of its leg runs here")
-                continue
-            labels = here
         key = json.dumps([inputs, started], sort_keys=True)
         group = grouped.setdefault(key, {"inputs": inputs, "env": started, "labels": [], "names": []})
         group["labels"].extend(label for label in labels if label not in group["labels"])
         group["names"].append(name)
+    say(f"CI's bazel-test steps on this answer: {len(pairs)} on their legs; "
+        f"{sum(pair.get('admitted') is True for pair in pairs)} admitted, "
+        f"{held} not admitted (CI does not run them on this run), "
+        f"{unknown} runnable or unreadable pairs whose admission this run cannot read")
     if needs_docker:
         missing(f"{len(needs_docker)} selected quality check(s) that run Docker are not run here")
     return list(grouped.values())
@@ -670,6 +685,27 @@ def native_reader():
     return reader
 
 
+def preserve_selection():
+    for name in ("select", "affected"):
+        source, target = scratch / name, evidence / name
+        if source.exists() and not target.exists():
+            shutil.copytree(source, target)
+    if not (evidence / "head").exists():
+        shutil.copy2(scratch / "head", evidence / "head")
+
+
+def preserve_group(directory):
+    groups = evidence / "groups"
+    groups.mkdir(exist_ok=True)
+    target = groups / directory.name
+    if not target.exists():
+        temporary = groups / f".{directory.name}.tmp"
+        if temporary.exists():
+            shutil.rmtree(temporary)
+        shutil.copytree(directory, temporary)
+        os.rename(temporary, target)
+
+
 def execute(groups):
     global failed
     reader = native_reader()
@@ -705,6 +741,7 @@ def execute(groups):
         if status or not raw.endswith(b"\0"):
             missing(f"group {number}: the invocation verb gave no argv (exit {status})")
             say(f"group {number}: INCOMPLETE")
+            preserve_group(directory)
             continue
         argv = [os.fsdecode(word) for word in raw.split(b"\0")[:-1]]
         # A regular, stable inode exists before the native follower starts. H's bootstrap installs
@@ -752,12 +789,13 @@ def execute(groups):
         for gap in gaps:
             missing(f"group {number}: {gap}")
         say(f"group {number}: {'FAIL' if group_failed else 'INCOMPLETE' if gaps else 'PASS'}")
+        preserve_group(directory)
 
 
 def main():
     cache.mkdir(parents=True, exist_ok=True)
     with open(env["EVENT_FIELDS"], "wb") as output:
-        event_status = select("event-fields --local", output=output)
+        event_status = select("event-fields", "--local", output=output)
     plan_status = select("plan") if event_status == 0 else None
     plan = json.loads((select_dir / "plan.json").read_text()) if plan_status == 0 else {}
     mode = plan.get("mode")
@@ -776,7 +814,10 @@ def main():
             missing(f"bazel/affected.sh exited {affected_status}")
     env["OUTCOMES"] = f"plan={'success' if plan_status == 0 else 'failure'} setup={setup} affected={affected}"
     answer_status = select("answer") if event_status == 0 else None
-    effective_status = select("effective") if answer_status == 0 and tool_root is not None else None
+    runner_temp = scratch / "runner-temp"
+    runner_temp.mkdir()
+    effective_status = (select("effective", "--runner-temp", str(runner_temp))
+                        if answer_status == 0 and tool_root is not None else None)
     if event_status or plan_status or answer_status or effective_status != 0:
         missing(f"H's selection did not complete: event-fields exited {event_status}, plan {plan_status}, "
                 f"answer {answer_status}, effective {effective_status}")
@@ -784,6 +825,8 @@ def main():
     record = json.loads((select_dir / "effective.json").read_text())
     groups = groups_of(record)
     plain_steps(record)
+    evidence.mkdir(parents=True, exist_ok=False)
+    preserve_selection()
     if groups:
         execute(groups)
     else:
@@ -809,16 +852,15 @@ finally:
             keep_scratch()
             missing(f"native failure aggregation failed: {error}")
     try:
-        evidence.mkdir(parents=True, exist_ok=False)
-        for name in ("groups", "select", "affected"):
-            source = scratch / name
-            if source.exists():
-                shutil.copytree(source, evidence / name)
-        shutil.copy2(scratch / "head", evidence / "head")
-        say(f"native evidence: {evidence}")
+        evidence.mkdir(parents=True, exist_ok=True)
+        preserve_selection()
+        for directory in sorted((scratch / "groups").iterdir()):
+            if directory.is_dir():
+                preserve_group(directory)
     except OSError as error:
         keep_scratch()
         missing(f"native evidence could not be retained: {error}; left {scratch}")
+    say(f"native evidence: {evidence}")
 if not interrupted:
     say("FAIL" if failed else "INCOMPLETE" if incomplete else "PASS")
 sys.exit(1 if failed else 3 if incomplete or interrupted else 0)
