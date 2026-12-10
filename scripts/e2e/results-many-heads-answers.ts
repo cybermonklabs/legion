@@ -375,6 +375,9 @@ export interface FailedDiscoveryRule {
   readonly commits: ReadonlySet<string>;
   /** The repositories whose discoveries the cell's faults fail. */
   readonly repos: ReadonlySet<string>;
+  /** The repository the main issue resolves to, which every recorded result that is not of a
+   *  linked repository is of (manifest.own). */
+  readonly own: string;
   /** The repository of each recorded result of a linked repository, by the result's id. */
   readonly linkedResults: ReadonlyMap<string, string>;
   /** The checks whose subjects the cell's faults may move (a CI-proved check whose runs a held
@@ -390,12 +393,14 @@ export interface FailedDiscoveryRule {
  *  `read_failed`; every other result of a check holding one that the oracle places at no basis
  *  reads the same; a result the oracle places at a basis stays there; each `before_merge` check
  *  reads its pass `unknown` for `read_failed`, whatever it read before, since the failed discovery
- *  could extend the heads it needs; each subject the read still names keeps the oracle's answer
- *  for it; and every other check answers as the oracle does. A result of a `before_merge` check
- *  that reads `unknown` for `read_failed` names a repository (`commit_stands.repo`, which a client
- *  prints as the repository whose read did not answer) only where it is of a linked repository
- *  whose discovery the cell fails (`rule.repos`), and then names that repository: a result of a
- *  linked repository whose discoveries all answered, or of the own repository, names none. */
+ *  could extend the heads it needs; and each subject the read still names keeps the oracle's
+ *  answer for it. An `after_merge` or `default_branch` check is held by branchCheckProblems where
+ *  the faults reach only discoveries (`rule.looseBranchChecks` false), and else may read its pass
+ *  not known or answer as the oracle does. A result that reads `unknown` for `read_failed` names
+ *  a repository (`commit_stands.repo`, which a client prints as the repository whose read did not
+ *  answer) only where it is of a linked repository whose discovery the cell fails (`rule.repos`),
+ *  and then names that repository: a result of a linked repository whose discoveries all
+ *  answered, or of the own repository, names none (namingProblems). */
 export function failedDiscoveryProblems(
   answer: JsonValue,
   oracle: JsonValue,
@@ -417,7 +422,11 @@ export function failedDiscoveryProblems(
     );
     const results = objectsOf(check.results);
     if (check.when !== "before_merge") {
-      const loose = rule.looseBranchChecks && passOf(check).startsWith("unknown");
+      if (!rule.looseBranchChecks) {
+        problems.push(...branchCheckProblems(check, before, oracleResults, rule));
+        continue;
+      }
+      const loose = passOf(check).startsWith("unknown");
       if (!loose && passOf(check) !== passOf(before)) {
         problems.push(`${id}: a pass stands ${passOf(check)}, the oracle ${passOf(before)}`);
       }
@@ -450,16 +459,7 @@ export function failedDiscoveryProblems(
       const was = oracleResults.get(textOf(result.id));
       const stands = standsOf(result);
       const at = `${id}: the result at ${commit.slice(0, 12)}`;
-      if (stands === "unknown:read_failed") {
-        const named = textOf(objectOf(result.commit_stands).repo);
-        const linked = rule.linkedResults.get(textOf(result.id));
-        const want = linked !== undefined && rule.repos.has(linked) ? linked : "";
-        if (named !== want) {
-          problems.push(
-            `${at} stands unknown:read_failed naming ${named || "no repository"}, want ${want || "no repository"}, since the failed discoveries are of ${[...rule.repos].join(", ")}`
-          );
-        }
-      }
+      problems.push(...namingProblems(at, result, rule));
       if (rule.commits.has(commit)) {
         if (stands !== "unknown:read_failed")
           problems.push(`${at} stands ${stands}, want unknown:read_failed`);
@@ -480,6 +480,83 @@ export function failedDiscoveryProblems(
         problems.push(`${at} stands ${stands}, the oracle other_commit`);
       }
     }
+  }
+  return problems;
+}
+
+/** The problem with the repository a result that reads `unknown` for `read_failed` names, if
+ *  any: it names its linked repository where that repository's discovery failed (`rule.repos`),
+ *  and none where it is of the own repository or of a linked one whose discoveries all answered. */
+function namingProblems(at: string, result: JsonObject, rule: FailedDiscoveryRule): string[] {
+  if (standsOf(result) !== "unknown:read_failed") return [];
+  const named = textOf(objectOf(result.commit_stands).repo);
+  const linked = rule.linkedResults.get(textOf(result.id));
+  const want = linked !== undefined && rule.repos.has(linked) ? linked : "";
+  return named === want
+    ? []
+    : [
+        `${at} stands unknown:read_failed naming ${named || "no repository"}, want ${want || "no repository"}, since the failed discoveries are of ${[...rule.repos].join(", ")}`,
+      ];
+}
+
+/** What an `after_merge` or `default_branch` check must answer where the cell's faults reach only
+ *  discoveries of result commits. Every issue of the fixture holds a known merge, so a failed
+ *  discovery in a repository can change only that repository's merges: each result of a
+ *  repository in `rule.repos` (the linked repository the manifest records it under, else
+ *  `rule.own`) reads `unknown` for `read_failed`, naming its repository where it is linked and
+ *  none where it is the own one (namingProblems), and every other result stands as the oracle's
+ *  result of the same id does. The case of no known merge, where a failed discovery in any
+ *  repository leaves every result and the pass unknown while the check keeps its bases, is held by
+ *  the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown`, not by this proof.
+ *
+ *  The pass follows newestResultStands (packages/envoy/internal/dispatch/api/results_pass_stands.go),
+ *  which reads the results that count newest first, in the order the answer lists them, and lets
+ *  the first that is unknown or at a basis decide. A result counts as standingCommit there has it:
+ *  no retraction stands against it, it is counted, and the check's words have not moved since it
+ *  was recorded. Walking the answer's results that count, the first of a repository in
+ *  `rule.repos` makes the pass `unknown` for `not_placed`, and the first the oracle reads at a
+ *  basis or unknown makes it the oracle's pass; with neither, the oracle's pass stands. */
+function branchCheckProblems(
+  check: JsonObject,
+  before: JsonObject,
+  oracleResults: ReadonlyMap<string, JsonObject>,
+  rule: FailedDiscoveryRule
+): string[] {
+  const problems: string[] = [];
+  const id = textOf(check.block_id);
+  let want: string | undefined;
+  for (const result of objectsOf(check.results)) {
+    const at = `${id}: the result at ${textOf(result.commit_sha).slice(0, 12)}`;
+    const stands = standsOf(result);
+    const repo = rule.linkedResults.get(textOf(result.id)) ?? rule.own;
+    const was = oracleResults.get(textOf(result.id));
+    const oracleStands = was === undefined ? "" : standsOf(was);
+    const counts =
+      !isObject(result.retracted) &&
+      textOf(result.not_counted) === "" &&
+      result.check_words_moved === false;
+    if (rule.repos.has(repo)) {
+      if (counts) want ??= "unknown:not_placed";
+      problems.push(...namingProblems(at, result, rule));
+      if (stands !== "unknown:read_failed") {
+        problems.push(
+          `${at} stands ${stands}, want unknown:read_failed, since the discovery of ${repo} failed`
+        );
+      }
+      continue;
+    }
+    if (counts && (oracleStands === "at_basis" || oracleStands.startsWith("unknown"))) {
+      want ??= passOf(before);
+    }
+    if (was === undefined) problems.push(`${at}: the oracle holds no such result`);
+    else if (stands !== oracleStands)
+      problems.push(`${at} stands ${stands}, the oracle ${oracleStands}`);
+  }
+  want ??= passOf(before);
+  if (passOf(check) !== want) {
+    problems.push(
+      `${id}: a pass stands ${passOf(check)} (the oracle ${passOf(before)}), want ${want}`
+    );
   }
   return problems;
 }

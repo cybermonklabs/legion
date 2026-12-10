@@ -1187,11 +1187,13 @@ function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest)
 }
 
 /** What failedDiscoveryProblems holds a head read of a commit-pulls fault to: the commits whose
- *  discovery failed, the repositories those discoveries are of, the repository of each recorded
- *  result of a linked repository, and what else the fault may move. 5(a), 5(b) and 5(c) fail the
- *  commits their faults name, each of the own repository, and move nothing else. 5(b2) fails the
- *  commits its gate's hold refused (`held`, heldCommits), in each repository the fake serves under
- *  the installation the gate holds, and may move c-ci's subjects and a branch check's pass. The
+ *  discovery failed, the repositories those discoveries are of, the own repository, the repository
+ *  of each recorded result of a linked repository, and what else the fault may move. 5(a), 5(b)
+ *  and 5(c) fail the commits their faults name, each of the own repository, and move nothing but
+ *  what a failed discovery of the own repository moves: each `before_merge` check, and each own
+ *  result of a branch check with its pass (failedDiscoveryProblems). 5(b2) fails the commits its
+ *  gate's hold refused (`held`, heldCommits), in each repository the fake serves under the
+ *  installation the gate holds, and may move c-ci's subjects and a branch check's pass. The
  *  fake answers each repository under the installation its seed names (`installation_id`, from
  *  manifest.installations), mints each installation a token of its own, and the gate holds a
  *  request by the installation of the token it carries (fake-github.ts); the manifest gives each
@@ -1215,7 +1217,14 @@ function failedDiscoveryRuleOf(
         .filter(([, each]) => each === installation)
         .map(([repo]) => repo)
     );
-    return { commits: held, freeSubjects: ["c-ci"], linkedResults, looseBranchChecks: true, repos };
+    return {
+      commits: held,
+      freeSubjects: ["c-ci"],
+      linkedResults,
+      looseBranchChecks: true,
+      own: manifest.own,
+      repos,
+    };
   }
   const keys: readonly string[] =
     fault === "5c"
@@ -1228,6 +1237,7 @@ function failedDiscoveryRuleOf(
     freeSubjects: [],
     linkedResults,
     looseBranchChecks: false,
+    own: manifest.own,
     repos: new Set(keys.map((key) => key.slice(0, key.indexOf("@")))),
   };
 }
@@ -1721,6 +1731,34 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (value) => failedDiscoveryProblems(value, oracle ?? null, discoveryRule),
     (problem) =>
       misnamedRepo !== "" && problem.includes(`naming ${misnamedRepo}, want no repository`)
+  );
+  // 5(b)'s head answer with c-after's own result and pass put back to the oracle's: the failed
+  // discovery of the own repository could change that repository's merges, so a result of it
+  // that still stands at its basis is a pass the read could not know.
+  let ownAtBasis: JsonValue | undefined;
+  if (faulted !== undefined && oracle !== undefined) {
+    ownAtBasis = structuredClone(faulted);
+    const check = checksOfAnswer(ownAtBasis).find((each) => each.block_id === "c-after");
+    const was = checksOfAnswer(oracle).find((each) => each.block_id === "c-after");
+    if (check === undefined || was === undefined) ownAtBasis = undefined;
+    else {
+      const oracleResults = new Map(
+        objectsOf(was.results).map((result) => [textOf(result.id), result])
+      );
+      for (const result of objectsOf(check.results)) {
+        const stood = oracleResults.get(textOf(result.id));
+        if (stood !== undefined) result.commit_stands = structuredClone(stood.commit_stands);
+      }
+      check.pass_stands = structuredClone(was.pass_stands);
+    }
+  }
+  plant(
+    "c5b-head's answer with c-after's own result left at the oracle's at_basis under the own repository's failed discovery",
+    ownAtBasis,
+    (value) => failedDiscoveryProblems(value, oracle ?? null, discoveryRule),
+    (problem) =>
+      problem.startsWith("c-after: the result at ") &&
+      problem.endsWith(`want unknown:read_failed, since the discovery of ${manifest.own} failed`)
   );
   // 5h's head text with h-selectors' words replaced by the bare tally a released client prints.
   const wordsCell = loadCell("c5h-head");
