@@ -54,6 +54,8 @@ A run that ended before its last check with status 0 says so on the line before,
 After the PASS or FAIL line, the run's last, a run that exits on its own waits until the transcript's `tee` has written that line and every line before it ([`lib/transcript.sh`](./transcript.md#libtranscriptsh)'s `transcript_close`), and then exits with the status `run_verdict` gave.
 So a script that makes the run in a subshell, or in a shell of its own as [`plan-guidance.sh`](../plan-guidance.md#plan-guidancesh) makes its control, prints its own next line after all of the run's.
 A run that a signal ended does not wait, so there the script's next line can come before the run's last lines.
+The report that bash writes for a job that a signal ended, such as the `Hangup` line that a group HUP leaves for the proof's pipeline, never follows the PASS or FAIL line.
+bash writes that report at the end of the wait that reaps the job, and the exit trap's one wait after that line, its wait for the verdict subshell, writes its reports to `/dev/null` while the subshell writes the verdict to the run's stderr.
 
 | argument | is |
 | :--- | :--- |
