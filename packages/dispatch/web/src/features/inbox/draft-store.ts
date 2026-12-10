@@ -75,7 +75,7 @@ export interface DraftKind<D> {
   /** What else the entry keeps beside the words, as fields of its own: a build that knows no
    *  such field reads the entry's `text` as the draft and leaves the field, and an entry that
    *  build kept has none, which `parse` reads as it reads a field's absence. */
-  readonly fields?: (draft: D) => Readonly<Record<string, boolean | readonly string[]>>;
+  readonly fields?: (draft: D) => Readonly<Record<string, boolean | string | readonly string[]>>;
   /** The draft an entry holds - its `text`, and the entry, which holds the fields `fields`
    *  wrote - or undefined for an entry that holds none, which a load drops. */
   readonly parse: (text: string, entry: Readonly<Record<string, unknown>>) => D | undefined;

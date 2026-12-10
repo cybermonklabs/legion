@@ -280,6 +280,60 @@ for (const width of WIDTHS) {
     }
   });
 
+  test(`in the Inbox's reading column at ${width} px a stopped question back stays held across reload`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      let card = await openCard(page, "reading pane", seeded, seeded.askId, width);
+      const route = `**/api/v1/issues/${seeded.issueKey}/comments`;
+      await page.route(route, (request) => request.abort("failed"));
+      await card.getByRole("radio", { name: /^Run it first/ }).check();
+      await card.locator("[data-ask-answer]").fill("Which region?");
+      await card.getByRole("radio", { name: /^Run it first/ }).focus();
+      await page.keyboard.press("b");
+      const stop = page.getByRole("button", { name: "Stop trying" }).first();
+      await expect(stop).toBeVisible({ timeout: 55_000 });
+      await stop.click();
+      await expect(card.getByRole("alert")).toContainText(
+        "Dispatch has not confirmed your clarification"
+      );
+      await page.reload();
+      card = page.locator(`[data-ask-card="${seeded.askId}"] >> visible=true`).first();
+      await expect(card).toBeVisible();
+      const action = card.locator("[data-ask-action]");
+      const box = card.locator("[data-ask-answer]");
+      await expect(box).toHaveValue("Which region?");
+      await expect(action).toHaveText("Answer");
+      await expect(action).toHaveAttribute("aria-disabled", "true");
+      await expect(action).toHaveAccessibleDescription(
+        "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer."
+      );
+      await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      let answers = 0;
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+        )
+          answers += 1;
+      });
+      await action.click({ force: true });
+      await box.press("ControlOrMeta+Enter");
+      await expect.poll(async () => (await getAsk(seeded.askId)).ask.state).toBe("open");
+      expect(answers).toBe(0);
+      await page.unroute(route);
+      await card.getByRole("radio", { name: /^Run it first/ }).focus();
+      await page.keyboard.press("b");
+      await expectAskedBack(seeded.askId, "Which region?");
+    } finally {
+      await alice.close();
+    }
+  });
   // A kept answer is the reader's answer, its pick as well as its words. Its request is cut off in
   // the browser, so it never reaches Dispatch, and the page is reloaded: the page sends it again,
   // Dispatch refuses that send with a refusal that keeps the ask open, and Pending changes' Retry

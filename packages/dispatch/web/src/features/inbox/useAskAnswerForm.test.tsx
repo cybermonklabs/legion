@@ -1002,6 +1002,12 @@ for (const { name, open, pick, words } of [
       await user.keyboard(" now");
       const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
       expect(answer).not.toHaveAttribute("aria-disabled");
+      // Once the reader edits, returning to the same words is still their new answer, not the
+      // refused question back.
+      await user.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}");
+      expect(box).toHaveValue(words);
+      expect(answer).not.toHaveAttribute("aria-disabled");
+      await user.keyboard(" now");
       await user.click(answer);
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       expect(answerAsk.mock.calls[0]?.[1]).toEqual(
@@ -1055,6 +1061,77 @@ for (const { name, open, pick, words } of [
       expect(answerAsk).not.toHaveBeenCalled();
     } finally {
       act(() => writes.clear());
+      second.unmount();
+    }
+  });
+}
+
+for (const outcome of ["refused", "stopped"] as const) {
+  test(`a ${outcome} question back from b stays held after a reload with no kept write`, async () => {
+    answerDraftsSignedIn("alice");
+    const open = answeredAsk({ answer: null, state: "open" });
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const attempted = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockImplementation(() => attempted.promise);
+    const before = signedInClient();
+    if (outcome === "stopped") jest.useFakeTimers();
+    const user = outcome === "stopped" ? userOnFakeClock() : userEvent.setup();
+    const first = render(keyedPage(before, open));
+    try {
+      const card = within(await screen.findByTestId("ask-ask-1"));
+      const ship = await card.findByRole("radio", { name: "Ship" });
+      await user.click(ship);
+      await user.click(card.getByLabelText("Your answer"));
+      await user.paste("Which region?");
+      act(() => ship.focus());
+      await user.keyboard("b");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      if (outcome === "stopped") {
+        await tick(SEND_DEADLINE_MS);
+        await user.click(
+          within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" })
+        );
+      }
+      await act(async () => {
+        attempted.reject(
+          outcome === "stopped"
+            ? dropped()
+            : new ApiError(400, { error: "Dispatch refused this comment." })
+        );
+      });
+      if (outcome === "stopped") await tick(0);
+      await screen.findByRole("alert");
+    } finally {
+      first.unmount();
+      act(() => writesOf(before).clear());
+      if (outcome === "stopped") realClock();
+    }
+
+    reloadAnswerDrafts();
+    answerDraftsSignedIn("alice");
+    const client = signedInClient();
+    const second = render(keyedPage(client, open));
+    try {
+      const card = within(await screen.findByTestId("ask-ask-1"));
+      await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+      expect(card.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
+        "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer."
+      );
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      const resent = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => resent.promise);
+      act(() => card.getByRole("radio", { name: "Ship" }).focus());
+      await userEvent.setup().keyboard("b");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: "Which region?" });
+      await act(async () => resent.reject(new ApiError(400, { error: "Still refused." })));
+      await card.findByRole("alert");
+      const box = card.getByLabelText("Your answer");
+      await userEvent.setup().click(box);
+      await userEvent.setup().keyboard(" now");
+      expect(card.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
+    } finally {
+      act(() => writesOf(client).clear());
       second.unmount();
     }
   });

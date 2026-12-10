@@ -1069,9 +1069,11 @@
       "ask-back-one-press.e2e.ts": {
         "in the Inbox's reading column at 1280 px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers": 1.58,
         "in the Inbox's reading column at 1280 px a question with no options keeps Answer, and b and the menu's Ask back send the box at once": 0.7,
+        "in the Inbox's reading column at 1280 px a stopped question back stays held across reload": 35,
         "in the Inbox's reading column at 1280 px an approval request's Reply asks back in one press": 0.8,
         "in the Inbox's reading column at 390 px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers": 1.63,
         "in the Inbox's reading column at 390 px a question with no options keeps Answer, and b and the menu's Ask back send the box at once": 0.62,
+        "in the Inbox's reading column at 390 px a stopped question back stays held across reload": 35,
         "in the Inbox's reading column at 390 px an approval request's Reply asks back in one press": 0.85,
         "on the conversation at 1280 px a question with options asks back in one press until an option is picked": 1.1,
         "on the conversation at 1280 px an approval request asks back in one press until Approve is picked": 1,

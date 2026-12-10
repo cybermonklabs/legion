@@ -263,6 +263,7 @@ export function AskBody({
     clarification,
     clarificationRefusal,
     completed,
+    discardClarification,
     displayedAsk,
     edits,
     formRefusal,
@@ -612,7 +613,7 @@ export function AskBody({
           ASK_FORM_WORDS.stopped.clarification,
           ASK_FORM_WORDS.stopped.clarification_done
         )}
-        onDiscard={clarification.kept.discard}
+        onDiscard={discardClarification}
         onRetry={clarification.kept.retry}
       />
     );

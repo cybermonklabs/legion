@@ -51,12 +51,15 @@ import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import {
   type AnswerPick,
   clearAnswerDraft,
+  clearAnswerQuestionBack,
   dropAnswerDraft,
+  markAnswerQuestionBack,
   NO_PICK,
   setAnswerDraft,
   setAnswerPick,
   useAnswerDraft,
   useAnswerPick,
+  useAnswerQuestionBack,
 } from "./answer-drafts";
 import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
 import { askCommentRequest } from "./ask-comment";
@@ -161,6 +164,8 @@ export interface AskAnswerForm {
   /** Why Ask back refuses the draft as it stands: it posts what the box holds, and the box is
    *  empty. Read as `answerRefusal` is. */
   readonly clarificationRefusal: string | null;
+  /** Discards a kept question back and releases its draft's hold. */
+  readonly discardClarification: () => void;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
@@ -301,6 +306,7 @@ export function useAskAnswerForm({
   // answered by somebody else), and the reading column then keeps the question with this text
   // under it rather than taking both off the screen.
   const [draftAnswer, setDraftAnswer] = useAnswerDraft(ask.id);
+  const draftQuestionBack = useAnswerQuestionBack(ask.id);
   // The text of a recorded answer the reader is changing. It is this form's own and never the
   // shared draft: an answer the server has recorded is not unsent text, so a change they cancel
   // or walk away from leaves nothing behind for another card to show them as one
@@ -586,7 +592,10 @@ export function useAskAnswerForm({
     // while its Retry was out are theirs, and stay.
     onKeptSuccess: (comment, _write, body) => {
       const sentText = comment?.body ?? keptClarificationText(body);
-      if (sentText !== undefined) clearAnswerDraft(ask.id, sentText);
+      if (sentText !== undefined) {
+        clearAnswerQuestionBack(ask.id, sentText);
+        clearAnswerDraft(ask.id, sentText);
+      }
       setQuestionChoice(false);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       invalidateOwnerReads(queryClient, ask);
@@ -779,14 +788,18 @@ export function useAskAnswerForm({
         ? clarification.variables.text
         : undefined;
   const holdsFailedQuestionBack =
+    draftQuestionBack !== "" &&
     failedQuestionBack !== undefined &&
     failedQuestionBack.trim() !== "" &&
     answerText.trim() === failedQuestionBack.trim();
-  /** Why Answer refuses the draft as it stands, or null while it would take it. An approval
-   *  whose choice demands a reason keeps its own words; the rest is a draft nothing can send. */
+  const holdsDraftQuestionBack =
+    draftQuestionBack !== undefined && draftQuestionBack !== "" && answerText === draftQuestionBack;
+  /** Why Answer refuses the draft as it stands, or null while it would take it. */
   const answerRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
-    : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+    : holdsDraftQuestionBack
+      ? ASK_FORM_WORDS.refused.question_back_no_retry
+      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   /** Why Ask back refuses it: it posts what the box holds, and the box is empty. */
   const clarificationRefusal = emptyDraftRefusal(answerText);
   const answerPlaceholder = reasonRequired
@@ -859,7 +872,17 @@ export function useAskAnswerForm({
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
     const text = answerText.trim();
-    submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
+    submitGuard.guard(() => {
+      markAnswerQuestionBack(ask.id, answerText);
+      clarification.mutate({ ask, questionWords: question.line(), text });
+    });
+  };
+  const discardClarification = () => {
+    const kept = clarification.kept;
+    if (kept === undefined) return;
+    const text = keptClarificationText(kept.body);
+    if (text !== undefined) clearAnswerQuestionBack(ask.id, text);
+    kept.discard();
   };
   const completed = changing || inboxHold?.pending === true ? null : recordedAsk;
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
@@ -968,6 +991,7 @@ export function useAskAnswerForm({
     choiceShown: shown.choice,
     clarification,
     clarificationRefusal: shown.clarificationRefusal,
+    discardClarification,
     completed,
     displayedAsk,
     edits,

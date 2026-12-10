@@ -13,15 +13,17 @@ export interface AnswerPick {
   readonly selected: readonly string[];
 }
 
-/** An ask's unsent answer: the words in its box, and the pick beside them. */
+/** An ask's unsent answer: the words in its box, the pick beside them, and the words last sent as
+ *  a question back, which remain a question until they land or the reader edits them. */
 interface AnswerDraft extends AnswerPick {
   readonly text: string;
+  readonly questionBack: string | undefined;
 }
 
 /** No pick: no option, not Other, and nothing held. */
 export const NO_PICK: AnswerPick = { held: false, other: false, selected: [] };
 
-const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, text: "" };
+const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, questionBack: undefined, text: "" };
 
 function samePick(left: AnswerPick, right: AnswerPick): boolean {
   return (
@@ -42,7 +44,10 @@ function samePick(left: AnswerPick, right: AnswerPick): boolean {
  */
 const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
   empty: EMPTY_ANSWER_DRAFT,
-  fields: (draft) => ({ held: draft.held, other: draft.other, selected: draft.selected }),
+  fields: (draft) => {
+    const pick = { held: draft.held, other: draft.other, selected: draft.selected };
+    return draft.questionBack === undefined ? pick : { ...pick, questionBack: draft.questionBack };
+  },
   isEmpty: (draft) => draft.text === "" && !draft.other && draft.selected.length === 0,
   kept: (draft) => draft.text,
   parse: (text, entry) => ({
@@ -50,12 +55,14 @@ const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
       entry.held === true ||
       (text !== "" && entry.other === undefined && entry.selected === undefined),
     other: entry.other === true,
+    questionBack: typeof entry.questionBack === "string" ? entry.questionBack : undefined,
     selected: Array.isArray(entry.selected)
       ? entry.selected.filter((label): label is string => typeof label === "string")
       : [],
     text,
   }),
-  same: (left, right) => left.text === right.text && samePick(left, right),
+  same: (left, right) =>
+    left.text === right.text && left.questionBack === right.questionBack && samePick(left, right),
 };
 
 /**
@@ -92,7 +99,7 @@ export function answerDraft(askId: string): string {
  *  edit, which lets a held pick go (`held`); the same words are no write. */
 function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDraft {
   const text = nextOf(next, current.text);
-  return text === current.text ? current : { ...current, held: false, text };
+  return text === current.text ? current : { ...current, held: false, questionBack: "", text };
 }
 
 /** The ask's draft text and its setter; the component re-renders whenever any form changes the
@@ -113,7 +120,7 @@ export function useAnswerPick(askId: string): [AnswerPick, Dispatch<SetStateActi
     (next: SetStateAction<AnswerPick>) =>
       setDraft((current) => {
         const pick = nextOf<AnswerPick>(next, current);
-        return { held: pick.held, other: pick.other, selected: pick.selected, text: current.text };
+        return { ...current, held: pick.held, other: pick.other, selected: pick.selected };
       }),
     [setDraft]
   );
@@ -130,8 +137,28 @@ export function setAnswerDraft(askId: string, next: SetStateAction<string>): voi
 export function setAnswerPick(askId: string, next: SetStateAction<AnswerPick>): void {
   store.set(askId, (current) => {
     const pick = nextOf<AnswerPick>(next, current);
-    return { held: pick.held, other: pick.other, selected: pick.selected, text: current.text };
+    return { ...current, held: pick.held, other: pick.other, selected: pick.selected };
   });
+}
+
+/** The words sent as a question back, or undefined for a draft that predates the field. */
+export function useAnswerQuestionBack(askId: string): string | undefined {
+  const [draft] = store.useDraft(askId);
+  return draft.questionBack;
+}
+
+/** Records the question back at its press, but only if the draft still holds those words. */
+export function markAnswerQuestionBack(askId: string, words: string): void {
+  store.set(askId, (current) =>
+    current.text === words ? { ...current, questionBack: words } : current
+  );
+}
+
+/** Releases only the question back this landing or discard refers to, never a newer one. */
+export function clearAnswerQuestionBack(askId: string, sent: string): void {
+  store.set(askId, (current) =>
+    current.questionBack?.trim() === sent.trim() ? { ...current, questionBack: "" } : current
+  );
 }
 
 /** Lets an ask's words go once a write of them lands, only while its text is still the text sent:
