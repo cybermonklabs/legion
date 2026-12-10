@@ -32,6 +32,8 @@ go_test(
         "counts_in_documents_test.go",
         "edits_test.go",
         "identity_test.go",
+        "lock_cut_test.go",
+        "lock_lull_test.go",
         "lock_test.go",
         "nontransactional_test.go",
         "parse_tree_test.go",
