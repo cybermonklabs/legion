@@ -2141,7 +2141,6 @@ skills/legion-controller/references/finding-asks.md	no
 skills/legion-controller/references/operations-steps.md	no
 skills/legion-controller/references/operations.md	no
 skills/legion-controller/references/park-asks.md	no
-skills/legion-controller/references/parked-decisions-walk.md	no
 skills/legion-controller/references/parked-decisions.md	no
 skills/legion-controller/references/session.md	no
 skills/legion-controller/references/slack-mentions.md	no

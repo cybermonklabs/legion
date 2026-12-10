@@ -1185,9 +1185,10 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // the server-owned attributes of the ask's block, and Dispatch's carry of the approval across it
 // is a carry like any other, so it queues nothing either.
 //
-// The controller's parked-root walk (skill://legion-controller/references/parked-decisions-walk.md,
-// step 3) repeats this decision in prose to skip the approvals it queues, on an issue with no
-// parent or with a parent of another project: a change to what queues changes that step too.
+// The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
+// "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
+// with no parent or with a parent of another project: a change to what queues changes that step
+// too.
 //
 // The view is Dispatch's issue as it is when the fact is prepared, not as it was at the approval,
 // so it cannot say whether the park it shows came before the approval or after it. Dispatch's own
