@@ -1,6 +1,7 @@
 package streamset_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -96,24 +97,43 @@ func TestServerWritesNamesASubjectDeleteMarkerTTL(t *testing.T) {
 	}
 }
 
-// Every row of topology.Declared is a declared stream by its backing stream's name, at the
-// deployment's copies, with the row's configuration and metadata: ENVOY_CI_REVISIONS with its byte
-// limit and topology stamps, and KV_envoy_listener with its age and history. Neither is Protected,
-// so a fixture's EnsureStreams leaves it to the operator's update; the Legion task bucket stays
-// Protected. The rows outside the table keep their place before it.
+// Every row of topology.Declared is a declared stream by its backing stream's name, once, at the
+// deployment's copies. A store the build declares itself (the notification stream, each listener
+// bucket and the webhook redelivery bucket) keeps the build's Protected row; every other row takes
+// the table's configuration and metadata: ENVOY_CI_REVISIONS with its byte limit and topology
+// stamps, KV_envoy_listener with its age and history, and each object store's OBJ_ stream. Neither
+// of the first two is Protected, so a fixture's EnsureStreams leaves it to the operator's update;
+// the Legion task bucket stays Protected. The build's rows keep their place before the table's.
 func TestTheDeclaredSetTakesEveryTopologyRow(t *testing.T) {
 	t.Parallel()
 	declared := streamset.Declared(streamset.Settings{Replicas: 3})
+	built := []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket}
+	for _, bucket := range bus.ListenerBuckets() {
+		built = append(built, "KV_"+bucket)
+	}
+	names := map[string]int{}
+	for _, stream := range declared {
+		names[stream.Name]++
+	}
 	for _, store := range topology.Declared() {
 		stream, ok := streamset.Find(declared, store.Name())
 		require.True(t, ok, "the declared set lacks %s", store.Name())
+		require.Equal(t, 1, names[store.Name()], "%s is declared more than once", store.Name())
 		require.Equal(t, 3, stream.Config.Replicas, "%s", store.Name())
+		require.Equal(t, store.Bucket != nil, stream.Bucket != nil, "%s", store.Name())
+		if slices.Contains(built, store.Name()) {
+			require.True(t, stream.Protected, "%s", store.Name())
+			continue
+		}
 		require.Equal(t, store.Config().MaxBytes, stream.Config.MaxBytes, "%s", store.Name())
 		require.Equal(t, store.Config().MaxAge, stream.Config.MaxAge, "%s", store.Name())
 		require.Equal(t, store.Config().MaxMsgsPerSubject, stream.Config.MaxMsgsPerSubject, "%s", store.Name())
+		require.Equal(t, store.Config().Subjects, stream.Config.Subjects, "%s", store.Name())
 		require.Equal(t, store.Config().Metadata, stream.Config.Metadata, "%s", store.Name())
-		require.Equal(t, store.Bucket != nil, stream.Bucket != nil, "%s", store.Name())
 	}
+	bodies, ok := streamset.Find(declared, topology.ObjectStoreStream(topology.IntakeBodiesObjectStore))
+	require.True(t, ok, "the declared set lacks the intake body store's stream")
+	require.False(t, bodies.Protected)
 	revisions, ok := streamset.Find(declared, topology.CIRevisionsStream)
 	require.True(t, ok)
 	require.False(t, revisions.Protected)

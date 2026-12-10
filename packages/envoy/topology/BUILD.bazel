@@ -2,7 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "topology",
-    srcs = ["topology.go"],
+    srcs = [
+        "rows_infra-3862.go",
+        "rows_infra-4015.go",
+        "rows_infra-557.go",
+        "rows_infra-7051.go",
+        "rows_infra-7052.go",
+        "rows_infra-7053.go",
+        "rows_infra-7056.go",
+        "topology.go",
+    ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
@@ -13,12 +22,19 @@ go_library(
 
 go_test(
     name = "topology_test",
-    srcs = ["topology_test.go"],
-    data = glob(["testdata/**"]),
+    srcs = [
+        "inventory_test.go",
+        "topology_test.go",
+    ],
+    # The inventories parse the sources of the packages beside this one (internal/bus, natsgrant,
+    # legiontasks, internal/dispatch, cmd/dispatch and internal/topology) from the tree.
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:tree",  # keep
+    ],
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/legiontasks",
+        "//packages/envoy/internal/ciphertoken",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

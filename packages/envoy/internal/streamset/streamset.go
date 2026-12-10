@@ -79,27 +79,23 @@ type Stream struct {
 }
 
 // Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
-// bus.ListenerBuckets in its order and the webhook redelivery bucket; then every row of
-// topology.Declared (tableRow), its buckets in the table's order (the listener state bucket and
-// the Legion task bucket) before its streams in the table's order (ENVOY_CI_REVISIONS and
-// MeasureStream); and the hold's barrier last. The rows outside the table are kept only while the
-// table names no store of their name. No private-projects stream is declared: the privacy answer
-// is Dispatch's, read through the broker, so a KV_envoy_private_projects is undeclared like any
-// other stream.
+// bus.ListenerBuckets in its order and the webhook redelivery bucket, each with the configuration
+// its program makes it with under s; then every other row of topology.Declared (tableRow), its
+// buckets in the table's order before its streams and object stores in the table's order; and the
+// hold's barrier last. The table now holds a row of each store the build declares itself too:
+// those keep the build's configuration, flags and place, so a fixture's EnsureStreams and the
+// operator's update make them as before, and each store appears once.
 func Declared(s Settings) []Stream {
-	table := topology.Declared()
-	var streams []Stream
-	keep := func(stream Stream) {
-		if !slices.ContainsFunc(table, func(store topology.Store) bool { return store.Name() == stream.Name }) {
-			streams = append(streams, stream)
-		}
-	}
-	keep(Stream{Name: bus.Stream, Protected: true, Config: bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)})
+	streams := []Stream{{Name: bus.Stream, Protected: true, Config: bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)}}
 	copied := bus.CopiedBuckets()
 	for _, name := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
 		bucket := BucketConfig(name, s)
-		keep(Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
+		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
+	table := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
+		_, built := Find(streams, store.Name())
+		return built
+	})
 	for _, store := range table {
 		if store.Bucket != nil {
 			streams = append(streams, tableRow(store, s))
@@ -110,24 +106,24 @@ func Declared(s Settings) []Stream {
 			streams = append(streams, tableRow(store, s))
 		}
 	}
-	keep(Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
-	return streams
+	return append(streams, Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
 }
 
-// tableRow is store, a row of topology.Declared, as a declared stream under s: the row's
-// configuration, a bucket's as nats.go makes its stream (BucketStreamConfig), at the deployment's
-// copies in place of the table's, with the metadata the row declares (its topology stamps), which
-// a create carries. Of the table's rows only the Legion task bucket is Protected, as it was before
-// the table held it.
+// tableRow is store, a row of topology.Declared, as a declared stream under s: the row's rendered
+// configuration (topology.Store.Config: a bucket's or an object store's as nats.go makes its
+// stream), at the deployment's copies in place of the table's, with the metadata the row declares
+// (its topology stamps), which a create carries. Of these rows only the Legion task bucket is
+// Protected, as it was before the table held it.
 func tableRow(store topology.Store, s Settings) Stream {
+	config := store.Config()
+	config.Replicas = s.replicas()
+	row := Stream{Name: store.Name(), Protected: store.Name() == legiontasks.Stream, Config: config}
 	if store.Bucket != nil {
 		bucket := *store.Bucket
 		bucket.Replicas = s.replicas()
-		return Stream{Name: store.Name(), Protected: bucket.Bucket == legiontasks.Bucket, Bucket: &bucket, Config: BucketStreamConfig(&bucket)}
+		row.Bucket = &bucket
 	}
-	config := *store.Stream
-	config.Replicas = s.replicas()
-	return Stream{Name: store.Name(), Config: config}
+	return row
 }
 
 // Find is the declared stream named name in streams, and false for an undeclared one.

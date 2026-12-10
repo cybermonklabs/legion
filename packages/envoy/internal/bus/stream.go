@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const Stream = "ENVOY_NOTIFICATIONS"
+const Stream = topology.Stream
 
 // StreamIDMetadataKey is the stream configuration's metadata key holding the stream's identity:
 // set once, when the stream is created or when a start first finds it without one, and never
@@ -32,20 +32,20 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // restore code), so it can change again at a later leader election. Every relay frame carries the
 // key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
 // a cursor of its own apart from one belonging to a stream that was restored.
-const StreamIDMetadataKey = "envoy_stream_id"
+const StreamIDMetadataKey = topology.StreamIDMetadataKey
 
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
 	// InterestBucket holds each session's interests, the topics it subscribes to, keyed by session
 	// id (internal/store). A stopped row keeps its topics for the next registration, but
 	// names no listener and does not route delivery.
-	InterestBucket = "envoy_interests"
+	InterestBucket = topology.InterestBucket
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
 	// (internal/store).
-	RoleClaimBucket = "envoy_roles"
+	RoleClaimBucket = topology.RoleClaimBucket
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
-	SessionBucket = "envoy_sessions"
+	SessionBucket = topology.SessionBucket
 	// KnownSessionBucket holds one record per session that registered in the last 30 days, keyed
 	// by session id (internal/session). A record says the session was known in the last 30 days,
 	// never that it is registered now: it outlives the session entry (SessionBucket), so a send
@@ -55,13 +55,13 @@ const (
 	// reads the known-session record: role resolution (roleHolderSessions.Holder in
 	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
 	// end when the session is gone.
-	KnownSessionBucket = "envoy_known_sessions"
+	KnownSessionBucket = topology.KnownSessionBucket
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
-	CIStateBucket = "envoy_ci_state"
+	CIStateBucket = topology.CIStateBucket
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
-	LegionAgentBucket = "legion_agents"
+	LegionAgentBucket = topology.LegionAgentBucket
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
 	// the proof's 'jti' and target URI, so a captured proof presented a second time inside its
 	// acceptance window is refused by whichever listener of a deployment receives it
@@ -70,10 +70,10 @@ const (
 	// the window its proof could be presented in says nothing, so each key expires rather than being
 	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
 	// answered before serving anything (proofSpend.release in cmd/listener).
-	DPoPProofBucket = "envoy_dpop_proofs"
+	DPoPProofBucket = topology.DPoPProofBucket
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
-	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
@@ -88,18 +88,18 @@ const (
 	// must outlive the session's last-seen window, 4 hours at that listener's default session
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
-	LastSeenBucket = "envoy_last_seen"
+	LastSeenBucket = topology.LastSeenBucket
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
 	// it and the listeners read it to hold each session to its token's projects. It is deliberately
 	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
 	// grants its calls, so a hub that runs none refuses both its write and its read, which both
 	// sides read as no project being private.
-	PrivateProjectsBucket = "envoy_private_projects"
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// SessionConsumersBucket records each listener session's consumer name on the notification
 	// stream (envoy-infra consumer-names). The NATS writer hold protects it: only the operator
 	// writes it, and only inside a hold (envoy-infra hold).
-	SessionConsumersBucket = "envoy_session_consumers"
+	SessionConsumersBucket = topology.SessionConsumersBucket
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -906,7 +906,7 @@ const streamConfigGeneration = 5
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
-const streamGenerationKey = "dispatch.stream-generation"
+const streamGenerationKey = topology.StreamGenerationMetadataKey
 
 // streamMaxConsumers is the consumer cap this binary compiles into the stream (streamCfg), the one
 // setting that bounds how many sessions can hold a session consumer of their own. What a stream

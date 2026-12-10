@@ -1,0 +1,31 @@
+{
+  "project": "theorem-agent-infra",
+  "endpoint": "https://monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query",
+  "capturedOn": "2026-12-10",
+  "readings": [
+    {
+      "name": "bytes",
+      "meaning": "each store's largest byte count in the 7 days before the reading, at hourly steps",
+      "query": "max by (stream_name) (max_over_time(nats_stream_total_bytes{namespace=\"envoy\"}[7d:1h]))",
+      "evaluatedAtUnix": 1796866529,
+      "evaluatedAt": "2026-12-10T01:35:29Z",
+      "response": {"status":"success","data":{"resultType":"vector","result":[{"metric":{"stream_name":"ENVOY_NOTIFICATIONS"},"value":[1796866529,"5497365664"]},{"metric":{"stream_name":"KV_envoy_ci_state"},"value":[1796866529,"1191336906"]},{"metric":{"stream_name":"KV_envoy_dpop_proofs"},"value":[1796866529,"15480"]},{"metric":{"stream_name":"KV_envoy_interests"},"value":[1796866529,"4694895"]},{"metric":{"stream_name":"KV_envoy_known_sessions"},"value":[1796866529,"15202377"]},{"metric":{"stream_name":"KV_envoy_roles"},"value":[1796866529,"6170137"]},{"metric":{"stream_name":"KV_envoy_sessions"},"value":[1796866529,"2052652"]},{"metric":{"stream_name":"KV_envoy_webhook_redelivery"},"value":[1796866529,"6002879"]},{"metric":{"stream_name":"KV_legion_agents"},"value":[1796866529,"0"]}]}}
+    },
+    {
+      "name": "windowStartBytes",
+      "meaning": "each store's largest byte count in the hour that began the 7 days; a store listed here was held for the whole 7 days",
+      "query": "max by (stream_name) (max_over_time(nats_stream_total_bytes{namespace=\"envoy\"}[1h:5m] offset 7d))",
+      "evaluatedAtUnix": 1796866529,
+      "evaluatedAt": "2026-12-10T01:35:29Z",
+      "response": {"status":"success","data":{"resultType":"vector","result":[{"metric":{"stream_name":"ENVOY_NOTIFICATIONS"},"value":[1796866529,"4061419810"]},{"metric":{"stream_name":"KV_envoy_ci_state"},"value":[1796866529,"1160054569"]},{"metric":{"stream_name":"KV_envoy_dpop_proofs"},"value":[1796866529,"0"]},{"metric":{"stream_name":"KV_envoy_interests"},"value":[1796866529,"1199529"]},{"metric":{"stream_name":"KV_envoy_known_sessions"},"value":[1796866529,"8380745"]},{"metric":{"stream_name":"KV_envoy_roles"},"value":[1796866529,"4855805"]},{"metric":{"stream_name":"KV_envoy_sessions"},"value":[1796866529,"1578490"]},{"metric":{"stream_name":"KV_envoy_webhook_redelivery"},"value":[1796866529,"5525381"]},{"metric":{"stream_name":"KV_legion_agents"},"value":[1796866529,"0"]}]}}
+    },
+    {
+      "name": "subjects",
+      "meaning": "each store's largest subject count (a bucket's keys) in the 7 days before the reading",
+      "query": "max by (stream_name) (max_over_time(nats_stream_subject_count{namespace=\"envoy\"}[7d]))",
+      "evaluatedAtUnix": 1796866595,
+      "evaluatedAt": "2026-12-10T01:36:35Z",
+      "response": {"status":"success","data":{"resultType":"vector","result":[{"metric":{"stream_name":"ENVOY_NOTIFICATIONS"},"value":[1796866595,"149620"]},{"metric":{"stream_name":"KV_envoy_ci_state"},"value":[1796866595,"105716"]},{"metric":{"stream_name":"KV_envoy_dpop_proofs"},"value":[1796866595,"165"]},{"metric":{"stream_name":"KV_envoy_interests"},"value":[1796866595,"15079"]},{"metric":{"stream_name":"KV_envoy_known_sessions"},"value":[1796866595,"35413"]},{"metric":{"stream_name":"KV_envoy_roles"},"value":[1796866595,"36067"]},{"metric":{"stream_name":"KV_envoy_sessions"},"value":[1796866595,"3155"]},{"metric":{"stream_name":"KV_envoy_webhook_redelivery"},"value":[1796866595,"18889"]},{"metric":{"stream_name":"KV_legion_agents"},"value":[1796866595,"0"]}]}}
+    }
+  ]
+}

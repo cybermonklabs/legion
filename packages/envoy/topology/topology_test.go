@@ -1,33 +1,24 @@
 package topology_test
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"math/big"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// revisionsMaxBytes is R2's byte limit at the fixture's readings: ⌈3,600 × 10 × r × s ÷ 0.7⌉,
-// rounded up to 48,424 MiB.
-const revisionsMaxBytes = 50_776_244_224
-
-// inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
-// and the lowercase hex SHA-256 of the bytes `{}`.
-func inputsOfNone() string {
-	sum := sha256.Sum256([]byte("{}"))
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
+// mib is one MiB in bytes.
+const mib = 1 << 20
 
 // revisionsRow is the table's row of ENVOY_CI_REVISIONS.
 func revisionsRow(t *testing.T) topology.Store {
@@ -47,83 +38,613 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly four stores and one durable in declaration order, with the declared
-// settings, each row naming its owner and the source of its settings; the revisions subjects
-// lie outside the notification stream's.
-func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
-	t.Parallel()
-	stores := topology.Declared()
-	var names, consumers []string
-	for i, store := range stores {
-		if (store.Stream == nil) == (store.Bucket == nil) {
-			t.Fatalf("row %d sets a stream (%t) and a bucket (%t); a row is exactly one of them", i, store.Stream != nil, store.Bucket != nil)
+// kinds is how many of Stream, Bucket and ObjectStore store sets.
+func kinds(store topology.Store) int {
+	n := 0
+	for _, set := range []bool{store.Stream != nil, store.Bucket != nil, store.ObjectStore != nil} {
+		if set {
+			n++
 		}
-		names = append(names, store.Name())
-		if store.Owner == "" || store.Source == "" {
-			t.Errorf("row %s names owner %q and source %q, want both", store.Name(), store.Owner, store.Source)
+	}
+	return n
+}
+
+// unstated names each setting a row of stores leaves unstated: each row is exactly one of a
+// stream, a bucket and an object store; names its owner, source, writer and write rule; states
+// the settings of its kind (a stream's name, subjects, discard new and duplicate window; a
+// bucket's or object store's name and history); a byte limit and 3 file copies; and renders the
+// table's version and inputs digest, and on the notification stream its generation. Each declared
+// consumer names its durable, owner, source, filter, explicit acknowledgement, wait and 3 copies.
+func unstated(stores []topology.Store, digest string) []string {
+	var found []string
+	add := func(name, setting string) { found = append(found, name+": "+setting) }
+	for _, store := range stores {
+		if kinds(store) != 1 {
+			found = append(found, "a row sets other than exactly one of a stream, a bucket and an object store")
+			continue
+		}
+		name := store.Name()
+		for setting, value := range map[string]string{"owner": store.Owner, "source": store.Source, "writer": store.Writer, "write rule": store.WriteRule} {
+			if value == "" {
+				add(name, setting)
+			}
+		}
+		switch {
+		case store.Stream != nil:
+			if len(store.Stream.Subjects) == 0 {
+				add(name, "subjects")
+			}
+			if store.Stream.Duplicates <= 0 {
+				add(name, "duplicate window")
+			}
+		case store.Bucket != nil:
+			if store.Bucket.History != 1 {
+				add(name, "history 1")
+			}
+		}
+		config := store.Config()
+		if config.MaxBytes <= 0 {
+			add(name, "byte limit")
+		}
+		if config.Storage != nats.FileStorage || config.Replicas != 3 {
+			add(name, "3 file copies")
+		}
+		if config.Discard != nats.DiscardNew {
+			add(name, "discard new")
+		}
+		if config.Metadata[topology.VersionMetadataKey] != topology.Version {
+			add(name, "version stamp")
+		}
+		if config.Metadata[topology.InputsMetadataKey] != digest {
+			add(name, "inputs stamp")
+		}
+		if name == topology.Stream && config.Metadata[topology.StreamGenerationMetadataKey] != topology.StreamGeneration {
+			add(name, "generation stamp")
 		}
 		for _, consumer := range store.Consumers {
-			consumers = append(consumers, store.Name()+"/"+consumer.Config.Durable)
-			if consumer.Owner == "" || consumer.Source == "" {
-				t.Errorf("consumer %s on %s names owner %q and source %q, want both", consumer.Config.Durable, store.Name(), consumer.Owner, consumer.Source)
+			c := consumer.Config
+			if c.Durable == "" || consumer.Owner == "" || consumer.Source == "" || c.FilterSubject == "" ||
+				c.AckPolicy != nats.AckExplicitPolicy || c.AckWait <= 0 || c.Replicas != 3 || c.MemoryStorage {
+				add(name, "consumer "+c.Durable)
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks"}; !slices.Equal(names, want) {
-		t.Fatalf("Declared() names %v, want exactly %v", names, want)
-	}
-	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions"}; !slices.Equal(consumers, want) {
-		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
-	}
+	return found
+}
 
-	revisions, listener, measure, tasks := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket
-	durable := stores[0].Consumers[0].Config
-	for _, row := range []struct {
-		field     string
-		got, want any
-	}{
-		{"ENVOY_CI_REVISIONS subjects", revisions.Subjects, []string{"envoy.ci.revisions.>"}},
-		{"ENVOY_CI_REVISIONS retention", revisions.Retention, nats.InterestPolicy},
-		{"ENVOY_CI_REVISIONS storage", revisions.Storage, nats.FileStorage},
-		{"ENVOY_CI_REVISIONS replicas", revisions.Replicas, 3},
-		{"ENVOY_CI_REVISIONS discard", revisions.Discard, nats.DiscardNew},
-		{"ENVOY_CI_REVISIONS age", revisions.MaxAge, time.Duration(0)},
-		{"ENVOY_CI_REVISIONS duplicate window", revisions.Duplicates, 2 * time.Minute},
-		{"ENVOY_CI_REVISIONS byte limit", revisions.MaxBytes, int64(revisionsMaxBytes)},
-		{"ENVOY_CI_REVISIONS metadata", revisions.Metadata, map[string]string{"envoy.topology.version": "1", "envoy.topology.inputs": inputsOfNone()}},
-		{"dispatch-ci-revisions durable", durable.Durable, "dispatch-ci-revisions"},
-		{"dispatch-ci-revisions deliver subject (a pull consumer)", durable.DeliverSubject, ""},
-		{"dispatch-ci-revisions ack policy", durable.AckPolicy, nats.AckExplicitPolicy},
-		{"dispatch-ci-revisions filter subject", durable.FilterSubject, "envoy.ci.revisions.>"},
-		{"dispatch-ci-revisions ack wait", durable.AckWait, 2 * time.Minute},
-		{"dispatch-ci-revisions redelivery limit (none)", durable.MaxDeliver <= 0, true},
-		{"dispatch-ci-revisions replicas", durable.Replicas, 3},
-		{"dispatch-ci-revisions memory storage", durable.MemoryStorage, false},
-		{"envoy_listener bucket", listener.Bucket, "envoy_listener"},
-		{"envoy_listener history", listener.History, uint8(1)},
-		{"envoy_listener age", listener.TTL, 20 * time.Minute},
-		{"envoy_listener storage", listener.Storage, nats.FileStorage},
-		{"envoy_listener replicas", listener.Replicas, 3},
-		{"ENVOY_MEASURE subjects", measure.Subjects, []string{"envoy-measure.>"}},
-		{"ENVOY_MEASURE retention", measure.Retention, nats.LimitsPolicy},
-		{"ENVOY_MEASURE storage", measure.Storage, nats.FileStorage},
-		{"ENVOY_MEASURE replicas", measure.Replicas, 3},
-		{"ENVOY_MEASURE byte limit", measure.MaxBytes, int64(1 << 20)},
-		{"legion_tasks bucket", tasks.Bucket, legiontasks.Bucket},
-		{"legion_tasks history", tasks.History, uint8(1)},
-		{"legion_tasks storage", tasks.Storage, nats.FileStorage},
-		{"legion_tasks replicas", tasks.Replicas, 3},
-		{"legion_tasks byte limit (none)", tasks.MaxBytes, int64(0)},
-	} {
-		if !reflect.DeepEqual(row.got, row.want) {
-			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
+// Every row states every setting, each consumer too; the fault control blanks one row's write
+// rule and one row's byte limit, and the check names both.
+func TestEveryRowStatesEverySetting(t *testing.T) {
+	t.Parallel()
+	digest := topology.InputsDigest(topology.DefaultInputs())
+	if found := unstated(topology.Declared(), digest); len(found) > 0 {
+		t.Fatalf("the rows leave settings unstated: %v", found)
+	}
+	if got := topology.StreamGeneration; got != "100"+topology.Version {
+		t.Errorf("the stream generation is %s, want 1000 plus version %s", got, topology.Version)
+	}
+	faulted := topology.Declared()
+	faulted[1].WriteRule = ""
+	bucket := *faulted[1].Bucket
+	bucket.MaxBytes = 0
+	faulted[1].Bucket = &bucket
+	if got := unstated(faulted, digest); len(got) != 2 {
+		t.Fatalf("fault control: with no write rule and no byte limit on %s the check names %v", faulted[1].Name(), got)
+	}
+}
+
+// bucketRow is a bucket row's owner, TTL, byte limit and backup as the owners' specs state them.
+type bucketRow struct {
+	owner    string
+	ttl      time.Duration
+	maxBytes int64
+	backedUp bool
+}
+
+// Every bucket row names its owner, writer, write rule, TTL, delete-marker TTL (none) and byte
+// limit, each the value its owner's spec states, and each TTL the one the bucket's program opens
+// it with.
+func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
+	t.Parallel()
+	week, month := 7*24*time.Hour, 30*24*time.Hour
+	want := map[string]bucketRow{
+		"envoy_dpop_proofs":        {"INFRA-7052", ciphertoken.SpentProofRetention, 12 * mib, false},
+		"legion_agents":            {"INFRA-7052", 0, 64 * mib, false},
+		"legion_tasks":             {"INFRA-7052", 0, 64 * mib, false},
+		"envoy_interests":          {"INFRA-7053", 0, 64 * mib, true},
+		"envoy_sessions":           {"INFRA-7053", bus.SessionBucketMaxAge, 28 * mib, true},
+		"envoy_known_sessions":     {"INFRA-7053", bus.KnownSessionBucketMaxAge, 208 * mib, true},
+		"envoy_roles":              {"INFRA-7051", 0, 85 * mib, true},
+		"envoy_ci_state":           {"INFRA-7056", bus.CIStateBucketMaxAge, 16_231 * mib, true},
+		"envoy_webhook_redelivery": {"INFRA-7056", bus.WebhookRedeliveryRetention, 82 * mib, true},
+		"envoy_intake_held":        {"INFRA-7056", 0, 2_500 * mib, false},
+		"envoy_intake_state":       {"INFRA-7056", 0, 64 * mib, false},
+		"envoy_listener":           {"INFRA-557", 20 * time.Minute, 64 * mib, false},
+		"envoy_last_seen":          {"INFRA-557", 4 * time.Hour, 64 * mib, false},
+		"envoy_session_consumers":  {"INFRA-4015", 0, 64 * mib, true},
+		"envoy_private_projects":   {"INFRA-3862", 0, 64 * mib, false},
+	}
+	if week != bus.CIStateBucketMaxAge || month != bus.KnownSessionBucketMaxAge {
+		t.Fatalf("internal/bus's bucket ages moved: %s and %s", bus.CIStateBucketMaxAge, bus.KnownSessionBucketMaxAge)
+	}
+	seen := map[string]bool{}
+	for _, store := range topology.Declared() {
+		if store.Bucket == nil {
+			continue
+		}
+		name := store.Bucket.Bucket
+		seen[name] = true
+		row, ok := want[name]
+		if !ok {
+			t.Errorf("the bucket row %s is no bucket this test knows", name)
+			continue
+		}
+		got := bucketRow{store.Owner, store.Bucket.TTL, store.Bucket.MaxBytes, store.BackedUp}
+		if got != row {
+			t.Errorf("the bucket row %s states %+v, want %+v", name, got, row)
+		}
+		if store.Writer == "" || store.WriteRule == "" {
+			t.Errorf("the bucket row %s names writer %q and write rule %q, want both", name, store.Writer, store.WriteRule)
+		}
+		config := store.Config()
+		if config.MaxAge != store.Bucket.TTL || config.SubjectDeleteMarkerTTL != 0 || config.MaxBytes != row.maxBytes {
+			t.Errorf("the bucket row %s renders age %s, delete-marker TTL %s and byte limit %d", name, config.MaxAge, config.SubjectDeleteMarkerTTL, config.MaxBytes)
 		}
 	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("the table holds no bucket row %s", name)
+		}
+	}
+	sessions := rowNamed(t, "KV_"+topology.SessionBucket)
+	if sessions.Bucket.TTL != topology.DefaultInputs().SessionMaxAge {
+		t.Errorf("the session bucket's age is %s, want the default input's", sessions.Bucket.TTL)
+	}
+	for _, store := range topology.DeclaredFor(topology.Inputs{SessionMaxAge: 3 * time.Hour}) {
+		if store.Name() == "KV_"+topology.SessionBucket && store.Bucket.TTL != 3*time.Hour {
+			t.Errorf("an input of 3h gives the session bucket an age of %s", store.Bucket.TTL)
+		}
+	}
+}
 
-	notifications := bus.NotificationTopicPrefix + ">"
-	for _, subject := range append(slices.Clone(revisions.Subjects), durable.FilterSubject) {
-		if bus.SubjectsOverlap(subject, notifications) {
-			t.Errorf("revisions subject %s overlaps %s, the notification stream's", subject, notifications)
+// Every store keeps three copies on file storage, as its row states it and as it renders.
+func TestEveryStoreKeepsThreeFileCopies(t *testing.T) {
+	t.Parallel()
+	for _, store := range topology.Declared() {
+		if config := store.Config(); config.Storage != nats.FileStorage || config.Replicas != 3 {
+			t.Errorf("%s keeps %d copies on %s storage, want 3 on file", store.Name(), config.Replicas, config.Storage)
+		}
+		for _, consumer := range store.Consumers {
+			if consumer.Config.Replicas != 3 || consumer.Config.MemoryStorage {
+				t.Errorf("consumer %s of %s keeps %d copies (memory %t), want 3 on file", consumer.Config.Durable, store.Name(), consumer.Config.Replicas, consumer.Config.MemoryStorage)
+			}
+		}
+	}
+}
+
+// Every stream, bucket and object store has a byte limit.
+func TestEveryStoreHasAByteLimit(t *testing.T) {
+	t.Parallel()
+	for _, store := range topology.Declared() {
+		if limit := store.Config().MaxBytes; limit <= 0 {
+			t.Errorf("%s has no byte limit (%d)", store.Name(), limit)
+		}
+	}
+}
+
+// intakeQueues are the two queue streams INFRA-8421 gives a message-count limit.
+var intakeQueues = []string{topology.IntakeDeliveriesStream, topology.IntakeCIPendingStream}
+
+// Every store refuses a new message when full rather than drop a stored one, and only intake's
+// two queue streams have a count limit, 1,600,000 messages each.
+func TestEveryStoreDiscardsNewAndOnlyIntakesQueueStreamsHaveACountLimit(t *testing.T) {
+	t.Parallel()
+	for _, store := range topology.Declared() {
+		config := store.Config()
+		if config.Discard != nats.DiscardNew {
+			t.Errorf("%s discards %s, want new", store.Name(), config.Discard)
+		}
+		want := int64(0)
+		if slices.Contains(intakeQueues, store.Name()) {
+			want = 1_600_000
+		}
+		if got := max(config.MaxMsgs, 0); got != want {
+			t.Errorf("%s has a count limit of %d, want %d", store.Name(), got, want)
+		}
+	}
+}
+
+// interestStreams are the three streams the table declares with interest retention.
+var interestStreams = []string{topology.CIRevisionsStream, topology.IntakeDeliveriesStream, topology.IntakeCIPendingStream}
+
+// Only the three declared interest streams have interest retention; every other store keeps
+// limits retention.
+func TestOnlyTheDeclaredInterestStreamsHaveInterestRetention(t *testing.T) {
+	t.Parallel()
+	for _, store := range topology.Declared() {
+		want := nats.LimitsPolicy
+		if slices.Contains(interestStreams, store.Name()) {
+			want = nats.InterestPolicy
+		}
+		if got := store.Config().Retention; got != want {
+			t.Errorf("%s has %s retention, want %s", store.Name(), got, want)
+		}
+	}
+}
+
+// The interest streams have no age limit, so their budget is a capacity, and each declares a
+// consumer, since an interest stream with none keeps nothing.
+func TestTheInterestStreamsHaveNoAgeLimit(t *testing.T) {
+	t.Parallel()
+	for _, name := range interestStreams {
+		store := rowNamed(t, name)
+		if age := store.Config().MaxAge; age != 0 {
+			t.Errorf("%s has an age limit of %s, want none", name, age)
+		}
+		if len(store.Consumers) == 0 {
+			t.Errorf("%s declares no consumer, so it would keep nothing", name)
+		}
+	}
+}
+
+// notificationsAll is every notification subject.
+const notificationsAll = bus.NotificationTopicPrefix + ">"
+
+// notificationStreamFaults names each stream of stores other than ENVOY_NOTIFICATIONS that holds
+// a subject under notifications., but ENVOY_CI_EVENTS holding exactly notifications.ci.> and
+// ENVOY_MAILBOXES holding exactly notifications.envoy.mailbox.>.
+func notificationStreamFaults(stores []topology.Store) []string {
+	exceptions := map[string]string{"ENVOY_CI_EVENTS": "notifications.ci.>", "ENVOY_MAILBOXES": "notifications.envoy.mailbox.>"}
+	var found []string
+	for _, store := range stores {
+		config := store.Config()
+		if config.Name == topology.Stream {
+			continue
+		}
+		under := slices.ContainsFunc(config.Subjects, func(subject string) bool { return topology.SubjectsOverlap(subject, notificationsAll) })
+		if want, excepted := exceptions[config.Name]; excepted {
+			if !slices.Equal(config.Subjects, []string{want}) {
+				found = append(found, config.Name)
+			}
+			continue
+		}
+		if under {
+			found = append(found, config.Name)
+		}
+	}
+	return found
+}
+
+// The table holds one notification stream: only ENVOY_NOTIFICATIONS holds subjects under
+// notifications., with the exceptions ENVOY_CI_EVENTS on exactly notifications.ci.> and
+// ENVOY_MAILBOXES on exactly notifications.envoy.mailbox.>. ENVOY_NOTIFICATIONS carries exactly the
+// subjects internal/bus's stream carries. The controls add the two exceptions, which pass, then a
+// second subject on ENVOY_CI_EVENTS and a third stream under notifications., each of which fails.
+func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
+	t.Parallel()
+	stores := topology.Declared()
+	if found := notificationStreamFaults(stores); len(found) > 0 {
+		t.Fatalf("the streams %v hold subjects under notifications.", found)
+	}
+	if got, want := rowNamed(t, topology.Stream).Stream.Subjects, bus.StreamCarriedSubjects(); !slices.Equal(got, want) {
+		t.Fatalf("ENVOY_NOTIFICATIONS carries %v, internal/bus %v", got, want)
+	}
+	stream := func(name string, subjects ...string) topology.Store {
+		return topology.Store{Stream: &nats.StreamConfig{Name: name, Subjects: subjects}}
+	}
+	excepted := append(slices.Clone(stores), stream("ENVOY_CI_EVENTS", "notifications.ci.>"), stream("ENVOY_MAILBOXES", "notifications.envoy.mailbox.>"))
+	if found := notificationStreamFaults(excepted); len(found) > 0 {
+		t.Fatalf("control: the two exceptions are named %v", found)
+	}
+	if got := notificationStreamFaults(append(slices.Clone(stores), stream("ENVOY_CI_EVENTS", "notifications.ci.>", "notifications.ci2.>"))); !slices.Equal(got, []string{"ENVOY_CI_EVENTS"}) {
+		t.Fatalf("control: a second subject on ENVOY_CI_EVENTS is named %v", got)
+	}
+	if got := notificationStreamFaults(append(slices.Clone(stores), stream("ENVOY_THIRD", "notifications.third.>"))); !slices.Equal(got, []string{"ENVOY_THIRD"}) {
+		t.Fatalf("control: a third stream under notifications. is named %v", got)
+	}
+}
+
+// overlaps are the pairs of stores whose rendered subjects overlap (topology.SubjectsOverlap).
+func overlaps(stores []topology.Store) []string {
+	var found []string
+	for i, a := range stores {
+		for _, b := range stores[i+1:] {
+			for _, x := range a.Config().Subjects {
+				for _, y := range b.Config().Subjects {
+					if topology.SubjectsOverlap(x, y) {
+						found = append(found, a.Name()+" "+x+" overlaps "+b.Name()+" "+y)
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+// No two declared stores' subjects overlap, a bucket's and an object store's rendered subjects
+// among them. The control adds a stream on one revision subject, which overlaps the revisions
+// stream's; and SubjectsOverlap reads NATS's wildcards.
+func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
+	t.Parallel()
+	stores := topology.Declared()
+	if found := overlaps(stores); len(found) > 0 {
+		t.Fatalf("declared subjects overlap: %v", found)
+	}
+	extra := topology.Store{Stream: &nats.StreamConfig{Name: "ENVOY_EXTRA", Subjects: []string{"envoy.ci.revisions.x"}}}
+	if found := overlaps(append(stores, extra)); len(found) != 1 {
+		t.Fatalf("control: a stream on envoy.ci.revisions.x is found overlapping %v", found)
+	}
+	for _, row := range []struct {
+		a, b string
+		want bool
+	}{
+		{"a.b", "a.b", true}, {"a.*", "a.b", true}, {"a.>", "a.b.c", true}, {"a.>", "a", false},
+		{"a.*", "a.b.c", false}, {"*.b", "a.*", true}, {"a.b", "a.c", false}, {">", "x", true},
+		{"$KV.b.>", "$KV.c.>", false}, {"a.*.c", "a.>", true}, {"a.b", "a.b.c", false},
+	} {
+		if got := topology.SubjectsOverlap(row.a, row.b); got != row.want || topology.SubjectsOverlap(row.b, row.a) != row.want {
+			t.Errorf("SubjectsOverlap(%q, %q) = %t, want %t both ways", row.a, row.b, got, row.want)
+		}
+	}
+}
+
+// The notification stream keeps its duplicate window equal to its age, 72 hours, as internal/bus's
+// stream does, and is internal/bus's stream at the row's byte limit and 3 copies, but for the
+// table's stamps.
+func TestTheNotificationStreamKeepsItsDuplicateWindowEqualToItsAge(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.Stream)
+	config := row.Config()
+	if config.Duplicates != config.MaxAge || config.MaxAge != 72*time.Hour {
+		t.Fatalf("ENVOY_NOTIFICATIONS keeps a duplicate window of %s and an age of %s, want both 72h", config.Duplicates, config.MaxAge)
+	}
+	config.Metadata = nil
+	if want := bus.NotificationStreamConfig(3, config.MaxBytes); !reflect.DeepEqual(config, want) {
+		t.Fatalf("ENVOY_NOTIFICATIONS renders\n%+v\ninternal/bus makes\n%+v", config, want)
+	}
+}
+
+// pinnedStore is one store of a pinned rendering: its stream's configuration as the table renders
+// it, its consumers' and whether the backup takes it.
+type pinnedStore struct {
+	Name      string                `json:"name"`
+	BackedUp  bool                  `json:"backed_up,omitempty"`
+	Config    nats.StreamConfig     `json:"config"`
+	Consumers []nats.ConsumerConfig `json:"consumers,omitempty"`
+}
+
+// pinnedRendering is the rendering of the table at one version and inputs digest.
+type pinnedRendering struct {
+	Version string        `json:"version"`
+	Inputs  string        `json:"inputs"`
+	Stores  []pinnedStore `json:"stores"`
+}
+
+// render is stores' rendering, as JSON reads it back.
+func render(t *testing.T, stores []topology.Store, inputs topology.Inputs) pinnedRendering {
+	t.Helper()
+	rendering := pinnedRendering{Version: topology.Version, Inputs: topology.InputsDigest(inputs)}
+	for _, store := range stores {
+		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config()}
+		for _, consumer := range store.Consumers {
+			pinned.Consumers = append(pinned.Consumers, consumer.Config)
+		}
+		rendering.Stores = append(rendering.Stores, pinned)
+	}
+	raw, err := json.Marshal(rendering)
+	if err != nil {
+		t.Fatalf("render the table: %v", err)
+	}
+	var read pinnedRendering
+	if err := json.Unmarshal(raw, &read); err != nil {
+		t.Fatalf("read the rendering back: %v", err)
+	}
+	return read
+}
+
+// The table renders exactly its version's pinned rendering, testdata/version-<Version>.json, so a
+// change of a row without a new version fails. The controls: a byte limit changed on one row, and
+// another session age at the same version, each render other than the pin.
+func TestTheTopologyEqualsItsVersionsPinnedRendering(t *testing.T) {
+	t.Parallel()
+	file, err := os.Open("testdata/version-" + topology.Version + ".json")
+	if err != nil {
+		t.Fatalf("version %s has no pinned rendering: %v", topology.Version, err)
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	var pinned pinnedRendering
+	if err := decoder.Decode(&pinned); err != nil {
+		t.Fatalf("decode the pinned rendering: %v", err)
+	}
+	got := render(t, topology.Declared(), topology.DefaultInputs())
+	if !reflect.DeepEqual(got, pinned) {
+		gotJSON, _ := json.MarshalIndent(got, "", "  ")
+		t.Fatalf("the table renders other than version %s's pin; a change of a row takes a new version and pin. It renders:\n%s", topology.Version, gotJSON)
+	}
+	changed := topology.Declared()
+	stream := *changed[0].Stream
+	stream.MaxBytes++
+	changed[0].Stream = &stream
+	if reflect.DeepEqual(render(t, changed, topology.DefaultInputs()), pinned) {
+		t.Fatal("control: a changed byte limit renders as the pin")
+	}
+	longer := topology.Inputs{SessionMaxAge: 3 * time.Hour}
+	if reflect.DeepEqual(render(t, topology.DeclaredFor(longer), longer), pinned) {
+		t.Fatal("control: another session age renders as the pin")
+	}
+	for _, store := range topology.DeclaredFor(longer) {
+		if store.Config().Metadata[topology.InputsMetadataKey] == pinned.Inputs {
+			t.Errorf("%s keeps the default inputs' digest at another session age", store.Name())
+		}
+	}
+	if topology.InputsDigest(topology.Inputs{}) != topology.InputsDigest(topology.DefaultInputs()) {
+		t.Error("unset inputs digest other than the defaults")
+	}
+	if !strings.HasPrefix(pinned.Inputs, "sha256:") {
+		t.Errorf("the inputs digest %q is no sha256 digest", pinned.Inputs)
+	}
+}
+
+// measuredFixture is testdata/measured-2026-12-10.json: Managed Prometheus's answers, each with
+// its query and evaluation time.
+type measuredFixture struct {
+	Readings []struct {
+		Name            string       `json:"name"`
+		Query           string       `json:"query"`
+		EvaluatedAtUnix int64        `json:"evaluatedAtUnix"`
+		EvaluatedAt     string       `json:"evaluatedAt"`
+		Response        promResponse `json:"response"`
+	} `json:"readings"`
+}
+
+// promResponse is a Prometheus instant query's answer.
+type promResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Result []struct {
+			Metric struct {
+				StreamName string `json:"stream_name"`
+			} `json:"metric"`
+			Value [2]any `json:"value"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
+// values are the answer's values by stream name, failing t on an answer evaluated at another time
+// than at.
+func (r promResponse) values(t *testing.T, at int64) map[string]string {
+	t.Helper()
+	if r.Status != "success" {
+		t.Fatalf("the answer's status is %q", r.Status)
+	}
+	values := map[string]string{}
+	for _, result := range r.Data.Result {
+		when, ok := result.Value[0].(float64)
+		value, isText := result.Value[1].(string)
+		if !ok || !isText || int64(when) != at {
+			t.Fatalf("the answer for %s is %v, want a value evaluated at %d", result.Metric.StreamName, result.Value, at)
+		}
+		values[result.Metric.StreamName] = value
+	}
+	return values
+}
+
+// measured are the fixture's readings by name, each the values by stream name, with the time of
+// the byte reading.
+func measured(t *testing.T) (map[string]map[string]string, time.Time) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/measured-2026-12-10.json")
+	if err != nil {
+		t.Fatalf("read the fixture: %v", err)
+	}
+	var fixture measuredFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the fixture: %v", err)
+	}
+	readings := map[string]map[string]string{}
+	var bytesAt time.Time
+	for _, reading := range fixture.Readings {
+		evaluated, err := time.Parse(time.RFC3339, reading.EvaluatedAt)
+		if err != nil || evaluated.Unix() != reading.EvaluatedAtUnix || reading.Query == "" {
+			t.Fatalf("the fixture's %s reading names time %s and Unix %d (%v) and query %q", reading.Name, reading.EvaluatedAt, reading.EvaluatedAtUnix, err, reading.Query)
+		}
+		readings[reading.Name] = reading.Response.values(t, reading.EvaluatedAtUnix)
+		if reading.Name == "bytes" {
+			bytesAt = evaluated
+		}
+	}
+	for _, name := range []string{"bytes", "windowStartBytes", "subjects"} {
+		if len(readings[name]) == 0 {
+			t.Fatalf("the fixture holds no reading %q", name)
+		}
+	}
+	return readings, bytesAt
+}
+
+// measuredFaults names each row of stores whose measured size is not the fixture's: every store
+// production held for the whole 7 days (windowStartBytes) has a row stating its bytes, its subject
+// count and the byte reading's time, and no other row states one.
+func measuredFaults(stores []topology.Store, readings map[string]map[string]string, at time.Time) []string {
+	var found []string
+	for _, store := range stores {
+		name := store.Name()
+		_, held := readings["windowStartBytes"][name]
+		switch {
+		case !held && store.Measured != nil:
+			found = append(found, name+" states a size production did not hold for 7 days")
+		case held && store.Measured == nil:
+			found = append(found, name+" states no measured size")
+		case held:
+			m := store.Measured
+			if readings["bytes"][name] != uintText(m.Bytes) || readings["subjects"][name] != uintText(m.Subjects) || !m.EvaluatedAt.Equal(at) {
+				found = append(found, name+" states "+uintText(m.Bytes)+" B and "+uintText(m.Subjects)+" subjects, the fixture "+readings["bytes"][name]+" and "+readings["subjects"][name])
+			}
+		}
+	}
+	return found
+}
+
+// uintText is n in decimal.
+func uintText(n uint64) string { return new(big.Int).SetUint64(n).String() }
+
+// Each row of a store production has held for 7 days holds the fixture's 7-day byte maximum and
+// subject count, and is backed by a row; the control changes one row's subject count, and the
+// check names that row.
+func TestEveryMeasuredRowHoldsItsSubjectCount(t *testing.T) {
+	t.Parallel()
+	readings, at := measured(t)
+	stores := topology.Declared()
+	if found := measuredFaults(stores, readings, at); len(found) > 0 {
+		t.Fatalf("measured rows disagree with the fixture: %v", found)
+	}
+	for name := range readings["windowStartBytes"] {
+		if !slices.ContainsFunc(stores, func(store topology.Store) bool { return store.Name() == name }) {
+			t.Errorf("production held %s for 7 days, and the table has no row of it", name)
+		}
+	}
+	faulted := topology.Declared()
+	for i := range faulted {
+		if faulted[i].Measured != nil {
+			changed := *faulted[i].Measured
+			changed.Subjects++
+			faulted[i].Measured = &changed
+			if got := measuredFaults(faulted, readings, at); len(got) != 1 {
+				t.Fatalf("control: a changed subject count on %s is named %v", faulted[i].Name(), got)
+			}
+			break
+		}
+	}
+}
+
+// Every stream and bucket production holds has a row, but ENVOY_HOLD_BARRIER, which the held
+// operator makes and removes inside a writer hold and which is no store of the table.
+func TestEveryProductionStoreHasARow(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/production-stores.json")
+	if err != nil {
+		t.Fatalf("read the fixture: %v", err)
+	}
+	var fixture struct {
+		Query           string       `json:"query"`
+		EvaluatedAtUnix int64        `json:"evaluatedAtUnix"`
+		Response        promResponse `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the fixture: %v", err)
+	}
+	production := fixture.Response.values(t, fixture.EvaluatedAtUnix)
+	if len(production) == 0 || fixture.Query == "" {
+		t.Fatal("the fixture names no production store")
+	}
+	declared := map[string]bool{}
+	for _, store := range topology.Declared() {
+		declared[store.Name()] = true
+	}
+	for name := range production {
+		if name != "ENVOY_HOLD_BARRIER" && !declared[name] {
+			t.Errorf("production holds %s, and the table has no row of it", name)
 		}
 	}
 }

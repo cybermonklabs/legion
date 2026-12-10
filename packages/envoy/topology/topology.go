@@ -1,26 +1,75 @@
-// Package topology declares JetStream stores of Envoy's hub that no serving program makes for
-// itself, each with its consumers and the source of its settings (Declared): the CI revisions
-// stream with Dispatch's durable, the listener state bucket, the measurement job's stream and the
-// Legion task bucket. Each call to Declared returns fresh values that callers may change.
+// Package topology declares every JetStream store of Envoy's hub: each stream, key-value bucket
+// and object store, with its declared consumers, its owner, its writer and write rule, whether the
+// backup takes it, its size in production where production holds it, and the source of its
+// settings (Declared, DeclaredFor). Each owner's rows sit in a file of their own,
+// rows_<owner key in lower case>.go, and each row's Owner is that key, so a change to a row is a
+// change to its owner's file. Each call to Declared returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
-// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
-// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
-// here, so an import of either package would make a cycle.
+// and nothing else of the Envoy module (TestTopologyImportsNoServingPackage). natsgrant builds the
+// topology service's grant from this table and imports internal/bus, and internal/bus takes its
+// store names from here, so an import of either package would make a cycle.
 package topology
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/legiontasks"
 )
 
-// The names of the stores the table declares, each spelled here once.
+// The names of the stores the table declares, and the metadata keys of the notification stream,
+// each spelled here once: internal/bus, natsgrant and every other package take them from here.
 const (
+	// Stream is the notification stream: every notification Envoy stores, and the listener's own
+	// kept, resume and takeover lanes (internal/bus.StreamCarriedSubjects).
+	Stream = "ENVOY_NOTIFICATIONS"
+	// StreamIDMetadataKey is the notification stream's metadata key holding its identity, set once,
+	// when the stream is created or first found without one, and never changed after
+	// (internal/bus.StreamIDMetadataKey says who reads it).
+	StreamIDMetadataKey = "envoy_stream_id"
+	// StreamGenerationMetadataKey is the notification stream's metadata key holding the generation
+	// of its settings, which an owning build reads before it changes the stream: a build leaves a
+	// stream of a higher generation than its own as it is.
+	StreamGenerationMetadataKey = "dispatch.stream-generation"
+
+	// InterestBucket holds each session's interests, keyed by session id (internal/store).
+	InterestBucket = "envoy_interests"
+	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
+	// (internal/store).
+	RoleClaimBucket = "envoy_roles"
+	// SessionBucket holds each live session's registration, keyed by session id
+	// (internal/session).
+	SessionBucket = "envoy_sessions"
+	// KnownSessionBucket holds one record per session that registered in the last 30 days, keyed
+	// by session id (internal/session).
+	KnownSessionBucket = "envoy_known_sessions"
+	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
+	CIStateBucket = "envoy_ci_state"
+	// LegionAgentBucket holds the Legion agent registry (internal/legionagents).
+	LegionAgentBucket = "legion_agents"
+	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
+	// the proof's jti and target URI (cmd/listener/brokerauth.go).
+	DPoPProofBucket = "envoy_dpop_proofs"
+	// WebhookRedeliveryBucket holds the cursor and records of the sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver).
+	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
+	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	ListenerStateBucket = "envoy_listener"
+	// LastSeenBucket holds each session's last-seen record (internal/bus.LastSeenPrefix).
+	LastSeenBucket = "envoy_last_seen"
+	// PrivateProjectsBucket holds one key per private project, its value the repositories Dispatch
+	// names for it.
+	PrivateProjectsBucket = "envoy_private_projects"
+	// SessionConsumersBucket records each listener session's consumer name on the notification
+	// stream (envoy-infra consumer-names).
+	SessionConsumersBucket = "envoy_session_consumers"
+
 	// CIRevisionsStream holds each CI revision until Dispatch's durable, DispatchCIRevisionsDurable,
 	// acknowledges it.
 	CIRevisionsStream = "ENVOY_CI_REVISIONS"
@@ -28,82 +77,154 @@ const (
 	CIRevisionsSubjectPrefix = "envoy.ci.revisions."
 	// DispatchCIRevisionsDurable is Dispatch's pull durable on CIRevisionsStream.
 	DispatchCIRevisionsDurable = "dispatch-ci-revisions"
-	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
-	ListenerStateBucket = "envoy_listener"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
+
+	// IntakeDeliveriesStream holds each stored attempt of a GitHub or Slack delivery until the
+	// intake processor's durable for its sender acknowledges it (INFRA-8421).
+	IntakeDeliveriesStream = "ENVOY_INTAKE_DELIVERIES"
+	// IntakeBodiesObjectStore holds each delivery body above 512 KiB, one object for each attempt
+	// of the receiver.
+	IntakeBodiesObjectStore = "envoy_intake_bodies"
+	// IntakeHeldBucket holds each whole delivery that NATS refused an envelope of for good.
+	IntakeHeldBucket = "envoy_intake_held"
+	// IntakeCIPendingStream holds a copy of each stored GitHub delivery whose CI-lane publications
+	// the lane did not take.
+	IntakeCIPendingStream = "ENVOY_INTAKE_CI_PENDING"
+	// IntakeCIPendingBodiesObjectStore holds each body above 512 KiB of a pending copy.
+	IntakeCIPendingBodiesObjectStore = "envoy_intake_ci_pending_bodies"
+	// IntakeStateBucket holds the intake processor's hand-over, lease, back-off, pacing, call and
+	// reconcile records.
+	IntakeStateBucket = "envoy_intake_state"
+	// IntakeGitHubDurable is the processor's durable on IntakeDeliveriesStream for GitHub.
+	IntakeGitHubDurable = "envoy-intake-github"
+	// IntakeSlackDurable is the processor's durable on IntakeDeliveriesStream for Slack.
+	IntakeSlackDurable = "envoy-intake-slack"
+	// IntakeCIPendingDurable is the processor's durable on IntakeCIPendingStream.
+	IntakeCIPendingDurable = "envoy-intake-ci-pending"
 )
 
-// ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
-const ciRevisionsSubjects = CIRevisionsSubjectPrefix + ">"
+// Version is the version of the table's rules, which every store's rendered configuration carries
+// under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
+// testdata/version-<Version>.json (TestTheTopologyEqualsItsVersionsPinnedRendering).
+const Version = "2"
 
-// measureSubjects is the one subject of MeasureStream.
-const measureSubjects = "envoy-measure.>"
+// StreamGeneration is the generation the table stamps on Stream under StreamGenerationMetadataKey:
+// 1000 plus Version, above every build's own generation (internal/bus's streamConfigGeneration),
+// so that an owning build still running changes nothing of a stream the table set.
+const StreamGeneration = "1002"
 
-// Version is the version of the table's rules, which CIRevisionsStream carries under
-// VersionMetadataKey.
-const Version = "1"
-
-// The metadata keys of CIRevisionsStream, the one store whose row declares metadata: nats.go
-// v1.55.0's KeyValueConfig has no metadata to give a bucket (kv.go:280-297).
+// The metadata keys the table stamps on every store's rendered configuration (Config).
 const (
 	// VersionMetadataKey holds Version.
 	VersionMetadataKey = "envoy.topology.version"
-	// InputsMetadataKey holds "sha256:" and the lowercase hex SHA-256 of the canonical JSON of the
-	// inputs the apply took (inputsDigest).
+	// InputsMetadataKey holds the digest of the inputs the rows were declared for (InputsDigest).
 	InputsMetadataKey = "envoy.topology.inputs"
 )
 
-// noInputs is the canonical JSON of the inputs an apply of this table takes: none.
-const noInputs = "{}"
+// Inputs are the settings of the table that a deployment chooses, which an apply takes beside the
+// table: the session bucket's age alone.
+type Inputs struct {
+	// SessionMaxAge is SessionBucket's age, the lifetime of a session's registration record. 0 or
+	// less is the default, 2 hours (DefaultInputs).
+	SessionMaxAge time.Duration
+}
 
-// inputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
-func inputsDigest() string {
-	sum := sha256.Sum256([]byte(noInputs))
+// defaultSessionMaxAge is SessionBucket's age when a deployment sets none: 2 hours, the
+// ENVOY_SESSION_MAX_AGE production sets today (agent-infra envoy-cluster/listener.go) and
+// internal/bus.SessionBucketMaxAge.
+const defaultSessionMaxAge = 2 * time.Hour
+
+// DefaultInputs are the inputs of a deployment that sets none: a session age of 2 hours.
+func DefaultInputs() Inputs { return Inputs{SessionMaxAge: defaultSessionMaxAge} }
+
+// resolved is i with each unset input at its default.
+func (i Inputs) resolved() Inputs {
+	if i.SessionMaxAge <= 0 {
+		i.SessionMaxAge = defaultSessionMaxAge
+	}
+	return i
+}
+
+// InputsDigest is the value of InputsMetadataKey for rows declared for inputs: "sha256:" and the
+// lowercase hex SHA-256 of the inputs' canonical JSON, {"session_max_age":"<Go duration>"}, each
+// unset input at its default. So rows declared at the same version for another age carry another
+// digest on every store. A Go duration's text holds no quote or backslash, so it needs no escape.
+func InputsDigest(inputs Inputs) string {
+	canonical := `{"session_max_age":"` + inputs.resolved().SessionMaxAge.String() + `"}`
+	sum := sha256.Sum256([]byte(canonical))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// revisionsMaxBytes is CIRevisionsStream's byte limit, ⌈3,600 × 10 × r × s ÷ 0.7⌉ rounded up to a
-// whole MiB (ciRevisionsLimit): r = 84.73025210084033 writes a second and s =
-// 11,652.436880503144 B give 50,776,144,172.96 B, 48,423.90 MiB, so 48,424 MiB, which is
-// 50,776,244,224 bytes.
-const revisionsMaxBytes = 48_424 << 20
-
-// measureMaxBytes is MeasureStream's byte limit, #6707's measureMaxBytes: the stream stores
-// nothing, and an account may require a limit.
-const measureMaxBytes = 1 << 20
-
-// Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
-// source of its settings. Exactly one of Stream and Bucket is set.
+// Store is one row of the table: a stream, a bucket or an object store, its declared consumers,
+// its owner, its writer and write rule, whether the backup takes it, its measured size, and the
+// source of its settings. Exactly one of Stream, Bucket and ObjectStore is set.
 type Store struct {
-	// Stream is a stream's declared configuration, nil for a bucket.
+	// Stream is a stream's declared configuration, nil for a bucket or an object store.
 	Stream *nats.StreamConfig
-	// Bucket is a bucket's declared configuration, as its program opens it, nil for a stream.
-	// Apply and Check work on the bucket's stream, KV_<bucket>, with the configuration nats.go
-	// gives it (Config).
+	// Bucket is a bucket's declared configuration, as its program opens it, nil for a stream or an
+	// object store. Apply and Check work on the bucket's stream, KV_<bucket>, with the
+	// configuration nats.go gives it (Config).
 	Bucket *nats.KeyValueConfig
+	// ObjectStore is an object store's declared configuration, nil for a stream or a bucket.
+	// Apply and Check work on the store's stream, OBJ_<store> (ObjectStoreStream), with the
+	// configuration nats.go gives it (Config).
+	ObjectStore *nats.ObjectStoreConfig
 	// Consumers are the stream's declared consumers, each a durable.
 	Consumers []Consumer
-	// Owner is the issue whose decision the row's values are.
+	// Owner is the key of the issue whose decision the row's values are, such as INFRA-7052, and
+	// the row sits in that issue's file, rows_<key in lower case>.go.
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
+	// Writer is the program that writes the store, or why none does.
+	Writer string
+	// WriteRule is what the writer writes: the store's keys or subjects, and when a record changes
+	// or leaves.
+	WriteRule string
+	// BackedUp is whether the backup takes the store.
+	BackedUp bool
+	// Measured is the store's size in production over the 7 days before the readings of
+	// testdata/measured-2026-12-10.json, for a store production held for those 7 days, and nil for
+	// every other row.
+	Measured *MeasuredStore
 	// Limit is how the stream's byte limit is sized, for a row whose limit comes from measured
-	// readings, and nil for every other row.
+	// readings of its rate, and nil for every other row.
 	Limit *ByteLimit
+
+	// stamps are the metadata the row's rendered configuration carries (Config): VersionMetadataKey
+	// and InputsMetadataKey, and on Stream StreamGenerationMetadataKey too. DeclaredFor sets them.
+	stamps map[string]string
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
 type Consumer struct {
 	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner is the issue whose decision the consumer's values are.
+	// Owner is the key of the issue whose decision the consumer's values are.
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
 }
+
+// MeasuredStore is a store's size in production as Managed Prometheus reported it, and as
+// testdata/measured-2026-12-10.json records it: its largest byte count and its largest subject
+// count (a bucket's keys) in the 7 days before EvaluatedAt.
+type MeasuredStore struct {
+	// Bytes is the store's largest byte count in the 7 days.
+	Bytes uint64
+	// Subjects is the store's largest subject count in the 7 days.
+	Subjects uint64
+	// EvaluatedAt is the evaluation time of the byte reading; the fixture records the subject
+	// reading's own time beside it.
+	EvaluatedAt time.Time
+}
+
+// measuredAt is the evaluation time of the byte readings of testdata/measured-2026-12-10.json,
+// 2026-12-10T01:35:29Z, which every measured row states. Its subject counts were read at
+// 2026-12-10T01:36:35Z.
+var measuredAt = time.Unix(1796866529, 0).UTC()
 
 // ByteLimit is how a stream's byte limit is sized from measured readings: Budget of messages that
 // no reader has acknowledged, written at Multiplier times Rate, each of Size bytes, fills Fill of
@@ -135,110 +256,46 @@ type Reading struct {
 	EvaluatedAt time.Time
 }
 
-// readingsTakenAt is the evaluation time of the readings ciRevisionsLimit takes:
-// 2026-12-09T19:46:38Z.
-var readingsTakenAt = time.Unix(1796845598, 0).UTC()
+// Declared is the table for a deployment that sets no input: DeclaredFor(DefaultInputs()).
+func Declared() []Store { return DeclaredFor(DefaultInputs()) }
 
-// ciRevisionsLimit is how CIRevisionsStream's byte limit, revisionsMaxBytes, is sized: 1 hour of
-// revisions that Dispatch has not acknowledged, at ten times the busiest hour's rate, fills 70% of
-// the limit. The 1 hour covers a failed rollout of Dispatch's reader and its rollback; past it the
-// stream refuses each new revision with its reason, and the publisher keeps the revision owed.
-// Size and Rate are the readings of topology/testdata/revisions-measured.json named "size" and "rate".
-func ciRevisionsLimit() *ByteLimit {
-	return &ByteLimit{
-		Size: Reading{
-			Value:       "11652.436880503144",
-			Query:       `max by (stream_name) (max_over_time((nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_ci_state"} / nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_ci_state"})[7d:1h]))`,
-			EvaluatedAt: readingsTakenAt,
-		},
-		Rate: Reading{
-			Value:       "84.73025210084033",
-			Query:       `max by (stream_name) (max_over_time(rate(nats_stream_last_seq{namespace="envoy",stream_name="KV_envoy_ci_state"}[1h])[7d:1h]))`,
-			EvaluatedAt: readingsTakenAt,
-		},
-		Multiplier: 10,
-		Budget:     time.Hour,
-		Fill:       0.7,
-		Source:     "dispatch://INFRA-8492/spec#b-rev-limit, from dispatch://INFRA-7052/spec#b-storage-bytes",
+// DeclaredFor is the table for inputs, each unset input at its default, in its owners' order:
+// INFRA-7052's rows (rows_infra-7052.go), then INFRA-7053's, INFRA-7051's, INFRA-7056's,
+// INFRA-557's, INFRA-4015's and INFRA-3862's, each file's rows in its own order. Every row is on
+// file storage at 3 replicas, and its rendered configuration carries Version and the inputs'
+// digest (Config). Each call returns fresh values, so a caller may change its copy.
+func DeclaredFor(inputs Inputs) []Store {
+	inputs = inputs.resolved()
+	digest := InputsDigest(inputs)
+	stores := slices.Concat(
+		rowsINFRA7052(),
+		rowsINFRA7053(inputs),
+		rowsINFRA7051(),
+		rowsINFRA7056(),
+		rowsINFRA557(),
+		rowsINFRA4015(),
+		rowsINFRA3862(),
+	)
+	for i := range stores {
+		stores[i].stamps = map[string]string{VersionMetadataKey: Version, InputsMetadataKey: digest}
+		if stores[i].Name() == Stream {
+			stores[i].stamps[StreamGenerationMetadataKey] = StreamGeneration
+		}
 	}
+	return stores
 }
 
-// Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; and the bucket
-// legiontasks.Bucket. Every row is on file storage at 3 replicas. Each call returns fresh values,
-// so a caller may change its copy.
-func Declared() []Store {
-	return []Store{
-		{
-			Stream: &nats.StreamConfig{
-				Name:       CIRevisionsStream,
-				Subjects:   []string{ciRevisionsSubjects},
-				Retention:  nats.InterestPolicy,
-				Storage:    nats.FileStorage,
-				Replicas:   3,
-				Discard:    nats.DiscardNew,
-				MaxAge:     0,
-				Duplicates: 2 * time.Minute,
-				MaxBytes:   revisionsMaxBytes,
-				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: inputsDigest()},
-			},
-			Consumers: []Consumer{{
-				Config: nats.ConsumerConfig{
-					Durable:       DispatchCIRevisionsDurable,
-					AckPolicy:     nats.AckExplicitPolicy,
-					FilterSubject: ciRevisionsSubjects,
-					AckWait:       2 * time.Minute,
-					Replicas:      3,
-				},
-				Owner:  "dispatch://INFRA-7399",
-				Source: `dispatch://INFRA-7399/spec, Design, "The consumer", item 2`,
-			}},
-			Owner:  "dispatch://INFRA-7052",
-			Source: "dispatch://INFRA-8492/spec#b-rev-table, from dispatch://INFRA-7052/spec#b-storage-provisioning; the byte limit is Limit's",
-			Limit:  ciRevisionsLimit(),
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   ListenerStateBucket,
-				History:  1,
-				TTL:      20 * time.Minute,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Owner:  "dispatch://INFRA-557",
-			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
-		},
-		{
-			Stream: &nats.StreamConfig{
-				Name:      MeasureStream,
-				Subjects:  []string{measureSubjects},
-				Retention: nats.LimitsPolicy,
-				MaxBytes:  measureMaxBytes,
-				Storage:   nats.FileStorage,
-				Replicas:  3,
-			},
-			Owner:  "dispatch://INFRA-8492",
-			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   legiontasks.Bucket,
-				History:  1,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Owner:  "dispatch://INFRA-8492",
-			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
-		},
-	}
-}
-
-// Name is the name of the store's stream: Stream's name, or KV_<bucket> for a bucket.
+// Name is the name of the store's stream: Stream's name, KV_<bucket> for a bucket, or
+// OBJ_<store> for an object store (ObjectStoreStream).
 func (s Store) Name() string {
-	if s.Bucket != nil {
+	switch {
+	case s.Bucket != nil:
 		return "KV_" + s.Bucket.Bucket
+	case s.ObjectStore != nil:
+		return ObjectStoreStream(s.ObjectStore.Bucket)
+	default:
+		return s.Stream.Name
 	}
-	return s.Stream.Name
 }
 
 // ObjectStoreStreamPrefix begins the stream behind every object store: object store O is the
@@ -246,17 +303,33 @@ func (s Store) Name() string {
 // that names a store's backing stream expands an object store's name with it.
 const ObjectStoreStreamPrefix = "OBJ_"
 
-// ObjectStoreStream is the stream behind the object store store, OBJ_<store>. No row of the
-// table declares an object store yet; a row that does names its stream through this.
+// ObjectStoreStream is the stream behind the object store store, OBJ_<store>, the name Store.Name
+// gives an object store's row.
 func ObjectStoreStream(store string) string { return ObjectStoreStreamPrefix + store }
 
-// Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go
-// makes for it (bucketStream).
+// Config is the stream configuration the row declares: Stream, or for a bucket or an object store
+// the stream nats.go makes for it (bucketStream, objectStoreStream), with the row's stamps
+// (VersionMetadataKey, InputsMetadataKey and, on Stream, StreamGenerationMetadataKey) over its own
+// metadata. Each call returns fresh values.
 func (s Store) Config() nats.StreamConfig {
-	if s.Bucket != nil {
-		return bucketStream(s.Bucket)
+	var config nats.StreamConfig
+	switch {
+	case s.Bucket != nil:
+		config = bucketStream(s.Bucket)
+	case s.ObjectStore != nil:
+		config = objectStoreStream(s.ObjectStore)
+	default:
+		config = *s.Stream
+		config.Subjects = slices.Clone(config.Subjects)
+		config.Metadata = maps.Clone(config.Metadata)
 	}
-	return *s.Stream
+	if len(s.stamps) > 0 {
+		if config.Metadata == nil {
+			config.Metadata = make(map[string]string, len(s.stamps))
+		}
+		maps.Copy(config.Metadata, s.stamps)
+	}
+	return config
 }
 
 // bucketStream is the stream nats.go v1.55.0's CreateKeyValue makes for kv, a bucket with no
@@ -302,5 +375,52 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 		MaxConsumers:      -1,
 		AllowDirect:       true,
 		Discard:           nats.DiscardNew,
+	}
+}
+
+// objectStoreStream is the stream nats.go v1.55.0's CreateObjectStore makes for store, an object
+// store with no description, placement or compression (object.go:248-301): the stream
+// OBJ_<store>, on its chunk subjects $O.<store>.C.> and its meta subjects $O.<store>.M.>; its TTL
+// as the age; its byte limit, -1 when unset; its copies, 1 when unset; roll-ups and direct gets
+// allowed; discard new; and its metadata.
+func objectStoreStream(store *nats.ObjectStoreConfig) nats.StreamConfig {
+	replicas := store.Replicas
+	if replicas == 0 {
+		replicas = 1
+	}
+	maxBytes := store.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = -1
+	}
+	return nats.StreamConfig{
+		Name:        ObjectStoreStream(store.Bucket),
+		Subjects:    []string{"$O." + store.Bucket + ".C.>", "$O." + store.Bucket + ".M.>"},
+		MaxAge:      store.TTL,
+		MaxBytes:    maxBytes,
+		Storage:     store.Storage,
+		Replicas:    replicas,
+		Discard:     nats.DiscardNew,
+		AllowRollup: true,
+		AllowDirect: true,
+		Metadata:    maps.Clone(store.Metadata),
+	}
+}
+
+// SubjectsOverlap reports whether some literal subject matches both a and b, each a subject or a
+// subject pattern, by NATS's rule for wildcards: * matches exactly one token, and > as the last
+// token matches one or more. Two patterns overlap where each token pair is equal or holds a *,
+// until one of them ends in > with a token of the other still to match, or both end together.
+func SubjectsOverlap(a, b string) bool {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; ; i++ {
+		if i == len(x) || i == len(y) {
+			return len(x) == len(y)
+		}
+		if x[i] == ">" || y[i] == ">" {
+			return true
+		}
+		if x[i] != "*" && y[i] != "*" && x[i] != y[i] {
+			return false
+		}
 	}
 }

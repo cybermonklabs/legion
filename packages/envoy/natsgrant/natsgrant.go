@@ -1069,12 +1069,13 @@ const TopologyInbox = ReplyRoot + "._topology"
 // lists are built from that table (topology.Declared), so a store reaches the grant only through a
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
 // create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>
-// (topology.Store.Name); and, after each store, for each of its declared consumers, the durable's
-// info and create by its exact name, and the create with a filter token after the name
-// ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the create of a
-// consumer of one filter subject other than > on the subject that ends in that filter subject
-// (jsm.go:515-525). It names no wildcard over a stream or a consumer, and nothing of the
-// notification stream.
+// and an object store's OBJ_<store> (topology.Store.Name); and, after each store, for each of its
+// declared consumers, the durable's info and create by its exact name, and the create with a
+// filter token after the name ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go
+// v1.55.0 sends the create of a consumer of one filter subject other than > on the subject that
+// ends in that filter subject (jsm.go:515-525). It names no wildcard over a stream or a consumer.
+// The table holds the notification stream, so the grant holds its info, create and update, and no
+// consumer of it.
 //
 // What its names do not hold back. A stream create or update carries a configuration of the
 // caller's choosing, and a source or a republish in it can read any stream of the account (the
@@ -1348,12 +1349,11 @@ func declaredStoreCalls() []string {
 // create, snapshot and restore; each copied bucket's create, update, delete, snapshot and restore
 // with its chunks, and its per-bucket barrier key; envoy-infra streams update's creates and
 // updates of every protected stream; the info, create and update of every store topology.Declared()
-// names, by exact name, each info an earlier phase does not hold already (declaredStoreCalls: the
-// revisions stream, the listener state bucket, ENVOY_MEASURE and the Legion task bucket, which
-// envoy-infra streams update makes and raises); the census's removals of every undeclared stream
-// and consumer; and the snapshot and restore of every other protected stream. Every snapshot is
-// here, since its requester chooses where its chunks go. The legacy stores outside
-// topology.Declared() are listed here by their internal/bus names until the table holds them.
+// names, by exact name, each call an earlier entry does not hold already (declaredStoreCalls, in
+// the table's order); the census's removals of every undeclared stream and consumer; and the
+// snapshot and restore of every other protected stream. Every snapshot is here, since its
+// requester chooses where its chunks go. The stores of internal/bus's lists are named here by their
+// internal/bus names for their snapshot, restore and delete calls, which the table does not give.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
