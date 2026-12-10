@@ -68,12 +68,18 @@ go_test(
     srcs = ["exclusion_test.go"],
     data = [
         "testdata/nats-server-releases.json",
+        "//:.github/ci-images.yaml",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
+        "@nats_server_2_15_1//:nats-server",
+        "@nats_server_2_15_3//:nats-server",
     ],
     embed = [":holddriver_lib"],
     env = {
+        "HOLDDRIVER_CI_IMAGES": "$(rootpath //:.github/ci-images.yaml)",
         "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
+        "HOLDDRIVER_NATS_2_15_1": "$(rlocationpath @nats_server_2_15_1//:nats-server)",
+        "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
         "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
     },
     env_inherit = ["GITHUB_SHA"],
@@ -81,5 +87,8 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )

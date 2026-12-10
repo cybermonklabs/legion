@@ -148,9 +148,9 @@ func TestHoldStopsWhenAServerRestartIsSkipped(t *testing.T) {
 	require.Equal(t, before, errorPathData(t, h), "the incomplete restart changed protected data")
 }
 
-// The bucket is full with discard-new: the server refuses the barrier publish. The production
-// ReadBucket must propagate that failure before its read can delete protected data. Replacing
-// ReadBucket's barrier path with read(ctx), or ignoring the failed publish, fails these assertions.
+// The bucket is full with discard-new, so the server refuses the barrier publish.
+// ReadBucket returns that publish error without running the deletion callback or changing
+// protected data.
 func TestHoldStopsWhenAStreamBarrierIsSkipped(t *testing.T) {
 	h := newErrorPathStack(t)
 	ctx := rowContext(t)
@@ -175,6 +175,10 @@ func TestHoldStopsWhenAStreamBarrierIsSkipped(t *testing.T) {
 		return js.DeleteStream(ctx, stream)
 	})
 	requireUnknown(t, err, StepBarrier, "the bucket barrier of "+bus.SessionConsumersBucket, "attempt 1 of 3")
+	require.ErrorContains(t, err, "holdrecord: the barrier put to $KV."+bus.SessionConsumersBucket+".hold.barrier")
+	var publishErr *jetstream.APIError
+	require.ErrorAs(t, err, &publishErr)
+	require.Contains(t, publishErr.Description, "maximum messages exceeded")
 	require.False(t, called, "the read ran without an acknowledged barrier")
 	require.Equal(t, before, errorPathData(t, h), "a failed barrier changed protected data")
 }
@@ -220,7 +224,7 @@ func TestHoldRunsNoCallbackAfterAFailedProof(t *testing.T) {
 				cm, err := h.s.Kube.Client.CoreV1().ConfigMaps(holdtest.Namespace).Get(ctx, holdtest.ConfigMap, metav1.GetOptions{})
 				require.NoError(t, err)
 				cm.Data["nats.conf"] = strings.Replace(cm.Data["nats.conf"], `"http_port": 8222,`,
-					`"websocket": {"port": 8080, "no_tls": true}, "http_port": 8222,`, 1)
+					`"websocket": {"port": 8080, "no_tls": true, "authorization": {"user": "ws", "password": "x"}}, "http_port": 8222,`, 1)
 				_, err = h.s.Kube.Client.CoreV1().ConfigMaps(holdtest.Namespace).Update(ctx, cm, metav1.UpdateOptions{})
 				require.NoError(t, err)
 			}

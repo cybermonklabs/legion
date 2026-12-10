@@ -198,8 +198,8 @@ const (
 // last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest
 // bucket's purge and the known-session bucket's purge just after it, the listener's two sets
 // (taskReads) end with the Legion task bucket's reads (natsgrant.KVRead of legiontasks.Bucket),
-// and Dispatch's set (dispatch) gained the Legion state intake's durable, legion-state-events,
-// after delivery-jobs' acknowledgement.
+// and Dispatch's publish set (dispatch) gained the Legion state intake's durable,
+// legion-state-events, after delivery-jobs' acknowledgement, then dispatch.rooms.> at its end.
 func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, dispatch bool) []string {
 	t.Helper()
 	at := slices.Index(recorded, interestPurge)
@@ -214,12 +214,13 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, d
 	}
 	after := slices.Index(publish, deliveryJobsAck)
 	require.NotEqual(t, -1, after, "the record's Dispatch set holds no %s", deliveryJobsAck)
-	return slices.Insert(publish, after+1,
+	publish = slices.Insert(publish, after+1,
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 	)
+	return append(publish, "dispatch.rooms.>")
 }
 
 // Without a callout every static user's grant set is the one the hub rendered before this
@@ -254,7 +255,11 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 		} {
 			require.NotEmpty(t, pair.want.Publish, "%s(%s): the record holds no set", name, id)
 			require.Equal(t, sinceRecord(t, pair.want.Publish, id, pair.taskReads, pair.dispatch), pair.got.Publish.Allow, "%s(%s) publish", name, id)
-			require.Equal(t, pair.want.Subscribe, pair.got.Subscribe.Allow, "%s(%s) subscribe", name, id)
+			subscribe := pair.want.Subscribe
+			if pair.dispatch {
+				subscribe = slices.Concat(subscribe, []string{"dispatch.rooms.>"})
+			}
+			require.Equal(t, subscribe, pair.got.Subscribe.Allow, "%s(%s) subscribe", name, id)
 		}
 	}
 	require.Equal(t, base.Daemon.Publish, core.DaemonPermissions().Publish.Allow, "DaemonPermissions publish")

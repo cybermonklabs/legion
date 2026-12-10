@@ -788,13 +788,19 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 	report.Evidence["probe_after_release"] = afterProbe
-	if !afterProbe.AllServersProbed || !afterProbe.AllReplicasObserved {
-		markUnknown(report, "probe-released", "post-release probe did not cover all servers and auth replicas")
+	for _, server := range s.servers {
+		obs := afterProbe.Servers[server.name]
+		if obs == nil || obs.Dials == 0 || obs.Admitted != obs.Dials || !obs.WriteSucceeded {
+			markFail(report, "release", "ordinary write through server %s not restored after release: observation=%+v", server.name, obs)
+			return
+		}
+	}
+	if afterProbe.AnyRefused {
+		markFail(report, "release", "an ordinary client was refused after release")
 		return
 	}
-	if afterProbe.AnyRefused || !afterProbe.AnyWriteSucceeded {
-		markFail(report, "release", "ordinary access not restored after release: any_refused=%t any_write_ok=%t",
-			afterProbe.AnyRefused, afterProbe.AnyWriteSucceeded)
+	if !afterProbe.AllServersProbed || !afterProbe.AllReplicasObserved {
+		markUnknown(report, "probe-released", "post-release probe did not cover all servers and auth replicas")
 		return
 	}
 	for _, rep := range s.replicas {
@@ -803,7 +809,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 			return
 		}
 	}
-	markPass(report, "safe release restored phase=released and ordinary write access on all %d servers and all %d auth replicas",
+	markPass(report, "safe release restored phase=released; ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas",
 		len(s.servers), len(s.replicas))
 }
 
@@ -928,13 +934,19 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 	report.Evidence["probe_after_abort"] = afterProbe
-	if !afterProbe.AllServersProbed || !afterProbe.AllReplicasObserved {
-		markUnknown(report, "probe-aborted", "post-abort probe did not cover all servers and auth replicas")
+	for _, server := range s.servers {
+		obs := afterProbe.Servers[server.name]
+		if obs == nil || obs.Dials == 0 || obs.Admitted != obs.Dials || !obs.WriteSucceeded {
+			markFail(report, "abort", "ordinary write through server %s not restored after abort: observation=%+v", server.name, obs)
+			return
+		}
+	}
+	if afterProbe.AnyRefused {
+		markFail(report, "abort", "an ordinary client was refused after abort")
 		return
 	}
-	if afterProbe.AnyRefused || !afterProbe.AnyWriteSucceeded {
-		markFail(report, "abort", "ordinary access not restored after abort: any_refused=%t any_write_ok=%t",
-			afterProbe.AnyRefused, afterProbe.AnyWriteSucceeded)
+	if !afterProbe.AllServersProbed || !afterProbe.AllReplicasObserved {
+		markUnknown(report, "probe-aborted", "post-abort probe did not cover all servers and auth replicas")
 		return
 	}
 	for _, rep := range s.replicas {
@@ -943,6 +955,6 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 			return
 		}
 	}
-	markPass(report, "safe abort from prepare and from held restored phase=released and ordinary write access on all %d servers and all %d auth replicas",
+	markPass(report, "safe abort from prepare and from held restored phase=released; after the held abort ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas",
 		len(s.servers), len(s.replicas))
 }

@@ -3,15 +3,10 @@
 package main
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,13 +16,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"gopkg.in/yaml.v3"
 )
 
 const runtimeDriverLabel = "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"
 
 type natsRelease struct {
-	URL    string `json:"url"`
-	SHA256 string `json:"sha256"`
+	URL          string `json:"url"`
+	SHA256       string `json:"sha256"`
+	BinarySHA256 string `json:"binary_sha256"`
 }
 
 func TestRuntimeExclusion(t *testing.T) {
@@ -73,6 +70,24 @@ func TestRuntimeExclusion(t *testing.T) {
 	if err := json.Unmarshal(raw, &releases); err != nil {
 		t.Fatalf("decode nats-server releases: %v", err)
 	}
+	imageFile := strings.TrimSpace(os.Getenv("HOLDDRIVER_CI_IMAGES"))
+	if imageFile == "" {
+		t.Fatalf("HOLDDRIVER_CI_IMAGES must name the declared .github/ci-images.yaml runfile")
+	}
+	raw, err = os.ReadFile(testcheckout.Runfile(imageFile))
+	if err != nil {
+		t.Fatalf("read declared CI image pins: %v", err)
+	}
+	var pins struct {
+		Images []struct {
+			Upstream string `yaml:"upstream"`
+			Tag      string `yaml:"tag"`
+			Digest   string `yaml:"digest"`
+		} `yaml:"images"`
+	}
+	if err := yaml.Unmarshal(raw, &pins); err != nil {
+		t.Fatalf("decode CI image pins: %v", err)
+	}
 	cases := []string{
 		"existing-client", "new-client", "reconnect", "new-ordinary-credential",
 		"operator-auth-only", "queued-work", "server-originated-write", "unknown-row",
@@ -82,23 +97,30 @@ func TestRuntimeExclusion(t *testing.T) {
 	if len(runners) != 13 {
 		t.Fatalf("runtime case table has %d cases, want 13", len(runners))
 	}
-	for _, deployment := range []struct{ version, source string }{
-		{"2.15.3", "clustered hub: packages/envoy/infra/gcp/clusteredhub.go"},
-		{"2.15.1", "VM hub: packages/envoy/infra/gcp/natshub.go"},
+	for _, deployment := range []struct{ version, env, source string }{
+		{"2.15.3", "HOLDDRIVER_NATS_2_15_3", "clustered hub / testnats.HubImage"},
+		{"2.15.1", "HOLDDRIVER_NATS_2_15_1", "VM hub / testnats.VMHubImage"},
 	} {
-		platform := runtime.GOOS + "-" + runtime.GOARCH
-		server := downloadNATSServer(t, deployment.version, platform, releases[deployment.version][platform])
-		digest, err := fileSHA256(server)
-		if err != nil {
-			t.Fatalf("hash nats-server %s: %v", deployment.version, err)
+		source := ""
+		prefix := "docker.io/library/nats:" + deployment.version + "-alpine@"
+		for _, image := range pins.Images {
+			if strings.HasPrefix(image.Upstream, prefix) && strings.TrimPrefix(image.Upstream, prefix) == image.Digest && image.Digest != "" {
+				source = ".github/ci-images.yaml: " + deployment.source + " upstream=" + image.Upstream + " tag=" + image.Tag + " digest=" + image.Digest
+				break
+			}
 		}
+		if source == "" {
+			t.Fatalf(".github/ci-images.yaml has no pinned deployment image for %s", deployment.version)
+		}
+		platform := runtime.GOOS + "-" + runtime.GOARCH
+		server, digest := declaredNATSServer(t, deployment.version, platform, deployment.env, releases[deployment.version][platform])
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		version, err := exec.CommandContext(ctx, server, "-v").CombinedOutput()
 		cancel()
 		if err != nil || strings.TrimSpace(string(version)) != "nats-server: v"+deployment.version {
 			t.Fatalf("nats-server version: got %q (%v), want v%s", version, err, deployment.version)
 		}
-		t.Logf("server_binary_version=%s server_binary_sha256=%s deployment_source=%s", strings.TrimSpace(string(version)), digest, deployment.source)
+		t.Logf("server_binary_version=%s server_binary_sha256=%s deployment_source=%s", strings.TrimSpace(string(version)), digest, source)
 		executed := 0
 		for _, name := range cases {
 			t.Run(deployment.version+"/"+name, func(t *testing.T) {
@@ -118,7 +140,7 @@ func TestRuntimeExclusion(t *testing.T) {
 				if err != nil {
 					t.Fatalf("marshal caseReport: %v", err)
 				}
-				t.Logf("candidate_revision=%s driver_label=%s driver_sha256=%s server_version=%s server_sha256=%s deployment_source=%s server_membership=%+v auth_replica_membership=%+v", revision, runtimeDriverLabel, driverDigest, deployment.version, digest, deployment.source, report.Servers, report.AuthReplicas)
+				t.Logf("candidate_revision=%s driver_label=%s driver_sha256=%s server_version=%s server_sha256=%s deployment_source=%s server_membership=%+v auth_replica_membership=%+v", revision, runtimeDriverLabel, driverDigest, deployment.version, digest, source, report.Servers, report.AuthReplicas)
 				t.Logf("caseReport=%s", raw)
 				if report.Status != statusPass {
 					t.Fatalf("runtime case %s/%s status=%s assertion=%s step=%s detail=%s", deployment.version, name, report.Status, report.Assertion, report.Step, report.Detail)
@@ -131,78 +153,49 @@ func TestRuntimeExclusion(t *testing.T) {
 	}
 }
 
-// downloadNATSServer verifies the whole tarball before opening it as an archive.
-// Only the single expected regular executable is extracted; archive paths are never used as output paths.
-func downloadNATSServer(t *testing.T, version, platform string, release natsRelease) string {
+// declaredNATSServer verifies the extracted binary Bazel supplies; it downloads nothing.
+// rlocationpath already includes the external repository, so it is joined directly to the
+// runfiles root, never to TEST_WORKSPACE.
+func declaredNATSServer(t *testing.T, version, platform, env string, release natsRelease) (string, string) {
 	t.Helper()
 	base := "nats-server-v" + version + "-" + platform
 	wantURL := "https://github.com/nats-io/nats-server/releases/download/v" + version + "/" + base + ".tar.gz"
-	checksum, err := hex.DecodeString(release.SHA256)
-	if release.URL != wantURL || err != nil || len(checksum) != sha256.Size {
-		t.Fatalf("missing or invalid pinned release/checksum for %s/%s: url=%q sha256=%q", version, platform, release.URL, release.SHA256)
+	for name, digest := range map[string]string{"tarball": release.SHA256, "binary": release.BinarySHA256} {
+		checksum, err := hex.DecodeString(digest)
+		if release.URL != wantURL || err != nil || len(checksum) != sha256.Size {
+			t.Fatalf("missing or invalid pinned %s release/checksum for %s/%s: url=%q sha256=%q", name, version, platform, release.URL, digest)
+		}
 	}
-	dir := t.TempDir()
-	archive, err := os.Create(filepath.Join(dir, "release.tar.gz"))
+	rloc := strings.TrimSpace(os.Getenv(env))
+	if rloc == "" {
+		t.Fatalf("%s must name the declared nats-server %s runfile", env, version)
+	}
+	path := ""
+	if filepath.IsAbs(rloc) {
+		path = rloc
+	} else {
+		for _, root := range []string{os.Getenv("TEST_SRCDIR"), os.Getenv("RUNFILES_DIR")} {
+			if root == "" {
+				continue
+			}
+			candidate := filepath.Join(root, rloc)
+			if _, err := os.Stat(candidate); err == nil {
+				path = candidate
+				break
+			}
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("%s is missing or not an executable regular file: %q (%v)", env, rloc, err)
+	}
+	digest, err := fileSHA256(path)
 	if err != nil {
-		t.Fatalf("create release download: %v", err)
+		t.Fatalf("hash nats-server %s: %v", version, err)
 	}
-	defer archive.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, release.URL, nil)
-	if err != nil {
-		t.Fatalf("create release request: %v", err)
+	if digest != release.BinarySHA256 {
+		t.Fatalf("nats-server %s binary SHA-256=%s, want %s", version, digest, release.BinarySHA256)
 	}
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("download nats-server %s: %v", version, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("download nats-server %s: HTTP %s", version, response.Status)
-	}
-	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(archive, hash), response.Body); err != nil {
-		t.Fatalf("download nats-server %s tarball: %v", version, err)
-	}
-	got := fmt.Sprintf("%x", hash.Sum(nil))
-	if got != release.SHA256 {
-		t.Fatalf("nats-server %s tarball SHA-256=%s, want %s; refusing extraction", version, got, release.SHA256)
-	}
-	t.Logf("verified_release_url=%s tarball_sha256=%s", release.URL, got)
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		t.Fatalf("rewind verified release: %v", err)
-	}
-	compressed, err := gzip.NewReader(archive)
-	if err != nil {
-		t.Fatalf("open verified gzip: %v", err)
-	}
-	defer compressed.Close()
-	members := tar.NewReader(compressed)
-	for {
-		header, err := members.Next()
-		if err == io.EOF {
-			t.Fatalf("verified nats-server %s archive has no %s/nats-server", version, base)
-		}
-		if err != nil {
-			t.Fatalf("read verified tarball: %v", err)
-		}
-		if header.Name != base+"/nats-server" {
-			continue
-		}
-		if header.Typeflag != tar.TypeReg || header.Size <= 0 {
-			t.Fatalf("nats-server archive member is not a nonempty regular file: %+v", header)
-		}
-		path := filepath.Join(dir, "nats-server")
-		binary, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
-		if err != nil {
-			t.Fatalf("create nats-server executable: %v", err)
-		}
-		_, copyErr := io.Copy(binary, members)
-		closeErr := binary.Close()
-		if copyErr != nil || closeErr != nil {
-			t.Fatalf("extract nats-server: copy=%v close=%v", copyErr, closeErr)
-		}
-		return path
-	}
+	t.Logf("declared_release_url=%s tarball_sha256=%s verified_binary_sha256=%s", release.URL, release.SHA256, digest)
+	return path, digest
 }
