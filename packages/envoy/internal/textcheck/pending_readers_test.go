@@ -213,8 +213,8 @@ var pendingReaderContracts = []callerRow{
 		why:   "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader and refuses failed visibility reads",
 	},
 	{
-		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go store/storetest/pending.go`),
-		why:   "test-only readers/fixtures: real signed corpus, page traversal, complete direct approval page and frozen-answer oracle; shared fixture preserves request and secret visibility facts",
+		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go requests/membership_writers_test.go store/storetest/pending.go`),
+		why:   "test-only readers/fixtures: real signed corpus, page traversal, complete direct approval page, frozen-answer oracle and maintained-membership comparison; shared fixture preserves request and secret visibility facts",
 	},
 	{
 		files: []string{"packages/envoy/scripts/judge-check.test.sh"},

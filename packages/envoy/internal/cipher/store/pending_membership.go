@@ -324,21 +324,22 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
 		cursor := ""
 		for {
 			var next string
-			var count, mismatches, multiple int64
+			var count, mismatches, multipleRequests, multipleTerminal int64
 			err := tx.QueryRow(ctx, `with page as materialized (
     select * from pending_memberships where record_id>$1 order by record_id limit $2
    ), derived as materialized (select * from pending_membership_derive(array(select record_id from page)))
    select coalesce(max(a.record_id),''),count(*),
     count(*) filter(where not a.computed or (a.stored_pending,a.pending,a.expired,a.dismissed) is distinct from (d.stored_pending,d.pending,d.expired,d.dismissed)
      or cr.id is not null and (a.approver,a.created_at) is distinct from (cr.approver,cr.created_at)),
-    count(*) filter(where d.request_count>1)
-   from page a join derived d using(record_id) left join credential_requests cr on cr.id=a.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches, &multiple)
+    count(*) filter(where d.request_count>1),count(*) filter(where d.terminal_event_count>1)
+   from page a join derived d using(record_id) left join credential_requests cr on cr.id=a.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches, &multipleRequests, &multipleTerminal)
 			if err != nil {
 				return err
 			}
 			report.ReconciledAnchors += count
-			if mismatches != 0 || multiple != 0 {
-				return fmt.Errorf("anchor reconciliation found %d mismatches and %d source request multiplicities", mismatches, multiple)
+			if mismatches != 0 || multipleRequests != 0 || multipleTerminal != 0 {
+				return fmt.Errorf("anchor reconciliation found %d mismatches, %d source request multiplicities and %d machine-login terminal-event multiplicities",
+					mismatches, multipleRequests, multipleTerminal)
 			}
 			if count == 0 {
 				break

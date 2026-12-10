@@ -120,6 +120,7 @@ go_test(
         "machine_requester_test.go",
         "machine_test.go",
         "may_see_answer_test.go",
+        "membership_writers_test.go",
         "mint_deadline_test.go",
         "mint_line_test.go",
         "minted_installations_test.go",
@@ -175,7 +176,9 @@ go_test(
         "withheld_race_test.go",
         "withheld_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = [
+        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+    ] + glob(["testdata/**"]),
     embed = [":requests"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",

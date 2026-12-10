@@ -38,38 +38,45 @@ create function pending_membership_version() returns bigint
 language sql immutable security invoker as $$ select 1::bigint $$;
 
 -- One result per supplied id, including deleted sources. Multiplicity is not
--- collapsed into an invented request: no request-derived family is returned for
--- it, and reconciliation refuses activation until the source is repaired.
+-- collapsed into an invented source: a record with more than one request row gets
+-- no request-derived family, a machine login with more than one terminal event
+-- (possible only once credential_request_decision is dropped) gets no family, and
+-- reconciliation refuses activation on either count until the source is repaired.
+-- Multiplicity alone never refuses a source write. A secret record's membership follows its
+-- request row alone, so its terminal events are not read.
 create function pending_membership_derive(record_ids text[])
 returns table(record_id text, stored_pending tstzrange, pending tstzrange,
-              expired tstzrange, dismissed boolean, request_count bigint)
+              expired tstzrange, dismissed boolean, request_count bigint,
+              terminal_event_count bigint)
 language sql stable security invoker as $$
   select ids.id,
     case
       when cr.kind='agent_secret' and req.state='pending' then tstzrange(req.judge_until,null,'[)')
-      when cr.kind='launcher_credential' and te.event is null then tstzrange(null,null,'[)')
+      when cr.kind='launcher_credential' and te.n=0 then tstzrange(null,null,'[)')
     end,
     case
       when cr.kind='agent_secret' and req.state='pending' then
         case when req.judge_until is not null and req.pending_expires_at is not null
                   and req.judge_until>=req.pending_expires_at then null
              else tstzrange(req.judge_until,req.pending_expires_at,'[)') end
-      when cr.kind='launcher_credential' and te.event is null then tstzrange(null,cr.expires_at,'[)')
+      when cr.kind='launcher_credential' and te.n=0 then tstzrange(null,cr.expires_at,'[)')
     end,
     case
       when dm.dismissed then null
       when cr.kind='agent_secret' and req.state='pending' and req.pending_expires_at is not null then tstzrange(req.pending_expires_at,null,'[)')
       when cr.kind='agent_secret' and req.state='expired' then tstzrange(null,null,'[)')
       when cr.kind='agent_secret' and req.state='cancelled' and req.pending_expires_at<=req.decided_at then tstzrange(null,null,'[)')
-      when cr.kind='launcher_credential' and te.event is null and cr.expires_at is not null then tstzrange(cr.expires_at,null,'[)')
-      when cr.kind='launcher_credential' and te.event='expired' then tstzrange(null,null,'[)')
+      when cr.kind='launcher_credential' and te.n=0 and cr.expires_at is not null then tstzrange(cr.expires_at,null,'[)')
+      when cr.kind='launcher_credential' and te.n=1 and te.event='expired' then tstzrange(null,null,'[)')
     end,
-    dm.dismissed, rc.n
+    dm.dismissed, rc.n, te.n
   from unnest(record_ids) ids(id)
   left join credential_requests cr on cr.id=ids.id
   cross join lateral (select count(*) n from (select 1 from requests r where r.record_id=ids.id limit 2) multiple) rc
   left join requests req on req.record_id=ids.id and rc.n=1
-  left join credential_request_events te on te.record_id=ids.id and te.event in ('approved','denied','expired','cancelled')
+  cross join lateral (select count(*) n, min(terminal.event) event from (select ev.event from credential_request_events ev
+    where cr.kind='launcher_credential' and ev.record_id=ids.id and ev.event in ('approved','denied','expired','cancelled')
+    limit 2) terminal) te
   cross join lateral (select exists(select 1 from credential_request_dismissals d where d.record_id=ids.id) dismissed) dm
 $$;
 
