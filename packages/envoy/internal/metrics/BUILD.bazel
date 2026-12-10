@@ -9,6 +9,7 @@ go_library(
         "max.go",
         "metrics.go",
         "process_identity.go",
+        "serve.go",
         "whole.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/metrics",

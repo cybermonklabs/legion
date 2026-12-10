@@ -1374,6 +1374,15 @@ func main() {
 	// records take each record's sequence number from it, with the process-record ticker started
 	// here, at the process's start (census_records.go).
 	process := metrics.NewProcessIdentity()
+	// Constructor-time requests count too. Every client takes this bank in its connect options:
+	// main, role lane and session consumers through start.extra, and edge relay sockets directly.
+	apiBank := bus.NewJetStreamAPIBank(process)
+	dialOptions = append(dialOptions, bus.WithJetStreamAPIBank(apiBank))
+	if cfg.InboxPrefix != "" {
+		// Applied after edge.connectOptions, so an unset value keeps the edge grant's root,
+		// while a set value is used unchanged under that grant.
+		dialOptions = append(dialOptions, bus.WithInboxPrefix(cfg.InboxPrefix))
+	}
 	records := newCensusRecords(logger, process, instance, listenerCensusProcessRecordInterval())
 	// The first lines of the log belong to the settings a deployment still carries and this
 	// listener does not read, before it does any other work, so an operator reading from the top
@@ -1586,6 +1595,7 @@ func main() {
 	// The process's lifetime, served once from its one identity, and the census records' sequence
 	// that reads the same identity.
 	metrics.RegisterProcessLifetime(met, process)
+	apiBank.Register(met)
 	registerCensusRecordSequence(met, process)
 
 	// Phase 3: Build HTTP mux.
