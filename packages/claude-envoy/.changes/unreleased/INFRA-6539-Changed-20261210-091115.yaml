@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that a failed input of a testing or
+    review step that is done does not return: it keeps the verdicts it was done with, Legion
+    records the failure as a reported defect of the issue, and a report that fails only done inputs
+    counts as a pass of its step. It names the two refusals of such a report, `DEFECT_LIMIT_REACHED`
+    and `DEFECT_HEAD_REQUIRED`, as the daemon of the same release answers them.
+time: 2026-12-10T09:11:15Z
+custom:
+    Issue: INFRA-6539

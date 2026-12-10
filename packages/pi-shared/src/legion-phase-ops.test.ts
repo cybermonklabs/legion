@@ -901,6 +901,20 @@ test("the description names return_to and the daemon's three refusals of it", ()
   expect(missing).toEqual([]);
 });
 
+// A tester or reviewer reads here that a failed input which is done does not return, and the two
+// codes the daemon refuses such a report with. The description without a host's sentences names
+// DEFECT_LIMIT_REACHED only here, since report_defect's own sentence is one a host adds.
+test("the description names a done input's failure as a defect and the daemon's two refusals of that report", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const missing = namesMissing(description, [
+    "A failed input that is done does not return",
+    "reported defect of the issue",
+    "DEFECT_LIMIT_REACHED",
+    "DEFECT_HEAD_REQUIRED",
+  ]);
+  expect(missing).toEqual([]);
+});
+
 // A host that carries request_backward_move or read_build states it in its own text with the
 // sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
 // backticked, and accepting, the phase an architect moves its issue back from; the build's names

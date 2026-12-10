@@ -466,7 +466,9 @@ export function legionToolDescription(host: {
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "(FAILED_TASKS_REQUIRED). Legion returns only those of them that are not done to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "A failed input that is done does not return: it keeps the verdicts it was done with, Legion records the failure as a reported defect of the issue, " +
+    "and a report that fails only done inputs counts as a pass of its step. " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record your session wrote of the phase your role works or, once the issue has moved on, of the phase it left, " +
@@ -512,7 +514,10 @@ export function legionToolDescription(host: {
     "complete again; when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a handoff that names it; one naming a closed pull request is the architect's to " +
-    "decide); " +
+    "decide), " +
+    "DEFECT_LIMIT_REACHED (the report fails a done input while the issue holds twenty open reported defects: nothing was recorded, and the same " +
+    "report applies once the architect withdraws one), DEFECT_HEAD_REQUIRED (the report fails a done input and its `commit` is not the full " +
+    "40-character lower-case commit it read: complete again naming it); " +
     "a refused completion changed " +
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
