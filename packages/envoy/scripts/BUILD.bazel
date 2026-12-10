@@ -426,7 +426,6 @@ exports_files(
     ],
 )
 
-
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/**"]),
