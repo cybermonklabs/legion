@@ -8,7 +8,7 @@ import {
   type ExecuteDispatchToolInput,
   sessionContext,
 } from "./dispatch-commands/context";
-import { dryRunAsksDispatch } from "./dispatch-commands/issues";
+import { dryRunAsksDispatch } from "./dispatch-commands/result-commands";
 import {
   type DispatchCommand,
   type DispatchToolName,
