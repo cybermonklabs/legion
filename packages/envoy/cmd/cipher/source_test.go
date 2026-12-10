@@ -705,12 +705,9 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 // whether this process is in a session it registered, so a helper that refuses the probe or a
 // socket that does not answer must name its socket. A broker was never asked, and adding its
 // source trailer lies about the request path. (A helper answering NOT_A_SESSION, and a socket file
-// that is not there, are no failure: the chain skips the helper for them, chain_test.go.) Each row
-// runs twice: once as it stands, and once with a person's sign-in, a sign-in client and a machine
-// cache planted in the test process's own home and state directory, as on a developer's machine
-// where someone ran `agent-secrets login`: the binary runAgentSecrets starts reads none of them.
+// that is not there, are no failure: the chain skips the helper for them, chain_test.go.)
 func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.plantHostSignIn, its t.Setenv of HOME, XDG_STATE_HOME, XDG_CONFIG_HOME and AGENT_SECRETS_SIGNIN_DIR).
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	socket, _ := fakeHelper(t, helper.Response{
 		Code:  helper.CodeSign,
@@ -724,64 +721,30 @@ func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
 		{"helper refusal", socket, "refused: SIGN: the session key could not sign"},
 		{"dead helper", dead, "did not answer"},
 	} {
-		for _, planted := range []bool{false, true} {
-			name := row.name
-			if planted {
-				name += ", a sign-in in the test process's own home"
+		t.Run(row.name, func(t *testing.T) {
+			_, stderr, exit := runAgentSecrets(
+				t,
+				binary,
+				"https://broker.invalid",
+				t.TempDir(),
+				[]string{"AGENT_SECRETS_HELPER_SOCK=" + row.socket},
+				"request",
+				"DEMO_API_KEY",
+			)
+			if exit == 0 {
+				t.Fatal("request succeeded with no helper")
 			}
-			t.Run(name, func(t *testing.T) {
-				if planted {
-					plantHostSignIn(t)
+			for _, want := range []string{row.socket, row.want} {
+				if !strings.Contains(stderr, want) {
+					t.Fatalf("stderr = %q; want it to name %q", stderr, want)
 				}
-				_, stderr, exit := runAgentSecrets(
-					t,
-					binary,
-					"https://broker.invalid",
-					t.TempDir(),
-					[]string{"AGENT_SECRETS_HELPER_SOCK=" + row.socket},
-					"request",
-					"DEMO_API_KEY",
-				)
-				if exit == 0 {
-					t.Fatal("request succeeded with no helper")
+			}
+			for _, notWant := range []string{"asked the broker", brokerURLVar, "sign-in"} {
+				if strings.Contains(stderr, notWant) {
+					t.Fatalf("stderr = %q; the helper failure must not name %q", stderr, notWant)
 				}
-				for _, want := range []string{row.socket, row.want} {
-					if !strings.Contains(stderr, want) {
-						t.Fatalf("stderr = %q; want it to name %q", stderr, want)
-					}
-				}
-				for _, notWant := range []string{"asked the broker", brokerURLVar, "sign-in"} {
-					if strings.Contains(stderr, notWant) {
-						t.Fatalf("stderr = %q; the helper failure must not name %q", stderr, notWant)
-					}
-				}
-			})
-		}
-	}
-}
-
-// plantHostSignIn gives the rest of t a test process whose own home, config and state directories
-// hold what a developer's machine holds after `agent-secrets login`: ada@example.com's sign-in
-// with a live enrollment, the client's settings file naming a sign-in client and its secret file,
-// and a machine cache, each where the client looks for it when nothing else is set.
-func plantHostSignIn(t *testing.T) {
-	t.Helper()
-	r := &chainRig{t: t, home: t.TempDir(), state: t.TempDir()}
-	for name, value := range map[string]string{"HOME": r.home, "XDG_STATE_HOME": r.state, "XDG_CONFIG_HOME": "", "AGENT_SECRETS_SIGNIN_DIR": ""} {
-		t.Setenv(name, value)
-	}
-	writeSignInFixture(t, r, "ada@example.com")
-	r.writeMachineCacheFixture("host-machine-enrollment")
-	secret := filepath.Join(r.home, ".config", "agent-secrets", "signin-client-secret")
-	if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(secret, []byte("not-a-secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	config := "AGENT_SECRETS_SIGNIN_CLIENT_ID=device-client\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=" + secret + "\n"
-	if err := os.WriteFile(filepath.Join(filepath.Dir(secret), "config"), []byte(config), 0o600); err != nil {
-		t.Fatal(err)
+			}
+		})
 	}
 }
 

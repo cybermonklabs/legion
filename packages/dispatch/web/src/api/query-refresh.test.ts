@@ -4,10 +4,15 @@ import {
   type InfiniteData,
   InfiniteQueryObserver,
   QueryClient,
+  QueryClientProvider,
   type QueryKey,
   QueryObserver,
   type QueryObserverResult,
 } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
@@ -686,3 +691,98 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     client.clear();
   }
 });
+
+/** What draws a hook under `queryClient`. */
+function under(queryClient: QueryClient): (props: { children: ReactNode }) => ReactNode {
+  return ({ children }) => createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+/** A rendered query under `["issue", name]` for each of `names`, made in that order, each of whose
+ *  fetches puts its name on `asked` and answers at once. */
+function askedQueries(
+  queryClient: QueryClient,
+  names: readonly string[],
+  asked: string[]
+): () => void {
+  const stops = names.map((name) =>
+    new QueryObserver(queryClient, {
+      queryFn: () => {
+        asked.push(name);
+        return name;
+      },
+      queryKey: ["issue", name],
+      retry: false,
+      staleTime: 30_000,
+    }).subscribe(() => {})
+  );
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+// A refresh's reads may be sent a few at a time, in the order it owes them, so the queries a
+// component reports on screen come first, however many the page made before them, and the rest
+// keep the order they were made in.
+test("the whole-cache refresh reads first the query a component reports on screen, made after 200 others", async () => {
+  const queryClient = newClient();
+  const asked: string[] = [];
+  const offScreen = Array.from({ length: 200 }, (_, index) => `CORE-${index + 1}`);
+  const stop = askedQueries(queryClient, [...offScreen, "CORE-seen"], asked);
+  const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+    wrapper: under(queryClient),
+  });
+  try {
+    await advance(2_000);
+    expect(asked.splice(0)).toEqual([...offScreen, "CORE-seen"]);
+
+    refreshQueries(queryClient);
+    await settle();
+
+    expect(asked).toEqual(["CORE-seen", ...offScreen]);
+  } finally {
+    card.unmount();
+    stop();
+  }
+});
+
+// A query whose component no longer stands on screen, or no longer reports it at all, is read
+// again in the order it was made.
+for (const left of ["off screen", "unmounted"] as const) {
+  test(`the whole-cache refresh reads a query in the order it was made again once its component is ${left}`, async () => {
+    const screen = installIntersectionObserver();
+    const queryClient = newClient();
+    const asked: string[] = [];
+    const before = ["CORE-1", "CORE-2", "CORE-3"];
+    const stop = askedQueries(queryClient, [...before, "CORE-seen"], asked);
+    const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+      wrapper: under(queryClient),
+    });
+    const element = document.createElement("div");
+    const unwatch = card.result.current[1](element);
+    let mounted = true;
+    try {
+      await advance(2_000);
+      asked.splice(0);
+      refreshQueries(queryClient);
+      await settle();
+      expect(asked.splice(0)).toEqual(["CORE-seen", ...before]);
+
+      await advance(2_000);
+      if (left === "off screen") {
+        act(() => screen.hide(element));
+      } else {
+        card.unmount();
+        mounted = false;
+      }
+      refreshQueries(queryClient);
+      await settle();
+
+      expect(asked).toEqual([...before, "CORE-seen"]);
+    } finally {
+      unwatch?.();
+      if (mounted) card.unmount();
+      stop();
+      screen.restore();
+    }
+  });
+}
