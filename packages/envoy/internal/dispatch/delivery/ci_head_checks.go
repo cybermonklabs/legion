@@ -14,7 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -48,9 +47,10 @@ const (
 	// reader asks again.
 	ciRevisionsFetchWait = 30 * time.Second
 	// ciRevisionsRequestWait bounds each JetStream API request of the reader, its bind's read of
-	// the durable among them: bus.RequestTimeout, the ten seconds every production JetStream
-	// request of the module takes.
-	ciRevisionsRequestWait = bus.RequestTimeout
+	// the durable among them: the ten seconds every production JetStream request of the module
+	// takes (internal/bus's RequestTimeout, which Dispatch may not import: it reaches Envoy only
+	// through Envoy's public packages).
+	ciRevisionsRequestWait = 10 * time.Second
 	// ciRevisionInProgressEvery is how often the reader tells NATS that a revision whose write waits
 	// on the database is still in hand (InProgress): half the acknowledgement wait the durable
 	// declares, two minutes, so NATS delivers no revision again while its write runs.
