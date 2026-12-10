@@ -34,7 +34,7 @@ import {
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
-import { type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
+import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { gatedWrite, uploadIsDocument } from "../askgate-marker";
@@ -6544,26 +6544,25 @@ describe("executeDispatchTool", () => {
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
       "done means it closed; otherwise retry with a reason that points at message message-7, " +
       "since retrying this call posts its reason again";
-    const inFlight = () =>
-      errorAnswer(409, "KEY_IN_FLIGHT", "an earlier request with this key is still running");
-    // A KEY_IN_FLIGHT says Dispatch may still be running the close, so it is asked every 3 s at
-    // most until 55 s rather than five times: 20 attempts.
-    for (const [first, then, expected, attempts] of [
+    // A KEY_IN_FLIGHT says Dispatch may still be running the close, so it is asked past the five
+    // attempts of the plain schedule, and past the 20 that fit the 55 s of fast asks, until the
+    // run window ends.
+    for (const [first, then, expected, asked] of [
       [
         () => gatewayPage(502, "Bad Gateway"),
         () => gatewayPage(429, "Too Many Requests"),
         "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 429 Too Many Requests with " +
           'a body that is not Dispatch\'s error JSON ("429 Too Many Requests"), which looks like ' +
           `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
-        5,
+        (patches: number) => expect(patches).toBe(5),
       ],
       [
         (): Response => {
           throw new TypeError("fetch failed");
         },
-        inFlight,
+        keyInFlight,
         `KEY_IN_FLIGHT${unknown}`,
-        20,
+        (patches: number) => expect(patches).toBeGreaterThan(20),
       ],
     ] as const) {
       let patches = 0;
@@ -6579,7 +6578,7 @@ describe("executeDispatchTool", () => {
 
       expect(failure).toBe(expected);
       expect(failure).not.toContain("did not close");
-      expect(patches).toBe(attempts);
+      asked(patches);
     }
   });
 
