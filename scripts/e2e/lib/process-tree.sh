@@ -22,29 +22,6 @@
 # shellcheck disable=SC2016,SC2034 # expanded by the pane's shell; the sourcing script's panes run it
 record_pid_sh='started() { set -- ${1##*) }; printf "%s" "${20}"; }; read -r stat </proc/$$/stat && printf "%s %s\n" "$$" "$(started "$stat")" >"$1.tmp" && mv -f -- "$1.tmp" "$1" && shift && exec "$@"'
 
-# recorded_pid FILE EXE prints the pid FILE names (record_pid_sh) while that very process runs EXE:
-# the pid's start time is the one FILE holds, so a pid the kernel has since given to another
-# process, of EXE or of any other program, is not it, and it runs EXE by the kernel's record
-# (/proc/<pid>/exe, which a zombie no longer has). It fails otherwise: before the pane wrote FILE,
-# once the process has ended, and for a reused pid. It is also the poll that waits for the process
-# to start or end.
-recorded_pid() {
-  local pid start stat want seen
-  local -a fields
-  { read -r pid start <"$1"; } 2>/dev/null || return 1
-  case $pid in '' | *[!0-9]*) return 1 ;; esac
-  case $start in '' | *[!0-9]*) return 1 ;; esac
-  stat=
-  { IFS= read -r -d '' stat <"/proc/$pid/stat"; } 2>/dev/null || :
-  [ -n "$stat" ] || return 1
-  read -r -a fields <<<"${stat##*) }"
-  [ "${fields[19]-}" = "$start" ] || return 1
-  want=$(realpath -e -- "$2" 2>/dev/null || :)
-  seen=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
-  [ -n "$want" ] && [ "$seen" = "$want" ] || return 1
-  printf '%s\n' "$pid"
-}
-
 # proc_parent PID and proc_group PID print PID's parent pid and process group, and proc_children
 # PID prints each of PID's children, one a line. Each reads that one process: fields 4 and 5 of
 # /proc/PID/stat, read past the last `) ` because the command name between the parentheses may hold
@@ -281,53 +258,6 @@ process_environ() {
   local -n _environ=$2
   { mapfile -d '' -t _environ <"/proc/$1/environ"; } 2>/dev/null && [ "${#_environ[@]}" -gt 0 ]
 }
-# env_of PID NAME prints every value PID's environment gives NAME, one a line, read in this shell
-# from the NUL-delimited /proc/PID/environ with no pipe between the read and the check: a
-# `tr | grep -q` stops reading at its match, tr's SIGPIPE is the pipeline's status under pipefail,
-# and a negated check reads that as absent. It fails with 2 when the environment cannot be read or
-# is empty (the process has exited), which is never the same as a clean one. Like every reader of an
-# environment here, it turns the shell's xtrace off for itself (`local -`), so a run under `bash -x`
-# does not write the environment's other values, a provider key among them, into its transcript.
-env_of() {
-  local - entry
-  local -a entries=()
-  set +x
-  process_environ "$1" entries || return 2
-  for entry in "${entries[@]}"; do
-    case $entry in "$2="*) printf '%s\n' "${entry#*=}" ;; esac
-  done
-}
-# env_has PID NAME succeeds when PID's environment names NAME, with any value or none, fails with 1
-# when it does not, and with 2 when it cannot be read (env_of). A check that a variable is absent
-# holds only on status 1.
-env_has() {
-  local - entry
-  local -a entries=()
-  set +x
-  process_environ "$1" entries || return 2
-  for entry in "${entries[@]}"; do
-    case $entry in "$2="*) return 0 ;; esac
-  done
-  return 1
-}
-# environ_laid_out PID succeeds once PID's environment holds a variable, and fails until then. Linux
-# names the program an exec starts (/proc/PID/exe) before it has laid out that program's arguments
-# and environment: in Linux 7.0, begin_new_exec sets the exe and installs the new memory
-# (fs/exec.c), load_elf_binary then maps the program, and create_elf_tables lays out the arguments,
-# sets the environment's bounds to an empty range, lays out the environment and only then sets its
-# end (fs/binfmt_elf.c). /proc/PID/cmdline reads nothing until those bounds are first set, and
-# /proc/PID/environ reads nothing until that end is (fs/proc/base.c). On a devbox at load 1065, a
-# poll saw an exe naming the program and an empty environment in 91 of 200 starts of a copy of
-# sleep, for up to 62 ms. So a caller that found PID by the program it runs (launched, a wait on
-# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of and env_has
-# answer 2, an environment that could not be read, for a process that will run with a full one.
-# Read the exe first: before that exec, PID runs another program (env, a shell) with an
-# environment of its own. It fails, too, for a process that has gone, and for one started with an
-# empty environment, which no wait makes readable.
-environ_laid_out() {
-  local -a entries=()
-  process_environ "$1" entries
-}
 
 # incarnation_pid INCARNATION prints the pid of the tmux runtime's incarnation `<pid>:<start ticks>`
 # (a claim's .locator.incarnation, packages/daemon/internal/runtime/tmux/tmux.go) while that pid is
@@ -379,9 +309,10 @@ freeze_if() {
 # names_dir DIR NAME… PID succeeds when PID's environment, read whole in this shell with no pipe,
 # gives one of the NAMEs the value DIR or a path under DIR; fails with 1 when none has that value,
 # and with 2 when the environment cannot be read or is empty (the process has gone). PID comes last,
-# so freeze_if can run it as a CHECK. It runs with xtrace off (env_of). An empty DIR is refused with
-# 2: `NAME=` followed by any absolute path would match it, so every process carrying NAME would be
-# the run's.
+# so freeze_if can run it as a CHECK. It turns xtrace off for itself (`local -; set +x`), so a run
+# under `bash -x` writes none of the environment's values into its transcript. An empty DIR is
+# refused with 2: `NAME=` followed by any absolute path would match it, so every process carrying
+# NAME would be the run's.
 names_dir() {
   local - dir=$1 pid=${!#} entry name
   local -a names=("${@:2:$# - 2}") entries=()
