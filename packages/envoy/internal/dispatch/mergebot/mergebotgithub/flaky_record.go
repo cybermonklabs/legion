@@ -45,6 +45,10 @@ func SelectMainRecord(ctx context.Context, repo string, publications []RecordPub
 		}
 		candidates = append(candidates, p)
 	}
+	return selectMainRecord(ctx, repo, candidates, nil, load)
+}
+
+func selectMainRecord(ctx context.Context, repo string, candidates []RecordPublication, bind func(context.Context, RecordPublication) (RecordPublication, error), load func(context.Context, RecordPublication) ([]byte, error)) (MainRecord, error) {
 	slices.SortFunc(candidates, func(a, b RecordPublication) int {
 		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
 			return c
@@ -56,6 +60,16 @@ func SelectMainRecord(ctx context.Context, repo string, publications []RecordPub
 	for _, p := range candidates {
 		if highest.ID != 0 && p.CreatedAt.Before(selected.ReadThrough) {
 			break
+		}
+		if bind != nil {
+			bound, err := bind(ctx, p)
+			if err != nil {
+				return MainRecord{}, err
+			}
+			p = bound
+			if p.Workflow != MainRecordWorkflow || p.Branch != "main" || p.HeadRepository != repo {
+				continue
+			}
 		}
 		if p.Expired {
 			return MainRecord{}, fmt.Errorf("main record artifact %d is expired", p.ID)
@@ -100,10 +114,15 @@ type recordArtifactKey struct {
 	repo string
 	id   int64
 }
+
+// mainRecordBytesCacheLimit bounds immutable record bytes retained across lookups.
+const mainRecordBytesCacheLimit = 16 << 20
+
 type FlakyRecord struct {
-	reads Reads
-	mu    sync.Mutex
-	bytes map[recordArtifactKey][]byte
+	reads    Reads
+	mu       sync.Mutex
+	bytes    map[recordArtifactKey][]byte
+	byteSize int
 }
 
 var _ mergebot.FlakyRecord = (*FlakyRecord)(nil)
@@ -131,8 +150,8 @@ func (f *FlakyRecord) Confirmed(ctx context.Context, repo, target, key string, f
 	return r.Confirmed(repo, target, key, failureRun, failedAt)
 }
 
-// Read lists and binds every publication afresh. Only immutable artifact bytes,
-// never selection or retry eligibility, survive the call.
+// Read lists publications afresh and binds producer facts only within the cutoff walk.
+// Only bounded immutable artifact bytes, never retry eligibility, survive the call.
 func (f *FlakyRecord) Read(ctx context.Context, repo string, asOf time.Time) (MainRecord, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
@@ -143,20 +162,36 @@ func (f *FlakyRecord) Read(ctx context.Context, repo string, asOf time.Time) (Ma
 	if err != nil {
 		return MainRecord{}, err
 	}
-	var publications []RecordPublication
-	byID := map[int64]delivery.FetchedArtifact{}
+	publications := make([]RecordPublication, 0, len(artifacts))
+	byID := make(map[int64]delivery.FetchedArtifact, len(artifacts))
 	for _, a := range artifacts {
 		if a.Name != "main-record" || (!asOf.IsZero() && a.CreatedAt.After(asOf)) {
 			continue
 		}
-		producer, err := delivery.FetchRecordProducer(ctx, f.reads.clock, f.reads.client, owner, name, a.RunID)
-		if err != nil {
-			return MainRecord{}, err
+		if a.ID <= 0 || a.CreatedAt.IsZero() {
+			return MainRecord{}, errors.New("main record publication has no id or upload time")
 		}
-		publications = append(publications, RecordPublication{ID: a.ID, CreatedAt: a.CreatedAt, Workflow: producer.Workflow, Branch: producer.Branch, HeadRepository: producer.HeadRepository, Conclusion: producer.Conclusion, Expired: a.Expired})
+		publications = append(publications, RecordPublication{ID: a.ID, CreatedAt: a.CreatedAt, Expired: a.Expired})
 		byID[a.ID] = a.FetchedArtifact
 	}
-	return SelectMainRecord(ctx, repo, publications, asOf, func(ctx context.Context, p RecordPublication) ([]byte, error) {
+	// A producer can publish several artifacts. Its conclusion is read again on the next
+	// selection because a rerun can change it; only this walk shares those producer facts.
+	producers := make(map[int64]delivery.RecordProducer)
+	return selectMainRecord(ctx, repo, publications, func(ctx context.Context, p RecordPublication) (RecordPublication, error) {
+		run := byID[p.ID].RunID
+		producer, held := producers[run]
+		if !held {
+			var err error
+			producer, err = delivery.FetchRecordProducer(ctx, f.reads.clock, f.reads.client, owner, name, run)
+			if err != nil {
+				return RecordPublication{}, err
+			}
+			producers[run] = producer
+		}
+		p.Workflow, p.Branch = producer.Workflow, producer.Branch
+		p.HeadRepository, p.Conclusion = producer.HeadRepository, producer.Conclusion
+		return p, nil
+	}, func(ctx context.Context, p RecordPublication) ([]byte, error) {
 		key := recordArtifactKey{repo, p.ID}
 		f.mu.Lock()
 		data, held := f.bytes[key]
@@ -169,7 +204,14 @@ func (f *FlakyRecord) Read(ctx context.Context, repo string, asOf time.Time) (Ma
 			return nil, err
 		}
 		f.mu.Lock()
-		f.bytes[key] = data
+		if _, held := f.bytes[key]; !held && len(data) > 0 && len(data) <= mainRecordBytesCacheLimit {
+			if f.byteSize+len(data) > mainRecordBytesCacheLimit {
+				clear(f.bytes)
+				f.byteSize = 0
+			}
+			f.bytes[key] = data
+			f.byteSize += len(data)
+		}
 		f.mu.Unlock()
 		return data, nil
 	})
