@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
-func (s *server) getWorkCapabilities(w http.ResponseWriter, r *http.Request) {
+func (s *server) getWorkCapability(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, workgraph.WorkCapabilities{ProtocolVersion: workgraph.ProtocolVersion, Enabled: s.deps.CanonicalWorkflowsEnabled})
+	WriteJSON(w, http.StatusOK, workgraph.WorkCapability{ProtocolVersion: workgraph.ProtocolVersion, Enabled: s.deps.CanonicalWorkflowsEnabled})
 }
 
 func canonicalError(err error) error {

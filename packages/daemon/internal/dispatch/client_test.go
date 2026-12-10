@@ -2069,7 +2069,7 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
 		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank",
-		"WorkCapabilities", "IssueWork", "WorkOperation"}
+		"WorkCapability", "IssueWork", "WorkOperation"}
 	credentialWrites := []string{"PostWorkSelection", "PostWorkReservation", "PostWorkTransition"}
 	listed := map[string]string{}
 	for _, read := range reads {

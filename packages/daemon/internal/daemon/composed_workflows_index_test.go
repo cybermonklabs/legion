@@ -382,14 +382,14 @@ func (ix *composedIndexRig) holding(operation, kind, action string, revision int
 		ExpectedRevision: revision, HolderSession: holder, HolderClaim: holder + "-claim", HolderClaimIssue: ix.child}
 }
 
-// capability is the capability row: A and B each answer GET /api/v2/work-capabilities with the
+// capability is the capability row: A and B each answer GET /api/v2/work-capability with the
 // daemon's protocol version and entry on, which is what the daemon's capability read grants
 // entry for, and neither holds canonical work yet.
 func (ix *composedIndexRig) capability() {
 	t := ix.t
 	mark := ix.traffic.mark()
 	for _, side := range ix.sides() {
-		if entry := side.client.WorkCapabilities(context.Background()); !entry.Granted() {
+		if entry := side.client.WorkCapability(context.Background()); !entry.Granted() {
 			t.Fatalf("Dispatch %s grants the daemon no canonical-work entry: %v", side.process, entry.Unavailable())
 		}
 	}
@@ -693,7 +693,7 @@ func (ix *composedIndexRig) oldServer() {
 	if !errors.As(write.err, &refused) {
 		t.Fatalf("the previous release answered a canonical write %s, want a refusal", write)
 	}
-	entry := old.WorkCapabilities(ctx)
+	entry := old.WorkCapability(ctx)
 	if entry.Granted() {
 		t.Fatal("the daemon's capability read grants canonical-work entry at the previous release")
 	}
@@ -726,7 +726,7 @@ func (ix *composedIndexRig) oldServer() {
 	}
 	sent := ix.traffic.since(guardMark)
 	for _, exchange := range sent {
-		if exchange.Method != http.MethodGet || exchange.Path != "/api/v2/work-capabilities" {
+		if exchange.Method != http.MethodGet || exchange.Path != "/api/v2/work-capability" {
 			t.Fatalf("the guard sent %s %s to the previous release, want only capability reads: %+v", exchange.Method, exchange.Path, sent)
 		}
 	}

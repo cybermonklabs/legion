@@ -119,7 +119,7 @@ func workTransition() WorkTransition {
 		ParentChange: &WorkParentChange{Kind: WorkParentReparent, ContainingWorkflowID: &parent}}
 }
 
-// TestUnavailableCapabilityStartsNothing: the capability read (HTTPClient.WorkCapabilities) grants
+// TestUnavailableCapabilityStartsNothing: the capability read (HTTPClient.WorkCapability) grants
 // canonical entry only where Dispatch answers 200 {"protocol_version":1,"enabled":true}, and the
 // guard (WorkGuard) sends no canonical write without that grant. Against a Dispatch stand-in that
 // records every request, the real client and the guard meet a Dispatch that is down, a read that
@@ -149,7 +149,7 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 		{name: "a read that times out", hang: true, want: WorkEntryNoAnswer},
 		{name: "a 500", status: http.StatusInternalServerError, body: `{"code":"INTERNAL","error":"internal server error"}`, want: WorkEntryNotOK},
 		{name: "the router's 404 of a Dispatch older than the route", status: http.StatusNotFound,
-			body: `{"code":"NO_ROUTE","error":"no route for GET /api/v2/work-capabilities","hint":"GET /api/v2 lists every route"}`, want: WorkEntryNotOK},
+			body: `{"code":"NO_ROUTE","error":"no route for GET /api/v2/work-capability","hint":"GET /api/v2 lists every route"}`, want: WorkEntryNotOK},
 		{name: "a body that is not JSON", status: http.StatusOK, body: "<!doctype html><title>Maintenance</title>", want: WorkEntryMalformed},
 		{name: "JSON that is not one object", status: http.StatusOK, body: `[{"protocol_version":1,"enabled":true}]`, want: WorkEntryMalformed},
 		{name: "JSON null", status: http.StatusOK, body: `null`, want: WorkEntryMalformed},
@@ -162,9 +162,9 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 			t.Parallel()
 			server, made := workStandIn(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodGet && r.URL.EscapedPath() == workCapabilitiesPath && tc.hang:
+				case r.Method == http.MethodGet && r.URL.EscapedPath() == workCapabilityPath && tc.hang:
 					<-r.Context().Done()
-				case r.Method == http.MethodGet && r.URL.EscapedPath() == workCapabilitiesPath:
+				case r.Method == http.MethodGet && r.URL.EscapedPath() == workCapabilityPath:
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(tc.status)
 					_, _ = io.WriteString(w, tc.body)
@@ -183,7 +183,7 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 			}
 			ctx := context.Background()
 
-			entry := client.WorkCapabilities(ctx)
+			entry := client.WorkCapability(ctx)
 			unavailable := entry.Unavailable()
 			if entry.Granted() || unavailable == nil || unavailable.Reason != tc.want {
 				t.Fatalf("the capability read = granted %v, %v; want no entry, %s", entry.Granted(), unavailable, tc.want)
@@ -211,7 +211,7 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 				}
 			}
 			for _, request := range made() {
-				if request.method != http.MethodGet || request.path != workCapabilitiesPath {
+				if request.method != http.MethodGet || request.path != workCapabilityPath {
 					t.Errorf("the stand-in took %s %s with no entry granted, want the capability reads alone", request.method, request.path)
 				}
 			}
@@ -222,7 +222,7 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 		t.Parallel()
 		server, made := workStandIn(t, func(w http.ResponseWriter, r *http.Request) {
 			switch {
-			case r.Method == http.MethodGet && r.URL.EscapedPath() == workCapabilitiesPath:
+			case r.Method == http.MethodGet && r.URL.EscapedPath() == workCapabilityPath:
 				answerWork(w, r, http.StatusOK, `{"protocol_version":1,"enabled":true}`)
 			case r.Method == http.MethodPost && r.URL.EscapedPath() == "/api/v2/work-selections":
 				answerWork(w, r, http.StatusAccepted, workReceiptBody("select-ACME-1", WorkPending, http.StatusAccepted))
@@ -233,7 +233,7 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 		client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
 		ctx := context.Background()
 
-		if entry := client.WorkCapabilities(ctx); !entry.Granted() || entry.Unavailable() != nil {
+		if entry := client.WorkCapability(ctx); !entry.Granted() || entry.Unavailable() != nil {
 			t.Fatalf("the capability read of a compatible enabled answer = granted %v, %v; want entry", entry.Granted(), entry.Unavailable())
 		}
 		receipt, err := NewWorkGuard(client).Select(ctx, "legion:select:ACME-1:0", workSelection())
@@ -244,7 +244,7 @@ func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 		for _, request := range made() {
 			sent = append(sent, request.method+" "+request.path)
 		}
-		want := []string{"GET " + workCapabilitiesPath, "GET " + workCapabilitiesPath, "POST /api/v2/work-selections"}
+		want := []string{"GET " + workCapabilityPath, "GET " + workCapabilityPath, "POST /api/v2/work-selections"}
 		if !slices.Equal(sent, want) {
 			t.Errorf("the stand-in took %q, want %q: the guard reads the capability, then sends exactly one selection", sent, want)
 		}
@@ -284,7 +284,7 @@ func TestTheCanonicalWorkClientKeepsPendingApartFromCommitted(t *testing.T) {
 		t.Parallel()
 		server, made := workStandIn(t, func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.EscapedPath() {
-			case workCapabilitiesPath:
+			case workCapabilityPath:
 				answerWork(w, r, http.StatusOK, `{"protocol_version":1,"enabled":true}`)
 			case "/api/v2/issues/ACME-1/work":
 				answerWork(w, r, http.StatusOK, issueWorkBody)
@@ -298,7 +298,7 @@ func TestTheCanonicalWorkClientKeepsPendingApartFromCommitted(t *testing.T) {
 			method, path, key string
 			members           []string
 		}{
-			{method: http.MethodGet, path: workCapabilitiesPath},
+			{method: http.MethodGet, path: workCapabilityPath},
 			{method: http.MethodPost, path: "/api/v2/work-selections", key: "legion:select:ACME-1:0", members: []string{
 				"operation_id", "prepared_state", "composition", "composition_issue", "expected_composition_revision",
 				"selected_versions", "expected_management_revisions", "bindings", "reservations", "dispositions"}},
@@ -318,7 +318,7 @@ func TestTheCanonicalWorkClientKeepsPendingApartFromCommitted(t *testing.T) {
 			New(server.URL, BearerTransport(dispatchToken, server.Client().Transport), WritesAs("legion-daemon:EXAMPLE")),
 		} {
 			mark := len(made())
-			if entry := client.WorkCapabilities(ctx); !entry.Granted() {
+			if entry := client.WorkCapability(ctx); !entry.Granted() {
 				t.Fatalf("the capability read = %v, want entry", entry.Unavailable())
 			}
 			// want's rows 1 to 3 are the three writes', in writes' order.

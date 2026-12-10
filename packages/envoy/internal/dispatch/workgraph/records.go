@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// WorkCapabilities is the server's canonical-work protocol and entry setting.
-type WorkCapabilities struct {
+// WorkCapability is the server's canonical-work protocol and entry setting.
+type WorkCapability struct {
 	ProtocolVersion int  `json:"protocol_version"`
 	Enabled         bool `json:"enabled"`
 }

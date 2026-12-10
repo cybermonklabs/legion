@@ -1957,7 +1957,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // daemonWorkScript is the canonical-work part of daemonScript, made just after its PutPlan wrote
 // plan under planID on the daemon's issue of P: calls to all six canonical-work methods, on the
 // rig's Dispatch, which starts with canonical-work entry on, each
-// built from that plan and from what the script reads back. WorkCapabilities reads the entry the
+// built from that plan and from what the script reads back. WorkCapability reads the entry the
 // setting grants. IssueWork reads the issue's control state before the selection, for the
 // composition's revision, and again after it, for the originals' WorkIDs and revisions.
 // PostWorkSelection selects the plan's workflow as the issue's composition and binds the plan's
@@ -1996,8 +1996,8 @@ func (r *dispatchBrokerRig) daemonWorkScript(client *dispatch.HTTPClient, run st
 	}
 	prepared := json.RawMessage(`{"plan":"` + planID + `"}`)
 
-	call("WorkCapabilities", true, func() error {
-		if entry := client.WorkCapabilities(ctx); !entry.Granted() {
+	call("WorkCapability", true, func() error {
+		if entry := client.WorkCapability(ctx); !entry.Granted() {
 			return entry.Unavailable()
 		}
 		return nil

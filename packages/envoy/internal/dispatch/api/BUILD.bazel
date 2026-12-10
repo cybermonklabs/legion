@@ -653,7 +653,7 @@ go_library(
         "route_api_v2_source-maps_{file}+get.go",
         "route_api_v2_users+get.go",
         "route_api_v2_words+get.go",
-        "route_api_v2_work-capabilities+get.go",
+        "route_api_v2_work-capability+get.go",
         "route_api_v2_work-operations_{operation}+get.go",
         "route_api_v2_work-selections+post.go",
         "route_api_v2_work_{id}_reservations+post.go",

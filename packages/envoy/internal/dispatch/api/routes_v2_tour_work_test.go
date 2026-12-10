@@ -14,7 +14,7 @@ import (
 
 func init() {
 	addTourSteps("work", canonicalWorkTourSteps)
-	readRowDrives["GET /api/v2/work-capabilities"] = rowDrive{target: "/api/v2/work-capabilities", fromMemory: "the protocol version and parsed entry setting are server configuration"}
+	readRowDrives["GET /api/v2/work-capability"] = rowDrive{target: "/api/v2/work-capability", fromMemory: "the protocol version and parsed entry setting are server configuration"}
 	readRowDrives["GET /api/v2/issues/{key}/work"] = rowDrive{target: "/api/v2/issues/$issue/work", statement: statementOf(`\bfrom\s+canonical_works\s+w\b`)}
 	readRowDrives["GET /api/v2/work-operations/{operation}"] = rowDrive{target: "/api/v2/work-operations/$workOperation", statement: statementOf(`\bfrom\s+canonical_work_operations\s+o\b`)}
 }
@@ -73,7 +73,7 @@ func canonicalTourConsented(t *testing.T, tour *routeTour, original canonicalTou
 func canonicalWorkTourSteps() []tourStep {
 	workMissing := []tourMissing{{Param: "id", Value: "11111111-1111-4111-8111-111111111111", Code: apicode.WorkNotFound}}
 	return []tourStep{
-		{Method: http.MethodGet, Pattern: "/work-capabilities", Status: http.StatusOK,
+		{Method: http.MethodGet, Pattern: "/work-capability", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest { return tourRequest{As: tourPerson("alice")} }},
 		{Method: http.MethodGet, Pattern: "/issues/{key}/work", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {

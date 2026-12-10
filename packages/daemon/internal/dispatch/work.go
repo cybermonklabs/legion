@@ -15,10 +15,10 @@ import (
 // method here falls back to one: a Dispatch without a route answers its router's 404, which a
 // capability read reads as no entry and a write or a read returns as the refusal it is.
 
-// workCapabilitiesPath is the route of Dispatch's canonical-work capability.
-const workCapabilitiesPath = "/api/v2/work-capabilities"
+// workCapabilityPath is the route of Dispatch's canonical-work capability.
+const workCapabilityPath = "/api/v2/work-capability"
 
-// WorkCapabilities reads GET /api/v2/work-capabilities, Dispatch's canonical-work protocol and
+// WorkCapability reads GET /api/v2/work-capability, Dispatch's canonical-work protocol and
 // entry setting, and answers the entry it grants. It grants entry only where Dispatch answered
 // 200 with one JSON object whose protocol_version is WorkProtocolVersion and whose enabled is
 // true. Any other answer grants none and names why (WorkEntry.Unavailable): a read that got no
@@ -26,8 +26,8 @@ const workCapabilitiesPath = "/api/v2/work-capabilities"
 // member, another protocol version, and entry off. It is a request over the network, bounded by
 // the client's timeout, so its caller reads it with no store transaction open; a member Dispatch
 // adds later is not read.
-func (c *HTTPClient) WorkCapabilities(ctx context.Context) WorkEntry {
-	status, payload, err := c.callKeyed(ctx, http.MethodGet, workCapabilitiesPath, "", nil, true)
+func (c *HTTPClient) WorkCapability(ctx context.Context) WorkEntry {
+	status, payload, err := c.callKeyed(ctx, http.MethodGet, workCapabilityPath, "", nil, true)
 	if err != nil {
 		var refusal *Error
 		switch {
@@ -42,7 +42,7 @@ func (c *HTTPClient) WorkCapabilities(ctx context.Context) WorkEntry {
 		return workUnavailable(WorkEntryNotOK, "Dispatch answered "+strconv.Itoa(status)+", not 200")
 	}
 	// A pointer, so that a body of JSON null, which decodes into nothing, reads as no object.
-	var answer *workCapabilitiesResponse
+	var answer *workCapabilityResponse
 	if err := json.Unmarshal(payload, &answer); err != nil {
 		return workUnavailable(WorkEntryMalformed, "the answer is not the capability object: "+err.Error())
 	}
@@ -172,7 +172,7 @@ func workAnswer(request string, status int, receipt WorkReceipt) (WorkReceipt, e
 
 // CanonicalWork is the Dispatch surface WorkGuard reads and writes through: *HTTPClient.
 type CanonicalWork interface {
-	WorkCapabilities(ctx context.Context) WorkEntry
+	WorkCapability(ctx context.Context) WorkEntry
 	PostWorkSelection(ctx context.Context, requestKey string, selection WorkSelection) (WorkReceipt, error)
 	PostWorkReservation(ctx context.Context, requestKey, workID string, reservation WorkReservation) (WorkReceipt, error)
 	PostWorkTransition(ctx context.Context, requestKey, workID string, transition WorkTransition) (WorkReceipt, error)
@@ -181,7 +181,7 @@ type CanonicalWork interface {
 var _ CanonicalWork = (*HTTPClient)(nil)
 
 // WorkGuard is the source daemon's guard of each canonical-work write. Before each write it reads
-// Dispatch's capability (CanonicalWork.WorkCapabilities), and it sends the write only where that
+// Dispatch's capability (CanonicalWork.WorkCapability), and it sends the write only where that
 // read grants entry. Where the read grants none, it sends nothing and answers the read's
 // *WorkUnavailable, which its caller holds as a wait and ends by calling again: an unavailable
 // read is no permission to activate work. Its caller calls it with no store transaction open,
@@ -220,7 +220,7 @@ func (g WorkGuard) Transition(ctx context.Context, requestKey, workID string, tr
 
 // entry is nil where a fresh capability read grants entry, and else why it grants none.
 func (g WorkGuard) entry(ctx context.Context) error {
-	if entry := g.work.WorkCapabilities(ctx); !entry.Granted() {
+	if entry := g.work.WorkCapability(ctx); !entry.Granted() {
 		return entry.Unavailable()
 	}
 	return nil

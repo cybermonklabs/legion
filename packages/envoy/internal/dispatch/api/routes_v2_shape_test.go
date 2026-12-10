@@ -72,6 +72,11 @@ func newShapeTable(routes []apiRoute) shapeTable {
 	// Dispatch addresses a GitHub repository by owner and name. No route declares its key
 	// because Dispatch serves neither the repository collection nor a repository item.
 	table.keys["repositories"] = map[string]bool{"{owner}/{repo}": true}
+	// Dispatch addresses a canonical work by its WorkID. No route declares its key because
+	// Dispatch serves neither the work collection nor a work item: a work is read in the view of
+	// an issue it originates on or is viewed from (GET /issues/{key}/work), and /work/{id} is
+	// only the address its reservations and transitions are written under.
+	table.keys["work"] = map[string]bool{"{id}": true}
 	for _, route := range routes {
 		if route.Key != "" {
 			if table.keys[route.Resource] == nil {

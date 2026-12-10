@@ -97,6 +97,41 @@ func canonicalCode(t *testing.T, response *httptest.ResponseRecorder, want int, 
 // workID is the canonical identity of source's original.
 func (source canonicalWorkSource) workID() string { return workgraph.OriginID(source.original()) }
 
+// commitOriginalWorkflow commits the first selection of issue's own composition: it registers
+// issue's original workflow at generation as canonical work, selects no source version and binds
+// no work, and answers the committed operation. It writes through workgraph's own writers (Intent
+// and Commit) in one transaction of database, for a test whose server cannot take the write
+// through POST /api/v2/work-selections: a server that leaves canonical entry off, as a deployment
+// does by default, or that checks no broker token, the one credential that proves the session the
+// route requires. The operation is login's, written as the session of the Legion daemon of
+// issue's project, which its registration names as the workflow's source writer.
+func commitOriginalWorkflow(t *testing.T, database *store.Store, issue string, generation int64, login string) workgraph.WorkOperationReceipt {
+	t.Helper()
+	source := canonicalWorkSource{Kind: workgraph.KindWorkflow, Issue: issue, Generation: generation}
+	actor := workgraph.Actor{Login: login, Session: legionDaemonSessionOf(issue), Sources: []string{issue}}
+	workflow := workgraph.WorkRegistration{WorkID: source.workID(), Kind: source.Kind, OriginProject: legionProjectOf(issue),
+		OriginIssue: issue, OriginGeneration: generation, SourceWriter: actor.Session}
+	operation := workgraph.OperationInput{ID: uuid.NewString(), Actor: actor, SourceIssues: actor.Sources,
+		PreparedState: json.RawMessage(`{"reference":"seeded-original-workflow"}`)}
+	intent, err := workgraph.Intent(workgraph.SelectionInput{Operation: operation, CompositionIssue: issue, CompositionWorkID: workflow.WorkID,
+		SelectedVersions: []workgraph.CanonicalSourceVersion{}, Registrations: []workgraph.WorkRegistration{workflow}})
+	if err != nil {
+		t.Fatalf("prepare the selection that registers %s's original workflow: %v", issue, err)
+	}
+	var committed workgraph.WorkOperationReceipt
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		var err error
+		committed, err = workgraph.Commit(t.Context(), tx, intent)
+		return err
+	}); err != nil {
+		t.Fatalf("commit the selection that registers %s's original workflow: %v", issue, err)
+	}
+	if committed.Status != workgraph.StatusCommitted {
+		t.Fatalf("the selection that registers %s's original workflow is %s, want %s: %+v", issue, committed.Status, workgraph.StatusCommitted, committed)
+	}
+	return committed
+}
+
 func (rig *canonicalRig) selection(id string) canonicalSelectionInput {
 	return canonicalSelectionInput{OperationID: id, PreparedState: json.RawMessage(`{"reference":"source-prepare-1"}`),
 		Composition:                 canonicalWorkSource{Kind: "workflow", Issue: rig.composition, Generation: 1},
@@ -180,9 +215,9 @@ func TestCanonicalCapabilitiesReflectServerState(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			rig := newCanonicalRig(t, enabled)
-			response := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-capabilities", nil, "")
+			response := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-capability", nil, "")
 			canonicalStatus(t, response, http.StatusOK)
-			capability := decodeBody[workgraph.WorkCapabilities](t, response)
+			capability := decodeBody[workgraph.WorkCapability](t, response)
 			if capability.ProtocolVersion != workgraph.ProtocolVersion || capability.Enabled != enabled {
 				t.Fatalf("capability=%+v enabled=%t", capability, enabled)
 			}
@@ -194,8 +229,8 @@ func TestCanonicalCapabilitiesReflectServerState(t *testing.T) {
 				canonicalCode(t, written, http.StatusConflict, "CANONICAL_WORKFLOWS_DISABLED")
 				rig.unchanged(t, before)
 			}
-			canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v1/work-capabilities", nil, ""), http.StatusNotFound)
-			canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-capabilities?as_of=2020-01-01T00:00:00Z", nil, ""), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
+			canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v1/work-capability", nil, ""), http.StatusNotFound)
+			canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-capability?as_of=2020-01-01T00:00:00Z", nil, ""), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
 		})
 	}
 }

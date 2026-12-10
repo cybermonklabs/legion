@@ -1006,13 +1006,13 @@ type Caller struct {
 }
 
 // WorkProtocolVersion is the one canonical-work protocol this daemon speaks: the protocol_version
-// GET /api/v2/work-capabilities must answer for Dispatch to grant canonical entry
-// (HTTPClient.WorkCapabilities), Dispatch's own workgraph.ProtocolVersion. No mechanism shares a
+// GET /api/v2/work-capability must answer for Dispatch to grant canonical entry
+// (HTTPClient.WorkCapability), Dispatch's own workgraph.ProtocolVersion. No mechanism shares a
 // value between this module and Dispatch's, so the two change together.
 const WorkProtocolVersion = 1
 
-// WorkEntry is canonical-work entry as one read of GET /api/v2/work-capabilities grants it
-// (HTTPClient.WorkCapabilities). Only that read grants entry: a WorkEntry made any other way,
+// WorkEntry is canonical-work entry as one read of GET /api/v2/work-capability grants it
+// (HTTPClient.WorkCapability). Only that read grants entry: a WorkEntry made any other way,
 // the zero value among them, grants none. An unavailable read is no permission to activate work.
 type WorkEntry struct {
 	granted bool
