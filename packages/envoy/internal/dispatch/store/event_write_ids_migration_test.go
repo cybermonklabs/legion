@@ -87,7 +87,7 @@ func keptWriteIDs(t *testing.T, store *Store) string {
 	return kept
 }
 
-// TestTheEventWriteIDsMigrationCreatesItsTable: the census counts no row and the table is not there
+// TestTheEventWriteIDsMigrationCreatesItsTable: the table is not there
 // before the migration; after it a UUID is recorded once beside its event, a second row of the same
 // UUID is refused by the primary key the route reads its refusal from (event_write_ids_pkey),
 // whatever event it names and in whatever case it is written, as is a second UUID for the same
@@ -101,9 +101,6 @@ func TestTheEventWriteIDsMigrationCreatesItsTable(t *testing.T) {
 	}
 	seedEventWriteIDsIssue(t, store)
 	marked := insertMarkedEvent(t, store, 1, eventWriteIDsUUID)
-	if got := censusCount(t, store, eventWriteIDsVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration creates a table and touches none", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, eventWriteIDsVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", eventWriteIDsVersion, err)
 	}

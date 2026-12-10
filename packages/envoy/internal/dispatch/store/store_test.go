@@ -405,6 +405,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_backlog_moves",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
+		"events_issue_person_events",
+		"events_issue_session_writes",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -588,23 +590,7 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 	}
 }
 
-// censusRequiredFrom is the first migration number that must declare a census (LEGION-459): one
-// more than the highest migration on main when the census landed, so no migration written before
-// the rule is caught by it. Every migration below it that declares one is a worked example. Read
-// from origin/main on 2026-10-01, where the set ended at 0055. Every timestamped migration is
-// above it, so every migration added from now on declares a census.
-const censusRequiredFrom = 56
-
-// Every migration from censusRequiredFrom on declares a census: the count a deployment reads before
-// it applies the migration. One that cannot refuse or rewrite any row declares `select 0` and says why.
-func TestEveryMigrationFromTheCensusRuleOnDeclaresACensus(t *testing.T) {
-	t.Parallel()
-	if err := pgmigratetest.CheckCensusDeclaredFrom(migrationFiles, "migrations", censusRequiredFrom); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The census's textual reading of which tables a migration touches is held to the real set: every
+// The runner's textual reading of which tables a migration touches is held to the real set: every
 // name it finds is a table the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
@@ -613,19 +599,15 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	}
 }
 
-// The census's reading of which tables a migration touches is held to what every real migration
-// locks, applied in order to an empty database (pgmigratetest.CheckTouchedTablesAgainstLocks): a
-// statement form the patterns miss fails here, which no reading of names alone can catch.
-func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
+// The runner's first lock of every real migration, applied in order to an empty database, takes
+// each existing table the migration locks in a mode an autovacuum blocks
+// (pgmigratetest.CheckFirstLocksAgainstLocks): a statement form the patterns miss fails here,
+// which no reading of names alone can catch.
+func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	if err := pgmigratetest.CheckTouchedTablesAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -662,40 +644,52 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 	}
 }
 
-// The lock audit fails both ways: on a table a migration locks that the reading misses (reindex
-// is a form the patterns do not know), and on a table the reading names that the migration never
-// locks (a quoted identifier holding a statement's text, which the patterns read as that
-// statement).
-func TestTheLockAuditRefusesAMissedTableAndAMisreadOne(t *testing.T) {
+// The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
+// blocks, where the runner's first lock misses it, and its refusal names the migration, the table
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
+// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
+// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
+// it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
+// here, which firstLockNames leaves out.
+func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ second, want string }{
-		"a form the patterns do not know": {
-			second: "reindex table things",
-			want:   "migration 0002_second.up.sql locks things above ACCESS SHARE, which pgmigrate.CensusTables does not read from it",
-		},
-		"a name the patterns misread": {
-			second: `select 1 as "delete from things"`,
-			want:   "migration 0002_second.up.sql names things, which pgmigrate.CensusTables reads from it, but takes no lock on it",
+	const things = "create table things (id integer, kind text)"
+	for name, tc := range map[string]struct{ first, second, missed string }{
+		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
+		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
+		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
+		"truncate cascade": {
+			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
+			second: "truncate things cascade",
+			missed: "others",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := auditTwoMigrations(t, "create table things (id integer, kind text)", tc.second)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("CheckTouchedTablesAgainstLocks = %v, want it to say %q", err, tc.want)
+			t.Parallel()
+			err := auditTwoMigrations(t, tc.first, tc.second)
+			want := "migration 0002_second.up.sql locks " + tc.missed + " in "
+			if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "touched.go") || !strings.Contains(err.Error(), "firstLockNames") {
+				t.Fatalf("CheckFirstLocksAgainstLocks = %v, want an error starting %q that points at touched.go and firstLockNames", err, want)
 			}
 		})
 	}
 }
 
-// The lock audit holds pgmigrate.CensusTables, the one reading Census takes too, to what each
-// migration locks: the table behind an index the migration drops, which no statement of it names;
-// the tables a foreign key reaches from rows it writes, which an earlier migration of the set
-// seeds, since on an empty table a foreign key locks nothing; a function's body, which the
-// migration defines and does not run, so the table it writes is not the migration's; and a write a
-// DO block makes only when a table holds rows, which on the audit's database it does not, so the
-// table it would write is left unlocked there and is no misread.
-func TestTheLockAuditAcceptsWhatTheCensusReads(t *testing.T) {
+// The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
+// a table the migration alters; a partition and an inheritance child of a table the migration
+// alters, which the first lock's LOCK TABLE takes with their parent, since it names no ONLY; the
+// table behind an index it drops or alters, which no statement of it names; the table a dropped
+// table's foreign key references, which DROP TABLE locks ACCESS EXCLUSIVE as it drops the key; a
+// table the migration creates and indexes, which no autovacuum can hold before the migration runs;
+// and the tables a migration only writes rows to or checks rows against (ROW EXCLUSIVE and ROW
+// SHARE), which the first lock leaves out on purpose. The parents fixture seeds rows, since on an
+// empty table a foreign key locks nothing: child and follower take ROW EXCLUSIVE from a deleted
+// parent row (a cascade and a set null), grandchild the cascade from child's row, and watcher ROW
+// SHARE, the check that no row of it still references that parent; each row child gains or changes
+// is checked against parent, ROW SHARE on parent.
+func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 	t.Parallel()
+	const things = "create table things (id integer, kind text); create index things_kind on things (kind)"
 	const parents = `create table parent (id integer primary key);
 		create table child (id integer primary key, parent_id integer references parent on delete cascade);
 		create table grandchild (id integer primary key, child_id integer references child on delete cascade);
@@ -706,37 +700,45 @@ func TestTheLockAuditAcceptsWhatTheCensusReads(t *testing.T) {
 		insert into grandchild values (1, 1);
 		insert into follower values (1, 1);`
 	for name, tc := range map[string]struct{ first, second string }{
+		"a table the migration alters": {
+			first:  things,
+			second: "alter table things add column note text",
+		},
+		"a partition of the table the migration alters": {
+			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",
+			second: "alter table parts add column note text",
+		},
+		"an inheritance child of the table the migration alters": {
+			first:  "create table things (id integer, kind text); create table kid () inherits (things)",
+			second: "alter table things add column note text",
+		},
 		"an index the migration drops": {
-			first:  "create table things (id integer, kind text); create index things_kind on things (kind)",
+			first:  things,
 			second: "drop index things_kind",
 		},
-		// child and follower take ROW EXCLUSIVE (a cascade and a set null), grandchild the cascade
-		// from child's row, and watcher ROW SHARE: the check that no row of it still references 1.
+		"an index the migration alters": {
+			first:  things,
+			second: "alter index things_kind set (fillfactor = 70)",
+		},
+		"the table a dropped table's foreign key references": {
+			first:  parents,
+			second: "drop table grandchild",
+		},
+		"a table the migration creates and indexes": {
+			first:  things,
+			second: "create table others (id integer); create index others_id on others (id)",
+		},
 		"the tables a deleted row's foreign keys reach": {
 			first:  parents,
 			second: "delete from parent where id = 1",
 		},
-		// Each row child gains or changes is checked against parent: ROW SHARE on parent.
 		"the table an inserted or updated row's foreign key checks": {
 			first:  parents,
 			second: "update child set parent_id = 2; insert into child values (2, 1)",
 		},
-		// An upsert's do update can change the key, which every table referencing it is checked
-		// for (child, watcher, follower: ROW SHARE).
-		"the tables an upsert that changes a key reaches": {
-			first:  parents,
-			second: "insert into parent values (2) on conflict (id) do update set id = 5",
-		},
-		"a function whose body writes a table": {
-			first:  "create table things (id integer, kind text)",
-			second: "create function note_thing() returns trigger language plpgsql as $$ begin insert into things (id) values (1); return new; end $$",
-		},
-		"a write a DO block makes only when a table holds rows": {
-			first:  "create table things (id integer, kind text); create table others (id integer)",
-			second: "do $$ begin if exists (select 1 from things) then update others set id = 2; end if; end $$",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if err := auditTwoMigrations(t, tc.first, tc.second); err != nil {
 				t.Fatal(err)
 			}
@@ -744,21 +746,17 @@ func TestTheLockAuditAcceptsWhatTheCensusReads(t *testing.T) {
 	}
 }
 
-// auditTwoMigrations runs the lock audit over a set of first and second on a database of its own.
+// auditTwoMigrations runs the first-lock audit over a set of first and second on a database of its
+// own.
 func auditTwoMigrations(t *testing.T, first, second string) error {
 	t.Helper()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql":  {Data: []byte(first)},
 		"migrations/0002_second.up.sql": {Data: []byte(second)},
 	}
-	return pgmigratetest.CheckTouchedTablesAgainstLocks(ctx, conn, set, "migrations")
+	return pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
 }
 
 func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
@@ -793,7 +791,7 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 // runner inserts the migration's version in that transaction, after the migration's statements.
 // The schema other_1792 holds a schema_migrations table of its own, of the same shape, so an
 // insert that resolved the name under that search_path would record the version there, where
-// neither the census nor the runner's next check reads it. Exec pins the transaction again after
+// the runner's next check does not read it. Exec pins the transaction again after
 // the migration's statements (pgmigrate.Pin), so the version lands in public.schema_migrations and
 // other_1792.schema_migrations stays empty. The value that sp_local's row holds is the control:
 // the default ran, and set_config gave the search_path the value it returned.

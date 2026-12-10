@@ -24,7 +24,7 @@ func insertCheckResultRole(ctx context.Context, store *Store, role string) error
 }
 
 // TestACheckResultTakesNoRoleOnlyAfter20261128161114: before the migration the role check refuses
-// a result with the empty role; the census counts no row; after it the empty role is taken beside
+// a result with the empty role; after it the empty role is taken beside
 // every role the check took, and a role outside a-z and - is still refused, by the check's own
 // name. The row stored before the migration is unchanged.
 func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
@@ -47,9 +47,6 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE %s from the role check", err, pgerrcode.CheckViolation)
 	}
 
-	if got := censusCount(t, store, checkResultsNoRoleVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the new check is wider, so no stored result breaks it", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, checkResultsNoRoleVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", checkResultsNoRoleVersion, err)
 	}

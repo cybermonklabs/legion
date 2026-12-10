@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -69,32 +68,14 @@ func seedChain(t *testing.T, store *Store, project string, length int) {
 	}
 }
 
-// censusCount takes the pre-deploy census of the migrations through version, of which only
-// version is pending, and answers its count.
-func censusCount(t *testing.T, store *Store, version int) int64 {
-	t.Helper()
-	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, version), pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if len(report.Pending) != 1 || report.Pending[0].Count == nil {
-		t.Fatalf("census did not answer one count:\n%s", reportText(report))
-	}
-	return *report.Pending[0].Count
-}
-
 // An issue more than parentDepthCap (32) links below its root, which this release neither creates
-// nor reads, refuses the migration: the census counts it, so the pre-deploy gate refuses, and the
-// migration itself names the first 20 and the repair (detach a chain on the release still running)
-// and applies nothing.
+// nor reads, refuses the migration: the migration names the first 20 and the repair (detach a chain
+// on the release still running) and applies nothing.
 func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "DEEP", 34) // DEEP-34 is 33 links below DEEP-1
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 1 {
-		t.Fatalf("census = %d, want 1: DEEP-34 alone sits more than 32 links below its root", got)
-	}
 	err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
 	if err == nil {
 		t.Fatal("the migration applied over an issue 33 links below its root")
@@ -110,9 +91,6 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	}
 	// 25 issues past the cap: the refusal names the first 20 by project and number, and counts the rest.
 	seedChain(t, store, "WIDE", 57) // WIDE-34 through WIDE-57 sit more than 32 links down
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 25 {
-		t.Fatalf("census = %d, want 25", got)
-	}
 	err = store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
 	if err == nil || !strings.Contains(err.Error(), "25 issue(s)") || !strings.Contains(err.Error(), "DEEP-34, WIDE-34, WIDE-35") ||
 		!strings.Contains(err.Error(), "WIDE-52 and 5 more") || strings.Contains(err.Error(), "WIDE-53") {
@@ -120,16 +98,13 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	}
 }
 
-// A chain whose deepest issue sits exactly 32 links below its root is within the cap: the census
-// answers 0 and the migration applies.
+// A chain whose deepest issue sits exactly 32 links below its root is within the cap: the
+// migration applies.
 func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 0 {
-		t.Fatalf("census = %d, want 0", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)); err != nil {
 		t.Fatalf("migrate to %d over a 32-link chain: %v", repoProjectsDefaultVersion, err)
 	}
@@ -160,9 +135,6 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1, within the cap
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 0 {
-		t.Fatalf("census = %d, want 0", got)
-	}
 	writer, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)

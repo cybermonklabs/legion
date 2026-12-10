@@ -20,11 +20,9 @@ const (
 // applies them: each trigger migration takes SHARE ROW EXCLUSIVE on its one table and names that
 // table alone, and the fill's progress row locks no existing table.
 var issueResolvedMigrationFiles = []migrationLockSpec{
-	{"20261205103100_issue_resolved.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
-		"set and create table and create function and create trigger", []string{"issues"}},
-	{"20261205103101_issue_resolved_components.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}},
-		"set and create function and create trigger", []string{"issue_components"}},
-	{"20261205103102_issue_resolved_fill.up.sql", map[string][]string{}, "", []string{"issue_resolved_fill"}},
+	{"20261205103100_issue_resolved.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
+	{"20261205103101_issue_resolved_components.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}, []string{"issue_components"}},
+	{"20261205103102_issue_resolved_fill.up.sql", map[string][]string{}, []string{"issue_resolved_fill"}},
 }
 
 // TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the
@@ -33,13 +31,12 @@ var issueResolvedMigrationFiles = []migrationLockSpec{
 // TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves of priority_members'
 // (requireMigrationsTakeNoAccessExclusiveLock says how).
 //
-// Negative controls: an `alter table issues add column zz int;` added to 20261205103100 asks ACCESS
+// Negative control: an `alter table issues add column zz int;` added to 20261205103100 asks ACCESS
 // EXCLUSIVE on issues, which the reader holds, and the test fails naming issues and
-// AccessExclusiveLock as soon as that request waits; an INSERT statement added to 20261205103100
-// removes its catalog-only exemption and fails the 1-byte census check.
+// AccessExclusiveLock as soon as that request waits.
 func TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, issueResolvedTableVersion, issueResolvedFillVersion, issueResolvedMigrationFiles, nil)
+	requireMigrationsTakeNoAccessExclusiveLock(t, issueResolvedTableVersion, issueResolvedMigrationFiles, nil)
 }
 
 // TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders proves that the three
@@ -63,7 +60,7 @@ func TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables(t *test
 // TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables.
 //
 // Negative control: one migration that creates the triggers on both tables, 20261205103101's
-// function and triggers moved into 20261205103100, 20261205103101 removed with its census, and
+// function and triggers moved into 20261205103100, 20261205103101 removed, and
 // its entry removed from issueResolvedMigrationFiles. The two-table check fails it on every
 // machine, naming 20261205103100, issues and issue_components, since it reads the migration's
 // statements and no timing. The cycle read fails it only when the cycle forms before the
