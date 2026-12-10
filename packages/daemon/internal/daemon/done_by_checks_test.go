@@ -585,7 +585,7 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 		number: doneByChecksGearsPull, head: doneByChecksGearsHead})
 	r.stepOf(fifth, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.stepOf(fifth, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksGearsHead}, phase.Testing)
-	r.stepOf(fifth, claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.stepOf(fifth, claim.RoleTester, "test", testCompletion(doneByChecksGearsHead), phase.Reviewing)
 	r.reviewOf(fifth, doneByChecksGearsPull, doneByChecksGearsHead, phase.Accepting)
 	r.signOff(fifth)
 	r.stepOf(fifth, claim.RoleImplementer, "", r.retroAt(doneByChecksGearsHead), phase.Merging)
@@ -729,7 +729,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	t.Logf("%s took its task of generation 2 with no second start: the fake runtime holds one StartAtBranch(%s, main), of %s, and %s's mark stands at generation 2",
 		implementer.token, branch, planner.token, first)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
-	r.walkTesting()
+	r.walkTesting(doneByChecksSecondHead)
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
@@ -884,7 +884,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 		r.d.state().Issues[sixth].Phase, doneByChecksSecondPull)
 
 	r.walkImplementing(doneByChecksSecondHead)
-	r.walkTesting()
+	r.walkTesting(doneByChecksSecondHead)
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
@@ -951,7 +951,7 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	}
 	t.Logf("with #%d open, Dispatch answers no for %s, as the retro's gate reads it", doneByChecksSecondPull, doneByChecksBeforeCheck)
 	r.walkImplementing(doneByChecksSecondHead)
-	r.walkTesting()
+	r.walkTesting(doneByChecksSecondHead)
 	r.recordCheck(doneByChecksBeforeCheck, "pass", doneByChecksSecondHead)
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, _, _ = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
