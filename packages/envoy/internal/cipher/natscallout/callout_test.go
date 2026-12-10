@@ -460,24 +460,28 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	require.Equal(t, 2, strings.Count(lines, "unsealed=1"), "the late request in the clear was not in the closing line:\n%s", lines)
 }
 
-// A session's own grant refuses it the authorization subject, and the guard that makes that so is
-// the service's, in admit: the control is a stand-in holding the service's keys that answers with
-// a grant naming $SYS.>, past it, and the same subscribe is served and receives the next client's
-// request.
+// A session's own grant refuses it the authorization subject. Two layers make that so: the
+// service's guard, which refuses any grant naming a system subject (admit, held by
+// TestAGrantNamingASystemSubjectIsRefused), and, from nats-server 2.15.3, the server itself, which
+// denies $SYS.REQ.USER.AUTH and its reply subjects to every user the callout admits
+// (server/auth_callout.go, denyAuthCalloutSubjects, applied in auth.go and again at each
+// permission reload in client.go). So the second row, a stand-in holding the service's keys that
+// answers with a grant naming $SYS.>, past the guard, is refused the same subscribe: the server's
+// deny holds whatever grant the callout answers with.
 func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		served bool
+		name    string
+		standIn bool
 	}{
 		{"the service's decision", false},
-		{"control: a stand-in granting $SYS.>, past the guard", true},
+		{"a stand-in granting $SYS.>, past the guard: the server's own deny", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			url := testnats.StartWithCallout(t, keys)
 			a, b := newSession(t, "ses_a", 15*time.Minute), newSession(t, "ses_b", 15*time.Minute)
-			if row.served {
+			if row.standIn {
 				standIn := standInGranting(t, url, keys, []string{"_INBOX.>"}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
 				defer standIn.Close()
 			} else {
@@ -487,17 +491,10 @@ func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 			errs := make(chan error, 16)
 			nc, err := connectSession(t, url, a, errs)
 			require.NoError(t, err)
-			requests, err := nc.SubscribeSync(authSubject)
+			_, err = nc.SubscribeSync(authSubject)
 			require.NoError(t, err)
 			require.NoError(t, nc.Flush())
-			if !row.served {
-				awaitViolation(t, errs, authSubject)
-				return
-			}
-			_, err = connectSession(t, url, b, nil)
-			require.NoError(t, err)
-			_, err = requests.NextMsg(5 * time.Second)
-			require.NoError(t, err, "the control's grant did not serve the subscribe to %s", authSubject)
+			awaitViolation(t, errs, authSubject)
 		})
 	}
 }

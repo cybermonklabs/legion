@@ -40,6 +40,7 @@ go_library(
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/startgate",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
@@ -73,6 +74,7 @@ go_test(
     name = "gcp_test",
     srcs = [
         "cloudconfig_test.go",
+        "clusteredhub_autopilot_test.go",
         "clusteredhub_callout_live_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
@@ -173,6 +175,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/startgate",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
