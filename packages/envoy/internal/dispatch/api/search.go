@@ -485,6 +485,18 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
 }
 
+// searchLatestVersionSQL is the lateral join that gives a document hit the markdown of its newest
+// version (latest.markdown) and that version's renderer_version (latest.renderer_version), from
+// the same row, so the snippet cut from the markdown is read by its own stamp; every other hit
+// joins nulls. It names artifact_versions bare, so in a statement that runs under a cut, where a
+// bare table is its shadow at the cut (asof.Bind), it gives the newest version at the cut.
+const searchLatestVersionSQL = `  left join lateral (
+    select v.markdown, v.renderer_version from artifact_versions v
+     where r.kind = 'document' and v.artifact_id = r.artifact_id
+     order by v.number desc limit 1
+  ) latest on true
+`
+
 // searchPresentTexts is the page's lateral joins that give each hit the text its snippet is cut
 // from (txt.text) and, for a document hit, the renderer_version of the version that text is
 // (txt.stamp), selected from the same row, which the snippet is read by (scanSearchRows); every
@@ -492,12 +504,7 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 // the ask's node from graphstore.CurrentTupleRead.
 var searchPresentTexts = `  -- A document hit's latest version: its markdown and the stamp it is read by. It re-resolves the
   -- latest version kinds already found once; accepted, bounded by the page size.
-  left join lateral (
-    select v.markdown, v.renderer_version from artifact_versions v
-     where r.kind = 'document' and v.artifact_id = r.artifact_id
-     order by v.number desc limit 1
-  ) latest on true
-  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+` + searchLatestVersionSQL + `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and

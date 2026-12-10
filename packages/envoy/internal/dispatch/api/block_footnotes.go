@@ -18,19 +18,13 @@ import (
 )
 
 // blockTreeSource is what one block's tree is read with beside its markdown, which
-// registerBlockTree takes on its own: the content typedBlocksIn hands over for the block, the one
-// GET /api/v1/reference-targets cuts from the block's stored text (blockTextContent), a
-// decision's `decision` block's content, or a text of a document's block the reference graph's
-// read draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
+// registerBlockTree takes on its own. labels is the footnotes that markdown calls that its
 // document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
 // for a text no node of the document's parse holds, the ones it writes as a call
 // (footnotesCalledIn). read is how markdown is read back, which gives the grammar its tree is read
-// in (renderingRead.grammar): the content typedBlocksIn hands over, the one the reference targets
-// read cuts from a document's block, a decision's `decision` block's content, its own words a
-// render wrote alone (entryTextSource), and the texts of documents' blocks the reference graph's
-// read draws (a block's stored text, its pin's, and an edge's excerpt cut from one;
-// graphTextSource) are renderings, each read in its own grammar, the render's that wrote it or the
-// stamp's of the version it was cut from, and every other markdown is read as request input.
+// in (renderingRead.grammar): a rendering's read is the grammar of the text's own render, or the
+// stamp of the version it was cut from, and the zero read is request input, read in this build's
+// input grammar.
 type blockTreeSource struct {
 	labels []string
 	read   renderingRead

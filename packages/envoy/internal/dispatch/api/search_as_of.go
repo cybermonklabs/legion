@@ -568,12 +568,7 @@ func searchAsOfDocumentLegs(cut string) string {
 // hit but a document's has a null stamp. It is a var, not a const, because askSearchTextOf builds
 // it, as it builds searchPresentTexts.
 var searchAsOfTexts = `  -- A document hit's newest version at the cut: its markdown and the stamp it is read by.
-  left join lateral (
-    select v.markdown, v.renderer_version from artifact_versions v
-     where r.kind = 'document' and v.artifact_id = r.artifact_id
-     order by v.number desc limit 1
-  ) latest on true
-  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
+` + searchLatestVersionSQL + `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
   -- the keyword table, which its arm matched.
   left join lateral (

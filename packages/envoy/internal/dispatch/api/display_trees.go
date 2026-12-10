@@ -566,14 +566,16 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), graphTextSource(footnotes.node, document, n.GraphNode.TextMath))
 }
 
-// graphTextSource is source, what readGraphFootnotes found for one text a read of the reference
-// graph draws (its labels, none for a text that calls no note or whose document is not read), with
-// the read that text's origin gives. A text of a document's block (document; graphDocumentBlock),
-// the block's stored text or a cut of it, is a rendering read in the grammar of the version its
-// bytes were cut from, math (the text's TextMath, read with it from that version's renderer
-// stamp), as the batched reference read reads a block's stored text (blockTrees); every other text
-// - an item block's, a run's words, an excerpt that is an item's head or a name - is authored and
-// keeps the zero read, this build's input grammar.
+// graphTextSource is source, the footnotes one text calls that its document defines outside it (its
+// labels, none for a text that calls no note or whose document is not read), with the read that
+// text's origin gives. A text of a document's block (document) is a rendering, read in the grammar
+// math names: the grammar of the version its bytes were cut from, for the block's stored text or a
+// cut of it (graphDocumentBlock; the text's TextMath, read with it from that version's renderer
+// stamp), as the batched reference read reads a block's stored text (blockTrees), or the grammar of
+// the render that wrote it, for a `decision` block's own words, which decisionread renders alone
+// (model.Decision.TextMath). Every other text - an ask's question, an item block's, a run's words,
+// an excerpt that is an item's head or a name - is authored and keeps the zero read, this build's
+// input grammar.
 func graphTextSource(source blockTreeSource, document, math bool) blockTreeSource {
 	if document {
 		source.read = renderingRead{rendered: true, math: math}

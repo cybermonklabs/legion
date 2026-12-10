@@ -127,39 +127,16 @@ func TestASearchSnippetIsDrawnInTheGrammarOfTheTextItIsCutFrom(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			snippet := SearchSnippet(headline, source, start, stop, DisplayLatest, row.grammar)
 			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, row.grammar)
-			var root struct {
-				Content []struct {
-					Content []struct {
-						Type    string `json:"type"`
-						Text    string `json:"text"`
-						Content []struct {
-							Text string `json:"text"`
-						} `json:"content"`
-						Marks []struct {
-							Type string `json:"type"`
-						} `json:"marks"`
-					} `json:"content"`
-				} `json:"content"`
-			}
-			if err := json.Unmarshal(tree, &root); err != nil || len(root.Content) != 1 {
-				t.Fatalf("the snippet %q read as no one paragraph (%v): %s", snippet, err, tree)
-			}
 			var text, highlighted strings.Builder
 			var formulas []string
-			for _, piece := range root.Content[0].Content {
-				if piece.Type == "math_inline" {
-					var formula strings.Builder
-					for _, child := range piece.Content {
-						formula.WriteString(child.Text)
-					}
-					formulas = append(formulas, formula.String())
+			for _, run := range snippetRuns(t, tree) {
+				if run.node == "math_inline" {
+					formulas = append(formulas, run.text)
 					continue
 				}
-				text.WriteString(piece.Text)
-				for _, mark := range piece.Marks {
-					if mark.Type == DisplayHighlightMark {
-						highlighted.WriteString(piece.Text)
-					}
+				text.WriteString(run.text)
+				if run.highlighted {
+					highlighted.WriteString(run.text)
 				}
 			}
 			if highlighted.String() != "astrolabe" {
@@ -228,9 +205,11 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	}
 }
 
-// snippetRun is one text node of a snippet tree's first paragraph: its text, the href of its link
-// mark where it has one, and whether it carries DisplayHighlightMark.
+// snippetRun is one inline node of a snippet tree's first paragraph: its type, its text (for a
+// node that holds text nodes, as a formula holds its source, theirs), the href of its link mark
+// where it has one, and whether it carries DisplayHighlightMark.
 type snippetRun struct {
+	node        string
 	text        string
 	href        string
 	highlighted bool
@@ -242,7 +221,11 @@ func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	var root struct {
 		Content []struct {
 			Content []struct {
-				Text  string `json:"text"`
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
 				Marks []struct {
 					Type  string `json:"type"`
 					Attrs struct {
@@ -260,7 +243,10 @@ func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	}
 	var runs []snippetRun
 	for _, piece := range root.Content[0].Content {
-		run := snippetRun{text: piece.Text}
+		run := snippetRun{node: piece.Type, text: piece.Text}
+		for _, child := range piece.Content {
+			run.text += child.Text
+		}
 		for _, mark := range piece.Marks {
 			switch mark.Type {
 			case "link":

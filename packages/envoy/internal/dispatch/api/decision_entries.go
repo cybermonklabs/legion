@@ -67,7 +67,7 @@ type decisionEntry struct {
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
 	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, and an
-	// ask's question in the input grammar (entryTextSource).
+	// ask's question in the input grammar (graphTextSource).
 	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string            `json:"text_sha256"`
 
@@ -290,7 +290,7 @@ func decisionEntriesRead() string {
 // selection or a resolution that is no JSON of its shape, a time that is none, or a value
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
 // own, and each entry registers its text with it once the slice has stopped growing, in the
-// grammar its origin gives (entryTextSource).
+// grammar its origin gives (graphTextSource).
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's model.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
@@ -430,21 +430,23 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
+		node := entries[index].Node
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text,
-			entryTextSource(called, entries[index].Node, entries[index].textMath))
+			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, entries[index].textMath))
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
+		node := compatNodes[index]
 		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text,
-			entryTextSource(called, compatNodes[index], decisions[index].TextMath))
+			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, decisions[index].TextMath))
 	}
 	return entries, decisions, nil
 }
 
 // entryFootnotes is, by each entry's node, the footnotes its text calls that its document defines
 // outside its block (blockTreeSource's labels), read from the parse of the document as it stands,
-// as the batched reference read reads a block's (calledFootnotes); entryTextSource gives each
+// as the batched reference read reads a block's (calledFootnotes); graphTextSource gives each
 // entry's text the read its origin gives. An entry's text is its block's content, cut out of its
 // document, so it holds no definition the document writes outside the block, and read alone it
 // reads a call of such a label as text, where the document reads, and the browser editor holds, a
@@ -478,20 +480,6 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &budget)
 	budget.warnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
 	return called
-}
-
-// entryTextSource is the source of the tree of the text of the entry of node (blockTreeSource):
-// the footnotes called finds it calls (entryFootnotes), none where called has no entry for it, and
-// the read its origin gives. A `decision` block's text is its own words, which decisionread
-// rendered alone from the block it read (its ownWords), so it is a rendering read in the grammar
-// that render wrote, math (model.Decision.TextMath), whether or not it calls a note; an ask's is
-// its authored question, which keeps the zero read, this build's input grammar.
-func entryTextSource(called map[decisionEntryNode]blockTreeSource, node decisionEntryNode, math bool) blockTreeSource {
-	source := called[node]
-	if node.Kind == refs.BlockNodeKind {
-		source.read = renderingRead{rendered: true, math: math}
-	}
-	return source
 }
 
 // compatDecision is decision, entry's node as decisionread answers it, as the old `decisions`
