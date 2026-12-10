@@ -1,0 +1,34 @@
+import { expect, test } from 'bun:test';
+import { populationFromRows, projectsFromRows } from './population';
+import { openStore } from './store';
+
+const projects = [{key:'ACME',host:'worker-one',repo:'example/app'},{key:'DEMO',host:'worker-two',repo:'example/app'}];
+const rows = [
+  { host: 'worker-one', title: 'Legion implementer · ACME-12', session_id: 'one' },
+  { host: 'worker-two', title: 'Legion reviewer · DEMO-20', session_id: 'two' },
+  { host: 'worker-one', title: 'Legion controller', session_id: 'three' },
+  { host: 'other', title: 'Legion implementer · ACME-1', session_id: 'four' },
+];
+
+test('maps configured hosts to project keys even when sessions are controllers', () => {
+  expect(projectsFromRows(rows,projects)).toEqual(['ACME', 'DEMO']);
+});
+
+test('joins keyed session titles to issue metadata without controller sessions', async () => {
+  const found = await populationFromRows(rows,projects, async key => ({
+    key, project: key.split('-')[0], status: 'in_progress', parent: null, resolved_repo: 'example/app',
+  }));
+  expect(found.map(({ key, project, repo }) => ({ key, project, repo }))).toEqual([
+    { key: 'ACME-12', project: 'ACME', repo: 'example/app' },
+    { key: 'DEMO-20', project: 'DEMO', repo: 'example/app' },
+  ]);
+});
+
+test('opens ledger tables', () => {
+  const store = openStore(':memory:');
+  const tables = store.query<{name: string}, []>("SELECT name FROM sqlite_master WHERE type='table'").all();
+  expect(tables.map(row => row.name)).toContain('accounts');
+  expect(tables.map(row => row.name)).toContain('outcome');
+  expect(tables.map(row => row.name)).toContain('runs');
+  store.close();
+});
