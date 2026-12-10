@@ -1,10 +1,14 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"regexp"
 	"strconv"
 	"sync"
@@ -34,8 +38,8 @@ import (
 // rows commit, applies two revisions of one head one after the other, acknowledges, counts and logs
 // a message that is no revision and writes nothing of it, and logs its counts each hour. Each test
 // runs on a NATS account and a database of its own, with the stream and the durable made as the
-// declaration makes them (declaredCIRevisions), and publishes each revision as intake does: the
-// contract's own text (cievidence.EncodeRevision) on the head's subject (cievidence.HeadSubject).
+// declaration makes them (declaredCIRevisions), and publishes each revision as intake does: its
+// recorded bytes or the contract's own text (cievidence.EncodeRevision) on the head's subject.
 
 // declaredCIRevisions is the revisions stream and Dispatch's durable on it as the topology table
 // declares them, every setting a test's stream and durable are made with. It is an interim fixture
@@ -132,6 +136,53 @@ func (rig *ciRevisionsRig) publishOn(t *testing.T, subject string, data []byte) 
 		t.Fatalf("publish on %s: %v", subject, err)
 	}
 	return ack.Sequence
+}
+
+// recordedCIRevision is one fixture message's subject, exact payload and decoded contract.
+type recordedCIRevision struct {
+	subject  string
+	data     []byte
+	revision cievidence.Revision
+}
+
+// readRecordedCIRevision reads lineNumber of the committed recording: one JSON object with only
+// subject and data, the payload's standard base64. The contract decodes the original payload;
+// replay publishes those same bytes, not an encoding of the decoded revision.
+func readRecordedCIRevision(t *testing.T, lineNumber int) recordedCIRevision {
+	t.Helper()
+	const path = "testdata/ci-revisions.jsonl"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	if lineNumber < 1 || lineNumber > len(lines) {
+		t.Fatalf("%s has no line %d", path, lineNumber)
+	}
+	var given struct {
+		Subject *string `json:"subject"`
+		Data    *string `json:"data"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(lines[lineNumber-1]))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&given); err != nil {
+		t.Fatalf("%s:%d is no object {subject, data}: %v", path, lineNumber, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		t.Fatalf("%s:%d holds more than the one object {subject, data}: %v", path, lineNumber, err)
+	}
+	if given.Subject == nil || given.Data == nil {
+		t.Fatalf("%s:%d must hold both subject and data", path, lineNumber)
+	}
+	payload, err := base64.StdEncoding.DecodeString(*given.Data)
+	if err != nil {
+		t.Fatalf("%s:%d data is no standard base64: %v", path, lineNumber, err)
+	}
+	revision, err := cievidence.DecodeRevision(*given.Subject, payload)
+	if err != nil {
+		t.Fatalf("%s:%d is no revision of %s: %v", path, lineNumber, *given.Subject, err)
+	}
+	return recordedCIRevision{subject: *given.Subject, data: payload, revision: revision}
 }
 
 // stream is the revisions stream as the server holds it.
@@ -691,6 +742,65 @@ func TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead(t *testing.T) {
 	}
 }
 
+// TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes: R1, R6. The reader stores the fixture's
+// exact payload and keeps each run's App id and slug, check-run and check-suite ids, workflow event,
+// name, status, conclusion, start and completion times, URL, output title and summary, unresolved
+// state, record sequence and read point, and the run's and head's revision. The chosen revision
+// holds a suite and workflow event, a completed run with output, and a queued or in-progress run.
+func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
+	t.Parallel()
+	recorded := readRecordedCIRevision(t, 11)
+	rev := recorded.revision
+	var hasSuiteAndEvent, hasCompletedOutput, hasUnsettled bool
+	names := make([]string, 0, len(rev.Record.CheckRuns))
+	for _, run := range rev.Record.CheckRuns {
+		hasSuiteAndEvent = hasSuiteAndEvent || run.CheckSuiteID != 0 && run.WorkflowEvent != ""
+		hasCompletedOutput = hasCompletedOutput || run.Status == cievidence.RunCompleted && run.Output.Title != "" && run.Output.Summary != ""
+		hasUnsettled = hasUnsettled || run.Status == cievidence.RunQueued || run.Status == cievidence.RunInProgress
+		names = append(names, run.Name)
+	}
+	if !hasSuiteAndEvent || !hasCompletedOutput || !hasUnsettled {
+		t.Fatalf("fixture line 11 has a check-suite id and workflow event %t, completed output title and summary %t, queued or in-progress run %t; want each",
+			hasSuiteAndEvent, hasCompletedOutput, hasUnsettled)
+	}
+	t.Logf("fixture line 11: %s revision %d, %d check runs", rev.Head(), rev.Seq, len(rev.Record.CheckRuns))
+	rig := newCIRevisionsRig(t)
+	reader := rig.startCIReader(t, rig.pool, nil)
+	rig.publishOn(t, recorded.subject, recorded.data)
+	reader.next(t, ciRevisionApplied, "the recorded revision of check runs")
+	rig.awaitDurableSettled(t, cievidence.DispatchDurable)
+
+	key := ciKeyOf(rev.Head())
+	copies, err := ReadCIHeadCopies(rig.ctx, rig.pool, []CIHead{key}, names)
+	if err != nil {
+		t.Fatalf("read the copy of %s: %v", rev.Head(), err)
+	}
+	copied := copies[key]
+	wantHeadAt(t, copied, int64(rev.Seq), rev.Settled, rev.Complete)
+	if len(copied.Checks) != len(rev.Record.CheckRuns) {
+		t.Fatalf("the copy holds %d check runs, want the fixture's %d", len(copied.Checks), len(rev.Record.CheckRuns))
+	}
+	byID := make(map[[2]int64]CopiedCheck, len(copied.Checks))
+	for _, check := range copied.Checks {
+		byID[[2]int64{check.AppID, check.CheckRunID}] = check
+	}
+	for _, run := range rev.Record.CheckRuns {
+		check, ok := byID[[2]int64{run.AppID, run.ID}]
+		if !ok {
+			t.Errorf("the copy lacks App %d's check run %d", run.AppID, run.ID)
+			continue
+		}
+		// Postgres stores the record's read point to microseconds. GitHub's run fields
+		// remain the decoded values, and replay still sends the original payload.
+		if run.Read != nil {
+			read := *run.Read
+			read.ReadAt = read.ReadAt.Truncate(time.Microsecond)
+			run.Read = &read
+		}
+		wantCopiedRun(t, check, run, run.Unresolved, int64(rev.Seq))
+	}
+}
+
 // TestAStatusIsStoredInGitHubsCreatedAtOrder: R1. Two statuses of one context arrive in two
 // revisions of its head, and the copy keeps the newer by GitHub's created_at, whatever its state:
 // a newer pending status replaces an older success, and a newer success an older failure. Of two
@@ -740,6 +850,43 @@ func TestAnOlderStatusNeverMovesAContextBack(t *testing.T) {
 
 	wantHeadAt(t, rig.copied(t, head), 2, true, true)
 	wantCopiedStatus(t, rig.copiedStatuses(t, head)["deploy/preview"], failure, 1)
+}
+
+// TestARecordedRevisionKeepsEveryFieldOfAStatus: R1. The reader stores the fixture's success
+// and then pending status, keeping each context's state, target URL, description, created_at,
+// status id, creator login and creator id, and its revision. Each decoded status names a creator,
+// so dropping either creator field cannot pass on an empty value in the fixture.
+func TestARecordedRevisionKeepsEveryFieldOfAStatus(t *testing.T) {
+	t.Parallel()
+	rig := newCIRevisionsRig(t)
+	reader := rig.startCIReader(t, rig.pool, nil)
+	for _, lineNumber := range []int{31, 32} {
+		recorded := readRecordedCIRevision(t, lineNumber)
+		rev := recorded.revision
+		if rev.Head().SHA != "cbbfe0f20fa9e310a8ee618ef1f4974968509cd8" || len(rev.Record.Statuses) == 0 {
+			t.Fatalf("fixture line %d must hold the recorded head's statuses, got %s with %d statuses",
+				lineNumber, rev.Head(), len(rev.Record.Statuses))
+		}
+		for _, status := range rev.Record.Statuses {
+			if status.CreatorLogin == "" || status.CreatorID == 0 {
+				t.Fatalf("fixture line %d status %d has creator login %q and id %d, want both",
+					lineNumber, status.ID, status.CreatorLogin, status.CreatorID)
+			}
+		}
+		t.Logf("fixture line %d: %s revision %d, %d statuses", lineNumber, rev.Head(), rev.Seq, len(rev.Record.Statuses))
+		rig.publishOn(t, recorded.subject, recorded.data)
+		reader.next(t, ciRevisionApplied, "the recorded revision of statuses")
+		rig.awaitDurableSettled(t, cievidence.DispatchDurable)
+
+		wantHeadAt(t, rig.copied(t, rev.Head()), int64(rev.Seq), rev.Settled, rev.Complete)
+		statuses := rig.copiedStatuses(t, rev.Head())
+		if len(statuses) != len(rev.Record.Statuses) {
+			t.Fatalf("the copy holds %d statuses, want the fixture's %d", len(statuses), len(rev.Record.Statuses))
+		}
+		for _, status := range rev.Record.Statuses {
+			wantCopiedStatus(t, statuses[status.Context], status, int64(rev.Seq))
+		}
+	}
 }
 
 // holdAfterCIHeadLock holds a reader's transaction once the batch that carries its locked read of
