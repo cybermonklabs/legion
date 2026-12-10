@@ -368,10 +368,49 @@ func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID s
 	if err != nil {
 		return ItemIndex{}, err
 	}
+	return readIndexOf(ctx, q, kind, tables, itemID, state)
+}
+
+// ItemIndexRead is ReadItemIndex with its first read, the item's state row, queued on a batch
+// (QueueItemIndex) that its caller sends with other reads in one round trip.
+type ItemIndexRead struct {
+	kind   ItemKind
+	tables itemTables
+	itemID string
+	state  itemState
+}
+
+// QueueItemIndex queues in b the first read of ReadItemIndex for comment, message or ask itemID,
+// its state row. Once the caller has sent b, the read's Index answers the index.
+func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return nil, err
+	}
+	read := &ItemIndexRead{kind: kind, tables: tables, itemID: itemID}
+	b.Queue(itemStateStatement(tables), itemID).QueryRow(func(row pgx.Row) error {
+		var err error
+		read.state, err = scanItemState(row, kind, tables, itemID)
+		return err
+	})
+	return read, nil
+}
+
+// Index is what ReadItemIndex answers, once the batch QueueItemIndex queued the state read on has
+// run. As ReadItemIndex does, it reads the item's blocks and their mentions in q only when that
+// state says a block-aware build indexed the item, so an item never indexed costs no more read.
+func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, error) {
+	return readIndexOf(ctx, q, r.kind, r.tables, r.itemID, r.state)
+}
+
+// readIndexOf is the item's index given its state row: the blocks it holds and their mentions,
+// read in q only for an item the state says is indexed, and none for one it says is not.
+func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string, state itemState) (ItemIndex, error) {
 	index := ItemIndex{state: state, stored: []itemblocks.Stored{}}
 	if !state.indexed {
 		return index, nil
 	}
+	var err error
 	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
 		return ItemIndex{}, err
 	}
@@ -847,23 +886,38 @@ type itemState struct {
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
 func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
+	return scanItemState(q.QueryRow(ctx, itemStateStatement(tables), itemID), kind, tables, itemID)
+}
+
+// itemStateStatement is readItemState's read over tables, $1 the item's id: a kind that counts
+// revisions reads its revision, next block, sum and whether the item was edited; a message reads
+// its sum alone.
+func itemStateStatement(tables itemTables) string {
+	if tables.revisions() {
+		return `
+			select coalesce(s.revision, 0), coalesce(s.next_block, 1), s.body_sha256,
+			       i.edited_at is not null
+			from ` + tables.items + ` i left join ` + tables.state + ` s on s.` + tables.item + ` = i.id
+			where i.id = $1::uuid
+		`
+	}
+	return `
+			select s.body_sha256
+			from ` + tables.items + ` i left join ` + tables.state + ` s on s.` + tables.item + ` = i.id
+			where i.id = $1::uuid
+		`
+}
+
+// scanItemState is the state readItemState answers for the row itemStateStatement returns.
+func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
 	var err error
 	if tables.revisions() {
-		err = q.QueryRow(ctx, `
-			select coalesce(s.revision, 0), coalesce(s.next_block, 1), s.body_sha256,
-			       i.edited_at is not null
-			from `+tables.items+` i left join `+tables.state+` s on s.`+tables.item+` = i.id
-			where i.id = $1::uuid
-		`, itemID).Scan(&state.revision, &state.nextBlock, &sum, &state.edited)
+		err = row.Scan(&state.revision, &state.nextBlock, &sum, &state.edited)
 		state.indexed = state.revision > 0
 	} else {
-		err = q.QueryRow(ctx, `
-			select s.body_sha256
-			from `+tables.items+` i left join `+tables.state+` s on s.`+tables.item+` = i.id
-			where i.id = $1::uuid
-		`, itemID).Scan(&sum)
+		err = row.Scan(&sum)
 		state.indexed = sum != nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) {

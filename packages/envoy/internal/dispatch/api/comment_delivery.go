@@ -1474,7 +1474,7 @@ func (s *server) planCommentReply(
 	}
 	plan.changes, plan.write, err = s.planPendingItem(ctx, tx, who, refs.ItemComment, plan.id, body, refs.PendingSource{
 		IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, ReplyTo: plan.thread.ReplyTo, AskID: plan.thread.AskID,
-	}, plan.createdAt, true)
+	}, plan.createdAt, true, nil)
 	return plan, err
 }
 

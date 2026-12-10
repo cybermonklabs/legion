@@ -1189,7 +1189,7 @@ func (s *server) planMessageReply(
 	}
 	plan.changes, plan.write, err = s.planPendingItem(
 		ctx, tx, who, refs.ItemMessage, plan.id, plan.body, refs.PendingSource{IssueKey: message.IssueKey},
-		plan.createdAt, message.IssueKey != nil,
+		plan.createdAt, message.IssueKey != nil, nil,
 	)
 	return plan, err
 }

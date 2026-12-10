@@ -65,22 +65,22 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
 		"cookie-post-answer":         40,
-		"cookie-post-comment":        36,
+		"cookie-post-comment":        35,
 		expertPressSendName:          37,
 		expertPressBlockAnswer:       62,
 		expertPressBlockAnswerChange: 66,
-		expertPressAskReply:          39,
+		expertPressAskReply:          38,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
 		"cookie-post-answer":         19,
-		"cookie-post-comment":        15,
+		"cookie-post-comment":        11,
 		expertPressSendName:          22,
 		expertPressBlockAnswer:       34,
 		expertPressBlockAnswerChange: 37,
-		expertPressAskReply:          17,
+		expertPressAskReply:          12,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

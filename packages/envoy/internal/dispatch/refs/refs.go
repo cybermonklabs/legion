@@ -121,14 +121,31 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 // reconciling delete visits them by: an edge to a node kind this build does not know (nodeKinds)
 // is one that delete keeps, so it is neither held nor moved here (replaceRefs).
 func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, `
-		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 and to_kind = any($3)
-	`, fromKind, fromID, nodeKinds))
+	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}
 	return held, nil
 }
+
+// QueueHeldTargets queues HeldTargets' read in b, for a caller that sends it with other reads in
+// one round trip. Once the caller has sent b, held holds what HeldTargets answers.
+func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
+	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
+		targets, err := scanTargets(rows, nil)
+		if err != nil {
+			return fmt.Errorf("read references: %w", err)
+		}
+		*held = targets
+		return nil
+	})
+}
+
+// heldTargetsStatement is HeldTargets' read: $1 and $2 the source, $3 the node kinds this build
+// knows (nodeKinds).
+const heldTargetsStatement = `
+		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 and to_kind = any($3)
+	`
 
 // PlanReplaceFrom plans the reconciliation against held, the targets the source holds: those a
 // caller read (HeldTargets), or the Held of its own earlier replacement of the source that is not
