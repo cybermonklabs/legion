@@ -14,6 +14,7 @@ import {
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -541,6 +542,138 @@ for (const pageProcess of dispatchProcesses) {
         );
       } finally {
         await otherBuild.close();
+      }
+
+      // A tab of this tree's page whose live socket moves to the other build's server, as a roll
+      // between two builds or a rollback moves it. A previous build refuses the roster's view, so
+      // the page reads the list over HTTP instead, and meanwhile keeps what it drew: the rows, the
+      // reader's selection and the draft in the composer, with no loading state drawn over them.
+      // A server that serves the view answers it, and the page keeps the same.
+      if (pageProcess === "a") {
+        await test.step("the Agents page keeps its rows, selection and draft when its live socket moves to the other build", async () => {
+          await setLiveSessions([plannerSession, reviewerSession]);
+          const moved = await splitContext(browser, "a", "a");
+          try {
+            await moved.addInitScript(() => {
+              // Whether the page drew its loading state in place of rows it had drawn.
+              new MutationObserver(() => {
+                if (document.querySelector("[data-agent-row]") !== null) {
+                  Reflect.set(window, "__agentsDrewRows", true);
+                } else if (
+                  Reflect.get(window, "__agentsDrewRows") === true &&
+                  document.querySelector('[aria-label="Loading agents"]') !== null
+                ) {
+                  Reflect.set(window, "__agentsLoadingAfterRows", true);
+                }
+              }).observe(document, { childList: true, subtree: true });
+            });
+            const agents = await moved.newPage();
+            // The frames of each live socket the tab opens, in the order it opens them.
+            const sockets: { sent: LiveClientFrame[]; received: LiveServerFrame[] }[] = [];
+            agents.on("websocket", (socket: WebSocket) => {
+              if (new URL(socket.url()).pathname !== "/ws/live") return;
+              const frames = { received: [] as LiveServerFrame[], sent: [] as LiveClientFrame[] };
+              sockets.push(frames);
+              socket.on("framesent", ({ payload }) => {
+                frames.sent.push(JSON.parse(String(payload)) as LiveClientFrame);
+              });
+              socket.on("framereceived", ({ payload }) => {
+                frames.received.push(JSON.parse(String(payload)) as LiveServerFrame);
+              });
+            });
+            const listReads: number[] = [];
+            agents.on("response", (response) => {
+              if (/^\/api\/v[12]\/agents$/.test(new URL(response.url()).pathname)) {
+                listReads.push(response.status());
+              }
+            });
+            await agents.goto("/agents");
+            const row = agents.locator(`[data-agent-row="${plannerSession.session_id}"]`);
+            await expect(row).toBeVisible();
+            const mark = row.getByRole("checkbox", { name: "Select Planner for broadcast" });
+            await mark.check();
+            const draft = agents
+              .getByRole("region", { name: "Broadcast" })
+              .getByRole("textbox", { name: "Broadcast message" });
+            const words = "Hold the release until the rollback ends.";
+            await draft.fill(words);
+            const before = sockets.length;
+            const reads = listReads.length;
+            const opened = (await liveSocketsProxied()).length;
+
+            // The tab's API, its live socket among it, moves to the other build, and every live
+            // socket closes as its age closes it: the page opens its next one there.
+            await moved.addCookies([{ name: apiPinCookie, url: baseUrl, value: server }]);
+            await rotateLiveSockets();
+            await expect
+              .poll(
+                async () =>
+                  (await liveSocketsProxied()).slice(opened).some(({ path, upstream }) => {
+                    return upstream === server && path.startsWith("/ws/live");
+                  }),
+                {
+                  message: `the tab's next live socket opens on ${builds[server]}`,
+                  timeout: 15_000,
+                }
+              )
+              .toBe(true);
+            // The roster view's first answer on a socket the tab opened after the move: a refusal
+            // from a build that does not serve the view, or its body from one that does.
+            const answer = () => {
+              for (const { received, sent } of sockets.slice(before)) {
+                const subs = sent.flatMap((frame) =>
+                  frame.type === "subscribe" &&
+                  frame.view.kind === "agents" &&
+                  "all" in frame.view &&
+                  frame.view.all === true &&
+                  "seen" in frame.view &&
+                  frame.view.seen === true
+                    ? [frame.sub]
+                    : []
+                );
+                const found = received.find(
+                  (frame) =>
+                    (frame.type === "error" ||
+                      frame.type === "snapshot" ||
+                      frame.type === "delta") &&
+                    frame.sub !== undefined &&
+                    subs.includes(frame.sub)
+                );
+                if (found !== undefined) return found.type;
+              }
+              return undefined;
+            };
+            await expect
+              .poll(answer, {
+                message: `${builds[server]} answers the roster's view`,
+                timeout: 15_000,
+              })
+              .toBeDefined();
+            const refused = answer() === "error";
+            test.info().annotations.push({
+              description: refused ? "refused" : "served",
+              type: `the roster's view on ${builds[server]}`,
+            });
+            if (refused) {
+              await expect
+                .poll(() => listReads.slice(reads), {
+                  message: "the list read over HTTP after the refusal",
+                  timeout: 15_000,
+                })
+                .toContain(200);
+            }
+            await expect(row).toBeVisible();
+            await expect(mark).toBeChecked();
+            await expect(draft).toHaveValue(words);
+            expect(
+              await agents.evaluate(() => Reflect.get(window, "__agentsLoadingAfterRows")),
+              "the loading state drawn in place of the rows"
+            ).toBeUndefined();
+          } finally {
+            await moved.close();
+            await setLiveSessions([]);
+          }
+        });
       }
     } finally {
       await context.close();
