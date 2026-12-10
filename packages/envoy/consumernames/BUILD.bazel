@@ -16,6 +16,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/consumernames",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -32,6 +33,7 @@ go_test(
         "kv_malformed_test.go",
         "kv_sentinel_key_test.go",
         "kv_test.go",
+        "kv_ttl_test.go",
         "mode_test.go",
         "names_abandon_test.go",
         "names_check_test.go",

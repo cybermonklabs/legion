@@ -114,6 +114,7 @@ go_test(
         "named_issuers_hang_test.go",
         "named_issuers_test.go",
         "nats_hold_test.go",
+        "nats_name_words_test.go",
         "nats_narrowing_test.go",
         "natscallout_issuers_test.go",
         "oauth_secret_timeout_test.go",

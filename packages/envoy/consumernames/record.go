@@ -82,7 +82,8 @@ type Record struct {
 	// stream's identity. A publish clears it, so Start governs until the new consumer's own floor
 	// is written.
 	LastFloor *Floor `json:"last_floor,omitempty"`
-	// Retired are names never selected again; cleanup deletes only these (Names.Cleanup).
+	// Retired are names never selected again; cleanup deletes only these (Names.Cleanup). At most
+	// MaxRetired, the newest (retire).
 	Retired []string `json:"retired,omitempty"`
 	// Abandoned are the retired candidates whose create may still have been in flight when they
 	// were retired (Step 0's or a retry's), each with the time until which its client still waits
@@ -169,23 +170,48 @@ func (r Record) clone() Record {
 	return c
 }
 
-// retire is r with name added to Retired, once.
+// MaxRetired is the most retired names a record keeps (Record.Retired), and so the most abandoned
+// candidates, each of which is also retired: a retirement past it drops the oldest retired name,
+// with its abandoned entry, from the record (retire). Each retirement and each cleanup already
+// drops the names the server no longer holds (DropRetired), so a record holds more than one or two
+// only while the server keeps refusing their deletes; a name dropped past the cap is a consumer
+// no record names, which its own inactive threshold or the streams census removes, as a create
+// the server applies past its bound leaves one (README, "Lifetime"). With MaxRecordBytes it bounds
+// a record of the selection bucket.
+const MaxRetired = 8
+
+// retire is r with name added to Retired, once, keeping the newest MaxRetired: each name dropped
+// past the cap leaves Abandoned too, so the record stays one the stores read (each abandoned name
+// is also retired). r itself is never changed.
 func (r Record) retire(names ...string) Record {
 	for _, name := range names {
 		if name != "" && !slices.Contains(r.Retired, name) {
 			r.Retired = append(slices.Clone(r.Retired), name)
 		}
 	}
+	if over := len(r.Retired) - MaxRetired; over > 0 {
+		dropped := r.Retired[:over]
+		r.Retired = slices.Clone(r.Retired[over:])
+		r.Abandoned = slices.DeleteFunc(slices.Clone(r.Abandoned), func(a Abandoned) bool { return slices.Contains(dropped, a.Name) })
+		if len(r.Abandoned) == 0 {
+			r.Abandoned = nil
+		}
+	}
 	return r
 }
 
 // abandon is r with candidate retired (retire) and kept until until, the time its create can no
-// longer land (Record.Abandoned).
+// longer land (Record.Abandoned). A candidate the retired cap drops at once (a record of more than
+// MaxRetired names, which only an older build wrote, holding it among the oldest) is no abandoned
+// one either: every abandoned name is also retired.
 func (r Record) abandon(candidate string, until time.Time) Record {
 	if candidate == "" {
 		return r
 	}
 	r = r.retire(candidate)
+	if !slices.Contains(r.Retired, candidate) {
+		return r
+	}
 	r.Abandoned = append(slices.DeleteFunc(slices.Clone(r.Abandoned), func(a Abandoned) bool { return a.Name == candidate }),
 		Abandoned{Name: candidate, Until: until})
 	return r
@@ -344,6 +370,13 @@ type Store interface {
 	Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error)
 }
 
+// writtenStore is a Store that also answers when it last wrote a record (KVStore.ReadWritten): one
+// whose records expire (RecordTTL), so each read gives the time Names renews a live record by
+// (Selection.Written). A store whose records never expire, Postgres's, answers no time.
+type writtenStore interface {
+	ReadWritten(ctx context.Context, logical string) (Record, uint64, time.Time, error)
+}
+
 // Server is the family's consumers on the server.
 type Server interface {
 	// Info reads consumer name; one the server does not hold is ErrNotFound.
@@ -406,6 +439,11 @@ var (
 	ErrNoRecord = errors.New("consumer names: no selection record")
 	// ErrConflict is a conditional write the store refused.
 	ErrConflict = errors.New("consumer names: the selection record changed under the write")
+	// ErrRecordTooLarge is a record the KV store refuses to write, whose JSON is longer than
+	// MaxRecordBytes, the bound every value of a record in the selection bucket keeps. The key
+	// holds the record it held, which every read still takes: it is a failed write, never lost
+	// selection state.
+	ErrRecordTooLarge = errors.New("consumer names: the selection record is longer than MaxRecordBytes")
 	// ErrNoSafeStart refuses a missing current whose record proves no start.
 	ErrNoSafeStart = errors.New("consumer names: no safe start is known")
 	// ErrNotFound is a consumer the server does not hold.

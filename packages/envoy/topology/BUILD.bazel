@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "inventory_test.go",
         "limits_test.go",
+        "session_consumers_test.go",
         "topology_test.go",
     ],
     # The inventories parse the sources of the packages beside this one (internal/bus, natsgrant,
@@ -34,8 +35,11 @@ go_test(
     ],
     deps = [
         ":topology",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/session",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

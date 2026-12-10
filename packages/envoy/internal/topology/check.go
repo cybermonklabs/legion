@@ -185,6 +185,7 @@ const (
 	changedStorage         = "nats-server changes no stream's storage in place"
 	deleteAllowed          = "nats-server turns no stream's deny delete off in place"
 	purgeAllowed           = "nats-server turns no stream's deny purge off in place"
+	msgTTLDisallowed       = "nats-server turns no stream's per-message TTL off in place"
 	notDurable             = "nats-server makes no consumer of another name or durability in place"
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
@@ -196,7 +197,8 @@ const (
 // which stores stored bytes, differs from declared, its row's, in this order: subjects (as a set),
 // retention, storage, replicas, discard, age, byte limit, message limit, per-subject message limit,
 // message size, duplicate window, roll-ups, deny delete, deny purge, direct gets, mirror direct
-// gets, each metadata key the row declares, and any source, mirror, republish or subject transform,
+// gets, per-message TTLs (allow_msg_ttl, which Apply turns on and never off), each metadata key
+// the row declares, and any source, mirror, republish or subject transform,
 // which no row declares. Every other field, and every metadata key the row does not declare, the
 // server's own "_nats." keys and the notification stream's identity among them, is not compared.
 // declared is first given the server's defaults (withServerDefaults), so that a field a row leaves
@@ -244,6 +246,9 @@ func streamFields(declared, deployed nats.StreamConfig, stored uint64) fields[na
 	}
 	if declared.MirrorDirect != deployed.MirrorDirect {
 		f.add("mirror_direct", declared.MirrorDirect, deployed.MirrorDirect, "", func(c *nats.StreamConfig) { c.MirrorDirect = declared.MirrorDirect })
+	}
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refusedIf(deployed.AllowMsgTTL, msgTTLDisallowed), func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
 	}
 	for _, key := range slices.Sorted(maps.Keys(declared.Metadata)) {
 		value, held := declared.Metadata[key], deployed.Metadata[key]

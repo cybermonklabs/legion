@@ -105,7 +105,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 		"no bucket": func(*testing.T, *natsgo.Conn) {},
 		"no sentinel": func(t *testing.T, conn *natsgo.Conn) {
 			js, _ := jetstream.New(conn)
-			if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+			if _, err := js.CreateStream(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -550,7 +550,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			ctx := context.Background()
 			if tc.bucket {
 				js, _ := jetstream.New(conn)
-				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
+				if _, err := js.CreateStream(ctx, consumernames.SessionBucketConfig(1)); err != nil {
 					t.Fatal(err)
 				}
 			}

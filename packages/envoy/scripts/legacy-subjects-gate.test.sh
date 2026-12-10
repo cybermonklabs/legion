@@ -50,7 +50,8 @@
 # c), and an old-form message still on the stream (c); new pins with one older client still
 # connected keep the gate shut, and the purge driver refuses that reading and each reading whose
 # (a3) or (b) is unknown; and a required-mode listener's connection, its build before its trailing
-# privacy suffix, is judged by that build. Every case runs from the same clean
+# privacy suffix, is judged by that build, as is a connection whose build selection-ttl or an older
+# renewal probe's probe follows. Every case runs from the same clean
 # fixture with one thing changed, so each fails for its own reason. The old-form rule itself is
 # held row by row. The summary counts cases.
 set -euo pipefail
@@ -1824,6 +1825,21 @@ done_case
 new_case "(a2) a required-mode listener's connection is judged by the build before its privacy suffix"
 first_reading_secs 200 reading
 replace_row census 0 "$(line census 0 0 "$(census_reply envoy-nats-0 "$(conn 11 "envoy-listener legion@$new_form privacy-required")" "$(conn 12 "omp-ses_a @sjawhar/pi-envoy@21.0.0")" "$(conn 13 "@CENSUS_NAME@" UCENSUS)"; clean_census | sed '1d')" "")"
+reading --since "$FAKE/earlier.json"
+expect_status 0
+expect_last "GATE OPEN"
+expect_line "PASS: (a2) the running clients: every one of the 5 connection(s) on the 3 hub server(s) (envoy-nats-0, envoy-nats-1, envoy-nats-2) names a build at or after $new_form, 4 build(s): @sjawhar/claude-envoy@6.0.0, @sjawhar/pi-envoy@21.0.0, legion@$new_form, legion@$newer"
+expect_no_line "name no build"
+done_case
+
+# The TTL build names bus.SelectionTTLWord after its build, before a trailing privacy suffix
+# (internal/bus's connectionName), and natscred's renewal probe of such a connection names probe
+# before the build; an older build's probe put probe after its build. (a2) reads each build past
+# those words. Run with the build_token that reads only the word before a trailing
+# privacy-required, the three connections name no build and the reading is UNKNOWN.
+new_case "(a2) a connection whose build is followed by selection-ttl, privacy-required or an older probe's probe is judged by that build"
+first_reading_secs 200 reading
+replace_row census 0 "$(line census 0 0 "$(census_reply envoy-nats-0 "$(conn 11 "envoy-listener legion@$new_form selection-ttl privacy-required")" "$(conn 12 "omp-ses_a @sjawhar/pi-envoy@21.0.0")" "$(conn 13 "@CENSUS_NAME@" UCENSUS)"; census_reply envoy-nats-1 "$(conn 21 "legion-daemon ACME probe legion@$newer selection-ttl")" "$(conn 22 "dispatch legion@$new_form probe")"; clean_census | sed '1,2d')" "")"
 reading --since "$FAKE/earlier.json"
 expect_status 0
 expect_last "GATE OPEN"

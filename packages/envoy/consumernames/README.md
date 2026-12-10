@@ -49,7 +49,21 @@ revision:
 | `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which its client still waits for it: the retirement and the operation's `create_within`, no longer than the retirer's own `Config.CreateBound` |
 | `restore` | a rollback in progress |
 
-- **Lifetime.** A record is never deleted and never expires. Publishing a new `current` clears
+- **Lifetime.** No call deletes a record. In the KV bucket each record leaves 30 days after its
+  last write (`RecordTTL`, the `Nats-TTL` every `KVStore.Write` carries, the age
+  `envoy_known_sessions` keeps a session known for), unless its owner writes it again first: each
+  owner rewrites a record it still reads once its last write is 15 days old (`RecordRenewAge`), the
+  relay a session's at each restart's floor write (`RecordLastFloor`, even when the floor has not
+  moved) and once a day while the session's pull runs (`RenewRecord`), and the listener its
+  durable's wherever it reads its durable (`Renew`, the monitor's probe every 30 s). A record that
+  expires leaves with no marker (the bucket sets no subject delete-marker TTL), so its key reads as
+  never written, and the session's next call creates a fresh consumer by its family's first-create
+  rule, which INFRA-4015's spec allows for a session whose record is missing. The sentinel and the
+  hold barrier carry no TTL: an expired sentinel would refuse every call. The bucket must allow a
+  per-message TTL before a build that writes one runs: the topology apply sets `allow_msg_ttl` on
+  it, and until then the server refuses every record write (10166, "per-message TTL is disabled"),
+  so the apply runs before the TTL build deploys. Postgres records never expire. Publishing a new
+  `current` clears
   `last_floor`. A replaced predecessor whose delete the server confirmed leaves `retired` again;
   one whose delete failed stays there for the cleanup. A cleanup, and each retirement of a
   candidate, drops a retired name the server does not hold, except an abandoned candidate read
@@ -246,7 +260,12 @@ revision:
   that creates nothing, or a retry's after an unanswered create) also drops the retired names the
   server no longer holds, by `DropRetired`'s rule. So a key refused at every call, at a full cap or
   by a create the server keeps refusing, whatever calls come between, keeps only the candidates
-  retired less than their create bound and the settle age ago, and each call reads only those.
+  retired less than their create bound and the settle age ago, and each call reads only those. A
+  record keeps at most `MaxRetired` (8) retired names, the newest: a retirement past it drops the
+  oldest with its abandoned entry, and the consumer it named, if the server still holds it, is one
+  no record names, which its inactive threshold or the streams census removes. `KVStore.Write`
+  refuses a record whose JSON is longer than `MaxRecordBytes` (8 KiB) as `ErrRecordTooLarge`, a
+  failed write that leaves the key as it was; the longest record the families write fits it.
 
 ## The two modes
 

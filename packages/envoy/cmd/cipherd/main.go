@@ -930,11 +930,15 @@ func main() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
 		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
 		// but the operator is answered without a stream create, update, delete or restore. With the
-		// switch off each is answered its kind's grant whole.
+		// switch off each is answered its kind's grant whole. The selection-ttl word, refused only
+		// with its switch on (BROKER_NATS_REQUIRE_SELECTION_TTL): a connection whose grant writes the
+		// session consumers' selection bucket and whose client name lacks the word. With the switch
+		// off each such connection is admitted and counted.
 		deps := natscallout.Deps{
 			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			RequireSelectionTTL: cfg.NATS.RequireSelectionTTL,
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

@@ -258,7 +258,7 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 		if stream.Transient {
 			continue
 		}
-		if stop := unswitchable(info); stop != "" {
+		if stop := unswitchable(info, declaresMsgTTL(stream)); stop != "" {
 			report.Failures = append(report.Failures, Finding{Stream: name, What: stop + ", which nats-server cannot turn off: the census stops; restore the stream from its backup under the hold"})
 			return report, nil
 		}
@@ -337,17 +337,37 @@ func requireConverted(ctx context.Context, in CensusInput) error {
 }
 
 // unswitchable names the first setting of info's stream nats-server cannot turn off once it is on,
-// and is empty for none.
-func unswitchable(info streamset.Info) string {
+// and is empty for none: allow_msg_ttl only where the table does not declare it (msgTTLDeclared),
+// since a stream whose row declares it holds the table's own setting, which the census keeps.
+func unswitchable(info streamset.Info, msgTTLDeclared bool) string {
 	switch {
 	case info.Config.Sealed:
 		return "sealed"
-	case info.Config.AllowMsgTTL:
+	case info.Config.AllowMsgTTL && !msgTTLDeclared:
 		return "allow_msg_ttl"
 	case info.AllowMsgSchedules:
 		return "allow_msg_schedules"
 	}
 	return ""
+}
+
+// declaresMsgTTL reports whether the table declares stream with a per-message TTL: its row's
+// rendered configuration, or, for the records bucket, which the census keeps with no configuration
+// of the build's (keptStream), the topology row of bus.SessionConsumersBucket, whose records carry a
+// 30-day Nats-TTL (consumernames.RecordTTL).
+func declaresMsgTTL(stream streamset.Stream) bool {
+	if stream.Config.AllowMsgTTL {
+		return true
+	}
+	if stream.Name != recordsStream {
+		return false
+	}
+	for _, row := range topology.Declared() {
+		if row.Name() == recordsStream {
+			return row.Config().AllowMsgTTL
+		}
+	}
+	return false
 }
 
 // shapeMismatch is why consumer, of stream, matches no shape, and empty when one takes it: no shape

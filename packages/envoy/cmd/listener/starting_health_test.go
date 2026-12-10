@@ -44,7 +44,7 @@ func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+	if _, err := js.CreateStream(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
 		t.Fatal(err)
 	}
 	sentinel(t, conn)

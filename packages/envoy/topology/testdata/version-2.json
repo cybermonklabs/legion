@@ -610,6 +610,7 @@
         "deny_delete": true,
         "allow_rollup_hdrs": true,
         "allow_direct": true,
+        "allow_msg_ttl": true,
         "metadata": {
           "envoy.topology.version": "2",
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f"

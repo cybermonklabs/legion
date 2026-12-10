@@ -10,13 +10,17 @@ import (
 // outcome and reason, which is the production census of the services the hub admits (its
 // kind="service" series), and broker_nats_callout_seconds, how long each decision took from the
 // request's arrival; broker_nats_callout_dropped_total, the requests it answered not at all, by
-// reason (drops); and broker_nats_callout_hold_unknown, whether the last reading of the NATS writer
-// hold's row was unknown (HoldView), which alerts while every client but the operator is refused.
+// reason (drops); broker_nats_callout_hold_unknown, whether the last reading of the NATS writer
+// hold's row was unknown (HoldView), which alerts while every client but the operator is refused;
+// and broker_nats_callout_name_word_would_refuse_total, the connections it admitted while a
+// word's setting is off although their client name lacks the word their grant requires, by word
+// and the grant's kind (nameWords), which the deployment reads before it turns the setting on.
 type Metrics struct {
-	decisions   *metrics.Counter
-	seconds     *metrics.Histogram
-	drops       *metrics.Counter
-	holdUnknown *metrics.Gauge
+	decisions    *metrics.Counter
+	seconds      *metrics.Histogram
+	drops        *metrics.Counter
+	holdUnknown  *metrics.Gauge
+	missingWords *metrics.Counter
 }
 
 // NewMetrics registers the service's metrics on registry.
@@ -37,6 +41,10 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 			"1 while the auth service's last reading of the NATS writer hold's row was unknown (no row, a row that does not verify, "+
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
 				"is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
+		missingWords: registry.NewCounter("broker_nats_callout_name_word_would_refuse_total",
+			"NATS connections the auth service admitted although their client name lacks a word their grant requires, while that "+
+				"word's setting is off, by word and the grant's kind: each is a connection the setting, once on, refuses. "+
+				"selection-ttl is required of a grant that writes envoy_session_consumers, behind BROKER_NATS_REQUIRE_SELECTION_TTL."),
 	}
 }
 
@@ -46,6 +54,15 @@ func (m *Metrics) dropped(reason string, n int64) {
 		return
 	}
 	m.drops.Add(n, [2]string{"reason", reason})
+}
+
+// wouldRefuse counts one connection admitted while word's setting is off although its client name
+// lacks word, which its grant, of kind kind, requires (requireNameWords).
+func (m *Metrics) wouldRefuse(word, kind string) {
+	if m == nil {
+		return
+	}
+	m.missingWords.Inc([2]string{"word", word}, [2]string{"kind", kind})
 }
 
 // holdReading records whether the last reading of the writer hold's row was unknown.

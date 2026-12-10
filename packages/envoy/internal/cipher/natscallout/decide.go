@@ -15,6 +15,10 @@
 // in a stepdown entry and in an entry of another kind holds one of the two grants on each
 // connection. Every other connection is refused.
 //
+// A grant may require a word in the connection's client name, each word behind a broker setting
+// of its own: while the setting is on, a connection whose grant needs the word and whose name
+// lacks it is refused, and while it is off such a connection is admitted and counted (nameWords).
+//
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
 package natscallout
@@ -24,8 +28,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -77,6 +84,12 @@ type Deps struct {
 	// each its grant whole, stream calls included, so a program that makes its own streams keeps
 	// the calls its start sends.
 	StreamsOperatorMade bool
+	// RequireSelectionTTL is BROKER_NATS_REQUIRE_SELECTION_TTL: true, a connection whose answer's
+	// grant writes the session consumers' selection bucket and whose client name lacks the word
+	// selection-ttl is refused lacks_selection_ttl (nameWords); false, the default, it is admitted
+	// as before and counted in broker_nats_callout_name_word_would_refuse_total, so the setting is
+	// turned on only once that count has stayed at zero.
+	RequireSelectionTTL bool
 }
 
 func (d Deps) now() time.Time {
@@ -110,6 +123,12 @@ type Request struct {
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
+	// Name is the CONNECT's name, the client's own name for its connection, which a server's
+	// connection listing (/connz) reports: the program's name, then words of the program's own
+	// (internal/bus, connectionName). It is the client's claim, read only for the words a grant
+	// requires (nameWords): such a word keeps an older build off the grant, and proves nothing
+	// about who holds the credential.
+	Name string
 }
 
 // Decision is the user the service answers a connection with.
@@ -178,6 +197,7 @@ const (
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
 	labelHeld              = "held"
+	labelLacksSelectionTTL = "lacks_selection_ttl"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
@@ -325,8 +345,21 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // row holds held or cannot be read (outsideTheHold); either reads the row once, after the
 // credential verified, so a client refused for its credential costs the broker's Postgres nothing.
 // The grant it answers is not yet checked: every answer passes the guard in admit (callout.go),
-// whatever decided it.
+// whatever decided it. Last, every answer it would give, a session's, a service's and the
+// operator's in every phase, is held to the words its grant requires in the client's name
+// (requireNameWords), read from the grant the connection would be answered with, after the hold
+// and the narrowing.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	decision, err := decideCredential(ctx, deps, services, req)
+	if err != nil {
+		return Decision{}, err
+	}
+	return requireNameWords(deps, req, decision)
+}
+
+// decideCredential is Decide's answer to the credential req presents, before the words of its
+// client name are read.
+func decideCredential(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
 		decision, err := decideSession(ctx, deps, req)
@@ -338,6 +371,114 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		return decideService(ctx, deps, services, req)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+}
+
+// nameWord is a word a grant may require in the client name of the connection it answers. A build
+// names itself with the word (internal/bus, connectionName) once it does what holding such a grant
+// then needs, so the hub keeps an older build off the grant. The name is the client's own claim:
+// the word keeps an older build off, and proves nothing about who holds the credential. Each word
+// has a setting of its own (required); while it is off, a connection that lacks the word is
+// admitted as before and counted by the word and the grant's kind
+// (broker_nats_callout_name_word_would_refuse_total), so the deployment turns the setting on only
+// once that count has stayed at zero.
+type nameWord struct {
+	// word is the word as the client writes it: one of the whitespace-separated words of its name
+	// after the first, the program's own (namesWord).
+	word string
+	// label is the decision counter's reason label of a connection refused for lacking word.
+	label string
+	// needs reports whether a connection whose request is req and whose answer would carry grant
+	// must name word. It reads what the grant reaches, never a list of kinds, so every kind whose
+	// grant comes to need the word is held to it.
+	needs func(req Request, grant natsgrant.Permissions) bool
+	// why is what a grant that needs word does, for the refusal's reason.
+	why string
+	// required reports whether deps refuse a connection that lacks word: the word's setting.
+	required func(deps Deps) bool
+}
+
+// selectionTTLWord is the word a build names itself with in its NATS client name once every record
+// it writes to the session consumers' selection bucket carries a Nats-TTL: internal/bus's
+// connectionName writes it after the build, `<name> legion@<commit> selection-ttl`, and before a
+// trailing natsgrant.PrivacyRequiredSuffix.
+const selectionTTLWord = "selection-ttl"
+
+// sessionConsumerKeys is every key subject of the session consumers' selection bucket,
+// $KV.envoy_session_consumers.>, split into its tokens once.
+var sessionConsumerKeys = strings.Split("$KV."+bus.SessionConsumersBucket+".>", ".")
+
+// nameWords are the words a grant may require in the client name, each behind its own setting, in
+// the order requireNameWords reads them. selection-ttl, behind BROKER_NATS_REQUIRE_SELECTION_TTL
+// (Deps.RequireSelectionTTL): a grant that writes a key of the session consumers' selection bucket
+// (writesSessionConsumers) is answered only to a build that names it, so once the setting is on no
+// build that writes a record without a TTL holds such a grant. The word of
+// natsgrant.PrivacyRequiredSuffix, designed and not built, is a row of its own here when it is.
+var nameWords = []nameWord{{
+	word:     selectionTTLWord,
+	label:    labelLacksSelectionTTL,
+	needs:    func(_ Request, grant natsgrant.Permissions) bool { return writesSessionConsumers(grant) },
+	why:      "writes " + bus.SessionConsumersBucket,
+	required: func(deps Deps) bool { return deps.RequireSelectionTTL },
+}}
+
+// requireNameWords is decision, Decide's answer to req, held to every word its grant requires in
+// req's client name (nameWords): a connection whose name lacks one is refused under the word's
+// label, naming the word and the grant's kind, while the word's setting is on; while it is off,
+// the connection is admitted as before and counted under the word and the kind
+// (Metrics.wouldRefuse). That count is taken inside the decision, before the answer goes out,
+// unlike the decision counter's (answer): its counter holds one series per word and kind, a
+// handful, so a scrape holds its lock only while it formats them into its buffer
+// (metrics.Registry's render). A connection the decision's budget then refuses stays counted, as
+// one the word's setting would refuse too.
+func requireNameWords(deps Deps, req Request, decision Decision) (Decision, error) {
+	for _, rule := range nameWords {
+		if !rule.needs(req, decision.Grant) || namesWord(req.Name, rule.word) {
+			continue
+		}
+		kind := decisionKind(decision)
+		if rule.required(deps) {
+			return Decision{}, refuse(rule.label, "client name lacks "+rule.word+": the "+kind+" grant "+rule.why)
+		}
+		deps.Metrics.wouldRefuse(rule.word, kind)
+	}
+	return decision, nil
+}
+
+// namesWord reports whether name holds word as one of its whitespace-separated words after its
+// first, the program's own name: `<name> legion@<commit> selection-ttl privacy-required` names
+// selection-ttl, and so would a name holding the word in any other place after the first.
+func namesWord(name, word string) bool {
+	first := true
+	for field := range strings.FieldsSeq(name) {
+		if !first && field == word {
+			return true
+		}
+		first = false
+	}
+	return false
+}
+
+// decisionKind is the kind decision's user names, its name up to the first '/': session, or the
+// kind of the BROKER_NATS_SERVICES entry it answers (config.NATSService.Name).
+func decisionKind(decision Decision) string {
+	kind, _, _ := strings.Cut(decision.Name, "/")
+	return kind
+}
+
+// writesSessionConsumers reports whether grant may publish a key subject of the session consumers'
+// selection bucket, $KV.envoy_session_consumers.<key>: whether an entry of its publish allow list
+// overlaps sessionConsumerKeys by NATS's wildcard rules (bus.TokensOverlap), so an entry naming one
+// key, the bucket's every key, or a wildcard that reaches them ($KV.>, >) is read as writing. Its
+// deny list is not read, so a grant that allows such a subject and denies it is read as writing
+// too: the rule then asks it for the word, and never misses a writer.
+func writesSessionConsumers(grant natsgrant.Permissions) bool {
+	return slices.ContainsFunc(grant.Publish, func(entry string) bool {
+		// An entry whose first token is neither $KV nor a wildcard overlaps no key: it is not split.
+		if first, _, _ := strings.Cut(entry, "."); first != sessionConsumerKeys[0] && first != "*" && first != ">" {
+			return false
+		}
+		return bus.TokensOverlap(strings.Split(entry, "."), sessionConsumerKeys)
+	})
 }
 
 // guard refuses a grant the service must never answer with, whatever produced it; admit

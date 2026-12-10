@@ -953,7 +953,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil || errors.Is(err, nats.ErrConnectionClosed))
 		}
 	}
-	consumerInfo, err := durableInfo(ctx, d.client, d.consumer)
+	consumerInfo, renewal, err := durableRead(ctx, d.client, d.consumer)
 	if err != nil {
 		// A read ctx ended did not answer, the info read's own form of healthzPing's unanswered.
 		// A read the connection dropped under since the flush is named as the reconnect it is by
@@ -1005,6 +1005,11 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		carryReport(&response, "role claim repair", err)
 	} else if err := sessionSelectionHealth(ctx, d); err != nil {
 		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
+	}
+	// A failed renewal of the durable's selection record (durableRead) leaves the listener
+	// delivering; the record still has half its TTL, and the next read renews it.
+	if renewal != nil {
+		carryReport(&response, "listener durable's selection record in "+consumernames.SessionBucket, renewal)
 	}
 	return healthAnswer{http.StatusOK, response}
 }
@@ -1209,21 +1214,40 @@ func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointe
 	logger.Info("envoy-listener /v1 open", slog.Int64("since_listening_ms", time.Since(listeningAt).Milliseconds()))
 }
 
+// maxInstanceBytes is the longest instance name a listener runs under (listenerInstance): 63
+// bytes, the host-name limit, the longest label of a DNS name (RFC 1123), and so of a Kubernetes
+// pod's host name. Every lease record names its holder's instance, so the name's bound is the
+// lease's.
+const maxInstanceBytes = 63
+
 // listenerInstance names this process among the listeners that run for one machine id: the
 // ENVOY_INSTANCE_ID environment variable when it is set, else the host name, which in Kubernetes is
-// the pod's name.
+// the pod's name (listenerInstanceFrom).
 func listenerInstance() (string, error) {
-	if instance := os.Getenv("ENVOY_INSTANCE_ID"); instance != "" {
+	return listenerInstanceFrom(os.Getenv, os.Hostname)
+}
+
+// listenerInstanceFrom is listenerInstance with the environment read by getenv and the host name
+// by hostname. A name over maxInstanceBytes is refused, naming the limit, its length and where it
+// came from, as are a host name that cannot be read and an empty one.
+func listenerInstanceFrom(getenv func(string) string, hostname func() (string, error)) (string, error) {
+	if instance := getenv("ENVOY_INSTANCE_ID"); instance != "" {
+		if len(instance) > maxInstanceBytes {
+			return "", fmt.Errorf("instance: ENVOY_INSTANCE_ID is %d bytes, over the host-name limit of %d bytes", len(instance), maxInstanceBytes)
+		}
 		return instance, nil
 	}
-	hostname, err := os.Hostname()
+	host, err := hostname()
 	if err != nil {
 		return "", fmt.Errorf("instance: ENVOY_INSTANCE_ID is unset and the host name is unreadable: %w", err)
 	}
-	if hostname == "" {
+	if host == "" {
 		return "", errors.New("instance: ENVOY_INSTANCE_ID is unset and the host name is empty")
 	}
-	return hostname, nil
+	if len(host) > maxInstanceBytes {
+		return "", fmt.Errorf("instance: ENVOY_INSTANCE_ID is unset and the host name is %d bytes, over the host-name limit of %d bytes; set ENVOY_INSTANCE_ID to a shorter name", len(host), maxInstanceBytes)
+	}
+	return host, nil
 }
 
 // listenerStreamOptions are the options envoy-listener starts the stream with

@@ -3,7 +3,7 @@
   "endpoint": "https://monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query",
   "capturedOn": "2026-12-10",
   "request": "an instant query: GET of the endpoint with query= the query below and time=1796900820",
-  "what": "the most consumers ENVOY_NOTIFICATIONS held in the 7 days before the reading: every listener machine's durable and every session consumer, which bounds the listener machines whose delivery leases envoy_listener keeps",
+  "what": "the most consumers ENVOY_NOTIFICATIONS held in the 7 days before the reading: every listener machine's durable and every session consumer, which bounds the listener durables, one per listener machine, whose selection records envoy_session_consumers keeps (durable.<name>)",
   "query": "max by (stream_name) (max_over_time(nats_stream_consumer_count{namespace=\"envoy\",stream_name=\"ENVOY_NOTIFICATIONS\"}[7d]))",
   "evaluatedAtUnix": 1796900820,
   "evaluatedAt": "2026-12-10T11:07:00Z",

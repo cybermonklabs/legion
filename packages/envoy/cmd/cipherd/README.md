@@ -267,6 +267,39 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## The NATS auth service's client-name words
+
+The NATS auth service (`internal/cipher/natscallout`) can require a word in a connection's client
+name, the name the client sends in its `CONNECT` and the hub copies into the authorization request.
+The rule follows the grant the service would answer the connection with, whatever its kind, and
+each word has a broker setting of its own. The word may be any whitespace-separated word of the
+name after the first, the program's own; a Go bus client of a build that names the word writes
+`<name> legion@<commit> selection-ttl privacy-required`, with ` privacy-required` kept last. The
+name is the client's own claim: the word keeps an older build off the grant and proves nothing
+about who holds the credential. A static user of the hub's `auth.conf` skips the auth service, so
+neither a word's rule nor its count reaches it.
+
+`BROKER_NATS_REQUIRE_SELECTION_TTL` (`true` or `false`, default `false`; any other value refuses
+the start) is the setting of `selection-ttl`, the word a build names once every record it writes to
+the session consumers' selection bucket, `envoy_session_consumers`, carries a `Nats-TTL`. It
+applies to a connection whose grant publishes a subject under `$KV.envoy_session_consumers.`, read
+from the grant's publish allow list: today a listener's, a webhook listener's, an edge listener's
+and the operator's while the writer hold is held, and any kind whose grant comes to write the
+bucket. With the setting `true`, such a connection whose name lacks the word is refused, counted in
+`broker_nats_callout_decisions_total` with `reason="lacks_selection_ttl"`, and the hub reads the
+refusal `client name lacks selection-ttl: the <kind> grant writes envoy_session_consumers`. With the
+setting `false`, it is admitted as before and counted in
+`broker_nats_callout_name_word_would_refuse_total{word="selection-ttl",kind="<kind>"}`, the
+connections the setting would refuse, by the kind of the grant (`listener`, `webhook-listener`,
+`edge-listener`, `operator`, …). Each broker replica answers requests from every hub server and
+counts its own from zero at its start.
+
+The deployment turns the setting on only after that count has stayed at zero on every hub server
+for 7 full days, read as the sum over every broker replica, for example
+`sum by (kind) (increase(broker_nats_callout_name_word_would_refuse_total{word="selection-ttl"}[7d]))`,
+which must read no series or zero for each kind. A count that does not reach zero names the kinds
+whose clients still run an older build: those clients are upgraded, or the cutoff waits.
+
 ## Test
 
 ```sh

@@ -53,6 +53,7 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
+        "name_words_test.go",
         "open_image_test.go",
         "open_test.go",
         "operator_held_test.go",

@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natscred",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/redact",
@@ -23,6 +24,7 @@ go_test(
         "export_test.go",
         "keeper_test.go",
         "printed_test.go",
+        "probe_name_test.go",
         "probe_race_test.go",
         "rig_test.go",
         "service_test.go",

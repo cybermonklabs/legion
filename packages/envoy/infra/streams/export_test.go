@@ -71,3 +71,13 @@ func LowerRowsWithoutTheMarkerCheck(ctx context.Context, conn *nats.Conn, rows [
 func LowerRowsWithAOneRecordReserve(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase Phase) (LowerResult, error) {
 	return lower(ctx, conn, rows, phase, lowerGuards{oneRecordReserve: true})
 }
+
+// RecordsStream is the records bucket's stream, which the census keeps with no configuration of
+// the build's.
+const RecordsStream = recordsStream
+
+// Unswitchable is the census's stop for info's stream, kept as stream: the first setting nats-server
+// cannot turn off once it is on that the table does not declare there, or empty.
+func Unswitchable(info streamset.Info, stream streamset.Stream) string {
+	return unswitchable(info, declaresMsgTTL(stream))
+}

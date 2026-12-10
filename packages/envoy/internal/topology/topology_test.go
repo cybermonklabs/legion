@@ -524,6 +524,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"deny purge", updated(measure, func(c *nats.StreamConfig) { c.DenyPurge = true }), measure, "", "deny_purge", true},
 		{"allow direct", updated(listener, func(c *nats.StreamConfig) { c.AllowDirect = false }), listener, "", "allow_direct", true},
 		{"mirror direct", updated(measure, func(c *nats.StreamConfig) { c.MirrorDirect = true }), measure, "", "mirror_direct", true},
+		{"allow msg ttl, a bucket made before its row declared it", remade("KV_"+topology.SessionConsumersBucket, func(c *nats.StreamConfig) { c.AllowMsgTTL = false }), "KV_" + topology.SessionConsumersBucket, "", "allow_msg_ttl", true},
 		{"metadata envoy.topology.version", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.version"] = "0" }), revisions, "", "metadata.envoy.topology.version", true},
 		{"metadata envoy.topology.inputs", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.inputs"] = "sha256:00" }), revisions, "", "metadata.envoy.topology.inputs", true},
 		{"durable name", durableRemade(func(c *nats.ConsumerConfig) {
@@ -733,6 +734,11 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			func(c nats.StreamConfig) string { return c.MaxAge.String() }},
 		{"control: a replica count below", measure, func(c *nats.StreamConfig) { c.Replicas = 1 }, "num_replicas", "1", "3", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.Replicas) }},
+		{"per-message TTL turned off", tasks, func(c *nats.StreamConfig) { c.AllowMsgTTL = true }, "allow_msg_ttl", "true", "false", true,
+			func(c nats.StreamConfig) string { return fmt.Sprint(c.AllowMsgTTL) }},
+		{"control: per-message TTL turned on", func(t *testing.T) topology.Store { return rowNamed(t, "KV_"+topology.SessionConsumersBucket) },
+			func(c *nats.StreamConfig) { c.AllowMsgTTL = false }, "allow_msg_ttl", "false", "true", false,
+			func(c nats.StreamConfig) string { return fmt.Sprint(c.AllowMsgTTL) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
