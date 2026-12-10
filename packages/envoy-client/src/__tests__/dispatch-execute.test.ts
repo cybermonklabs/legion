@@ -19688,12 +19688,20 @@ describe("executeDispatchTool", () => {
         ref: `dispatch://DSP-50/comment/${theirComment}`,
       },
     } satisfies Record<string, FixtureNode>;
+    type EdgeIn = {
+      kind: string;
+      direction: string;
+      node: FixtureNode;
+      excerpt: { readonly block_id?: string; readonly text: string };
+      created_at: string;
+      source_seq: null;
+    };
     const edgeIn = (
       kind: string,
       node: FixtureNode,
       excerpt: { readonly block_id?: string; readonly text: string },
       at: string
-    ) => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
+    ): EdgeIn => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
 
     // The edges into the issue node, as `GET /api/v1/references?to=dispatch://DSP-42` answers
     // them, each beside its line as the read prints an edge (`edgeLine`): two documents that
@@ -19796,7 +19804,7 @@ describe("executeDispatchTool", () => {
      *  `child_of` to its parent out of it: the paths it requested, the `kind` of each graph read
      *  into the issue node ("" for none: every edge), and the read from `References:` to its
      *  end. */
-    async function readIssue(references: () => Response, edgesInto: readonly unknown[] = edgesIn) {
+    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
       const requests: string[] = [];
       const graphIn: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -19872,7 +19880,7 @@ describe("executeDispatchTool", () => {
             const kinds = target.searchParams.get("kind");
             graphIn.push(kinds ?? "");
             const asked = kinds?.split(",");
-            const edges = (edgesInto as readonly { readonly kind: string }[]).filter(
+            const edges = edgesInto.filter(
               (edge) => asked === undefined || asked.includes(edge.kind)
             );
             return response({ node: issueNode, edges });
@@ -20098,7 +20106,7 @@ describe("executeDispatchTool", () => {
     // prints the graph read's edges into the issue node as before, or says none (spec R2 and R4,
     // plan D16), read whole once the refusal shows it needs them. The client asks the route
     // once: asking again would load the database again.
-    const refusedCases: [string, readonly unknown[], readonly string[]][] = [
+    const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
       ["edges into the issue", edgesIn, edgesInLines],
       ["no edge into the issue", [], ["- none"]],
     ];

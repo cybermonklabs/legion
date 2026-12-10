@@ -400,7 +400,9 @@ export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "block
  *  node rather than `linked_from` with the structural edges in (`referenceSections`): for a
  *  references read the server refused, could not serve or left out at a cut, and for an answer
  *  without `links`, from a build before the one-hop read. */
-export function referencedByReadsEveryEdgeIn(references: IssueReferencesAnswer | string): boolean {
+export function referencedByReadsEveryEdgeIn(
+  references: IssueReferencesAnswer | string
+): references is string | (IssueReferencesAnswer & { links?: undefined }) {
   return typeof references === "string" || references.links === undefined;
 }
 
@@ -460,8 +462,11 @@ function referenceSections(
   // A references read the server refused or could not serve, or one left out at a cut, names why
   // in one line, and `Referenced by:` prints every edge of the graph read into the issue node, as
   // it does for an answer without `links`.
-  if (typeof references === "string") return { references: [`- ${references}`] };
-  if (references.links === undefined) return { references: memberLines(references) };
+  if (referencedByReadsEveryEdgeIn(references)) {
+    return {
+      references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
+    };
+  }
   const sections = issueReferenceSections(references);
   const structural =
     typeof incoming === "string"
