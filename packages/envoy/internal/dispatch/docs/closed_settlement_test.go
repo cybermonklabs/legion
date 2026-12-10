@@ -124,8 +124,10 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	return closedSettlementFixture{database: database, service: service, fake: fake, server: server, held: held, artifactID: artifactID}
 }
 
-// advanceArmedSettlement fires the armed settlement once every admitted awareness query has
-// finished and settlement is the sole due timer. Release the room's state lock before the move.
+// advanceArmedSettlement decides at most one move of the fake per call, once every admitted
+// awareness query has finished and settlement is the sole due timer. settleLastPeer, which runs a
+// departing browser's settlement at once, can take the timer between the reading and the move.
+// Return so the outer wait reads the document and its armed settlement again.
 func (f closedSettlementFixture) advanceArmedSettlement(t *testing.T) {
 	t.Helper()
 	state := f.service.lockExistingState(f.artifactID)
@@ -133,10 +135,14 @@ func (f closedSettlementFixture) advanceArmedSettlement(t *testing.T) {
 		return
 	}
 	ready := state.settling == 0 && f.service.isSettleTimerArmed(state.settle)
+	armed := state.settleDue
 	f.service.unlockState(f.artifactID, state)
 	if ready {
 		testwait.Returns(t, "the admitted browser's awareness query to finish before settlement", f.service.awarenessRelay.sends.Wait)
-		settleOnFake(t, f.fake, "the armed settlement", f.fake.Now().Add(f.service.settle))
+		f.fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+			due := dueBy(pending, armed)
+			return armed, len(due) == 1 && due[0].Equal(armed)
+		})
 	}
 }
 
