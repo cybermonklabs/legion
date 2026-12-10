@@ -561,7 +561,11 @@ func groupDMyAnswers(filters historyFilters, candidates string) *indexExplain {
 // each of three sessions, the session of the issue's own number and the next two, of the three
 // types the count names. So groupDSession's writes on groupCTextEnd are six entries of
 // events_issue_session_writes among groupCRows times eighteen, and the person's comment on it one
-// entry of events_issue_person_events among groupCRows.
+// entry of events_issue_person_events among groupCRows. groupDSession writes eighteen times more on
+// each of the first groupCRead/5 issues, as a session writes on many issues: its key then holds
+// thousands of entries of events_session_actor_created_at_idx, which keys every event a session
+// wrote, against six of events_issue_session_writes under groupCTextEnd. With its eighteen writes
+// alone the two indexes cost the walk alike, and the lookup's plan took either.
 var (
 	groupDSessionWritesFixture = append(slices.Clone(groupCFixture[:2]),
 		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
@@ -571,6 +575,10 @@ var (
 			select '%[1]s-' || n, 1 + w, (array['message.created', 'comment.created', 'ask.opened'])[1 + (w / 3) %% 3],
 			       jsonb_build_object('kind', 'session', 'id', 'agent-' || (1 + (n + w %% 3 - 1) %% %[2]d)), '{}', false
 			from generate_series(1, %[2]d) n cross join generate_series(1, 18) w`, groupCProject, groupCRows),
+		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+			select '%[1]s-' || n, 100 + w, (array['message.created', 'comment.created', 'ask.opened'])[1 + w %% 3],
+			       jsonb_build_object('kind', 'session', 'id', '%[2]s'), '{}', false
+			from generate_series(1, %[3]d) n cross join generate_series(1, 18) w`, groupCProject, groupDSession, groupCRead/5),
 		`analyze projects, issues, events`)
 	// groupDSessionWrites is the EXPLAIN of the count of groupDSession's writes on groupCTextEnd,
 	// over groupDSessionWritesFixture, whose lookup the count binds to the same two.
@@ -741,7 +749,7 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/events.go postMarksStatement", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCPostMarks(refs.ItemMessage, groupCMessage)},
 		{at: "refs/target_prefixes.go messageShortIDCandidates", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCShortID("message", groupCMessage, "p.low")},
 		{at: "refs/prefix.go messagePrefixCandidates", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCPrefix("message", groupCMessage, "m.id >= ")},
-		{at: "api/search_as_of.go searchAsOfMeaningBody", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupISearchAtACut},
+		{at: "api/search_as_of.go searchAsOfMeaningBody, the message arm's updated_since filter", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupISearchAtACutSince},
 	}},
 	"messages_in_reply_to_text": {group: "C", readers: []indexReader{
 		{at: "the graph_edges view's replies_to arm at a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "messages_in_reply_to", explain: groupCInMessage},
@@ -1693,6 +1701,17 @@ var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISear
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
 
+// groupISearchAtACutSince is groupISearchAtACut for a search that narrows by updated_since
+// (groupASince, before every fixture row), which reads each post kind whole too. The message arm
+// at the cut reads a message by its key only in that filter: its edited_at at the cut, from the
+// messages shadow by the window's item (searchAsOfPostFilters, searchAsOfEditedAt), since its item
+// map reads every message of its scope once (searchAsOfPostWindows). The meaning statement inlines
+// q (searchQOpener), so in the plan for a search with no date filter the planner folds the filter
+// to true (searchAsOfWrittenSince) and drops that read with it, and no message is read by a key.
+var groupISearchAtACutSince = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
+	statement: groupISearchAtACutStatement(false),
+	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, since: &groupASince, limit: searchDefaultLimit}, queryVector(), groupAModel)}
+
 // groupISearchAtACutStatement is search's meaning statement at groupACut as the store sends it,
 // for a search that ranks each post kind first (ranksFirst) or for one that reads them whole.
 func groupISearchAtACutStatement(ranksFirst bool) string {
@@ -1818,6 +1837,10 @@ var plainIndexConditions = map[string]plainIndexCondition{
 
 // The priorities read uses these plain indexes, which the sensitive-index catalog does not list.
 // Most fixture issues are not in flight. Each stored member has its own priority, so one id is selective.
+// The stored reads find a priority's rows by priority_id = any($1), the first key column of two
+// indexes of priority_members: its primary key and priority_members_order (migration
+// 20261206095645), the index a page of one priority's issues reads. On this fixture the plan under
+// dispatch_app reads priority_members_order.
 var priorityFieldsIndexFixture = append(slices.Clone(groupCFixture[:2]),
 	fmt.Sprintf(`update issues set status = 'in_progress' where project_key = '%s' and number = %d`, groupCProject, groupCRows),
 	fmt.Sprintf(`insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
@@ -1835,8 +1858,8 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 		index, table, at, statement string
 		viewer                      model.Viewer
 	}{
-		{"priority_members_pkey", "priority_members", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
-		{"priority_members_pkey", "priority_members", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"priority_members_order", "priority_members", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"priority_members_order", "priority_members", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
 		{"issues_in_flight_projects", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
 		{"issues_in_flight_projects", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
 		{"issues_in_flight_projects", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
