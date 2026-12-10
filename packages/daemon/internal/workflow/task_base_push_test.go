@@ -67,10 +67,10 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)
-	var asked []string
+	var asked []PullRequestKey
 	engine.cfg.ReadBaseMergeStates = func(_, _ string, reads []BaseRead) {
 		for _, read := range reads {
-			asked = append(asked, read.Issue)
+			asked = append(asked, read.PullRequestKey)
 		}
 	}
 	root := stepRoot(t, pool, phase.Testing)
@@ -95,7 +95,7 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 		Before: "head-b", After: "b-moved", Pusher: "a-writer", Sender: "a-writer"}))
 	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved"})
 	assertPushRecorded(t, pool, root.Key, 44, "b-moved")
-	if want := []string{root.Key}; !slices.Equal(asked, want) {
+	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {
 		t.Fatalf("the merge state reads asked = %v after the push on b's branch, want %v", asked, want)
 	}
 
@@ -103,7 +103,7 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 		Before: "head-c", After: "c-moved", Pusher: "a-writer", Sender: "a-writer"}))
 	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved"})
 	assertPushRecorded(t, pool, root.Key, 45, "c-moved")
-	if want := []string{root.Key}; !slices.Equal(asked, want) {
+	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {
 		t.Fatalf("the merge state reads asked = %v after the push on c's branch, want %v", asked, want)
 	}
 

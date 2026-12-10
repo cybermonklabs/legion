@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -63,6 +64,44 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 				t.Fatalf("pull-request-missing told: %v, want %v (notices %v)", told, tc.told, noticeKinds(t, pool, "LEGION-208"))
 			}
 		})
+	}
+}
+
+// A pull request the issue links in another repository is none of the issue's own on its branch,
+// so it holds back no missing-pull-request notice: LEGION-208, of acme/widgets, has no pull
+// request of its own and links acme/gadgets#7, open on legion/LEGION-208. Its implementer's
+// completion waits in implementing for a pull request of acme/widgets, which the read of that
+// branch finds none of, and the architect is told pull-request-missing.
+//
+// The fault it catches is a read of the issue's own pull request on a branch that answers a row of
+// another repository where the issue's repository has none on it
+// (record.Store.PullRequestRowOnBranch), under which the open acme/gadgets#7 reads as the pull
+// request that lets the issue move, the handler tells nothing, and the fact is applied with no one
+// told that the completion waits.
+func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-208", "acme/widgets"
+	branch := claim.IssueBranch(key)
+	link := record.PullRequestLink{Repo: "acme/gadgets", Number: 7}
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: "LEGION",
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, key, []record.PullRequestLink{link})
+	})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: link.Repo, Number: link.Number, Branch: branch, Base: "main",
+		HeadSHA: "head-7", Failing: []string{}})
+	if pr := storedPullRequest(t, pool, link.Repo, link.Number); pr == nil || !pr.Linked || pr.State != record.PullRequestOpen || pr.Branch != branch {
+		t.Fatalf("premise: acme/gadgets#7 is %+v, want it open on %s and linked by %s", pr, branch, key)
+	}
+	fact := intake.PullRequestMissing{Issue: key, Repo: repo, Branch: branch, HandoffCommit: "handoff"}
+	if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("apply the missing pull request: %v", err)
+	}
+	if !slices.Contains(noticeKinds(t, pool, key), "pull-request-missing") {
+		t.Fatalf("after GitHub showed no pull request of %s on %s the notices of %s are %v, want pull-request-missing: acme/gadgets#7 is no pull request of %s",
+			repo, branch, key, noticeKinds(t, pool, key), repo)
 	}
 }
 

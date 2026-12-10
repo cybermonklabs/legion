@@ -169,7 +169,11 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		moved, err := engine.settleRound(ctx, tx, s, row, pr, round{}, "the reviewer")
+		pulls, err := engine.roundPullsOn(ctx, tx, s, pr)
+		if err != nil {
+			return err
+		}
+		moved, err := engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
 		if err != nil {
 			return err
 		}

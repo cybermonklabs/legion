@@ -444,3 +444,10 @@ func consumerCallAnswered(err error) bool {
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
 }
+
+// unanswered reports whether a call brought no answer because its connection was reconnecting
+// or lost the request. A timeout or ended context is not enough: its error chain must contain
+// bus.ErrReconnecting or bus.ErrRequestLostWithConnection.
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
+}

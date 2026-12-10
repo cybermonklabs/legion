@@ -3,7 +3,8 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
-import { expiredRetryNote } from "../web/src/features/writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
+import { expiredRetryNote, SEND_KIND_WORDS } from "../web/src/features/writes/write-words";
 import {
   baseUrl,
   createAsk,
@@ -22,6 +23,7 @@ import { listTrigger, pickFromList } from "./filters";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
+  keptAges,
   keptWrites,
   outage,
   pendingWrites,
@@ -252,13 +254,14 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     const spent = attempts.length;
     await runClockUntil(
       page,
-      expect(indicator).toContainText(`Not saved: ${issue.key} set to todo`)
+      expect(indicator).toContainText(
+        `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`
+      )
     );
 
-    await expect(indicator).toContainText(expiredRetryNote("saved"));
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    await expect(composer).toContainText(expiredRetryNote("delivered"));
+    await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
     // Nothing more went out under either key, and nothing of either write was made. Running the
@@ -364,6 +367,120 @@ test("an ask answer whose answer is lost lands once, under one key @webkit", asy
     });
     expect(posts[1]).toEqual(posts[0]);
     await expect(card).toContainText(/Answered by alice/);
+    expect(await getAsk(ask.id)).toMatchObject({ ask: { state: "answered" } });
+    expect(await eventsOf(issue.key, "ask.answered")).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// A reload that interrupts an answer after its request reached Dispatch leaves the page not knowing
+// whether Dispatch recorded it - here Dispatch did, and the page never heard. Pressed longer ago
+// than `KEPT_SEND_RESUME_MS`, the answer is not made again on its own by the page the reload
+// loads: Pending changes shows it, and what it says there is that Dispatch has not confirmed it and
+// that it may have been saved. A page that called it not sent, or not saved, would have the reader
+// answer a second time or drop a decision Dispatch holds. Its Retry goes under the first request's
+// key, and Dispatch answers it with the answer it kept rather than recording another.
+// The first attempt reaches Dispatch and its answer is dropped at the network. Every attempt after
+// it, until the row presses Retry, fails at the network before it reaches Dispatch, so the one
+// answer Dispatch records is the first's. Each is failed at once rather than held, so no attempt
+// is still out when the page reloads and none is let through late. The page's own clock passes
+// `KEPT_SEND_RESUME_MS`. The page leaves the question's card by a link before the reload, so the
+// reload loads a page that draws no card for the answer: a card drawn for it takes its kept answer
+// from Pending changes to show it itself.
+// SLOW(>=2s): two page loads - the Conversation the answer is pressed on and the Settings page the
+// reload loads - with the client-side navigation between them and the round trips of the first
+// attempt and the Retry are what is left; the five minutes the reload must come after the press
+// are the page's own clock and cost none.
+test("an answer whose request reached Dispatch before a reload says it may have been saved, not that it was not sent, and its Retry under the first key lands it once", async ({
+  browser,
+}) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const issue = await createIssue({ project: "KW", title: "An answer through a reload" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+    agent
+  );
+  const path = `/api/v1/asks/${ask.id}/answer`;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    // Every attempt of the answer, in order, with its key and what the network did with it: the
+    // first `reached` Dispatch and lost its answer on the way back, each `blocked` one failed
+    // before it reached Dispatch, and a `retried` one is the row's Retry, let through.
+    const wire: { fate: "blocked" | "reached" | "retried"; key: string | undefined }[] = [];
+    let retrying = false;
+    const reached = Promise.withResolvers<number>();
+    await page.route(`**${path}`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") return route.fallback();
+      const key = request.headers()["idempotency-key"];
+      if (retrying) {
+        wire.push({ fate: "retried", key });
+        return route.fallback();
+      }
+      if (wire.length > 0) {
+        wire.push({ fate: "blocked", key });
+        return route.abort("internetdisconnected");
+      }
+      wire.push({ fate: "reached", key });
+      reached.resolve((await route.fetch()).status());
+      return route.abort("failed");
+    });
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
+    await card.getByRole("radio", { name: "Ship" }).check();
+    await card.getByRole("button", { exact: true, name: "Answer" }).click();
+    expect(await reached.promise).toBe(200);
+
+    // The jump fires the answer's deadline and its next attempt's backoff; the attempt it makes
+    // is blocked, and the answer goes on being tried.
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+    await expect
+      .poll(() => wire.filter(({ fate }) => fate === "blocked").length)
+      .toBeGreaterThanOrEqual(1);
+    await page.getByRole("link", { exact: true, name: "Settings" }).click();
+    const settings = page.getByRole("heading", { level: 1, name: "Settings" });
+    await expect(settings).toBeVisible();
+    const indicator = pendingWrites(page);
+    await expect(indicator.getByRole("status")).toHaveText(
+      "Dispatch has not confirmed 1 change — still trying"
+    );
+    await expect(indicator).toContainText("Answer to “Ship it?”");
+    // What the reload reads: the answer still out, pressed longer ago on the page's own clock
+    // than a reload makes a write again on its own.
+    const kept = await keptAges(page);
+    expect(kept).toEqual([{ age: expect.any(Number), status: "late" }]);
+    expect(kept[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+
+    await page.reload();
+    await expect(settings).toBeVisible();
+    await expect(indicator).toContainText(
+      "Not confirmed: Answer to “Ship it?” — it may have been saved."
+    );
+    await expect(page.locator("body")).not.toContainText(/Not sent|Not saved/);
+
+    // The reloaded page made no attempt on its own, so every attempt from here is the Retry's.
+    const beforeRetry = wire.length;
+    const landed = replayed(page, "POST", path);
+    retrying = true;
+    await indicator.getByRole("button", { exact: true, name: "Retry" }).click();
+    expect((await landed).status()).toBe(200);
+    await expect(indicator).toHaveCount(0);
+    await expect.poll(() => keptWrites(page)).toBe(0);
+
+    const key = wire[0]?.key;
+    expect(key).toEqual(expect.any(String));
+    const blocked = wire.slice(1, beforeRetry);
+    expect(blocked.length).toBeGreaterThanOrEqual(1);
+    expect(wire).toEqual([
+      { fate: "reached", key },
+      ...blocked.map(() => ({ fate: "blocked", key })),
+      { fate: "retried", key },
+    ]);
     expect(await getAsk(ask.id)).toMatchObject({ ask: { state: "answered" } });
     expect(await eventsOf(issue.key, "ask.answered")).toHaveLength(1);
   } finally {

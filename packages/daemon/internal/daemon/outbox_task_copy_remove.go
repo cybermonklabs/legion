@@ -66,7 +66,13 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
 	}
 	if stored != nil {
-		if holder, held := stored.TaskOfBranch(issue.Key, payload.Branch); held {
+		// The copy is of the issue's own repository: GitHub's spelling of it, or the record's own for
+		// a record written before it carried GitHub's, as TaskOfBranch reads the issue's repository.
+		own := issue.GitHubRepo
+		if own == "" {
+			own = issue.Repo
+		}
+		if holder, held := stored.TaskOfBranch(issue, own, payload.Branch); held {
 			r.log.Info("outbox removal of a task's working copy whose branch a task of the plan holds; finished without acting", "row", row.ID,
 				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
 			return nil

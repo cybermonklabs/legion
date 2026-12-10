@@ -4,7 +4,7 @@ package textcheck
 // back of this package do, and the guide and the rollback files under ../../../.., so those are its
 // rows.
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheChildrenWaitOwnerWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheChildrenWaitOwnerWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheChildrenWaitOwnerWayBackIsOneTextInTheHeaderAndTheRollbackFile and TestTheLegacyReviewerRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
 
 import "testing"
 
@@ -14,6 +14,8 @@ import "testing"
 // under "Rolling back the owner of a wait on open children", which is where an operator reads it
 // at a rollback. This test holds the rollback file's block to the header's, as the step runs' way
 // back is held (step_runs_way_back_doc_test.go).
+// The release rollback order runs legacy reviewer runs before this way back, then declared waits
+// and step runs, before the older step-commits release.
 const (
 	// childrenWaitOwnerVersion is the migration whose header carries the block.
 	childrenWaitOwnerVersion = 20261209072212
@@ -34,4 +36,15 @@ func TestTheChildrenWaitOwnerWayBackIsOneTextInTheHeaderAndTheRollbackFile(t *te
 	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, childrenWaitOwnerVersion, name), Name: name, Label: "the header",
 		Why: "the store's tests run the header's block and an operator the rollback file's"},
 		childrenWaitOwnerWayBackSection, childrenWaitOwnerWayBackMark)
+}
+
+// The legacy-reviewer cleanup is a way back too: deleting only its version row must stay in the
+// operator's page as the header's executable transaction, before the other step-run rollbacks.
+func TestTheLegacyReviewerRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile(t *testing.T) {
+	const version = 20261210084214
+	name := "the header of " + migrationNames(t, version)[0]
+	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, version, name), Name: name, Label: "the header",
+		Why: "the store's tests run the header's block and an operator the rollback file's"},
+		"Rolling back the release that gives an earlier reviewer's decision its run",
+		"delete from schema_version where version = 20261210084214;")
 }

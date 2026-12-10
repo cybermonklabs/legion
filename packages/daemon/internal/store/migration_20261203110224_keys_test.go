@@ -115,8 +115,10 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	recorded("after the migration")
 
 	// A rollback past this migration runs the way back of each migration above it first, newest
-	// first: the step runs' (20261207052831) gives claim_agent_from_steps and step_starts back the
+	// first: the legacy reviewer runs' (20261210084214), which deletes its version row alone, then
+	// the step runs' (20261207052831), which gives claim_agent_from_steps and step_starts back the
 	// shape this migration's own way back and its roll forward read.
+	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
 	if _, err := st.Migrate(ctx); err != nil {

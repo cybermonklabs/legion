@@ -776,7 +776,7 @@ func seedStartFenceTasks(t *testing.T, rig oneStartRig, bPosition int, bRole cla
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -914,7 +914,7 @@ func seedStartWhileSiblingWaits(t *testing.T, bPhase phase.Phase) (oneStartRig, 
 		}
 		for _, run := range runs {
 			if run.Ref.Task().String() == "a" {
-				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					return err
 				}
 			}

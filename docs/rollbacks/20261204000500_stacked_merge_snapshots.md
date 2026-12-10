@@ -1,10 +1,8 @@
 20261204000500_stacked_merge_snapshots clears the merge snapshot (`issues.merge_*`) of each issue whose snapshot's `merge_base` is the branch of another issue's pull request in the same project and repository, and a rollback past it runs the block of [Rolling back the release that clears stacked merge snapshots](#rolling-back-the-release-that-clears-stacked-merge-snapshots), its own section.
 It touches none of the six, so the block holds over it, and it writes no outbox kind check and inserts no row into `outbox_kinds`.
 Before that block, a rollback past it runs the ways back the store recorded of the releases that reached main after it, newest release first.
-It first runs the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order.
-Then it runs `20261207052831_step_runs` ([the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step)), then 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, and then those of the migrations above it.
+It first follows [the release rollback order](20261207052831_step_runs.md#release-rollback-order), from `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`, before the older main releases' ways back.
 Run each way back only where the store recorded its migration and the destination release does not hold it.
-In each rollback order on this page, run [the sign-off-wake way back](20261206053940_sign_off_wake.md) after the step-run way back and the ways back of `20261207052802_status_write_ids` and `20261206214137_task_attestations`, and before `20261203182606_release_suspends_claims`.
 
 ## Rolling back the release that clears stacked merge snapshots
 
@@ -17,9 +15,8 @@ Where a clear already deleted the base issue's `pull_requests` row, the store no
 Run the way back below in a rollback to a release that does not hold this migration, with every project's daemon on that database stopped.
 Which ways back a rollback runs depends on the release it goes to: `git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` that release's tag, lists the migrations that release holds, and `select version from schema_version order by version desc` lists the versions the store recorded.
 A rollback runs the way back of each migration that the store recorded and that release does not hold, newest first, whatever its version (a version number does not say which release added a migration, so one below `20261201223437_done_by_checks`, such as `20261201090000_run_retro_beside_merge`, can be one of them), each as that migration's own rollback section gives it, and at the place of `20261201223437` in that order block A of [the release that closes an issue when its checks pass](20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) for each project, and block B only where that release does not hold `20261201223437` either, as that section says.
-First run the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order, and then [the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step).
-Then run the ways back of `20261207052802_status_write_ids` and `20261206214137_task_attestations`, in that order, where the rollback runs them.
-Run this one after the ways back the rollback runs of the releases that reached main later, those of `20261206053940_sign_off_wake`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim` and `20261203131223_step_suspension_and_delivery_agent`, in that order, and of the newer releases above it, and before the way back of [the release that reads the tree's run](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run) and of the older ones below it, since a rollback runs the ways back newest release first, whatever their stamps.
+Run this one after the required ways back of `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`, then the older main releases in [the release rollback order](20261207052831_step_runs.md#release-rollback-order) and their own pages' order.
+Run it before [the tree-run way back](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run) and the remaining older ways back.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction, and each of its statements runs again with no error.
 

@@ -51,7 +51,7 @@ func roleEntryRun(t *testing.T, pool store.TxPool, issue string, role claim.Role
 // restartRun ends run and starts its place under token, preserving its record under the new run's
 // identity, with entry raised at at (now after the end where at is zero).
 func restartRun(ctx context.Context, tx pgx.Tx, records record.Store, run record.Run, token claim.Token, entry record.RunEntry, at time.Time) (record.Run, error) {
-	if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 		return record.Run{}, err
 	}
 	if at.IsZero() {
@@ -93,7 +93,7 @@ func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, versi
 	}
 	for _, run := range open {
 		if run.Ref.Generation() == version.Generation {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}

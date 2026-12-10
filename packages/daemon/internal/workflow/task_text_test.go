@@ -144,8 +144,9 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
-	// A worker resumed in its step is told the same standing as the start that began it, with the
-	// pull request of its task, #42 on the issue's own branch, right after where its work stands.
+	// A worker resumed in its step is told the working copy, the phase and the report before its
+	// step, as the start that began it was, then the pull request of its task, #42 of sjawhar/legion
+	// on the issue's own branch, right after where its work stands.
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
@@ -155,9 +156,10 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	if want := continued + "reviewing. Task: a. Step 2 of 2: reviewer." + steps +
-		" Step 1 (implementer) reported: implement version 1. Pull request: #42. Resume the existing phase work."; resumed != want {
-		t.Fatalf("the resumed reviewer's task before the owner's text = %q,\nwant %q", resumed, want)
+	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing), "implement version 1",
+		" Pull request: sjawhar/legion#42.", " Resume the existing phase work.") {
+		t.Fatalf("the resumed reviewer's task before the owner's text = %q,\nwant it to name legion/LEGION-208, /work/LEGION-208, reviewing, implement version 1,"+
+			" its task's pull request sjawhar/legion#42 and the resume in that order", resumed)
 	}
 
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -828,20 +830,23 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 // awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
 // with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
 // from awaiting_children after its own pull request merged during the wait (returnTask, then
-// withBaseMergeRun), whose last line holds both sentences. The rewrite at the send (WithTaskText)
-// gives each the text "Text two" in place of "Text one" and changes nothing else, so each sentence
-// after the text stays, in its order.
+// withBaseMergeRun), whose last line holds both sentences. Of the merged-children sentence, rows
+// (4) and (6) read the child and the pull request it names alone. The rewrite at the send
+// (WithTaskText) gives each the text "Text two" in place of "Text one" and changes nothing else, so
+// each sentence after the text stays, in its order.
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
 	const oldText, newText = "\n" + one + "\n", "\n" + two + "\n"
-	const merged = " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43)."
 
 	for _, tc := range []struct {
-		name      string
-		role      claim.Role
-		parent    bool
+		name   string
+		role   claim.Role
+		parent bool
+		// wantAfter is the line after the closing fence, or, for a row that names, how that line
+		// ends; named is each name that line holds, in that order.
 		wantAfter string
+		named     []string
 		compose   func(*testing.T, *pgxpool.Pool, *Engine, string, string) string
 	}{
 		{name: "implementer without a child", role: claim.RoleImplementer},
@@ -854,7 +859,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 		},
 		{
 			name: "parent returning from awaiting_children", role: claim.RoleImplementer, parent: true,
-			wantAfter: merged,
+			named: []string{cwChild, "sjawhar/legion#43"},
 			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, start string) string {
 				stepChild(t, pool, cwChild, phase.Done, nil)
 				seedChildPR(t, pool, record.PullRequestMerged)
@@ -874,7 +879,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
-			wantAfter: merged + " " + baseMergeRun,
+			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},
 			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
 				stepChild(t, pool, cwChild, phase.Done, nil)
 				seedChildPR(t, pool, record.PullRequestMerged)
@@ -935,8 +940,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 			if !found {
 				t.Fatalf("start task %q has no fenced %q", start, oldText)
 			}
-			if after != tc.wantAfter {
+			switch {
+			case tc.named == nil && after != tc.wantAfter:
 				t.Fatalf("line after the closing fence = %q, want %q", after, tc.wantAfter)
+			case tc.named != nil && (strings.Contains(after, "\n") || !strings.HasSuffix(after, tc.wantAfter) || !namesInOrder(after, tc.named...)):
+				t.Fatalf("line after the closing fence = %q, want one line that names %q in that order and ends %q", after, tc.named, tc.wantAfter)
 			}
 			if !HoldsTaskText(start) {
 				t.Error("HoldsTaskText rejects the start's owner text")

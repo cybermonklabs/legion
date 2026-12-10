@@ -12,11 +12,12 @@
 -- the waitId supervise member, the pending delivery column or the wait_time wake kind.
 -- Rollback discards declarations and their timers, but keeps already queued wake tasks as
 -- ordinary backstop tasks. Workers then use the preceding release's reminder behavior.
--- Run this way back with every daemon stopped, after the way back of each recorded migration with
--- a higher version that the destination release does not hold, in descending version order,
--- 20261209072212_children_wait_owner among them, and before the way back of
--- 20261207052831_step_runs. The matching rollback page holds the same block. A roll forward
--- adds empty wait storage.
+-- Run this way back with every daemon stopped, after 20261210084214_legacy_reviewer_runs and
+-- 20261209072212_children_wait_owner, and before 20261207052831_step_runs, each only where
+-- recorded and absent from the destination release. Follow
+-- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order: finish this release's ways
+-- back before older main releases, including 20261208143936_step_commits. The matching rollback
+-- page holds the same block. A roll forward adds empty wait storage.
 --
 -- begin;
 -- delete from outbox where kind = 'wait_due';

@@ -69,7 +69,7 @@ func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Rol
 			return err
 		}
 		if !record.InWorkflow(*member) {
-			_, _, err = records.EndRun(ctx, tx, worked.Ref)
+			_, _, err = records.EndRun(ctx, tx, worked.Ref, "")
 		}
 		return err
 	}); err != nil {

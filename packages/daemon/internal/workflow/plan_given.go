@@ -550,7 +550,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 				return err
 			}
 		}
-		if err := e.store.DeletePullRequest(ctx, tx, fact.Issue, pr.Branch); err != nil {
+		if err := e.store.DeleteBranchPullRequests(ctx, tx, fact.Issue, pr.Branch); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: the pull request of a task the plan removed is deleted from the record, and closed where it was open",
@@ -668,15 +668,16 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // changes the text of another task, or that replaces its task with a task of another id, gives it
 // no text of that other task. A held task that names no plan task, which a release before this
 // one queued, when every plan held one task, is read at this send as of the task that works on
-// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch): the task of a plan
-// of one task, which takes that branch at its start and keeps it when a later version adds tasks.
+// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch, for the issue the
+// plan is of, with no repository to weigh, since no pull request is read): the task of a plan of
+// one task, which takes that branch at its start and keeps it when a later version adds tasks.
 // A task whose own task stored no longer holds keeps the text its step was composed with, and so
 // does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan rows,
 // of the merge, an operator's own.
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" {
 		key := stored.Version.Issue
-		task, _ = stored.TaskOfBranch(key, claim.IssueBranch(key))
+		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
 	}
 	own, ok := stored.TaskOf(task)
 	if !ok {

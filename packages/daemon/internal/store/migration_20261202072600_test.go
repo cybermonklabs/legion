@@ -55,8 +55,9 @@ func refusedBy(err error, code, constraint string) bool {
 // is still queued after, including close_read and merge_read on record.LaneDocuments and
 // close_wait_publish on record.LaneBoard. The migration writes the list whole: a list that leaves
 // out one kind of the list it stands above
-// (20261201223438_merged_new_work) refuses that kind's rows from the migration on. The test asks
-// each kind of the check migrated through migrations.TaskCopies and no later migration:
+// (20261201223438_merged_new_work) refuses that kind's rows from the migration on. The kinds a
+// later migration adds (pullRequestsByRepositoryKinds) are no kind of the release before. The test
+// asks each kind of the check migrated through migrations.TaskCopies and no later migration:
 // migrations.OutboxKinds, above it, fills outbox_kinds with forty-one kinds of its own, so a kind
 // this list leaves out is admitted again at the head. It asks each kind again after every embedded
 // migration (Migrate). A kind that is none is still refused. A name given twice in one generation
@@ -112,7 +113,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		}
 	}
 	for _, kind := range kinds {
-		if kind != record.OutboxKindTaskBranch && !slices.Contains(before, string(kind)) {
+		if kind != record.OutboxKindTaskBranch && !slices.Contains(pullRequestsByRepositoryKinds, kind) && !slices.Contains(before, string(kind)) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
@@ -275,9 +276,10 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
 	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and those no kind
-	// check names (laneKindsThroughOutboxKinds), including the three close kinds.
+	// check names (laneKindsThroughOutboxKinds, and the kinds 20261204192929 adds,
+	// pullRequestsByRepositoryKinds), including the three close kinds.
 	for _, kind := range laneKindsThroughOutboxKinds() {
-		if kind == record.OutboxKindTaskBranch {
+		if kind == record.OutboxKindTaskBranch || slices.Contains(pullRequestsByRepositoryKinds, kind) {
 			continue
 		}
 		if err := queue(string(kind)); err != nil {

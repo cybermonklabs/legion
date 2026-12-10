@@ -189,7 +189,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, scope.workPhase(), row)
+	owed, err := PhaseWorkerOwedTurn(ctx, e.store, e.cfg.RepositoryRenames, tx, *issue, scope.workPhase(), row)
 	if err != nil || !owed {
 		return nil, err
 	}

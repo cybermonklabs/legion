@@ -571,3 +571,27 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 		})
 	}
 }
+
+func TestAPhaseTaskStillWaitsForAnArchitectsBackgroundWork(t *testing.T) {
+	t.Parallel()
+	rig := newBackgroundRig(t)
+	architect, overseeing := rig.ready(claim.RoleArchitect, fake.NewConn())
+	launch := overseeing.Claim().Generation
+	rig.reports.put(architect, launch, supervise.ActivityReport{
+		At: rig.clock.Now(), Background: true, Kinds: []string{"subagent"},
+	})
+	if err := overseeing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
+		t.Fatalf("start the architect's turn: %v", err)
+	}
+	rig.clock.advance(time.Minute)
+
+	rig.deliverTesterTask()
+	rig.requireHeld("the architect reported background work running")
+
+	rig.reports.put(architect, launch, supervise.ActivityReport{At: rig.clock.Now()})
+	rig.wake()
+	rig.requireTesterSent("once the architect's background work ended while its turn stayed open")
+	if view := overseeing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the architect is %s after the tester adopted, want its turn still open", view.State)
+	}
+}

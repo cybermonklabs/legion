@@ -202,7 +202,7 @@ func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T
 	wait := declareWorkerWait(t, worker, "the result")
 	run := storedWorkerRun(t, worker)
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, _, err := record.NewStore().EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := record.NewStore().EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return err
 		}
 		return (workflow.WaitReconciler{Engine: engine}).SettleFact(ctx, tx)

@@ -1348,7 +1348,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 			}
 			rowsOf[held.issue.Key] = rows
 		}
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, tx, held.issue, held.step.Phase, stepRow(rows, held.step))
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.step.Phase, stepRow(rows, held.step))
 		if err != nil {
 			return nil, err
 		}
@@ -4445,7 +4445,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// (record.PullRequest.MergedIntoIssueBase), but its merger has no work left.
 		var owners []workflow.OpenStepWorker
 		if len(workflow.OpenStepsOf(member)) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, tx, member)
+			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
 			if err != nil {
 				return err
 			}
@@ -4798,7 +4798,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) ([]owedEntryRole, slotReading, error) {
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
 	if err != nil {
 		return nil, slotReading{}, err
 	}
@@ -4863,8 +4863,13 @@ type slotReading struct {
 // every root's architect of the domain is weighed beside its phase's workers on every pass of the
 // project, and a statement a candidate is hundreds of round trips a pass for a project running
 // hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
+//
+// architectOf, where it is not "", cuts the reading to that one issue's root architect: its
+// architect row's entry and the run of its architect's token alone
+// (ArchitectStallArmsOf), so one root's record reads no claim of another slot holder. "" reads
+// every candidate.
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
-	facts record.LineFacts,
+	facts record.LineFacts, architectOf string,
 ) (slotReading, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
@@ -4919,6 +4924,9 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		seen[issue.Key] = struct{}{}
 		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
 	}
+	if architectOf != "" {
+		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.issue.Key != architectOf })
+	}
 	weighed := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		weighed = append(weighed, c.issue.Key)
@@ -4926,9 +4934,11 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	if read.architects, err = a.store.ArchitectEntries(ctx, tx, weighed); err != nil {
 		return slotReading{}, fmt.Errorf("read the architect entries of %d slot holders: %w", len(weighed), err)
 	}
-	open, err := a.store.OpenRuns(ctx, tx, weighed)
-	if err != nil {
-		return slotReading{}, fmt.Errorf("read the open runs of %d slot holders: %w", len(weighed), err)
+	var open []record.Run
+	if architectOf == "" {
+		if open, err = a.store.OpenRuns(ctx, tx, weighed); err != nil {
+			return slotReading{}, fmt.Errorf("read the open runs of %d slot holders: %w", len(weighed), err)
+		}
 	}
 	var keys []record.RoleRunKey
 	hold := func(held phaseWorker, admittedAt time.Time) {
@@ -4936,7 +4946,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
-		if !c.architectOnly {
+		if !c.architectOnly && architectOf == "" {
 			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
 					hold(worker, c.admittedAt)

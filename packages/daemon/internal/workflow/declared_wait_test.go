@@ -282,7 +282,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 						return err
 					}
 				case "run ended":
-					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}
 				}

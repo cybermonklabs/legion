@@ -31,7 +31,7 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	old := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "passed\n"}, "A's passed implementation")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now()); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 			return err
 		}
 		if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
@@ -71,7 +71,7 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 	r.run(t, "d")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now()); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 			return err
 		}
 		for _, task := range []struct {
@@ -177,7 +177,7 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			// A's pass is recorded before C's join, so the join reads A's passed head as it does
 			// in a run with task attestations.
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now()); err != nil {
+				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
 				}
 				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"), place, record.TaskDone); err != nil {
@@ -318,7 +318,7 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 			head := r.github.Head(t, r.branch(t, "a"))
 			ctx := t.Context()
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now()); err != nil {
+				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
 				}
 				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"),

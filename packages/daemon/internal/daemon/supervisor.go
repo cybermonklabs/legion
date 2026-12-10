@@ -105,16 +105,15 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn names a claim of the adoption's issue other than the adopting one whose agent is in
-// a turn now, or is about to be, in the working copy the adoption is of, for the adoption a phase
-// task makes of that copy (supervise's Deps.IssueInTurn). A claim counts when its published state
-// is StateWorking, a turn in flight, and when its machine has a send in flight
-// (supervise.ClaimView.SendInFlight): the prompt that starts that turn is on its way and the
-// adoption it goes behind may be rewriting the working copy at this moment, which is the very
-// thing this answer guards. Without it two phase tasks to two roles of one issue each read the
-// other as idle and adopt together (dispatch://INFRA-314), and a turn's end wakes a held claim
-// whose own next send has already started. It counts only where that turn or send may be in the
-// adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
+// claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
+// holds a phase task's adoption of the working copy the adoption is of (supervise's
+// Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
+// while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
+// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
+// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
+// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
+// claim whose own next send has already started. It counts only where that turn or send may be in
+// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
 // their own and run at one time, while a claim whose copy its machine does not know holds every
 // copy of its issue.
 //
@@ -280,13 +279,53 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	return m, true, nil
 }
 
-// Claims is every claim of this daemon's project, as the store holds them.
-func (s *supervisor) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	claims, err := s.store.Claims(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return ofProject(claims, s.project), nil
+// EveryClaimOfProject is every claim of this daemon's project, as the store holds them, read in
+// one statement (store.EveryClaimOfProject): the forwarder of the operator's list asked with no
+// parameter, one of the three answers that may read every claim of the project. Every other
+// reader reads the claims its answer names.
+func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.EveryClaimOfProject(ctx, s.project)
+}
+
+// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
+func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.LiveClaims(ctx, s.project)
+}
+
+// IssueClaims is every claim of issue under this daemon's project, in any state
+// (store.IssueClaims).
+func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	return s.store.IssueClaims(ctx, s.project, issue)
+}
+
+// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
+// (store.TreeLiveClaims).
+func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	return s.store.TreeLiveClaims(ctx, s.project, tree)
+}
+
+// ClaimOfProject is the claim of token where this daemon's project holds it
+// (store.ClaimOfProject).
+func (s *supervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ClaimOfProject(ctx, s.project, token)
+}
+
+// GrantClaim is the claim of issue under this daemon's project that stands in tree and holds
+// session (store.GrantClaim).
+func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return s.store.GrantClaim(ctx, s.project, issue, tree, session)
+}
+
+// ClaimsPage is one page of this daemon's project's claims in byte order of their tokens
+// (store.ClaimsPage).
+func (s *supervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return s.store.ClaimsPage(ctx, s.project, after, limit)
+}
+
+// ReadClaim is the claim of token in any state, and false where no claim holds it
+// (store.ReadClaim).
+func (s *supervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ReadClaim(ctx, token)
 }
 
 // Step is one claim's step record as the store holds it, for the operator routes that answer one
@@ -704,17 +743,6 @@ func claimOf(ev supervise.Event) claim.Token {
 		return ev.Claim
 	}
 	return ""
-}
-
-// ofProject is the claims of this daemon's project: a database two legions share holds both.
-func ofProject(claims []supervise.Claim, project string) []supervise.Claim {
-	var own []supervise.Claim
-	for _, c := range claims {
-		if c.Project == project {
-			own = append(own, c)
-		}
-	}
-	return own
 }
 
 // knownClaims is what the orphan sweep is told of: every claim that is not retired, with its

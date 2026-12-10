@@ -526,7 +526,7 @@ func releaseTwoClaimsOfTheImplementer(t *testing.T, st *Store, second claim.Toke
 			{Kind: "supervise", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1,"claim":%q}`, second))},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release marked", marked, err)
 	}

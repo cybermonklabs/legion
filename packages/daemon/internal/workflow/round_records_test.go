@@ -139,7 +139,7 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 			t.Fatal(err)
 		}
 		if ran && previous.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(t.Context(), tx, previous.Ref); err != nil {
+			if _, _, err := records.EndRun(t.Context(), tx, previous.Ref, ""); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -152,7 +152,7 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 			t.Fatal(err)
 		}
 		if task.State != record.TaskRunning || task.Place != place {
-			if _, _, err := records.EndRun(t.Context(), tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
 				t.Fatal(err)
 			}
 		}

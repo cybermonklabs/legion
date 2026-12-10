@@ -26,19 +26,23 @@ import { staleGitLockNote } from "./git-lock";
  * author the daemon holds a completion's record to.
  *
  * The phase a completion is of is the one the daemon's record of the issue names for the
- * session's claim (`completionPhase`, the phase of the run that claim runs or last ran), which the
- * daemon's completion route reads the completion against: the issue's own phase where the claim's
- * run stands there, and otherwise the phase that run has left, where the daemon records a
- * completion that arrives once the issue moved on: the reviewer's, whose review moves the issue on
- * before it completes, is one. Nothing here works that phase out from the role. A daemon before
- * the completion-phase entry (`20261207105549_completion-phase`) names none: the phase is then the
- * issue's where the role works it (`PHASE_WORKER`, that daemon's own reading), and a completion
- * of any other phase is refused naming the daemon's upgrade (`completionPhaseOf`). A file-backed
- * phase of the role's own (`FILE_BACKED`) ends with a handoff record on the issue, which the worker
- * writes with `dispatch handoff-write`; its completion reports the newest record of the phase's
- * word, `handoffId` and `handoffVersion`, read from Dispatch here. No record of the issue's own
- * phase, where the claim's run stands, is refused naming the command that writes one. A Dispatch
- * that does not answer, or refuses the read, is refused with its answer in either phase. The
+ * session's claim (`completionPhase`: the phase of the stored run that claim runs or last ran,
+ * else for an architect's claim the phase its task stands in), which the daemon's completion route
+ * reads the completion against:
+ * the issue's own phase where the claim's run stands there, and otherwise the phase that run has
+ * left, where the daemon records a completion that arrives once the issue moved on: the
+ * reviewer's, whose review moves the issue on before it completes, is one. Nothing here works that
+ * phase out from the role or the issue's phase. A record that names none is refused before
+ * Dispatch or the workspace is read (`completionPhaseOf`): a daemon before the completion-phase
+ * entry (`20261207105549_completion-phase`) names none, which its upgrade cures, and a daemon from
+ * that entry names none for a claim, other than an architect's, that has no run of a known phase at
+ * the issue's generation, or whose completion is of no task of the issue's plan. A
+ * file-backed phase of the role's own (`FILE_BACKED`) ends with a handoff record on the issue,
+ * which the worker writes with `dispatch handoff-write`; its completion reports the newest record
+ * of the phase's word, `handoffId` and `handoffVersion`, read from Dispatch here. No record of the
+ * issue's own phase, where the claim's run stands, is refused naming the command that writes one.
+ * A Dispatch that does not answer, or refuses the read, is refused with its answer in either
+ * phase. The
  * completion's `commit` is the head that record names: every file-backed role's handoff body
  * carries `head`, the 40-character lower-case commit the work that handoff reports was done
  * against, and the daemon takes a completion of an earlier phase entry only at the head the record
@@ -73,7 +77,11 @@ import { staleGitLockNote } from "./git-lock";
  * issue's branch (`record.LetsImplementationMove`, `MergedIntoIssueBase`), which the record serves
  * as `merged` too: the pane lets that one through, and the daemon refuses it
  * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
- * `implementationPullRequest`). These checks hold in the phase the implementer works alone.
+ * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
+ * It does not resolve a next change that opened no own pull request and corrected only an external
+ * record. That change follows
+ * `skill://legion-worker/references/next-change-with-no-pull-request.md`, without a
+ * completion claim. These checks hold in the phase the implementer works alone.
  *
  * A completion of a phase its task has left never checks the workspace. Later roles share that
  * task's working copy, so their commits are not the completing worker's evidence. The worker
@@ -87,8 +95,10 @@ import { staleGitLockNote } from "./git-lock";
  *
  * Every other phase completion — retro, the merger's, a step of a role the deployment defines,
  * the architect's — reports the commit the workspace stands on, `@-`, and no record. A report with
- * `check_opened_at` resolves neither: `legion-phase-ops.ts` bypasses this module for it. Without
- * that field, even a call on a done issue follows the phase path and asks this module.
+ * `check_opened_at` resolves neither: `legion-phase-ops.ts` bypasses this module for it, and so
+ * does a completion with a rating and no verdict whose record says the claim serves a retro of no
+ * phase (`completionRetroReport`). Without either, even a call on a done issue follows the phase
+ * path and asks this module.
  *
  * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
  * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own
@@ -132,12 +142,11 @@ export interface HandoffReportInput {
   readonly phase: LegionPhase;
   /** The phase the claim's completion is of, as the daemon's record of the issue names it for the
    * claim (`completionPhase`, the record route read with `?claim=`): the phase of the run that
-   * claim runs or last ran. Absent from a daemon before the completion-phase entry, and where the
-   * claim runs no run at the issue's generation. */
+   * claim runs or last ran, else for an architect's claim the phase its task stands in. Absent
+   * from a daemon before the completion-phase entry, for another claim that has no run of a known
+   * phase at the issue's generation, and where the claim's completion is of no task of the
+   * issue's plan; the report is refused then (`completionPhaseOf`). */
   readonly completionPhase?: LegionIssue["completionPhase"];
-  /** The role of the deployment that works the issue's step, from its record (`stepRole`): the
-   * role that works `step`, read only where the daemon names no `completionPhase`. */
-  readonly stepRole?: LegionIssue["stepRole"];
   /** The claim's delivered step and its working copy, as the daemon's task state names them. */
   readonly step?: StepCopy;
   /** The session's claim role: one of Legion's six, or a role of the deployment. */
@@ -156,7 +165,7 @@ export interface HandoffReportInput {
 /** The daemon's completion phase remains authoritative; step selects only task-local state. */
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "stepRole" | "pullRequest" | "step"
+  "phase" | "completionPhase" | "pullRequest" | "step"
 >;
 
 export type HandoffReporter = (
@@ -171,22 +180,6 @@ const FILE_BACKED: Readonly<Partial<Record<LegionPhase, { word: string; role: Le
   implementing: { word: "implement", role: "implementer" },
   testing: { word: "test", role: "tester" },
   reviewing: { word: "review", role: "reviewer" },
-};
-
-/** The role that works each phase as a daemon before the completion-phase entry reads it (its
- * `phase.RoleFor`), which names no `completionPhase`: the one reading of a completion's phase this
- * module makes, and only for such a daemon, where the phase is the issue's only where the role
- * works it (`completionPhaseOf`). At `step` the role is the one the record names (`stepRole`), and
- * no role works a wait, `verifying`, `done` or `held`. */
-const PHASE_WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
-  admitted: "architect",
-  planning: "planner",
-  implementing: "implementer",
-  testing: "tester",
-  reviewing: "reviewer",
-  accepting: "architect",
-  retro: "implementer",
-  merging: "merger",
 };
 
 const execFileAsync = promisify(execFile);
@@ -258,7 +251,6 @@ export function paneHandoffReport(
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
-      stepRole: issue.stepRole,
       pullRequest: issue.pullRequest,
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
@@ -456,18 +448,16 @@ export async function findPushedBranchHead(input: {
 /**
  * The phase a completion is of: the daemon's `completionPhase` for the claim.
  * Its completion route reads that completion against this phase.
- * An older daemon names none and needs an upgrade to identify a phase the issue left.
- * A current daemon names none only for a claim with no run at the issue's generation.
- * Without the field, the issue's phase applies only where the role works it (`PHASE_WORKER`,
- * or `stepRole` at `step`). Every other completion is refused, explaining both cases.
+ * A daemon before the completion-phase entry names none and needs an upgrade.
+ * A daemon from that entry names none for a claim, other than an architect's, that has no run of a
+ * known phase at the issue's generation, and for a claim whose completion is of no task of the plan.
+ * Nothing here reads a phase from the role or the issue's phase: a record that names none is
+ * refused, explaining both cases, before Dispatch or the workspace is read.
  */
 function completionPhaseOf(input: HandoffReportInput): LegionPhase {
   if (input.completionPhase !== undefined) return input.completionPhase;
-  const { role, phase } = input;
-  const worker = phase === "step" ? input.stepRole : PHASE_WORKER[phase];
-  if (worker === role) return phase;
   throw new Error(
-    `handoff_complete cannot tell which phase the ${role}'s completion is of: the daemon's record names no completionPhase for this claim, and the issue stands in ${phase}, which the ${role} does not work. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none only for a claim that runs no run at the issue's generation, which has no phase of it to complete`
+    `handoff_complete cannot tell which phase the ${input.role}'s completion is of: the daemon's record of the issue, which stands in ${input.phase}, names no completionPhase for this claim. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none where this claim has no run of a known phase at the issue's generation, or its completion is of no task of the issue's plan, which has no phase to complete`
   );
 }
 

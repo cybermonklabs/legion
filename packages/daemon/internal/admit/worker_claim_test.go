@@ -76,7 +76,7 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 			}
 			for _, run := range open {
 				if run.Ref.Place() == place {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						t.Fatalf("end the open run of %s at %+v: %v", key, place, err)
 					}
 				}
@@ -130,7 +130,7 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the line: %v", err)
 		}
-		read, err := admission.readSlotHolders(ctx, tx, issues, slots, facts)
+		read, err := admission.readSlotHolders(ctx, tx, issues, slots, facts, "")
 		if err != nil {
 			t.Fatalf("read the slot holders: %v", err)
 		}

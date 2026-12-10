@@ -427,7 +427,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 						return err
 					}
 					for _, run := range open {
-						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref); err != nil {
+						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 							return err
 						}
 					}
@@ -508,7 +508,7 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := sup.Claims(ctx)
+	claims, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

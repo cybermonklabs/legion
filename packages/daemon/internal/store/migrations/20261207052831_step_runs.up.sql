@@ -25,8 +25,9 @@
 -- every start writes its full claim in the statement that inserts the run. A merge that GitHub
 -- made before any merger started writes no run (workflow's startNamedStep), since no agent ran it;
 -- the pull request's merged state records it. The branch is the task's (plan_tasks.branch), else
--- the issue's (claim.IssueBranch), and the run names its pull request by (issue, branch), the key
--- pull_requests has (20261202072700_pull_requests_by_task): pr_repo and pr_number are null until
+-- the issue's (claim.IssueBranch). pull_requests is keyed by repository and number
+-- (20261204192929_pull_requests_by_repository_and_number); the fill selects the branch's own
+-- pull request in the issue's repository. pr_repo and pr_number are null until
 -- that pull request is read, and a start, and each write of that pull request
 -- (record.Store.PutPullRequest), write them on the open runs of (issue, branch) at the issue's
 -- generation.
@@ -185,6 +186,19 @@
 -- phase for its hold, whose plan the way back deletes and whose stamped rows it unstamps (below).
 -- It names no issue_state: it writes the phase itself, and its writes leave the column as it
 -- stands until the way back drops it.
+--
+-- Rollback order: run each way back only where recorded and absent from the destination release.
+-- First run 20261210084214_legacy_reviewer_runs, 20261209072212_children_wait_owner and
+-- 20261208231848_step_run_waits, then this step-run way back, then
+-- 20261206214137_task_attestations, 20261205170634_claim_role_entries,
+-- 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+-- 20261204104442_task_pull_request_kinds and 20261204062900_join_wait.
+-- Only then run older main releases' ways back: 20261206031656_next_change_follows_repo,
+-- 20261204192929_pull_requests_by_repository_and_number, 20261208143936_step_commits,
+-- 20261207052802_status_write_ids, 20261206053940_sign_off_wake and the older releases.
+-- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, not migration stamps.
+-- This way back preserves start_commit, end_commit and record, so step_commits can follow it.
+-- It restores sign_off_generation and sign_off_unproved before sign_off_wake reads them.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on the
@@ -535,8 +549,20 @@ left join lateral (select p.entry, p.entry_task, p.entry_given_task, p.entry_fro
   on true
 left join lateral (select plan.artifact_id, plan.version from issue_plans plan
     where plan.issue = w.issue and plan.generation = w.generation order by plan.version desc limit 1) given on true
-left join lateral (select pr.repo, pr.number from pull_requests pr
-    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch) opened on true
+-- The own pull request of the run's branch in the issue's repository, linked or not, as record's
+-- ownOnBranch and pickOwnRow choose it: a merge as the task's own first; never an open row that
+-- follows a merge of its branch onto its base; then, of the rows not closed, the lowest number onto
+-- the issue's default branch, else the lowest number; where every row closed unmerged, the highest.
+left join lateral (select pr.repo, pr.number from pull_requests pr join issues i on i.key = pr.issue
+    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch
+      and (coalesce(nullif(i.github_repo, ''), i.repo, '') = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+      and not (pr.state = 'open' and pr.base <> '' and exists (select 1 from pull_requests m
+        where m.issue = pr.issue and m.branch = pr.branch and m.base = pr.base and lower(m.repo) = lower(pr.repo)
+          and m.state = 'merged' and not m.merged_into_issue_base))
+    order by pr.merged_as_own desc, pr.state <> 'closed' desc,
+      (pr.state <> 'closed' and i.default_branch <> '' and pr.base = i.default_branch) desc,
+      case when pr.state <> 'closed' then pr.number end, pr.number desc
+    limit 1) opened on true
 where s.issue = w.issue and s.task = w.task and s.kind = w.kind and s.place = w.place;
 
 alter table step_starts

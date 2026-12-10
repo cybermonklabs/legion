@@ -254,7 +254,7 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, openOn(42, branchOf["a"], "head-a"))

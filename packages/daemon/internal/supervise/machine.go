@@ -1282,11 +1282,11 @@ type Store interface {
 	// frees nothing, so the claim's record of which abandoned session a release freed never
 	// disagrees with the names the store still holds for it.
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
-	// ReadClaim is the claim of token as the store holds it, with its pending delivery, as Claims
-	// reads each claim at a daemon start, and false with no error where the store holds no row of
-	// token. It is the read a refused claim write is followed by (settleRefusal): the machine
-	// builds itself again over what it answers, as a daemon start builds a machine over the claim
-	// it reads.
+	// ReadClaim is the claim of token as the store holds it, with its pending delivery, read as a
+	// daemon start reads each claim of its project, and false with no error where the store holds
+	// no row of token. It is the read a refused claim write is followed by (settleRefusal): the
+	// machine builds itself again over what it answers, as a daemon start builds a machine over the
+	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
 
@@ -1429,19 +1429,16 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
-	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose agent is
-	// in a turn now, or is about to be, in the working copy the adoption is of, and reports
-	// whether there is one. A working copy can be shared by the roles of an issue, so the
-	// adoption a phase task makes of it is not a private act: one run while another role is in a
-	// turn there moves that role's worker onto a commit of this role's (dispatch://INFRA-714),
-	// and a task that would adopt waits instead (sendPending). The daemon answers it from the
-	// state its machines publish — a claim is StateWorking from its turn's start to its turn's
-	// end, carries a send in flight from the moment its own prompt and that prompt's adoption go
-	// out (ClaimView.SendInFlight), and names the working copies that turn or send is in
-	// (ClaimView.TurnIn) — which is read without waiting on any decision in flight
-	// (Machine.View). A claim whose turn is in another task's working copy holds nothing, and
-	// one whose working copy its machine does not know holds every copy of its issue. nil holds
-	// no delivery back.
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
+	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
+	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
+	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
+	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
+	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
+	// copies that turn or send is in), read without waiting on any decision in flight
+	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
+	// turn is in another task's working copy holds nothing, and one whose working copy its machine
+	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
 	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
@@ -1466,7 +1463,8 @@ type Deps struct {
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
+	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
+	// to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
@@ -2000,6 +1998,13 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+
+	// keptPlace is the position a controller's or operator's suspension or stop kept for this
+	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
+	// pacer's let-out of a returned place spends it, even if the wake event is dropped; the claim's
+	// next let-out or ready agent also ends it (wakeLetOut, spendKeptPlace, ready). IsZero reports
+	// none for a zero or spent position. It is mu's, held in memory across refused claim writes.
+	keptPlace wakepace.KeptPlace
 
 	timers map[TimerKind]armed
 	seq    uint64
@@ -2542,6 +2547,7 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
+	adoptionTurnHold       adoptionTurnHold
 	// agentCopy is the working copy the claim's agent works in, by its branch, as far as this
 	// machine knows, and "" where it does not know (ClaimView.AgentCopy publishes it). The
 	// acknowledgement of a prompt of a phase task sets it to that task's copy (takeAck): the agent
@@ -6428,6 +6434,12 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	// Only the controller's or operator's suspension or stop keeps a waiting launch's position.
+	// Other ends leave an earlier unspent position as it stands; the pacer's let-out of a returned
+	// place spends it whatever the cause (wakepace.KeptPlace.IsZero).
+	if keepsWakePlace(cause) {
+		m.keepWakePlace()
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil

@@ -21,12 +21,14 @@ const membersOwedVersion = 20261123224717
 
 // beforeSeedVersions are the migrations above this one that the test applies before its seed, out
 // of version order: the issue priority (20261124060500), the P0 bound (20261125181828), the
-// observed step role, the done-by-checks columns, the step wait and the claim's launch failure
-// times. The seed names none of their columns: it writes each issue's columns as the release
-// before wrote them, the tree lifecycles, the slots and the gates as that release writes them. So
-// their back-fills run over the store before the seed and meet none of its rows.
+// observed step role, the done-by-checks columns, the step wait, the claim's launch failure times
+// and the repository of the merge a next change follows (issues.next_change_follows_repo,
+// migration_20261206031656_test.go). The seed names none of their columns: it writes each issue's
+// columns as the release before wrote them, the tree lifecycles, the slots and the gates as that
+// release writes them. So their back-fills run over the store before the seed and meet none of its
+// rows.
 var beforeSeedVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion,
-	claimLaunchFailureTimesVersion}
+	claimLaunchFailureTimesVersion, nextChangeFollowsRepoVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.

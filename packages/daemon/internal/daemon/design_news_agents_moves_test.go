@@ -130,7 +130,7 @@ func (r *newsReconcileRig) endRunsOf(tx pgx.Tx, task string) error {
 		if run.Ref.Task().String() != task {
 			continue
 		}
-		if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref); err != nil {
+		if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, ""); err != nil {
 			return err
 		}
 	}

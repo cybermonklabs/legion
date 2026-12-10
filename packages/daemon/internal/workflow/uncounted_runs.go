@@ -79,7 +79,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			}
 			// A merge with no agent has no run; the boot writes its record whole.
 			if agent == "" {
-				if err := e.recordUpgradedMerge(ctx, tx, issue, step); err != nil {
+				if err := e.recordUpgradedMerge(ctx, tx, issue, s.taskID, step); err != nil {
 					return 0, err
 				}
 				continue

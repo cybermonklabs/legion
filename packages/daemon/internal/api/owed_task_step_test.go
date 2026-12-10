@@ -98,7 +98,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		if err != nil {
 			t.Fatalf("the claim of %s on %s: %v", role, key, err)
 		}
-		position, err := s.handoffPosition(ctx, key, role, token, nil)
+		position, err := s.handoffPosition(ctx, key, role, token, nil, nil)
 		if err != nil {
 			t.Fatalf("read the position of %s on %s: %v", token, key, err)
 		}

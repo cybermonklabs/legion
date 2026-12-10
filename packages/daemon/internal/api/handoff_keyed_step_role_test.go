@@ -99,7 +99,7 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 				return err
 			}
 			if step.role == claim.RoleTester {
-				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					return err
 				}
 			}
@@ -137,7 +137,7 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	h, _, keyed := retiredKeyedReviewer(t)
 	c := h.stored(keyed.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil)
+	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil)
 	if err != nil {
 		t.Fatalf("read the retired keyed claim's completion position: %v", err)
 	}
@@ -148,11 +148,11 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	if role != claim.RoleReviewer {
 		t.Fatalf("the stored run's completing role = %s, want reviewer", role)
 	}
-	generation, entry, _ := claimServes(c, *position.issue, position.phase, role)
+	run := position.roleEntry(role)
+	generation, entry, _ := claimServes(c, *position.issue, position.phase, role, run.Entry.Entry)
 	if generation != 1 || entry != 2 {
 		t.Errorf("the completion serves generation %d entry %d, want generation 1 entry 2", generation, entry)
 	}
-	run := position.roleEntry(role)
 	if run.Ref.Issue() != keyed.issue || run.Ref.Generation() != 1 || run.Ref.Task().String() != "b" ||
 		run.Ref.Kind() != record.PlaceStep || run.Ref.Position() != 2 || run.Ref.Starts() < 1 ||
 		run.Claim != keyed.token || run.Role != claim.RoleReviewer || run.Entry.Entry != 2 {

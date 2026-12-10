@@ -83,7 +83,9 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending.
+// merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
+// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope),
+// and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
 	issue, at := s.issue, s.at()
 	if !record.InWorkflow(issue) {
@@ -98,7 +100,11 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, s, e.reviewRound(at, row, pr), by)
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, s, e.reviewRound(at, row, pulls), by)
 }
 
 // tellStuckReview tells the architect about this task's stuck review round. Its topic names the
@@ -182,9 +188,17 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		pr, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
+		// The wait names the pull request whose merge state it waits for, the task's own or one
+		// the issue links (record.DeferredReviewStuck's Repo and Number).
+		var pr *record.PullRequest
+		if row.Decision != nil && row.Decision.DeferredStuck != nil {
+			waiting := row.Decision.DeferredStuck
+			if pr, err = e.store.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number); err != nil {
+				return err
+			}
+			if pr != nil && pr.Issue != issue.Key {
+				pr = nil
+			}
 		}
 		if deferredReviewOf(row, pr) == nil {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {

@@ -90,7 +90,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 // whose owner-step notice is told and ended. A late end of attempt 0 and a late tell, end and forget
 // of its owner-step leave attempt 1 open with its notice marks as they were, and Run of attempt 0
 // still reads attempt 0, ended. Task b works on a branch of its own, whose pull request is not a's:
-// each run reads the pull request of its own stored branch, whole and row-only, and b's run keeps
+// each run reads the pull request it names (Run.PullRequest), whole and row-only, and b's run keeps
 // its pull request after b is given another branch with a pull request of its own.
 //
 // The fault it catches is a run write or read that reaches the latest run of a place or the task's
@@ -169,7 +169,7 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		if got, found, err := records.Run(ctx, tx, old); err != nil || !found || got.Entry.Given != "the boot run's task" {
 			t.Fatalf("GiveRunTask of attempt 0 left %+v, %t, %v; want its given task", got.Entry, found, err)
 		}
-		if got, ended, err := records.EndRun(ctx, tx, old); err != nil || !ended || got.Ref != old || got.Mark != record.RunEnded {
+		if got, ended, err := records.EndRun(ctx, tx, old, ""); err != nil || !ended || got.Ref != old || got.Mark != record.RunEnded {
 			t.Fatalf("EndRun of attempt 0 = %+v, %t, %v; want that run ended", got, ended, err)
 		}
 
@@ -194,7 +194,7 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 			t.Fatalf("attempt 1 after its owner-step notice = %+v, %t, %v; want open, told %+v, its notice ended", marked, found, err, told)
 		}
 
-		if got, ended, err := records.EndRun(ctx, tx, old); err != nil || ended {
+		if got, ended, err := records.EndRun(ctx, tx, old, ""); err != nil || ended {
 			t.Fatalf("the late EndRun of attempt 0 = %+v, %t, %v; want no run ended", got, ended, err)
 		}
 		must(t, records.MarkOwnerStepTold(ctx, tx, old, record.OwnerTold{Launch: 9, Session: "late-session"}))
@@ -307,7 +307,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		if got, err := records.PullRequestRowOfRun(ctx, tx, ref); err != nil || got == nil || got.Number != pr.Number {
 			t.Fatalf("PullRequestRowOfRun of the first reference = %+v, %v; want #%d", got, err, pr.Number)
 		}
-		if got, ended, err := records.EndRun(ctx, tx, ref); err != nil || !ended || got.Ref != ref || got.Mark != record.RunEnded {
+		if got, ended, err := records.EndRun(ctx, tx, ref, ""); err != nil || !ended || got.Ref != ref || got.Mark != record.RunEnded {
 			t.Fatalf("EndRun of the first reference = %+v, %t, %v; want that run ended", got, ended, err)
 		}
 	})

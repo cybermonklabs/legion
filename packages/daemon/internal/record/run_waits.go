@@ -74,7 +74,7 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 	if issue == "" || id == "" {
 		return Run{}, false, errors.New("read a wait: its issue and id are required")
 	}
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+`
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
 		from step_starts where issue = $1 and declared_wait->>'id' = $2`, issue, id))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read wait %s of %s: %w", id, issue, err)
@@ -85,7 +85,7 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 // WaitingRuns reads declarations with no recorded end, including runs that have since ended.
 // The reconciler decides their current standing and records each end in the fact transaction.
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
-	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
 		where declared_wait is not null and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)
 		order by issue, task, kind, place, starts`, project)

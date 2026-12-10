@@ -1,28 +1,15 @@
 20261207001429_production_check_of_each_merge fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`, and a rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), its own section.
 The phase-entry block touches none of these.
-The rollback runs that section after the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order, and after the step-run way back.
-It also runs it after the ways back of eight migrations, where the rollback runs them.
-The eight are 20261205170634_claim_role_entries, 20261204223521_plan_added, 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, whose releases reached main later.
-It runs it before the way back of every other older migration.
-Run [the sign-off-wake way back](20261206053940_sign_off_wake.md) after the step-run way back and the ways back of `20261207052802_status_write_ids` and `20261206214137_task_attestations`, and before `20261203182606_release_suspends_claims`.
+First follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), from `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`, before older main releases.
+Then run next change follows repo, pull requests by repository and number, step commits, the status-write-ids conversion for each project, sign-off wake, release claims, pod resume claim and step suspension.
+Run each way back only where recorded and absent from the destination release.
+Run this section after those ways back and before the remaining older releases' ways back.
 
 ## Rolling back the release that keeps a production check for each merge
 
 Stop every daemon on the database before running this block.
-First run the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order, and then [the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step).
-Then run the ways back of `20261207052802_status_write_ids` and `20261206214137_task_attestations`, in that order.
-Then run these five ways back, in descending version order:
-
-1. `20261205170634_claim_role_entries`.
-
-2. `20261204223521_plan_added`.
-
-3. `20261204140411_claim_start_plan_task`.
-
-4. `20261204104442_task_pull_request_kinds`.
-
-5. `20261204062900_join_wait`.
-
+First follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), including `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`.
+Then run next change follows repo, pull requests by repository and number, step commits and the status-write-ids conversion for each project, in that order.
 Next run [the sign-off-wake way back](20261206053940_sign_off_wake.md).
 Then run the release claims', pod resume claim's and step suspension's ways back, before this block.
 Run each only where the store recorded it and the destination release does not hold it.

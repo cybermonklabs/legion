@@ -96,7 +96,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pwApplied(t, pool, admission, "github", "replacement-opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 43,
 			Branch: claim.IssueBranch(work), Base: "main", HeadSHA: "head-43", UpdatedAt: fixedNow.Add(time.Minute)})
 		standsIn(t, pool, work, phase.Retro, "recording another pull request does not move the task")
-		if pr := bindingEndsPullRequest(t, pool, work); pr.Number != 43 || pr.HeadSHA != "head-43" {
+		if pr := bindingEndsPullRequest(t, pool, 43); pr.Number != 43 || pr.HeadSHA != "head-43" {
 			t.Fatalf("recorded pull request = #%d at %s, want #43 at head-43", pr.Number, pr.HeadSHA)
 		}
 		assertEndedApproval(t, pool, work, "the replacement pull request opened")
@@ -239,7 +239,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		t.Run("a clean forward merge", func(t *testing.T) {
 			pool, admission, binding, kept := setup(t, false, false)
 			signOffForKeptSlot(t, pool, admission, work)
-			pr := bindingEndsPullRequest(t, pool, work)
+			pr := bindingEndsPullRequest(t, pool, 42)
 			pr.MergeForward = &record.MergeForward{Head: binding.Head, Base: "main", Role: claim.RoleImplementer}
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := record.NewStore().PutPullRequest(t.Context(), tx, pr); err != nil {
@@ -249,13 +249,13 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			const head = "head-with-main-merged-in"
 			pwApplied(t, pool, admission, "github", "forward-merge-pushed", intake.PullRequestSynchronized{Repo: "acme/widgets",
 				Number: 42, Branch: claim.IssueBranch(work), Base: "main", Before: binding.Head, HeadSHA: head, UpdatedAt: fixedNow.Add(time.Minute)})
-			if landed := bindingEndsPullRequest(t, pool, work).MergeForward; landed == nil || landed.Landed != head {
+			if landed := bindingEndsPullRequest(t, pool, 42).MergeForward; landed == nil || landed.Landed != head {
 				t.Fatalf("merge-forward request after synchronize = %+v, want the landing at %s recorded", landed, head)
 			}
 			pwApplied(t, pool, admission, "github", "forward-merge-is-clean", intake.PullRequestMergeability{Repo: "acme/widgets",
 				Number: 42, Base: "main", HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 				ReadAt: fixedNow.Add(2 * time.Minute)})
-			pr = bindingEndsPullRequest(t, pool, work)
+			pr = bindingEndsPullRequest(t, pool, 42)
 			if pr.Number != 42 || pr.HeadSHA != head || pr.MergeState != record.MergeStateClean {
 				t.Fatalf("pull request after merge forward = #%d at %s (%s), want #42 clean at %s",
 					pr.Number, pr.HeadSHA, pr.MergeState, head)
@@ -388,15 +388,17 @@ func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at pha
 	})
 }
 
-// bindingEndsPullRequest reads the recorded pull request, so an ignored fact cannot pass a case
-// that expects either a new number or a new head on the same number.
-func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, key string) record.PullRequest {
+// bindingEndsPullRequest reads the recorded pull request acme/widgets#number, so an ignored fact
+// cannot pass a case that expects either a new number or a new head on the same number. The record
+// keys a pull request by its repository and number, and a second pull request from the issue's
+// branch replaces none, so the new number is read by that key.
+func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, number int) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, key, claim.IssueBranch(key)); err != nil || pr == nil {
-			t.Fatalf("read the pull request of %s: %v, %v", key, pr, err)
+		if pr, err = record.NewStore().PullRequestByNumber(t.Context(), tx, "acme/widgets", number); err != nil || pr == nil {
+			t.Fatalf("read pull request acme/widgets#%d: %v, %v", number, pr, err)
 		}
 	})
 	return *pr

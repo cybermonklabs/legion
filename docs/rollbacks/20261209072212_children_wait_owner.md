@@ -3,8 +3,8 @@
 ## Rolling back the owner of a wait on open children
 
 Stop every daemon that uses the database.
-Run this way back after the way back of each recorded migration with a higher version than this one that the destination release does not hold, in descending version order.
-Run it before the way back of 20261208231848_step_run_waits and of every migration below it.
+Follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), running each way back only where recorded and absent from the destination release.
+Run `20261210084214_legacy_reviewer_runs` before this one, then `20261208231848_step_run_waits`, `20261207052831_step_runs` and the remaining migrations of this release before any older-release way back.
 
 The block checks every wait on open children before it changes anything.
 The release before reads a wait only for an issue in awaiting_children with no hold, whose generation holds one task.

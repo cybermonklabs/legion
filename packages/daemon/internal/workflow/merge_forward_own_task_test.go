@@ -299,7 +299,7 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, "backlog")
+		return engine.leave(ctx, tx, *issue, "backlog", "a test")
 	})
 
 	for _, task := range []string{"a", "b"} {

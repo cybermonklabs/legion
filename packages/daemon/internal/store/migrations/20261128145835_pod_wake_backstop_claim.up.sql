@@ -7,6 +7,9 @@
 -- Stop every daemon using the database before applying the way back.
 -- The previous release requires one open backstop per role and writes no claim column.
 -- The way back keeps the newest open backstop per role and discards the claim tokens.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back. Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- delete from pod_wake_backstops b where not b.fired and exists (

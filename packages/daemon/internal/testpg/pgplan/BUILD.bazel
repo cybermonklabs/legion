@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgplan",
+    srcs = [
+        "bound.go",
+        "db.go",
+        "fixture.go",
+        "meter.go",
+        "plan.go",
+        "tx.go",
+    ],
+    embedsrcs = [
+        "testdata/history-claims.sql",
+        "testdata/live-fixture.sql",
+        "testdata/poison-claims.sql",
+        "testdata/project-fixture.sql",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testpg/pgplan",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "pgplan_test",
+    srcs = [
+        "meter_test.go",
+        "walk_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":pgplan"],
+    deps = [
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

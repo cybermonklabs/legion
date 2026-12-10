@@ -214,7 +214,7 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 // one pull request of the issue: GitHub can lose the deliveries of either task's pull request while
 // the daemon is down. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its
 // task b its #87 open on legion/CAPTURE-1.b; the start reads each of them once, and the record each
-// read follows its head on is that pull request's own row (openRecord).
+// read follows its head on is that pull request's own row (openRecord, by its repository and number).
 //
 // The fault it catches is a start read queued by the issue alone, which reads one pull request of
 // the issue and leaves the other as its lost webhooks left it, and a head followed on the row of
@@ -234,7 +234,7 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 		task, branch string
 		number       int
 	}{{"a", "legion/CAPTURE-1", 86}, {"b", "legion/CAPTURE-1.b", 87}} {
-		got, err := w.openRecord(context.Background(), record.PullRequest{Issue: "CAPTURE-1", Branch: want.branch, Number: want.number})
+		got, err := w.openRecord(context.Background(), record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Branch: want.branch, Number: want.number})
 		if err != nil || got.Number != want.number || got.Task != want.task {
 			t.Fatalf("the open record of task %s's #%d = #%d of task %q, %v; want its own row", want.task, want.number, got.Number, got.Task, err)
 		}
@@ -399,10 +399,15 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 		name, branch, commit string
 		ids                  []string
 		reviewing            string
+		// prs is each pull request recorded open: task a's #86 where a stands at its review, so the
+		// start reads #86 by its number and looks up no branch of a, as in
+		// TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff.
+		prs []record.PullRequest
 	}{
 		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1", commit: "handoff-a"},
 		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},
-		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b"},
+		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b",
+			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1", "code")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -410,7 +415,7 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 			if tc.ids == nil {
 				seedUnrecorded(t, pool, tc.commit)
 			} else {
-				seedTasks(t, pool, tc.ids, tc.reviewing)
+				seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			}
 			if _, err := pool.Exec(context.Background(), `update issues set phase = 'held', held_from = 'admitted',
 				hold_reason = 'escalated' where key = 'CAPTURE-1'`); err != nil {

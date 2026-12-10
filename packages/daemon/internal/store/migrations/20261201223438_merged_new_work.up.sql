@@ -32,6 +32,10 @@
 -- delete of the requests and the restore of the two kind checks run only while 20261201223437 is
 -- still applied, and the statement that names the column only where it still exists, so the block
 -- run again, or after the done-by-checks blocks, prints nothing it cannot read.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back as docs/rollbacks/20261201223438_merged_new_work.md orders them.
+-- Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- do $$ begin

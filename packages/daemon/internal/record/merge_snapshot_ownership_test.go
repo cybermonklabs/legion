@@ -14,10 +14,12 @@ import (
 )
 
 // Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's
-// externally merged row is the only one deleted or replaced, is on the issue's own branch, or
-// merged later. A missing merge-task row gives no fallback. Generation clears use the plan they
-// leave, not a root's already-written next generation. With no plan tasks the old branch/time
-// ordering still applies, and deleting any row still keeps its clock.
+// externally merged row is the only one deleted, is on the issue's own branch, or merged later. A
+// missing merge-task row gives no fallback. Generation clears use the plan they leave, not a
+// root's already-written next generation. With no plan tasks the old branch/time ordering still
+// applies, and deleting any row still keeps its clock. PutPullRequest of another pull request on
+// the target's branch deletes no row: every row stays beside it, the snapshot stays as it was, and
+// no clock is kept.
 func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -39,10 +41,10 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	stacked.Base, stacked.MergedIntoIssueBase = "legion/LEGION-200", true
 
 	for _, action := range []struct {
-		name     string
-		whole    bool
-		replaces bool
-		write    func(pgx.Tx, Issue, PullRequest) error
+		name    string
+		whole   bool
+		inserts bool
+		write   func(pgx.Tx, Issue, PullRequest) error
 	}{
 		{name: "ClearGeneration", whole: true, write: func(tx pgx.Tx, issue Issue, _ PullRequest) error {
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
@@ -65,10 +67,10 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			}
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
 		}},
-		{name: "DeletePullRequest", write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
-			return records.DeletePullRequest(ctx, tx, issue.Key, target.Branch)
+		{name: "DeleteBranchPullRequests", write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
+			return records.DeleteBranchPullRequests(ctx, tx, issue.Key, target.Branch)
 		}},
-		{name: "PutPullRequest replacement", replaces: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
+		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
 			next.HeadUpdatedAt = at.Add(24 * time.Hour)
 			return records.PutPullRequest(ctx, tx, next)
@@ -131,17 +133,21 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 					}
 				})
 				inTx(t, st, func(tx pgx.Tx) { must(t, action.write(tx, issue, tc.target)) })
-				if got := readIssue(t, st, records, issue.Key).Merge; got != tc.want {
-					t.Fatalf("the snapshot after %s = %+v, want %+v", action.name, got, tc.want)
+				want := tc.want
+				if action.inserts {
+					want = tc.before
+				}
+				if got := readIssue(t, st, records, issue.Key).Merge; got != want {
+					t.Fatalf("the snapshot after %s = %+v, want %+v", action.name, got, want)
 				}
 				inTx(t, st, func(tx pgx.Tx) {
 					var wantRows, wantClocks []string
 					for _, pr := range tc.rows {
-						removed := action.whole || pr.Branch == tc.target.Branch
+						removed := !action.inserts && (action.whole || pr.Branch == tc.target.Branch)
 						if !removed {
 							wantRows = append(wantRows, strconv.Itoa(pr.Number))
 						}
-						if removed && !action.replaces {
+						if removed {
 							wantClocks = append(wantClocks, strconv.Itoa(pr.Number))
 							clock, err := records.ClearedPullRequestClock(ctx, tx, pr.Repo, pr.Number)
 							must(t, err)
@@ -150,7 +156,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 							}
 						}
 					}
-					if action.replaces {
+					if action.inserts {
 						wantRows = append(wantRows, "10")
 					}
 					slices.Sort(wantRows)

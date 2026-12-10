@@ -24,7 +24,8 @@ const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,ch
 // plan document is the one source of a task's part, parent and owner (register_plan reads it before
 // a later version's fact, intake.PlanGiven.Held) and every start open children hold is kept on the
 // issue (issues.children_wait_start). A task that holds a start of its own stops the migration,
-// naming it, and nothing is dropped; once the start is cleared the migration runs. The way back
+// naming it, and nothing is dropped; once the start is cleared the migration runs. The way back,
+// run after 20261210084214_legacy_reviewer_runs' as a rollback runs the ways back newest first,
 // adds the columns again, empty on every task, with the checks 20261204000100_task_held wrote, and
 // runs again with no error; the roll forward drops them again.
 //
@@ -77,7 +78,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	}
 
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+		execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	}
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{planTreeColumnsBefore}) {
 		t.Fatalf("the columns of the task tree and the held start after the way back = %v, want %s again", got, planTreeColumnsBefore)

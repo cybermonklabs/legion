@@ -29,7 +29,7 @@ export function turn(): Promise<void> {
 }
 
 /** Settles once `ms` of real time have passed, on the fake clock as on the real one. */
-export function realTime(ms: number): Promise<void> {
+function realTime(ms: number): Promise<void> {
   const waited = waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   return waited.async ? (waited.value as Promise<string>).then(() => undefined) : Promise.resolve();
 }

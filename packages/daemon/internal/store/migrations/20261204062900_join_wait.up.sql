@@ -50,6 +50,12 @@
 -- join, which that release never queues, is the owner's to make. Only a plan of several tasks,
 -- which register_plan takes only from the release of 20261204223521_plan_added on, holds a step
 -- that waits for a join.
+-- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through this block, after
+-- 20261204104442_task_pull_request_kinds and before older main releases including
+-- 20261208143936_step_commits. Run each way back only where recorded and absent from the
+-- destination release. Task attestation must clear attestation waits before this block writes
+-- the step_wait check that refuses them.
 --
 -- begin;
 -- update outbox set payload = payload - 'attempt' where kind = 'task_branch' and payload ? 'attempt';

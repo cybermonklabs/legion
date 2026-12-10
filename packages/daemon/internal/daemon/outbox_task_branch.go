@@ -308,12 +308,6 @@ func (e *needBranchMissing) Error() string {
 
 func (e *needBranchMissing) Unwrap() error { return e.err }
 
-// githubAnswered says whether err carries GitHub's answer of status (a *githubrest.Answer).
-func githubAnswered(err error, status int) bool {
-	var answer *githubrest.Answer
-	return errors.As(err, &answer) && answer.Status == status
-}
-
 // mergeBaseMissing says whether err is GitHub's 404 to a merge whose base, not its head, it lacks
 // ("Base does not exist"): the task's own branch, which names no need.
 func mergeBaseMissing(err error) bool {

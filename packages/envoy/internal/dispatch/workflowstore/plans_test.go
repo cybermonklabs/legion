@@ -989,10 +989,10 @@ func TestProjectPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	}
 }
 
-// rowCounter is a Queryer that counts the rows its statements answer, so a test sees what the
+// rowCounter counts the rows its statements answer, so a test sees what the
 // database sent back and not only what the read kept of it.
 type rowCounter struct {
-	Queryer
+	store.Queryer
 	rows int
 }
 

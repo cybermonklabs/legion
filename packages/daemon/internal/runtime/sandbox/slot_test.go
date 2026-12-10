@@ -446,7 +446,7 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	}
 
 	g.store.mu.Lock()
-	g.store.claims = append(g.store.claims, supervise.Claim{Token: secondImplementer, Issue: testTree, Role: claim.RoleImplementer, Generation: 1})
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: secondImplementer, Project: testProject, Issue: testTree, Role: claim.RoleImplementer, Generation: 1})
 	g.store.mu.Unlock()
 	g.clearActions()
 	g.r.refreshGitHubCredentials(g.ctx)

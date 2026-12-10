@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -20,22 +22,18 @@ import (
 // repeatable-read read-only snapshot (readSnapshot), one read of the source, and the consumers'
 // lag read after that snapshot commits. It writes its own refusal and answers false where it wrote
 // one, so the two reading routes share the transaction, the read and the refusals and differ only
-// in what each answers from the value. also, where it is not nil, reads more in the same snapshot
-// after the source answered state, as the record route reads the run of the claim its caller names
-// (issueRecordRoute), so the two reads are of one moment; its error is the read's.
+// in what each answers from the value.
 //
 // The claims are the snapshot's own, which is what a caller's contract is read from
 // (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
-func (s *server) projectState(w http.ResponseWriter, r *http.Request, also func(ctx context.Context, tx pgx.Tx, state State) error) (State, []supervise.Claim, bool) {
+func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
 	var claims []supervise.Claim
 	read := func(ctx context.Context, tx pgx.Tx) (err error) {
-		if state, claims, err = s.state.State(ctx, tx); err != nil || also == nil {
-			return err
-		}
-		return also(ctx, tx, state)
+		state, claims, err = s.state.State(ctx, tx)
+		return err
 	}
 	if !s.readSnapshot(w, r, reading, "api: state source failed", read) {
 		return State{}, nil, false
@@ -58,25 +56,57 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request, also func(
 // snapshot's own, which the caller's contract is read from, as they are for the whole state. It
 // reads no consumers' lag, which is no part of what Dispatch observes.
 func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
+	return s.boundedSnapshot(w, r, "api: observed state source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		return s.state.ObservedState(ctx, tx)
+	})
+}
+
+// recordState is key's record, and whether the state records key, out of the state one issue's
+// record is read from (StateSource.Record), read as projectState reads the whole state: in one
+// snapshot of its own (readSnapshot), under the same bound, statement timeout and rollback. The
+// claims are the ones that place caller, read in that snapshot. Where named is not empty and key
+// is recorded, that snapshot also reads the completion metadata of the claim named
+// (describeCompletion) into the record answered, a copy, so the source's state carries none.
+func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
+	var issue Issue
+	var recorded bool
+	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		state, claims, err := s.state.Record(ctx, tx, key, caller)
+		if err != nil {
+			return State{}, nil, err
+		}
+		if issue, recorded = state.Issues[key]; recorded && named != "" {
+			err = s.describeCompletion(ctx, tx, &issue, key, named)
+		}
+		return state, claims, err
+	})
+	return issue, recorded, claims, ok
+}
+
+// boundedSnapshot is what read answers in one snapshot of its own (readSnapshot), under the
+// daemon's state bound (stateBound), and the zero value and false where readSnapshot wrote its
+// refusal; failed is the line it logs when read fails. The observed view and the record read
+// through it; projectState reads the consumers' lag after its snapshot, under the same bound, so it
+// holds the bound itself.
+func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
-	var observed State
+	var state State
 	var claims []supervise.Claim
-	read := func(ctx context.Context, tx pgx.Tx) (err error) {
-		observed, claims, err = s.state.ObservedState(ctx, tx)
+	if !s.readSnapshot(w, r, reading, failed, func(ctx context.Context, tx pgx.Tx) (err error) {
+		state, claims, err = read(ctx, tx)
 		return err
-	}
-	if !s.readSnapshot(w, r, reading, "api: observed state source failed", read) {
+	}) {
 		return State{}, nil, false
 	}
-	return observed, claims, true
+	return state, claims, true
 }
 
 // readSnapshot runs read in one repeatable-read read-only transaction (store.TransactWith) and
-// commits it, which is how both views of the state read the source (projectState,
-// observedState). It writes its own refusal and answers false where it wrote one; failed is the
-// line it logs when read fails. reading is the caller's context, under the read's bound; read runs
-// on the transaction's own context.
+// commits it, which is how both views of the state and one issue's record read the source
+// (projectState, observedState, recordState). It writes its own refusal and answers false where
+// it wrote one; failed is the line it logs when read fails. reading is the caller's context, under
+// the read's bound; read runs on the transaction's own context.
 //
 // The read runs under a bound of the daemon's own (stateReadBound, Options.StateReadBound).
 // Before INFRA-3169 the only thing that ended this read was the client giving up, so a read that
@@ -157,7 +187,7 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswerFrom(w, r, AnswerObservedState, http.StatusOK, view, claims)
 		return
 	}
-	state, claims, ok := s.projectState(w, r, nil)
+	state, claims, ok := s.projectState(w, r)
 	if !ok {
 		return
 	}

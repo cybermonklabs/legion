@@ -38,6 +38,10 @@
 -- waits at the rollback reads under the release before as a running step whose start is due. Only
 -- a plan of several tasks, which register_plan takes only from the release of
 -- 20261204223521_plan_added on, holds a step that waits.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back, ending with 20261204000201_waited_starts before this block.
+-- Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_since, drop column if exists step_wait,

@@ -24,6 +24,7 @@ import {
   phaseHookToolDefinition,
   phaseStallFile,
 } from "../src/legion-phase-hook"
+import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
 import { waitFor } from "./channel-session-harness"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -91,6 +92,8 @@ interface Harness {
   readonly boot: () => void
   /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
   readonly turnsStarted: () => number
+  /** The session's Dispatch state directory, where `update-answered` lives. */
+  readonly stateDirectory: string
   readonly lines: readonly string[]
   readonly close: () => Promise<void>
 }
@@ -119,6 +122,7 @@ async function harness(
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
+  const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
   const record = async (): Promise<unknown> => {
     const raw = await readFile(file, "utf8").catch(() => undefined)
@@ -159,6 +163,7 @@ async function harness(
     firstTurnStarted: () => {
       turnsStarted += 1
     },
+    sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => daemon.owed(question, { signal }),
     reportNews: (input, signal) => daemon.waitNews(input, { signal }),
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
@@ -197,6 +202,7 @@ async function harness(
     },
     boot: booted.resolve,
     turnsStarted: () => turnsStarted,
+    stateDirectory,
     lines,
     close: async () => {
       // As the server's own `stop` does: no armed timer outlives the case that armed it.
@@ -995,6 +1001,40 @@ test("every prompt submitted says a turn of this session has started, before the
   })
   expect(worker.turnsStarted()).toBe(2)
   await worker.close()
+})
+
+// `UserPromptSubmit` also removes the `ready_for_update` marker the `legion` tool left for the
+// turn-end stale-ask check (`../src/update-answered-marker`), before the claim gate, so a pane
+// with no claim yet and an architect's pane clear it too: the new turn is a run the check may
+// continue again, and a refused call moves nothing.
+test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {
+  for (const [label, claim] of [
+    ["with no claim yet", undefined],
+    ["for an architect", { ...implementer, role: "architect" as const }],
+    ["for a phase worker", implementer],
+  ] as const) {
+    const run = await harness(claim === undefined ? {} : { claim })
+    try {
+      markUpdateAnswered(run.stateDirectory)
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: marked before`).toBe(true)
+      // An unknown event is refused before anything runs, marker removal included.
+      expect(await run.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
+        error: PHASE_HOOK_REFUSAL,
+      })
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: still marked after refusal`).toBe(
+        true,
+      )
+      expect(
+        await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start the next turn." }),
+      ).toEqual({})
+      expect(
+        updateAnsweredMarked(run.stateDirectory),
+        `${label}: cleared on UserPromptSubmit`,
+      ).toBe(false)
+    } finally {
+      await run.close()
+    }
+  }
 })
 
 // Every prompt but this endpoint's own reminder is an inbound message — the daemon's task, an

@@ -54,21 +54,27 @@ const (
 // methods below are its one writer and its one reader.
 //
 // StartedAt is when the run first started: its own first phase, or the first phase of an issue
-// beneath it. RetroStartedAt is when a retro step of the run first started, whatever its result
-// and whether before the close or after, and nil while none has. OpenedAt, BoundAt, Agent and
-// Entry belong to the retro after a close: OpenedAt is when the close opened it, BoundAt is
-// RetroAfterCloseBound after the retro step's start, Agent is the claim token of the agent that
-// does it, and Entry is the phase entry of a retro that was already running at the close (its
-// completion is taken on that entry), 0 for every other row. EndedAt, Outcome and EndedBy are set
-// together when it ends. The table's checks hold each of these pairings, so a row that breaks one
-// is refused at its write rather than read back.
+// beneath it, or the start of its retro step where the record held no row of the run then (the
+// record a release before wrote of a run that runs at the release), or, where the record held
+// merges of the issue's set at that start while the run had no start, the earliest known merged_at
+// among them, so each merge the run counted then stays a merge of the run (workflow's runStart).
+// A merge with no merged_at counts at any start and does not move it.
+// RetroStartedAt is when a retro step of the run
+// first started, whatever its result and whether before the close or after, and nil while none
+// has. OpenedAt, BoundAt, Agent and Entry belong to the retro after a close: OpenedAt is when the
+// close opened it, BoundAt is RetroAfterCloseBound after the retro step's start, Agent is the
+// claim token of the agent that does it, and Entry is the phase entry of a retro that was already
+// running at the close (its completion is taken on that entry), 0 for every other row. EndedAt,
+// Outcome and EndedBy are set together when it ends. The table's checks hold each of these
+// pairings, so a row that breaks one is refused at its write rather than read back.
 //
 // RetroBesideMerge is the line the run walks (migration 20261201090000_run_retro_beside_merge):
 // true where the pass of its task's last step moves the issue into merging and gives the retro to
 // its agent beside the merger, as a task of no phase on this row, which the retro after a close
 // takes too; false where that pass moves the issue into retro, whose completion moves it into
-// merging. The migration wrote false on every row it found, and so does the start of a retro for a
-// run with no row (MarkRetroStarted); a run's start writes true (MarkRunStarted).
+// merging. The migration wrote false on every row it found. A run's start writes true where its
+// first phase starts it, and false where the start of its retro step writes it for a run with no
+// row (MarkRunStarted).
 type RunRetro struct {
 	Issue            string
 	Generation       uint64
@@ -123,34 +129,42 @@ const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, 
 // MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 // earliest start the row already holds; a row that already holds that tree and a start no later
 // is left unwritten. Its callers are the workflow's transition out of `admitted` and each
-// ancestor of the issue that moved. A row it inserts takes the column's default for the line the
-// run walks, the retro beside the merge (RunRetro.RetroBesideMerge), and a row it finds keeps its
-// line, which only the run's first write chooses.
-func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at) values ($1, $2, $3, $4)
+// ancestor of the issue that moved, and the start of a retro step of a run the record holds no
+// row of, which writes that run's start before its retro's (workflow's markRunStartedAtRetro). A
+// row it inserts walks the line besideMerge names (RunRetro.RetroBesideMerge): the retro beside
+// the merge for a run its first phase starts, and the line of the release before for a run whose
+// retro step starts with no row, which stands in that retro now. The same choice names the
+// completion rules the row selects (RunRetro.TaskAttestations): a run its first phase starts takes
+// the task attestations, and a run of the release before whose retro step starts with no row keeps
+// that release's rules. A row it finds keeps its line and its rules, which only the run's first
+// write chooses.
+func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error {
+	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
+		values ($1, $2, $3, $4, $5, $5)
 		on conflict (issue, generation) do update set tree = excluded.tree,
 		started_at = least(run_retros.started_at, excluded.started_at)
 		where run_retros.tree is distinct from excluded.tree or excluded.started_at < run_retros.started_at`,
-		issue, int64(generation), tree, at); err != nil {
+		issue, int64(generation), tree, at, besideMerge); err != nil {
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
 	}
 	return nil
 }
 
 // MarkRetroStarted records that a retro step of the run started at at, keeping the first start
-// the row already holds, which it leaves unwritten. It is written in the transaction that writes
-// the retro's step start. A run with no row yet is one whose start no write recorded, and the
-// retro's start is the earliest moment the record knows it ran, so the row it writes starts the
-// run there too. With no row the run walks the line whose last step moves its issue into retro
-// (StoredPlan.RetroBesideMerge), and it stands in that retro now, so the row keeps that line
-// (RunRetro.RetroBesideMerge false).
-func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge, task_attestations)
-		values ($1, $2, $3, $4, $4, false, false)
-		on conflict (issue, generation) do update set retro_started_at = excluded.retro_started_at
-		where run_retros.retro_started_at is null`,
-		issue, int64(generation), tree, at); err != nil {
+// the row already holds. It is written in the transaction that writes the retro's step start,
+// after the run's own start, which the workflow writes first where the record holds no row of the
+// run (workflow's markRunStartedAtRetro, by the rule of a first phase's start, MarkRunStarted), so
+// it records the retro's start alone and writes no start of the run: a run with no row is
+// refused.
+func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {
+	tag, err := tx.Exec(ctx, `update run_retros set retro_started_at = coalesce(retro_started_at, $3)
+		where issue = $1 and generation = $2`,
+		issue, int64(generation), at)
+	if err != nil {
 		return fmt.Errorf("mark the retro of run %d of %s started: %w", generation, issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("mark the retro of run %d of %s started: the record holds no row of that run", generation, issue)
 	}
 	return nil
 }

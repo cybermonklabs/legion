@@ -68,7 +68,7 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 				return err
 			}
 			runs[i] = run
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}

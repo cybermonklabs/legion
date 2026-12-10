@@ -449,18 +449,11 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 		t.Fatalf("establish the state snapshot: %v", err)
 	}
 
-	stored, err := st.Claims(ctx)
+	current, found, err := st.ReadClaim(ctx, held.Token)
 	if err != nil {
 		t.Fatalf("read the stored claim: %v", err)
 	}
-	var current supervise.Claim
-	for _, candidate := range stored {
-		if candidate.Token == held.Token {
-			current = candidate
-			break
-		}
-	}
-	if current.Token == "" {
+	if !found {
 		t.Fatalf("the stored claims omit %s", held.Token)
 	}
 	current.State = supervise.StateSuspended
@@ -541,7 +534,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -615,11 +608,10 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		if runs, err = records.Runs(ctx, tx, []string{issue.Key}); err != nil {
 			return err
 		}
-		claims, err := st.ClaimsTx(ctx, tx)
+		claims, err := st.EveryClaimOfProjectTx(ctx, tx, "legion")
 		if err != nil {
 			return err
 		}
-		claims = ofProject(claims, "legion")
 		now := time.Now().UTC()
 		if wakes, err = strandedReleaseWakes(ctx, st, tx, "legion", claims, now); err != nil {
 			return err

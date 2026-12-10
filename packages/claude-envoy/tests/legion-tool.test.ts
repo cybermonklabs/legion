@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
+import { readdirSync, statSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
@@ -8,8 +9,13 @@ import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
 import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
+import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
+
+/** The pane's session id, as its Dispatch state directory is named. */
+const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -155,6 +161,11 @@ const implementer: ClaimCapability = {
   generation: 1,
 }
 
+const paneEnv = {
+  LEGION_ISSUE: implementer.issue,
+  LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+}
+
 /** The branch-head lookup of a tool that must never signal readiness for an update. */
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
@@ -171,18 +182,30 @@ const grantRequest = {
   },
 }
 
-test("answerLegionTool tells the host an update answered and nothing of a completion or a look", async () => {
+/** One directory per row, under which a row's session state directory is named: the marker's
+ *  write makes that directory itself, as it does in a fresh session. */
+const scratch = temporaryDirectories("claude-envoy-legion-tool-")
+
+test("answerLegionTool tells the host an update answered, after marking it in the session's state directory, and nothing of a completion or a look", async () => {
   const { client } = await daemon({ state: stateAtPhase("testing") })
+  const stateDirectory = join(scratch(), "sessions", SESSION_OF_THE_PANE)
   const calls: string[] = []
+  const warned: string[] = []
   const runtime = {
     daemon: client,
     claim: () => implementer,
+    env: paneEnv,
     handoffReport: async () => ({ commit: "c0ffee" }),
     branchHead: async () => "",
   }
   const hook = {
     updateAnswered: () => {
-      calls.push("update")
+      // The marker is on disk by the time the host is told, so the `Stop` of this turn finds it.
+      calls.push(updateAnsweredMarked(stateDirectory) ? "update after the mark" : "update")
+    },
+    sessionStateDirectory: () => stateDirectory,
+    warn: (line: string) => {
+      warned.push(line)
     },
   }
   await answerLegionTool(
@@ -202,8 +225,80 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
     hook,
   )
   expect(calls).toEqual([])
+  expect(updateAnsweredMarked(stateDirectory)).toBe(false)
   await answerLegionTool(runtime, { op: "ready_for_update", round: "update-1" }, hook)
+  expect(calls).toEqual(["update after the mark"])
+  expect(readdirSync(stateDirectory)).toEqual([UPDATE_ANSWERED_MARKER])
+  expect(statSync(stateDirectory).mode & 0o777).toBe(0o700)
+  expect(warned).toEqual([])
+})
+
+test("a refused ready_for_update marks nothing and tells the host nothing", async () => {
+  const { client, requests } = await daemon({ state: stateAtPhase("testing") })
+  const stateDirectory = join(scratch(), "sessions", SESSION_OF_THE_PANE)
+  const calls: string[] = []
+  const hook = {
+    updateAnswered: () => {
+      calls.push("update")
+    },
+    sessionStateDirectory: () => stateDirectory,
+    warn: (line: string) => {
+      calls.push(line)
+    },
+  }
+  const runtime = {
+    daemon: client,
+    claim: () => implementer,
+    handoffReport: async () => ({ commit: "c0ffee" }),
+    branchHead: async () => "",
+  }
+  await expect(
+    answerLegionTool(
+      { ...runtime, claim: () => undefined },
+      { op: "ready_for_update", round: "update-1" },
+      hook,
+    ),
+  ).rejects.toThrow("this session has no Legion claim yet")
+  await expect(
+    answerLegionTool(runtime, { op: "ready_for_update", round: "update-1", summary: "x" }, hook),
+  ).rejects.toThrow('ready_for_update does not accept field "summary"')
+  expect(requests).toEqual([])
+  expect(calls).toEqual([])
+  expect(updateAnsweredMarked(stateDirectory)).toBe(false)
+})
+
+// The marker only keeps the turn-end stale-ask check quiet; the daemon already took the answer,
+// so a state directory that cannot be made costs the worker its answer in no case.
+test("a marker that cannot be written is reported, and the answer and the host's hook still go", async () => {
+  const { client } = await daemon({ state: stateAtPhase("testing") })
+  const blocked = join(scratch(), "a-file")
+  writeFileSync(blocked, "")
+  const calls: string[] = []
+  const warned: string[] = []
+  const answer = await answerLegionTool(
+    {
+      daemon: client,
+      claim: () => implementer,
+      handoffReport: async () => ({ commit: "c0ffee" }),
+      branchHead: async () => "",
+    },
+    { op: "ready_for_update", round: "update-1" },
+    {
+      updateAnswered: () => {
+        calls.push("update")
+      },
+      sessionStateDirectory: () => join(blocked, "sessions", SESSION_OF_THE_PANE),
+      warn: (line) => {
+        warned.push(line)
+      },
+    },
+  )
+  expect(answer).toBeDefined()
   expect(calls).toEqual(["update"])
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toStartWith(
+    "legion: could not mark ready_for_update answered for the turn-end stale-ask check — ",
+  )
 })
 
 /** A report_defect call whose every field holds. */
@@ -226,6 +321,12 @@ test("report_defect does not close the phase", async () => {
     },
     updateAnswered: () => {
       calls.push("update")
+    },
+    sessionStateDirectory: (): string => {
+      throw new Error("a defect report marks no update answered")
+    },
+    warn: (line: string) => {
+      calls.push(line)
     },
   }
   const posted = {
@@ -294,6 +395,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     {
       daemon: client,
       claim: () => implementer,
+      env: paneEnv,
       handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
         lookups.push(`${issue.phase} ${role}`)
         return {
@@ -394,6 +496,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
+      env: paneEnv,
       handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
         lookups.push(`${issue.phase} ${role}`)
         return { commit: standing }
@@ -426,6 +529,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" }),
+      env: paneEnv,
       handoffReport: async () => ({ commit: tested }),
       branchHead: noBranchHead,
     },
@@ -451,6 +555,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       {
         daemon: client,
         claim: () => implementer,
+        env: paneEnv,
         handoffReport: async () => {
           throw new Error(
             "LEGION-208 has no implement handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",

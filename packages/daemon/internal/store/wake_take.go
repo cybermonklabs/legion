@@ -269,21 +269,21 @@ func ownTokenSQL(project, issue, role string) string {
 // token from a row of its own rather than the start's would read a no-claim start of one role as
 // another's.
 func startNamesClaim(token string) string {
-	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + startOwnTokenSQL + `))`
+	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + string(startOwnTokenSQL) + `))`
 }
 
-// startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built from the start's
-// own row `outbox` the way the claims table holds it (ownTokenSQL over the start's issue, project
-// and role columns): the claim a start that names none is read by, which startNamesClaim and
-// startNamesClaimIn share so the two read one token.
-var startOwnTokenSQL = ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')")
+// startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built once at init
+// from the start's own row `outbox` the way the claims table holds it (ownTokenSQL over the
+// start's issue, project and role columns): the claim a start that names none is read by, which
+// startNamesClaim and startNamesClaimIn share so the two read one token.
+var startOwnTokenSQL = builtSQL(ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')"))
 
 // startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
 // start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),
 // its own token built from the start's own row (startOwnTokenSQL), not from a correlated claims row.
 func startNamesClaimIn(tokens string) string {
 	return `(outbox.payload->>'claim' = any(` + tokens + `) or (coalesce(outbox.payload->>'claim', '') = ''
-		and ` + startOwnTokenSQL + ` = any(` + tokens + `)))`
+		and ` + string(startOwnTokenSQL) + ` = any(` + tokens + `)))`
 }
 
 // StartQueued is whether the outbox holds a `start` that brings issue's role back at generation:

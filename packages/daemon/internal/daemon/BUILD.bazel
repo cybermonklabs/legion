@@ -74,6 +74,8 @@ go_library(
         "probeboot.go",
         "project_lock.go",
         "promptreferences.go",
+        "pull_request_branch_reads.go",
+        "pull_request_link_reads.go",
         "pull_request_reads.go",
         "rate_reading.go",
         "readiness.go",
@@ -91,6 +93,7 @@ go_library(
         "specs.go",
         "stallbackstop.go",
         "startclaim.go",
+        "step_commits.go",
         "stranded.go",
         "supervisor.go",
         "task_text_send.go",
@@ -118,6 +121,7 @@ go_library(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/credential",
@@ -191,6 +195,25 @@ go_library(
     ],
 )
 
+_DAEMON_TEST_DATA = glob(["testdata/**"]) + [
+    ":commands_go_srcs",  # keep
+    "//packages/contracts:files_all",  # keep
+    "//packages/contracts:files_fixtures_daemon_api_any",  # keep
+    "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+    "//packages/contracts:fixtures/capability-redaction.json",  # keep
+    "//packages/daemon/internal/api:state_golden_test.go",  # keep
+    "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
+    "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
+    "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+    "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
+    "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
+    "//packages/daemon/internal/supervise:all_files",  # keep
+    "//packages/daemon/internal/workflow:all_files",  # keep
+    "//packages/envoy:envoy_stack_go_srcs",  # keep
+    "//packages/envoy/githubrate:all_files",  # keep
+    "//packages/pi-shared:src/workspace-recreated.ts",  # keep
+]
+
 go_test(
     name = "daemon_test",
     timeout = "eternal",  # keep
@@ -239,6 +262,7 @@ go_test(
         "blockers_scratch_dispatch_test.go",
         "boot_claim_release_test.go",
         "boot_failure_hold_test.go",
+        "boot_kept_place_test.go",
         "boot_listing_write_test.go",
         "boot_relaunch_order_test.go",
         "boot_replay_test.go",
@@ -248,6 +272,7 @@ go_test(
         "boot_state_event_published_test.go",
         "bootgate_test.go",
         "bootreads_overlay_test.go",
+        "branch_reread_test.go",
         "branch_started_mark_test.go",
         "branch_unknown_start_test.go",
         "broken_connection_test.go",
@@ -277,9 +302,18 @@ go_test(
         "claim_compaction_live_test.go",
         "claim_failure_fact_test.go",
         "claim_write_refused_test.go",
+        "claims_boot_reads_test.go",
+        "claims_pod_paths_test.go",
+        "claims_reads_test.go",
+        "claims_record_route_test.go",
+        "claims_replacement_report_test.go",
+        "claims_sweep_test.go",
         "claims_to_refresh_test.go",
+        "claims_trace_test.go",
         "clean_session_stop_test.go",
+        "cleared_link_read_test.go",
         "clonecredential_test.go",
+        "close_notice_test.go",
         "close_scratch_dispatch_test.go",
         "commit_outcome_backfill_owner_test.go",
         "commit_outcome_news_owner_test.go",
@@ -396,6 +430,7 @@ go_test(
         "hook_prompt_undelivered_test.go",
         "hour_clock_test.go",
         "identity_test.go",
+        "idle_fact_lock_test.go",
         "idle_pod_roles_test.go",
         "idle_pod_wait_test.go",
         "idle_records_test.go",
@@ -456,6 +491,8 @@ go_test(
         "left_tree_step_stop_test.go",
         "linger_end_test.go",
         "linger_wake_test.go",
+        "linked_pull_requests_live_test.go",
+        "linked_pull_requests_test.go",
         "listener_credential_test.go",
         "live_agent_proof_test.go",
         "live_issue_proof_test.go",
@@ -492,6 +529,7 @@ go_test(
         "migration_gate_test.go",
         "migration_lifecycle_test.go",
         "missing_pull_request_tasks_test.go",
+        "native_receipts_test.go",
         "nats_permissions_test.go",
         "natsseed_test.go",
         "nested_acquire_test.go",
@@ -666,6 +704,7 @@ go_test(
         "rate_reading_test.go",
         "readiness_test.go",
         "readmission_failure_window_test.go",
+        "reads_by_branch_test.go",
         "ready_worker_resume_test.go",
         "readyz_test.go",
         "reassert_no_linger_test.go",
@@ -794,6 +833,8 @@ go_test(
         "status_scratch_dispatch_test.go",
         "step_agent_lock_test.go",
         "step_agent_test.go",
+        "step_commits_scratch_dispatch_test.go",
+        "step_commits_test.go",
         "step_line_test.go",
         "step_models_live_test.go",
         "step_models_test.go",
@@ -830,6 +871,7 @@ go_test(
         "tls_timeout_test.go",
         "tools_test.go",
         "tree_run_starts_test.go",
+        "two_repositories_close_test.go",
         "uncounted_runs_test.go",
         "unfinished_test.go",
         "unowned_release_records_test.go",
@@ -841,6 +883,8 @@ go_test(
         "upgrade_phase_entry_way_back_test.go",
         "volume_glue_test.go",
         "wake_catch_up_test.go",
+        "wake_kept_live_test.go",
+        "wake_live_rig_test.go",
         "wake_resume_numbered_claim_test.go",
         "wake_test.go",
         "wake_wave_refresh_test.go",
@@ -857,23 +901,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
-        "//packages/contracts:files_all",  # keep
-        "//packages/contracts:files_fixtures_daemon_api_any",  # keep
-        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/contracts:fixtures/capability-redaction.json",  # keep
-        "//packages/daemon/internal/api:state_golden_test.go",  # keep
-        "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
-        "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
-        "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
-        "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
-        "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
-        "//packages/daemon/internal/supervise:all_files",  # keep
-        "//packages/daemon/internal/workflow:all_files",  # keep
-        "//packages/envoy:envoy_stack_go_srcs",  # keep
-        "//packages/pi-shared:src/workspace-recreated.ts",  # keep
-    ],
+    data = _DAEMON_TEST_DATA,  # keep
     embed = [":daemon"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -892,7 +920,9 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/credential",
@@ -954,11 +984,13 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
@@ -1015,6 +1047,8 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
+# Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
+# the module trees and workspace files that walk reads, alongside the shared test fixtures.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -1022,6 +1056,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+    data = _DAEMON_TEST_DATA + [
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
     ],
 )
 
@@ -1065,8 +1104,9 @@ go_test_part(
     data = _PLUGIN_PACK_DATA,
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
+# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
+# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
+# daemon_test for the same reason.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1078,6 +1118,7 @@ go_test_part(
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
+        "//:.bun-version",
         "//packages/claude-envoy:tree",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",

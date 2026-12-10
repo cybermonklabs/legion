@@ -184,7 +184,7 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := records.EndRun(ctx, tx, first.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, first.Ref, ""); err != nil {
 			return err
 		}
 		if _, err := start(tx, a.ID, 2, keyed); err != nil {
@@ -268,7 +268,7 @@ func TestTheIdleViewKeepsAnOlderStepsOwnRowBesideANewerSibling(t *testing.T) {
 					return err
 				}
 				if task == "a" {
-					if _, _, err := records.EndRun(ctx, tx, newer.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, newer.Ref, ""); err != nil {
 						return err
 					}
 				}
