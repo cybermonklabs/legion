@@ -26,6 +26,15 @@ import (
 // (bus.ErrSessionPullReconnected), which says nothing about the session or its consumer, so the
 // relay restarts at the session's ack floor at once rather than waiting out the retry backoff its
 // run's earlier failures had raised (sessionRelays.relay, relayReconnected).
+//
+// Before the reconnect, a run's wait doubles to relayRetryMax and starts again from
+// relayRetryFirst only when the run's pull last heard the server at least relayRetryMax after its
+// restart took the session's lock, which this row's fake clock never reaches. A registration
+// under a new epoch cancels the relay's current run (relayCancelNewEpoch) and starts a new one
+// (sessionRelays.apply). All three failed restarts happen in the run the epoch-2 registration
+// started, so its wait has doubled to 8 s by the reconnect. relayReconnected also starts the
+// wait again from relayRetryFirst: without that, a run that had met a few failed restarts would
+// cost its session up to relayRetryMax, 30 s, at every later reconnect.
 func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_reconnect_")
