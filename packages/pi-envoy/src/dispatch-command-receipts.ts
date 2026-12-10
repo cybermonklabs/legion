@@ -70,13 +70,18 @@ export function commandAddressKey(address: CommandAddress): string {
   return `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
 }
 
+/** `data` as a saved command receipt (`COMMAND_RECEIPT_ENTRY`), or undefined where it is none. */
+export function parseCommandReceipt(data: unknown): CommandReceipt | undefined {
+  const read = receipt.safeParse(data);
+  return read.success ? read.data : undefined;
+}
+
 export function commandReceipts(entries: readonly unknown[], session: string) {
   const receipts = new Map<string, CommandReceipt>();
   for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
-    const read = receipt.safeParse(data);
+    const mark = parseCommandReceipt(data);
     // Forks copy custom entries, not authority to act for their parent.
-    if (!read.success || read.data.session_id !== session) continue;
-    const mark = read.data;
+    if (mark === undefined || mark.session_id !== session) continue;
     const key = handledAttemptKey(mark.message_id, mark.attempt);
     receipts.set(key, mark);
   }

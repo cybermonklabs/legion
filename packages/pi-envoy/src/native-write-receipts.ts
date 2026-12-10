@@ -45,6 +45,14 @@ const recordSchema = z.object({
   answered: z.literal(true).optional(),
 });
 type NativeRecord = z.infer<typeof recordSchema>;
+
+/** `data` as a saved native write receipt (`NATIVE_WRITE_RECEIPT_ENTRY`), or undefined where it is
+ *  none. */
+export function parseNativeWriteReceipt(data: unknown): NativeRecord | undefined {
+  const parsed = recordSchema.safeParse(data);
+  return parsed.success ? parsed.data : undefined;
+}
+
 const receiptRank = {
   accepted: 0,
   card: 1,
@@ -234,9 +242,9 @@ export class NativeWriteReceipts {
     const reservations = requestedWriteReceipts(entries);
     const records = new Map<string, NativeRecord>();
     for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
-      const parsed = recordSchema.safeParse(data);
-      if (!parsed.success || parsed.data.session_id !== session) continue;
-      records.set(handledAttemptKey(parsed.data.message_id, parsed.data.attempt), parsed.data);
+      const record = parseNativeWriteReceipt(data);
+      if (record === undefined || record.session_id !== session) continue;
+      records.set(handledAttemptKey(record.message_id, record.attempt), record);
     }
     for (const key of new Set([...reservations, ...records.keys()])) {
       const parsed = parseAttemptKey(key);

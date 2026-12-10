@@ -446,8 +446,11 @@ Sends the plugin held (below). Neither path waits on the promise returned by abo
 Automatic reference context also excludes those messages, including fresh reads, cached lists
 and lists rebuilt after a restart, while no other attempt of a message reached the session.
 A message stays in that context where another attempt of it did: the session's branch holds its
-tagged user row, before the stop or after it, or another attempt's saved write receipt says the
-session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host.
+tagged user row, before the stop or after it; another attempt's saved write receipt says the
+session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host; or
+another attempt's saved command receipt says Dispatch holds the command's reply and that the
+command ran or Pi refused it.
+A command Pi never sent keeps no message in that context.
 An entry an earlier build wrote names no attempt, and keeps its message out until a tagged user
 row of it follows that entry in the session's branch.
 A subagent's inherited list uses its parent's withdrawal records.

@@ -12,7 +12,14 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { leadingText, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
-import { NATIVE_WRITE_RECEIPT_ENTRY } from "./native-write-receipts";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  type CommandReceipt,
+  commandAddressKey,
+  parseCommandReceipt,
+  savedCommandOutcome,
+} from "./dispatch-command-receipts";
+import { NATIVE_WRITE_RECEIPT_ENTRY, parseNativeWriteReceipt } from "./native-write-receipts";
 import { withdrawnMessages } from "./stop-withdrawn";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
@@ -467,38 +474,64 @@ function isAnswersSent(data: unknown): data is AnswersSent {
   );
 }
 
-/** Whether each attempt of each message among the session's `entries` reached it, by the latest
- *  saved native write receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) of the attempt: the session wrote
- *  it, Dispatch holds its outcome, or the plugin holds it accepted for the host. */
+/** Whether each attempt of each message among the session's `entries` reached it.
+ *
+ *  An attempt did where its latest saved native write receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) says
+ *  the session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host.
+ *  A command submits no message, so once its reply is posted the plugin cancels that receipt
+ *  (`NativeWriteReceipts.cancel`). An attempt that was a command also reached the session where
+ *  its latest saved command receipt (`COMMAND_RECEIPT_ENTRY`) says Dispatch holds its reply
+ *  (`answered`) and the outcome that reply reported is `ran` or `refused`. That outcome is the
+ *  latest one the attempt's command receipts saved (`savedCommandOutcome`): a reply the session
+ *  posts at once saves it on the `reply-pending` receipt before the `answered` one, and a
+ *  recovered reply on the `answered` one. A command Pi never sent (`not_sent`) did not reach the
+ *  session, and a command whose reply Dispatch does not hold yet counts by its native receipt
+ *  alone. */
 function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, boolean>> {
   const held = new Map<string, Map<number, boolean>>();
+  const attemptsOf = (messageId: string): Map<number, boolean> => {
+    const attempts = held.get(messageId) ?? new Map<number, boolean>();
+    held.set(messageId, attempts);
+    return attempts;
+  };
   for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
-    if (
-      typeof data !== "object" ||
-      data === null ||
-      !("message_id" in data) ||
-      typeof data.message_id !== "string" ||
-      !("attempt" in data) ||
-      typeof data.attempt !== "number" ||
-      !("state" in data)
-    ) {
-      continue;
-    }
-    const attempts = held.get(data.message_id) ?? new Map<number, boolean>();
-    const state = data.state;
+    const record = parseNativeWriteReceipt(data);
+    if (record === undefined) continue;
+    const { state } = record;
     const taken = state === "written" || state === "confirmed" || state === "accepted";
-    attempts.set(data.attempt, taken);
-    held.set(data.message_id, attempts);
+    attemptsOf(record.message_id).set(record.attempt, taken);
+  }
+  /** The latest command receipt of each attempt, and whether the latest outcome its receipts saved
+   *  says the command ran or Pi refused it (`ranOrRefused`). */
+  const commands = new Map<
+    string,
+    { readonly last: CommandReceipt; readonly ranOrRefused: boolean }
+  >();
+  for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
+    const command = parseCommandReceipt(data);
+    if (command === undefined) continue;
+    const key = commandAddressKey(command);
+    const outcome = savedCommandOutcome(command);
+    const ranOrRefused =
+      outcome === undefined
+        ? commands.get(key)?.ranOrRefused === true
+        : outcome === "ran" || outcome === "refused";
+    commands.set(key, { last: command, ranOrRefused });
+  }
+  for (const { last, ranOrRefused } of commands.values()) {
+    if (last.state === "answered" && ranOrRefused) {
+      attemptsOf(last.message_id).set(last.attempt, true);
+    }
   }
   return held;
 }
 
 /** The messages a Stop withdrew among the session's `entries` that every automatic reference list
- *  leaves out (`withdrawnMessages`). A message stays listed where the latest saved native write
- *  receipt of an attempt of it the Stop did not withdraw says it reached the session
- *  (`receiptsReached`). `withdrawnMessages` asks of a message only while it is still withdrawn,
- *  so the receipts are read at its first question, from the same `entries`, which nothing
- *  changes in between: a branch with no Stop entry reads none. */
+ *  leaves out (`withdrawnMessages`). A message stays listed where the saved receipts of an
+ *  attempt of it the Stop did not withdraw say it reached the session (`receiptsReached`).
+ *  `withdrawnMessages` asks of a message only while it is still withdrawn, so the receipts are
+ *  read at its first question, from the same `entries`, which nothing changes in between: a
+ *  branch with no Stop entry reads none. */
 function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
   let held: Map<string, Map<number, boolean>> | undefined;
   return withdrawnMessages(entries, (messageId, withdrawn) => {

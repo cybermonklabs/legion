@@ -28,6 +28,7 @@ import {
   requestOf,
   skill,
 } from "../test/session-answers-requests";
+import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import { NATIVE_WRITE_RECEIPT_ENTRY } from "./native-write-receipts";
 import { type CarriedAnswers, withSessionAnswers } from "./session-answers-context";
 import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "./stop-withdrawn";
@@ -1837,6 +1838,30 @@ function attemptOneWithdrawn(state: string): readonly unknown[] {
   ];
 }
 
+/** A saved command receipt of an attempt of the retried message (`COMMAND_RECEIPT_ENTRY`), as the
+ *  plugin appends it, holding `receipt`'s state and the fields that state carries. */
+function retryCommand(attempt: number, receipt: Readonly<Record<string, string>>) {
+  return {
+    type: "custom",
+    customType: COMMAND_RECEIPT_ENTRY,
+    data: { session_id: "ses_a", message_id: retried.id, attempt, ...receipt },
+  };
+}
+
+/** The branch where a Stop withdrew attempt 1 of the retried message, and attempt 2 of it was
+ *  accepted as a command: the plugin saved the command's `receipts`, then cancelled the attempt's
+ *  native receipt, since a command submits no message (`runTypedInput`). */
+function commandRetried(...receipts: readonly unknown[]): readonly unknown[] {
+  return [
+    retryReceipt(1, "accepted"),
+    retryReceipt(1, "withdrawn"),
+    retryStop([1]),
+    retryReceipt(2, "accepted"),
+    ...receipts,
+    retryReceipt(2, "cancelled"),
+  ];
+}
+
 /** The list the next request appends after the session's branch `entries`, then the question. */
 async function retryList(entries: readonly unknown[]): Promise<string> {
   const result = await withSessionAnswers(
@@ -1858,6 +1883,21 @@ for (const [evidence, entries] of [
     "attempt 1 is written and the Stop withdrew attempt 2",
     [retryReceipt(1, "accepted"), retriedRow, retryReceipt(2, "withdrawn"), retryStop([2])],
   ],
+  [
+    "attempt 2 ran as a command and Dispatch holds its outcome",
+    commandRetried(retryCommand(2, { state: "answered", command_outcome: "ran" })),
+  ],
+  [
+    "attempt 2 ran as a command and Dispatch holds the reply its pending receipt saved",
+    commandRetried(
+      retryCommand(2, { state: "reply-pending", body: "Ran /foo.", command_outcome: "ran" }),
+      retryCommand(2, { state: "answered" })
+    ),
+  ],
+  [
+    "Pi refused attempt 2's command and Dispatch holds that outcome",
+    commandRetried(retryCommand(2, { state: "answered", command_outcome: "refused" })),
+  ],
 ] as const) {
   test(`a Stop's withdrawal of one attempt of a message keeps the message in the agent's list where ${evidence}`, async () => {
     const list = await retryList(entries);
@@ -1872,6 +1912,10 @@ for (const [other, entries] of [
     [retryReceipt(1, "accepted"), retryReceipt(1, "withdrawn"), retryStop([1])],
   ],
   ["another attempt that only became a card", attemptOneWithdrawn("card")],
+  [
+    "another attempt whose command Pi never sent",
+    commandRetried(retryCommand(2, { state: "answered", command_outcome: "not_sent" })),
+  ],
 ] as const) {
   test(`a Stop's withdrawal of one attempt of a message leaves the message out of the agent's list where the session has ${other}`, async () => {
     const list = await retryList(entries);
