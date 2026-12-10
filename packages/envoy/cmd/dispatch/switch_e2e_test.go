@@ -17,7 +17,9 @@ package main
 // own consumer writes the copy's tables (ci_heads, ci_head_checks, ci_head_statuses).
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,9 +28,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,36 +100,11 @@ func TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest(t *testing.T) {
 	run.Conclusion = cievidence.ConclusionFailure
 	run.Output = cievidence.Output{Title: "go-checks failed", Summary: "412 tests, 3 failures"}
 
-	github, requests := startRecordedGitHub(t, func(w http.ResponseWriter, r *http.Request) bool {
+	server := startSwitchServer(t, func(w http.ResponseWriter, r *http.Request) bool {
 		return answerCheckEvidence(t, w, r, head, *run)
-	})
-	_, pemText := githubapptest.Key(t)
-	rig := startRevisionsRig(t)
-	rig.addDurable(t, cievidence.DispatchDurable, 0)
-	rig.startDispatch(t, cievidence.DispatchDurable, map[string]string{
-		"DISPATCH_APP_CLIENT_ID":                    "Iv1.switche2e",
-		"DISPATCH_APP_PEM_B64":                      pemText,
-		"DISPATCH_GITHUB_API_BASE":                  github,
-		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": time.Second.String(),
-	})
-	rig.awaitReaderLines(t, revisionsBoundLine, cievidence.DispatchDurable, 1)
-	process := rig.process
-
-	process.createProject(t, "GATE", "Gated by CI")
-	key, _ := process.createIssueIn(t, "GATE", "A change CI gates", "Ship the change once its CI passes.")
-	upload, err := json.Marshal(map[string]string{"name": "verification.md", "content": switchVerification})
-	if err != nil {
-		t.Fatal(err)
-	}
-	process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(upload), http.StatusCreated)
-	attributed, checked := key, time.Now()
-	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
-		Repo: repo, Number: switchPullRequest, HeadSHA: head.SHA, HeadRef: "gate-change", BaseRef: "main", State: "open",
-		IssueKey: &attributed, AttributionSource: "title", AttributionComplete: true, Title: key + ": A change CI gates",
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, switchPullRequest), CheckedAt: &checked,
-	}); err != nil {
-		t.Fatalf("store the head of %s#%d: %v", repo, switchPullRequest, err)
-	}
+	}, nil)
+	rig, process, requests := server.rig, server.process, server.requests
+	key := server.storeGatedIssue(t, head)
 	passesStored := awaitReconcilePassAfter(t, process, len(process.logLines(deliveryReconcileRan...)))
 
 	rig.publish(t, failing)
@@ -165,6 +148,244 @@ func TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest(t *testing.T) {
 			t.Errorf("the server logged %d lines holding %s, of a loop that reads CI evidence or redelivers from GitHub: %v", len(logged), line, logged)
 		}
 	}
+}
+
+// switchReads is how many times TestTheBuiltServerSendsNoReadRequestFromTheResultsRead reads the
+// issue's results: every read finds the copy without the head, so a read path that asked intake
+// for such a head on any read, however its asks are spaced, asks at least once.
+const switchReads = 5
+
+// The CI head backfill's lease and the line each of its passes logs (ciHeadBackfillLease and
+// ciHeadBackfillPassLine in internal/dispatch/delivery), and the namespace of every lease
+// duty.Exclusive takes (leaseNamespace in internal/dispatch/duty, "LOOP"), the first key of the
+// lease's advisory lock.
+const (
+	ciHeadBackfillLease    = "ci-head-backfill"
+	ciHeadBackfillPassLine = "msg=ci_head_backfill_pass"
+	dutyLeaseNamespace     = int32(0x4C4F4F50)
+)
+
+// TestTheBuiltServerSendsNoReadRequestFromTheResultsRead starts the server of
+// TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest (startSwitchServer) beside the CI store
+// (cievidence.BucketName), made with the listener's configuration (makeCIStore), which Dispatch's grant
+// lets the server open and put a read request in. The issue's open head is stored, and intake
+// publishes no revision of it, so the copy holds none. `dispatch results --issue <key>` runs
+// switchReads times, and each shows gate unread at that head. The copy then holds that head's row
+// (ci_heads), the one row of the table, with no revision and no ask, and the CI store holds no key
+// under ci.ask.: the reads enrolled the head and asked intake nothing.
+//
+// Two mechanics make that a fact of the read path alone, and a run of the test keeps both:
+//
+//   - The CI head backfill, the copy's one asker, runs a pass at once when the server starts and
+//     then once a period, under its lease (delivery.CIHeadBackfill.Run). The test holds that
+//     lease, the ci-head-backfill advisory lock, on a database connection of its own, taken
+//     before the server starts and held for the whole test (holdLease), so every try of the
+//     backfill's, the one at the start included, finds it held and skips, and the server logs no
+//     line of a backfill pass. No timing setting does this: the hold is the duty package's own
+//     exclusion, and it names no period, where a record of a served period in duty_passes would
+//     hold off only the periods it names, on the boundaries the server's clock draws.
+//   - A read enrolls the head on a run detached from the request (the API's enrollCIHeads), so a
+//     read has answered before its enrolment, or an ask beside it, is written. The test waits until
+//     the head's row is in the copy, then stops the server, whose shutdown waits for every run the
+//     reads handed its background work, and only then, the row required first, reads the CI store:
+//     an ask the read path made would be in it by then.
+func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
+	t.Parallel()
+	head := revisionHead(switchPullRequest)
+	copyKey := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
+	server := startSwitchServer(t, func(http.ResponseWriter, *http.Request) bool { return false }, func(rig *revisionsRig) {
+		makeCIStore(t, rig)
+		holdLease(t, rig.database, ciHeadBackfillLease)
+	})
+	rig, process := server.rig, server.process
+	refused := testwait.Until(t, "the CI head backfill's first try to find its lease held", func() (withOutput[[]string], bool) {
+		lines := backfillLeaseRefusals(process)
+		return readWith(lines, process.Output), len(lines) > 0
+	}).read
+	t.Logf("the CI head backfill found its lease held: %s", refused[0])
+	key := server.storeGatedIssue(t, head)
+
+	const unread = "- gate (before_merge): no result: "
+	for read := range switchReads {
+		answer := runDispatchCLI(t, process, 90*time.Second, "results", "--issue", key)
+		if answer.code != 0 || !strings.Contains(answer.stdout, unread) {
+			t.Fatalf("read %d of dispatch results --issue %s shows no line %q, gate unread at a head the copy holds no revision of: %s", read+1, key, unread, answer)
+		}
+		t.Logf("read %d of dispatch results --issue %s: exit 0 in %s, %d bytes", read+1, key, answer.took.Round(time.Millisecond), len(answer.stdout))
+	}
+	testwait.Until(t, "the copy to hold the row of the head the reads enrolled", func() (withOutput[bool], bool) {
+		var enrolled bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select 1 from ci_heads where repo = $1 and head_sha = $2)`,
+			copyKey.Repo, copyKey.HeadSHA).Scan(&enrolled); err != nil {
+			t.Fatalf("read whether the copy holds %s@%s: %v", copyKey.Repo, copyKey.HeadSHA, err)
+		}
+		return readWith(enrolled, process.Output), enrolled
+	})
+	process.Terminate(t)
+	process.WaitExit(t, "SIGTERM")
+
+	rows, err := rig.database.Pool.Query(t.Context(),
+		`select repo, head_sha, revision is not null, enrolled_at is not null, asked_at is not null from ci_heads`)
+	if err != nil {
+		t.Fatalf("read the copy's heads: %v", err)
+	}
+	type copiedHeadRow struct {
+		repo, sha                string
+		revised, enrolled, asked bool
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (copiedHeadRow, error) {
+		var held copiedHeadRow
+		err := row.Scan(&held.repo, &held.sha, &held.revised, &held.enrolled, &held.asked)
+		return held, err
+	})
+	if err != nil {
+		t.Fatalf("read the copy's heads: %v", err)
+	}
+	if len(heads) != 1 || heads[0] != (copiedHeadRow{repo: copyKey.Repo, sha: copyKey.HeadSHA, enrolled: true}) {
+		t.Fatalf("ci_heads holds %+v; want the one row of %s@%s, enrolled, with no revision and no ask", heads, copyKey.Repo, copyKey.HeadSHA)
+	}
+	t.Logf("ci_heads holds the one row %+v", heads[0])
+
+	if asks := readRequestKeys(t, rig); len(asks) > 0 {
+		t.Errorf("the CI store holds the read requests %q (the head's is %s), and the CI head backfill made no pass: the results read asked intake", asks, cievidence.AskKey(head))
+	}
+	if passes := process.logLines(ciHeadBackfillPassLine); len(passes) > 0 {
+		t.Errorf("the server logged %d CI head backfill passes while the test held their lease: %v", len(passes), passes)
+	}
+	if ran := process.logLines(`msg="dispatch duty: leased pass ran"`, "lease="+ciHeadBackfillLease+" "); len(ran) > 0 {
+		t.Errorf("the CI head backfill ran under its lease while the test held it: %v", ran)
+	}
+	t.Logf("the CI head backfill found its lease held %d times and made no pass", len(backfillLeaseRefusals(process)))
+}
+
+// makeCIStore makes the CI store (cievidence.BucketName) with the configuration the listener
+// opens it with (internal/cistore's Open: file storage, one replica, a TTL of 7 days), on a
+// connection of the rig's NATS admin. The test makes it itself rather than through the listener's
+// package, which no Dispatch file imports (the one-writer search).
+func makeCIStore(t *testing.T, rig *revisionsRig) {
+	t.Helper()
+	conn := testnats.Connect(t, rig.nats.AdminURL)
+	t.Cleanup(conn.Close)
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{
+		Bucket: cievidence.BucketName, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour,
+	})
+}
+
+// holdLease takes the lease name as duty.Exclusive takes a lease, a session-level advisory lock of
+// the duty package's namespace and the name's hashtext, on a connection of the test's own to the
+// server's database, and holds it until the test ends, when the connection closes. duty.LeaseHeld,
+// which reads the lock under the duty package's own namespace, must then read the lease held, so
+// the lock the test holds is that lease and no other.
+func holdLease(t *testing.T, database *store.Store, name string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("connect to hold the lease %s: %v", name, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	var taken bool
+	if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, dutyLeaseNamespace, name).Scan(&taken); err != nil || !taken {
+		t.Fatalf("take the lease %s: taken %t, %v", name, taken, err)
+	}
+	if held, err := duty.LeaseHeld(t.Context(), database.Pool, name); err != nil || !held {
+		t.Fatalf("the duty package reads the lease %s held %t (%v) once the test took it: the lock the test holds is not that lease", name, held, err)
+	}
+}
+
+// backfillLeaseRefusals is each line of the process's log that says a try of the CI head backfill
+// found its lease held by another session: duty.Exclusive's skip, which names no period when the
+// lease was refused and the period when the period was served.
+func backfillLeaseRefusals(process *dispatchProcess) []string {
+	var refused []string
+	for _, line := range process.logLines(`msg="dispatch duty: leased pass skipped"`, "lease="+ciHeadBackfillLease) {
+		if _, period := logAttributes(line)["period"]; !period {
+			refused = append(refused, line)
+		}
+	}
+	return refused
+}
+
+// readRequestKeys is each key of the CI store under ci.ask., the read requests it holds
+// (cievidence.AskKey).
+func readRequestKeys(t *testing.T, rig *revisionsRig) []string {
+	t.Helper()
+	ciStore, err := rig.admin.KeyValue(cievidence.BucketName)
+	if err != nil {
+		t.Fatalf("open the CI store %s: %v", cievidence.BucketName, err)
+	}
+	keys, err := ciStore.Keys()
+	if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+		t.Fatalf("list the keys of the CI store %s: %v", cievidence.BucketName, err)
+	}
+	t.Logf("the CI store %s holds %d keys: %q", cievidence.BucketName, len(keys), keys)
+	var asks []string
+	for _, key := range keys {
+		if strings.HasPrefix(key, "ci.ask.") {
+			asks = append(asks, key)
+		}
+	}
+	return asks
+}
+
+// switchServer is the server of this file's tests and what they read it through: the
+// running-server rig of ci_parity_e2e_test.go (revisionsRig) with its process, and the GitHub
+// stand-in's record of every request (recordedGitHub).
+type switchServer struct {
+	rig      *revisionsRig
+	process  *dispatchProcess
+	requests *recordedGitHub
+}
+
+// startSwitchServer starts the server of this file's tests: a GitHub stand-in that answers the
+// App's installation and token and, for every other request, answer (startRecordedGitHub); the
+// running-server rig of ci_parity_e2e_test.go with Dispatch's durable on the revisions stream; and
+// the server built from this checkout on it, as the Dispatch NATS user under Dispatch's grant, with
+// a throwaway App key, DISPATCH_GITHUB_API_BASE at the stand-in and the delivery reconcile every
+// second. before, where not nil, runs once the rig's NATS server and database exist and before the
+// server starts. It returns once the server's revisions reader has bound its durable.
+func startSwitchServer(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool, before func(rig *revisionsRig)) *switchServer {
+	t.Helper()
+	github, requests := startRecordedGitHub(t, answer)
+	_, pemText := githubapptest.Key(t)
+	rig := startRevisionsRig(t)
+	rig.addDurable(t, cievidence.DispatchDurable, 0)
+	if before != nil {
+		before(rig)
+	}
+	rig.startDispatch(t, cievidence.DispatchDurable, map[string]string{
+		"DISPATCH_APP_CLIENT_ID":                    "Iv1.switche2e",
+		"DISPATCH_APP_PEM_B64":                      pemText,
+		"DISPATCH_GITHUB_API_BASE":                  github,
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": time.Second.String(),
+	})
+	rig.awaitReaderLines(t, revisionsBoundLine, cievidence.DispatchDurable, 1)
+	return &switchServer{rig: rig, process: rig.process, requests: requests}
+}
+
+// storeGatedIssue makes the issue this file's tests read and answers its key: an issue of the
+// project GATE whose Verification document is switchVerification, made through the server's API,
+// and its open pull request switchPullRequest at head, stored attributed to it by the writer every
+// intake stores a head with (delivery.UpsertPullRequestHead), as read now (checked_at) under this
+// build's attribution rule, so no delivery reconcile pass reads it again from GitHub.
+func (s *switchServer) storeGatedIssue(t *testing.T, head cievidence.Head) string {
+	t.Helper()
+	repo := head.Owner + "/" + head.Repo
+	s.process.createProject(t, "GATE", "Gated by CI")
+	key, _ := s.process.createIssueIn(t, "GATE", "A change CI gates", "Ship the change once its CI passes.")
+	upload, err := json.Marshal(map[string]string{"name": "verification.md", "content": switchVerification})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(upload), http.StatusCreated)
+	attributed, checked := key, time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), s.rig.database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: switchPullRequest, HeadSHA: head.SHA, HeadRef: "gate-change", BaseRef: "main", State: "open",
+		IssueKey: &attributed, AttributionSource: "title", AttributionComplete: true, Title: key + ": A change CI gates",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, switchPullRequest), CheckedAt: &checked,
+	}); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", repo, switchPullRequest, err)
+	}
+	return key
 }
 
 // awaitReconcilePassAfter waits until the process has logged two more delivery reconcile passes
