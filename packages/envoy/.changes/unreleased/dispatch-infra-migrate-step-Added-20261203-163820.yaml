@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    Set `migrateStep: true` on `gcp:Dispatch` to run the new image's `envoy-dispatch migrate` in a Kubernetes Job before updating the app Deployment. The app then uses a 60-second `/livez` startup probe and `/readyz` to decide when to take traffic, and an apply waits up to 995 seconds for the app Deployment's rollout with the default grace period, not 2,735. Allow for the Job's Postgres connections while the previous pods still serve.
+    Set `migrateStep: true` on `gcp:Dispatch` to run the new image's `envoy-dispatch migrate` in a Kubernetes Job before updating the app Deployment. The app then uses a 60-second `/livez` startup probe and `/readyz` to decide when to take traffic, and an apply waits up to 1,800 seconds for the Job and then up to 995 seconds for the app Deployment's rollout, 2,795 seconds in all with the default grace period, not 2,735: give a consumer's apply job a deadline above that. Allow for the Job's Postgres connections while the previous pods still serve.
 time: 2026-12-03T16:38:20Z
 custom:
     Issue: INFRA-7368

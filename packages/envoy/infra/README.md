@@ -2372,10 +2372,16 @@ delete of the app Deployment keeps the provider's default timeout, and so does e
 Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
 annotation for them, so a change to them rolls no pod.
 
-A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
-job's Preview, its other work and the reserves it keeps after the apply. Nothing bounds the rest
-of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another
-operation and leave the stack's lock held.
+With `migrateStep`, the app Deployment depends on the migrate Job, so an apply that creates or
+updates the Job waits for it first, up to the Job's Create and Update timeouts of 30 minutes,
+which match its `activeDeadlineSeconds` of 1,800 seconds, and only then for the app's rollout.
+The two waits add up: 2,795 seconds with the default grace period. The Job's wait is not part of
+the app's `customTimeouts`, which would count it twice.
+
+A consumer's apply job must budget for those waits: its deadline must exceed the app's wait, with
+`migrateStep` the migrate Job's wait too, plus the job's Preview, its other work and the reserves
+it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can
+still stop Pulumi in the middle of another operation and leave the stack's lock held.
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
