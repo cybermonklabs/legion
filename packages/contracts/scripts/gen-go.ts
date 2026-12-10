@@ -525,8 +525,10 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
 // SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
-// present: the most document windows one search reads to rank its keyword-matched documents with
-// the meaning of their own windows. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
+// present: the most document vectors one search reads to rank its keyword-matched documents with
+// the meaning of their own windows. To decide which documents fit, the search counts at most one
+// window more than this of the windows the reader may see; a window the reader may not see is
+// inspected and not counted. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
 // packages/contracts so the server's budget and the tools' account of it cannot drift apart.
 const SearchOwnWindowDocumentWindows = ${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS}
 
