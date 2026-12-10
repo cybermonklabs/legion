@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -607,7 +608,7 @@ func (m *recallMeaning) embedCorpus(t *testing.T, srv *server, database *store.S
 	// leave it running while the test's database is taken down. Both this cleanup and the stop
 	// below end it, and either may run first: a cancelled context is cancelled again for
 	// nothing, and a closed channel is received from at once.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		<-stopped
 	})
