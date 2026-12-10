@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -440,14 +440,14 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 
 // privateDocumentHit is the private-node fixture's document as who's search of documents for the
 // fixture's phrase answers it, a search with its meaning half.
-func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) model.SearchResult {
+func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) displaymodel.SearchResult {
 	t.Helper()
 	target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(privateNodePhrase)
 	response := dispatchRequest(t, fixture.handler, http.MethodGet, target, nil, who)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s's search answered %d %s", who, response.Code, response.Body.String())
 	}
-	answer := decodeBody[model.SearchResponse](t, response)
+	answer := decodeBody[displaymodel.SearchResponse](t, response)
 	if answer.Degraded != "" {
 		t.Fatalf("%s's search answered degraded %q", who, answer.Degraded)
 	}
@@ -457,7 +457,7 @@ func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) mo
 		}
 	}
 	t.Fatalf("%s's search misses the document %s: %+v", who, fixture.specID, answer.Results)
-	return model.SearchResult{}
+	return displaymodel.SearchResult{}
 }
 
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget holds the own-window budget to the windows
@@ -537,7 +537,7 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	}
 
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
-	var hit *model.SearchResult
+	var hit *displaymodel.SearchResult
 	for index, result := range response.Results {
 		if result.Kind == "document" && result.ID == document.ID {
 			hit = &response.Results[index]

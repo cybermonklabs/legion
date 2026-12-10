@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listMyAnswersV2,
 		Resource: "answers", Kind: kindCollection,
 		Query:       myAnswersV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[model.MyAnswerItem]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.MyAnswerItem]{}},
 		List:        listBounds{Default: myAnswersDefaultLimit, Max: myAnswersMaxLimit},
 		OAuthScopes: v2PersonScope,
 		Refusals:    listRefusals(),

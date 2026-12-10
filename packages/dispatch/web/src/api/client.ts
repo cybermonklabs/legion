@@ -79,6 +79,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -622,8 +623,11 @@ export function isNoRoute(error: unknown): boolean {
 /** What the page itself rejects with where no build that answered offers what it asked: a request
  *  no Dispatch process that answered had a route for, once its no-route attempts are spent
  *  (`answered`), and a page read of an issue's comments, messages or asks that a build from before
- *  the pages answered with the route's bare list, as one does while a release rolls out. Built
- *  here alone, and recognised by `isNotOfferedYet`. */
+ *  the pages answered with the route's bare list, as one does while a release rolls out. A page of
+ *  the issue list (`listIssuePage`) rejects the same way: this server and the release before it
+ *  answer a request that names `limit` with the page object, so a bare list there is a wrong
+ *  answer, which a caller would otherwise read as every issue. Built here alone, and recognised by
+ *  `isNotOfferedYet`. */
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
@@ -1564,6 +1568,18 @@ export class DispatchApiClient {
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
     const answer = await this.read("/api/v1/issues", {}, query);
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
+  }
+  /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
+   *  count of every issue the filters match, which a table read in pages shows while its whole
+   *  read is out.
+   *  A server answers a request that names `limit` with the page object alone, and the read
+   *  rejects a bare list (`notOfferedYetError`). */
+  async listIssuePage(
+    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
+  ): Promise<IssueSummaryPage> {
+    const answer = await this.read("/api/v1/issues", {}, query);
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
   }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to
@@ -2604,8 +2620,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
   }
 
-  /** `GET /api/v1/credential-grants?approver=me`: every live grant of the viewer's sessions,
-   *  automatic or approved, and every grant the viewer approved. */
+  /** `GET /api/v1/credential-grants?approver=me`: the live grants whose recorded approver is the
+   *  viewer or a group that lists them, and those of the sessions that act for the viewer now. */
   getCredentialGrants() {
     return this.read("/api/v1/credential-grants", {}, { approver: "me" });
   }

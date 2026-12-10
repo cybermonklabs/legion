@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,7 +49,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	const pages = 16
 	serving := make([]*socketClient, pages)
 	for i := range serving {
-		serving[i] = rig.dial(t, asUser("alice"))
+		serving[i] = rig.dialBuild(t, "dev", asUser("alice"))
 	}
 
 	type pageRun struct {
@@ -64,7 +65,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	defer waitReturned()
 	pagesCtx, cancelPages := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancelPages()
 		testwait.Returns(t, "every page's dialing goroutine to return once the pages were cancelled", workers.Wait)
 	})
@@ -85,7 +86,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 					last = true
 				default:
 				}
-				conn, release, err := dialLiveSocketAsAlice(pagesCtx, rig.url)
+				conn, release, err := dialLiveSocketAsAlice(pagesCtx, liveSocketOfBuild(rig, "dev"))
 				run.opened++
 				if run.opened == 1 {
 					dialed <- struct{}{}
@@ -208,7 +209,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	conn := dialShutdownAgentStream(t, hold.URL())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
 	// Keep one agent view on each of two sockets, so the warning has to count both.
-	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	for _, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
 		client.agentFrame(t, "agent", agentEventResponder)
@@ -259,7 +260,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", agentEventResponder)
 
@@ -333,7 +334,7 @@ func dialShutdownAgentStream(t *testing.T, url string) *natsgo.Conn {
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 	}
-	t.Cleanup(conn.Close)
+	testcleanup.Add(t, conn.Close)
 	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
 	return conn
 }
