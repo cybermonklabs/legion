@@ -53,7 +53,6 @@ REPO = Path.cwd().resolve()
 # private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
 # test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
 
 @dataclass(frozen=True)
@@ -1278,8 +1277,9 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
         held = []
         for path, job_id, action, run in found:
             restored_key, restored_paths = str(run.get("key", "")).rstrip(), path_lines(run.get("path", ""))
-            if any(INPUT_READ.search(body) for text in (restored_key, str(run.get("path", "")))
-                   for body in EXPRESSION.findall(text)):
+            if any(INPUT_READ.search(QUOTED_STRING.sub(" ", body))
+                   for text in (restored_key, str(run.get("path", "")))
+                   for body in quote_aware_expressions(text)):
                 problems.append(error(path, f"job {job_id} restores cache family {family} through action {action} "
                                             f"under key `{restored_key}` into {', '.join(restored_paths) or '(no path)'}, "
                                             f"a key or a path that still reads an input of the action: this check "
@@ -1876,8 +1876,12 @@ RESULTS_WHY = {
           f"workflow, and no step joins the tailnet ({TAILNET_ACTION}) or writes results to Dispatch through the "
           f"secrets broker ({RESULTS_ACTION})"),
 }
-# The contexts rules (d) and (q) look for in a GitHub expression (EXPRESSION): vars and secrets, in
-# any case. A name inside a quote, or after a dot (steps.secrets), is no context.
+# How rule 14's key/path scan and rules 19 (d) and (q) read a GitHub expression
+# (quote_aware_expressions): it ends at the first `}}` outside a single-quoted string
+# (QUOTED_STRING), and a quoted string reads no context. They look for inputs, vars and secrets
+# in any case. A name inside a quote, or after a dot (steps.secrets), is no context.
+EXPRESSION_OPEN = "${{"
+QUOTED_STRING = re.compile(STRING)
 VARS_CONTEXT = re.compile(r"(?<![\w.'\"-])vars(?![\w-])", re.I)
 SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
 
@@ -1917,6 +1921,22 @@ def strings_of(node, path: tuple = ()):
         yield path, node
 
 
+def quote_aware_expressions(text: str):
+    """Each `${{ … }}` expression of a string, as GitHub reads it: it ends at the first `}}` outside
+    a single-quoted string (actions/runner's TemplateReader), so a `}}` inside quotes ends nothing.
+    An expression with no end runs to the end of the string.
+    The cursor only advances, keeping the scan linear even for incomplete workflow text."""
+    start = text.find(EXPRESSION_OPEN)
+    while start != -1:
+        position, inside = start + len(EXPRESSION_OPEN), False
+        while position < len(text) and (inside or not text.startswith("}}", position)):
+            if text[position] == "'":
+                inside = not inside
+            position += 1
+        yield text[start + len(EXPRESSION_OPEN):position]
+        start = text.find(EXPRESSION_OPEN, position + 2)
+
+
 def results_place(file: str, document: dict, path: tuple) -> str:
     """Where a string of one of rule 19's two files (file, parsed as document) stands, for a
     message, given the keys and indexes that lead to it (path): its job and step, when it is in
@@ -1938,25 +1958,30 @@ def results_place(file: str, document: dict, path: tuple) -> str:
 def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
     """How a step saves a cache, or None where it saves none: actions/cache, whose post step
     saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
-    saves the Go caches; and a local action whose steps save one, at any depth. A local action
-    this rule cannot read may save one, so it is named as one."""
-    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
+    saves the Go caches; and a local action whose steps save one, at any depth. A remote action is
+    read as action_of names it, its owner and repository in any case, as GitHub reads them; a local
+    action's path keeps its case, since the runner reads it from the checkout's file system. A
+    local action this rule cannot read may save one, so it is named as one."""
+    uses, action = str(step.get("uses", "")), action_of(step)
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     if action in ("actions/cache", "actions/cache/save"):
         return action if action.endswith("/save") else f"{action}, whose post step saves"
     if action == "actions/setup-go":
         return None if spelt(given.get("cache", True)) == "false" else "actions/setup-go, whose cache input is not false"
-    if not str(step.get("uses", "")).startswith("./") or action in seen:
+    if not uses.startswith("./"):
         return None
-    document = next((load_repository_yaml(REPO / action / name) for name in ("action.yml", "action.yaml")
-                     if (REPO / action / name).is_file()), None)
+    local = clean_dir(uses.split("@")[0])
+    if local in seen:
+        return None
+    document = next((load_repository_yaml(REPO / local / name) for name in ("action.yml", "action.yaml")
+                     if (REPO / local / name).is_file()), None)
     if document is None:
-        return f"./{action}, which this rule cannot read, so it may save one"
+        return f"./{local}, which this rule cannot read, so it may save one"
     runs = document.get("runs") if isinstance(document, dict) else None
     for inner in results_steps(runs if isinstance(runs, dict) else {}):
-        found = cache_save(inner, seen | {action})
+        found = cache_save(inner, seen | {local})
         if found:
-            return f"./{action}, whose step {step_label(inner)} saves one: {found}"
+            return f"./{local}, whose step {step_label(inner)} saves one: {found}"
     return None
 
 
@@ -2033,16 +2058,19 @@ def same(value, wanted) -> bool:
 
 def check_private_inputs(file: str, document: dict, refuse) -> None:
     """Rules (d) and (q) over one of rule 19's two files (file, parsed as document): no expression
-    of it, an `if:` read whole, reads the vars context or the secrets context; no `permissions:` of
-    the file or of a job grants `id-token: write`, by that key or as write-all; and no step uses
+    of it, each read whole as quote_aware_expressions reads it, and an `if:` read whole, reads the
+    vars context or the secrets context outside a quoted string; no `permissions:` of the file or
+    of a job grants `id-token: write`, by that key or as write-all; and no step uses
     TAILNET_ACTION or RESULTS_ACTION."""
     for path, text in strings_of(document):
         # An if: is an expression whole where it holds no ${{ }}.
-        expressions = EXPRESSION.findall(text) or ([text] if path[-1:] == ("if",) else [])
+        expressions = list(quote_aware_expressions(text)) or ([text] if path[-1:] == ("if",) else [])
         for expression in dict.fromkeys(squash(e) for e in expressions):
-            if VARS_CONTEXT.search(expression):
+            # A quoted string reads no context, so its text is blanked before the contexts are read.
+            read = QUOTED_STRING.sub(" ", expression)
+            if VARS_CONTEXT.search(read):
                 refuse("d", results_place(file, document, path), f"reads the vars context in `{expression}`", file)
-            if SECRETS_CONTEXT.search(expression):
+            if SECRETS_CONTEXT.search(read):
                 refuse("q", results_place(file, document, path), f"reads the secrets context in `{expression}`",
                        file)
 
