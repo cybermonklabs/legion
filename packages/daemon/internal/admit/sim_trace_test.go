@@ -167,8 +167,9 @@ func traceSteps() []traceStep {
 		name: "a person approves the spec, the P0 root's design gate opens and its filed child holds it",
 		at:   traceAt(4),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			// A live approval must name its person to open the gate.
 			applyFact(t, pool, admission, "the-gate-opens", intake.DispatchArtifact{Key: traceRootP0,
-				ArtifactID: traceSpec, Kind: intake.DispatchArtifactApproved, Version: 1,
+				ArtifactID: traceSpec, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice,
 				Mark: record.EventMark{Seq: 4, At: traceAt(4)}})
 		},
 		holds: []string{traceRootPhases, traceRootLink},
