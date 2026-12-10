@@ -439,6 +439,15 @@ function isSyncStatusFrame(message: string | Buffer): boolean {
   }
 }
 
+/** A page's document transport, as `documentTransport` hands it to a row. */
+export interface DocumentTransport {
+  hold: () => void;
+  holdServerFrames: () => void;
+  release: () => Promise<void>;
+  releaseServerFrames: () => Promise<void>;
+  sever: () => Promise<void>;
+}
+
 /**
  * Proxies the document transport so a test owns its connections. `sever()` closes the ones it
  * made, the way a network blip or a server restart does, and the client reconnects. With
@@ -447,19 +456,21 @@ function isSyncStatusFrame(message: string | Buffer): boolean {
  * the top of the margin, which is the state the link's hold exists for, and a reconnect after
  * `sever()` waits. `release()` connects what is held and anything that arrives afterwards.
  * `holdServerFrames()` holds only tag-8 server acknowledgements on connected routes, while still
- * applying each client update to the server. Install it before the page's first navigation: only
- * sockets opened afterwards are routed, and Playwright has no fallthrough for WebSocket routes.
+ * applying each client update to the server. `tap` sees each frame the page sends (`"out"`), a
+ * held one when the page sends it, and each frame the server sends the page (`"in"`), before any
+ * hold of it. Install it before the page's first navigation: only sockets opened afterwards are
+ * routed, and Playwright has no fallthrough for WebSocket routes.
  */
 export async function documentTransport(
   page: Page,
-  { holding = false }: { holding?: boolean } = {}
-): Promise<{
-  hold: () => void;
-  holdServerFrames: () => void;
-  release: () => Promise<void>;
-  releaseServerFrames: () => Promise<void>;
-  sever: () => Promise<void>;
-}> {
+  {
+    holding = false,
+    tap,
+  }: {
+    holding?: boolean;
+    tap?: (direction: "in" | "out", message: string | Buffer) => void;
+  } = {}
+): Promise<DocumentTransport> {
   const connects: (() => void)[] = [];
   const heldServerFrames: { message: string | Buffer; route: WebSocketRoute }[] = [];
   const live: WebSocketRoute[] = [];
@@ -469,6 +480,7 @@ export async function documentTransport(
     const server = route.connectToServer();
     live.push(route);
     server.onMessage((message) => {
+      tap?.("in", message);
       if (holdingServerFrames && isSyncStatusFrame(message)) {
         heldServerFrames.push({ message, route });
         return;
@@ -479,7 +491,14 @@ export async function documentTransport(
   };
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
     if (releasing) {
-      connect(route);
+      const server = connect(route);
+      // Without a handler of its own the route forwards the page's frames itself, unseen.
+      if (tap !== undefined) {
+        route.onMessage((message) => {
+          tap("out", message);
+          server.send(message);
+        });
+      }
       return;
     }
     // The page's sync messages are buffered rather than dropped: the provider sends its first
@@ -487,6 +506,7 @@ export async function documentTransport(
     let server: WebSocketRoute | undefined;
     const pending: (string | Buffer)[] = [];
     route.onMessage((message) => {
+      tap?.("out", message);
       if (server === undefined) {
         pending.push(message);
         return;
