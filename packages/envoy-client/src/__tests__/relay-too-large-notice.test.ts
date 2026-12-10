@@ -7,7 +7,7 @@ import { renderInbound } from "../delivery";
  * The session's side of the relay's notice of a message too large to relay: the listener sends a
  * session an envelope of the shared schema, of source envoy, in place of a frame NATS refuses for
  * its size, so every plugin reads it as it reads any message. packages/envoy's
- * TestTheTooLargeNoticeFixtureIsTheBuildersOwn (cmd/listener/relay_too_large_test.go) records the
+ * TestTheTooLargeNoticeFixtureIsTheBuildersOwn (cmd/listener/relay_too_large_fixture_test.go) records the
  * relay builder's own notices of one fixed GitHub event in
  * packages/contracts/fixtures/relay-too-large-notice.json, in the full form and the bare one, each
  * beside what a reader checks it by, taken from the message the notice stands for and not from the

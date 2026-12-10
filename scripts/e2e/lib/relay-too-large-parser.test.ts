@@ -3,7 +3,46 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import * as relay from "./relay-too-large-parser";
+import {
+  type Answered,
+  type ClientFacts,
+  checkDiscoveryAgreement,
+  type Discovered,
+  type IndependentDiscovery,
+  type ProbeFacts,
+  probeAnswerFailures,
+  probeLadderFailures,
+  sharedLogFailures,
+  transcriptFailures,
+} from "./relay-too-large-criteria";
+import { loadFixtureSet } from "./relay-too-large-fixtures";
+import {
+  answerFacts,
+  type HealthzKind,
+  healthzHealthy,
+  type Label,
+  LEGACY_WARN,
+  NOTICE_SUMMARY,
+  NOTICE_WARN,
+  parseConsumerInfo,
+  parseHealthz,
+  parseHttpResponse,
+  parseNatsdLog,
+  parseNatsdVarz,
+  parsePortFile,
+  parseServeBanner,
+  parseSessions,
+  parseSharedListenerLog,
+  parseStoredPublish,
+  parseStreamGet,
+  parseTranscript,
+  type TranscriptReading,
+  type TranscriptTargets,
+} from "./relay-too-large-formats";
+import { judgeRun } from "./relay-too-large-judge";
+import { mutationExpect, mutationOutcome } from "./relay-too-large-mutation";
+import { MUTATIONS } from "./relay-too-large-mutations";
+import { checkFixtures } from "./relay-too-large-parser";
 
 // The proof parser of relay-too-large-sessions.sh over the committed fixtures of every output it
 // reads (scripts/e2e/testdata/relay-too-large/, whose manifest.json names each one's source and
@@ -15,7 +54,7 @@ const fixtures = join(import.meta.dir, "..", "testdata", "relay-too-large");
 const parser = join(import.meta.dir, "relay-too-large-parser.ts");
 const driver = join(import.meta.dir, "..", "relay-too-large-sessions.sh");
 const scratch = temporaryDirectory("relay-too-large-parser-test");
-const files = relay.loadFixtureSet(fixtures);
+const files = loadFixtureSet(fixtures);
 
 function fixture(name: string): string {
   const text = files.get(name);
@@ -27,7 +66,7 @@ const manifest = JSON.parse(fixture("manifest.json"));
 const expected = (key: string): unknown => manifest.expected[key];
 const head = manifest.sides.head;
 
-function targets(side: "head" | "baseline", label: relay.Label): relay.TranscriptTargets {
+function targets(side: "head" | "baseline", label: Label): TranscriptTargets {
   const facts = manifest.sides[side].clients[label];
   return {
     eventId: facts.injectEventId,
@@ -39,16 +78,16 @@ function targets(side: "head" | "baseline", label: relay.Label): relay.Transcrip
   };
 }
 
-function facts(side: "head" | "baseline", label: relay.Label): relay.ClientFacts {
+function facts(side: "head" | "baseline", label: Label): ClientFacts {
   return { label, ...manifest.sides[side].clients[label] };
 }
 
 describe("the fixture check", () => {
   test("accepts the head's fixtures, rejects the baseline's and catches every mutation", () => {
-    const check = relay.checkFixtures(fixtures);
+    const check = checkFixtures(fixtures);
     expect(check.failures).toEqual([]);
     const caught = check.lines.filter((line) => line.startsWith("caught "));
-    expect(caught).toHaveLength(relay.MUTATIONS.length);
+    expect(caught).toHaveLength(MUTATIONS.length);
     const rejection = check.lines.filter((line) => line.startsWith("baseline rejected: "));
     for (const reason of [
       "pi transcript holds 0 notice records",
@@ -65,41 +104,41 @@ describe("the fixture check", () => {
 describe("each reader reads its fixtures as manifest.json expects", () => {
   test("the serve banners, port files, natsd logs and GET /v1/sessions", () => {
     for (const name of ["serve-banner-head.txt", "serve-banner-baseline.txt"]) {
-      expect<unknown>(relay.parseServeBanner(fixture(name))).toEqual(expected(name));
+      expect<unknown>(parseServeBanner(fixture(name))).toEqual(expected(name));
     }
     for (const side of ["head", "baseline"]) {
       for (const label of ["keep-listener-shared", "keep-dispatch"]) {
         const name = `ports/${label}-${side}.port`;
-        expect<unknown>(relay.parsePortFile(fixture(name))).toBe(expected(name));
+        expect<unknown>(parsePortFile(fixture(name))).toBe(expected(name));
       }
       const log = `natsd-ports-${side}.log`;
-      expect<unknown>(relay.parseNatsdLog(fixture(log))).toEqual(expected(log));
+      expect<unknown>(parseNatsdLog(fixture(log))).toEqual(expected(log));
       const sessions = `sessions-${side}.body`;
-      expect<unknown>(relay.parseSessions(fixture(sessions))).toEqual(expected(sessions));
+      expect<unknown>(parseSessions(fixture(sessions))).toEqual(expected(sessions));
     }
   });
 
   test("natsd's /varz and the three /healthz bodies", () => {
-    expect<unknown>(relay.parseNatsdVarz(fixture("natsd-varz.body"))).toEqual(
+    expect<unknown>(parseNatsdVarz(fixture("natsd-varz.body"))).toEqual(
       expected("natsd-varz.body")
     );
-    const bodies: [string, relay.HealthzKind][] = [
+    const bodies: [string, HealthzKind][] = [
       ["listener-healthz.body", "listener"],
       ["dispatch-healthz.body", "dispatch"],
       ["natsd-healthz.body", "natsd"],
     ];
     for (const [name, kind] of bodies) {
-      const health = relay.parseHealthz(kind, fixture(name));
+      const health = parseHealthz(kind, fixture(name));
       expect<unknown>(health).toEqual(expected(name));
-      expect(relay.healthzHealthy(health)).toBe(true);
+      expect(healthzHealthy(health)).toBe(true);
     }
   });
 
   test("natscli's acknowledgement, on stderr or on stdout", () => {
     const stderr = fixture("stored-publish.stderr");
     expect(fixture("stored-publish.stdout")).toBe("");
-    expect<unknown>(relay.parseStoredPublish("", stderr)).toEqual(expected("stored-publish"));
-    expect<unknown>(relay.parseStoredPublish(stderr, "")).toEqual(expected("stored-publish"));
+    expect<unknown>(parseStoredPublish("", stderr)).toEqual(expected("stored-publish"));
+    expect<unknown>(parseStoredPublish(stderr, "")).toEqual(expected("stored-publish"));
   });
 
   test("the HTTP answers", () => {
@@ -111,37 +150,37 @@ describe("each reader reads its fixtures as manifest.json expects", () => {
       "baseline-admitted",
     ];
     for (const stem of stems) {
-      const answer = relay.parseHttpResponse(fixture(`${stem}.headers`), fixture(`${stem}.body`));
-      expect<unknown>(relay.answerFacts(answer)).toEqual(expected(stem));
+      const answer = parseHttpResponse(fixture(`${stem}.headers`), fixture(`${stem}.body`));
+      expect<unknown>(answerFacts(answer)).toEqual(expected(stem));
     }
   });
 
   test("the consumer infos and the stream's copy of the later message", () => {
     for (const name of ["consumer-before.json", "consumer-after.json"]) {
-      expect<unknown>(relay.parseConsumerInfo(fixture(name))).toEqual(expected(name));
+      expect<unknown>(parseConsumerInfo(fixture(name))).toEqual(expected(name));
     }
-    const stored = relay.parseStreamGet(fixture("later-stored.json"));
+    const stored = parseStreamGet(fixture("later-stored.json"));
     expect<unknown>(stored).toEqual(expected("later-stored.json"));
   });
 
   test("both clients' transcripts, which hold records the check does not count", () => {
-    const transcripts: [string, "head" | "baseline", relay.Label][] = [
+    const transcripts: [string, "head" | "baseline", Label][] = [
       ["pi-notice.jsonl", "head", "pi"],
       ["claude-notice.jsonl", "head", "cc"],
       ["pi-baseline.jsonl", "baseline", "pi"],
       ["claude-baseline.jsonl", "baseline", "cc"],
     ];
     for (const [name, side, label] of transcripts) {
-      const reading = relay.parseTranscript(label, fixture(name), targets(side, label));
+      const reading = parseTranscript(label, fixture(name), targets(side, label));
       expect<unknown>(reading).toEqual(expected(name));
     }
     // The Claude Code record that is no conversation entry quotes the notice's first words.
-    expect(fixture("claude-notice.jsonl").split("\n")[1]).toContain(relay.NOTICE_SUMMARY);
+    expect(fixture("claude-notice.jsonl").split("\n")[1]).toContain(NOTICE_SUMMARY);
   });
 
   test("listener shared's logs", () => {
     for (const name of ["shared-head.log", "shared-baseline.log"]) {
-      expect<unknown>(relay.parseSharedListenerLog(fixture(name))).toEqual(expected(name));
+      expect<unknown>(parseSharedListenerLog(fixture(name))).toEqual(expected(name));
     }
   });
 });
@@ -158,59 +197,59 @@ describe("each reader refuses what is not its format", () => {
     ["059829\n", "the port file holds '059829', not one decimal port"],
   ];
   test.each(portFiles)("the port file %p", (text, message) => {
-    expect(() => relay.parsePortFile(text)).toThrow(message);
+    expect(() => parsePortFile(text)).toThrow(message);
   });
 
   test("the port file at the ends of its range", () => {
-    expect(relay.parsePortFile("1\n")).toBe(1);
-    expect(relay.parsePortFile("65535\n")).toBe(65535);
+    expect(parsePortFile("1\n")).toBe(1);
+    expect(parsePortFile("65535\n")).toBe(65535);
   });
 
   test("the serve banner", () => {
     const banner = fixture("serve-banner-head.txt");
     const unserved = banner.split("\n").slice(0, -2).join("\n");
-    expect(() => relay.parseServeBanner("")).toThrow("holds 0 lines '== serve', not one");
-    expect(() => relay.parseServeBanner(unserved)).toThrow("has no serving line");
-    expect(() => relay.parseServeBanner(`${banner}${banner}`)).toThrow("holds 2 lines '== serve'");
+    expect(() => parseServeBanner("")).toThrow("holds 0 lines '== serve', not one");
+    expect(() => parseServeBanner(unserved)).toThrow("has no serving line");
+    expect(() => parseServeBanner(`${banner}${banner}`)).toThrow("holds 2 lines '== serve'");
   });
 
   test("natsd's log", () => {
-    expect(() => relay.parseNatsdLog("")).toThrow("natsd's log reports no client port");
+    expect(() => parseNatsdLog("")).toThrow("natsd's log reports no client port");
     const client = "[1] [INF] Listening for client connections on 127.0.0.1:4222\n";
-    expect(() => relay.parseNatsdLog(client)).toThrow("natsd's log reports no monitor port");
+    expect(() => parseNatsdLog(client)).toThrow("natsd's log reports no monitor port");
   });
 
   test("an HTTP answer", () => {
     const ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
     const short = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n";
-    expect(relay.parseHttpResponse(ok, "{}")).toEqual({ status: 200, body: {}, refusal: null });
-    expect(() => relay.parseHttpResponse("HTTP/1.1 200 OK\r\n", "{}")).toThrow("empty line");
-    expect(() => relay.parseHttpResponse("200 OK\r\n\r\n", "{}")).toThrow("no HTTP status line");
-    expect(() => relay.parseHttpResponse(short, "{}")).toThrow("Content-Length says 3");
-    expect(() => relay.parseHttpResponse(ok, "{")).toThrow("the body is not JSON");
-    expect(() => relay.parseHttpResponse(ok, "[]")).toThrow("the body is not a JSON object");
-    expect(() => relay.parseHttpResponse(ok, '{"error":1}')).toThrow("error is not a string");
-    const other = relay.parseHttpResponse(ok, '{"error":"refused"}');
+    expect(parseHttpResponse(ok, "{}")).toEqual({ status: 200, body: {}, refusal: null });
+    expect(() => parseHttpResponse("HTTP/1.1 200 OK\r\n", "{}")).toThrow("empty line");
+    expect(() => parseHttpResponse("200 OK\r\n\r\n", "{}")).toThrow("no HTTP status line");
+    expect(() => parseHttpResponse(short, "{}")).toThrow("Content-Length says 3");
+    expect(() => parseHttpResponse(ok, "{")).toThrow("the body is not JSON");
+    expect(() => parseHttpResponse(ok, "[]")).toThrow("the body is not a JSON object");
+    expect(() => parseHttpResponse(ok, '{"error":1}')).toThrow("error is not a string");
+    const other = parseHttpResponse(ok, '{"error":"refused"}');
     expect(other.refusal).toEqual({ kind: "other", text: "refused" });
   });
 
   test("natscli's acknowledgement", () => {
     const line = "03:15:27 Stored in Stream: ENVOY_NOTIFICATIONS Sequence: 6\n";
-    expect(() => relay.parseStoredPublish("", "")).toThrow("printed no 'Stored in Stream");
-    expect(() => relay.parseStoredPublish(line, line)).toThrow("printed 2 'Stored in Stream'");
+    expect(() => parseStoredPublish("", "")).toThrow("printed no 'Stored in Stream");
+    expect(() => parseStoredPublish(line, line)).toThrow("printed 2 'Stored in Stream'");
     const bad = "Stored in Stream: ENVOY.NOTIFICATIONS Sequence: 6";
-    expect(() => relay.parseStoredPublish(bad, "")).toThrow("is no stream name");
-    expect(relay.parseStoredPublish(line.replace("\n", "\r\n"), "").seq).toBe(6);
+    expect(() => parseStoredPublish(bad, "")).toThrow("is no stream name");
+    expect(parseStoredPublish(line.replace("\n", "\r\n"), "").seq).toBe(6);
   });
 
   test("consumer info, the stream's copy, GET /v1/sessions and the /healthz bodies", () => {
-    expect(() => relay.parseConsumerInfo("{}")).toThrow("the consumer info's ack_floor");
-    expect(() => relay.parseStreamGet('{"data":"%%"}')).toThrow("data is not base64");
-    expect(() => relay.parseSessions("{}")).toThrow("GET /v1/sessions is not a JSON array");
-    expect(() => relay.parseSessions('[{"delivery":"consumer"}]')).toThrow("has no session_id");
+    expect(() => parseConsumerInfo("{}")).toThrow("the consumer info's ack_floor");
+    expect(() => parseStreamGet('{"data":"%%"}')).toThrow("data is not base64");
+    expect(() => parseSessions("{}")).toThrow("GET /v1/sessions is not a JSON array");
+    expect(() => parseSessions('[{"delivery":"consumer"}]')).toThrow("has no session_id");
     const dispatch = '{"ok":true}';
-    expect(() => relay.parseHealthz("dispatch", dispatch)).toThrow("has no nats");
-    expect(relay.healthzHealthy({ kind: "listener", status: "starting" })).toBe(false);
+    expect(() => parseHealthz("dispatch", dispatch)).toThrow("has no nats");
+    expect(healthzHealthy({ kind: "listener", status: "starting" })).toBe(false);
   });
 
   test("a transcript: a line that is not JSON, a line not yet ended, and what it counts", () => {
@@ -224,7 +263,7 @@ describe("each reader refuses what is not its format", () => {
       isMeta: true,
       message: { role: "user", content: target.probeLine },
     });
-    const reading = relay.parseTranscript("cc", `${queued}\n${meta}\n{"type":`, target);
+    const reading = parseTranscript("cc", `${queued}\n${meta}\n{"type":`, target);
     expect(reading).toEqual({
       lines: 2,
       conversation: 1,
@@ -235,32 +274,32 @@ describe("each reader refuses what is not its format", () => {
       probe: [],
     });
     const malformed = "line 2 of the pi transcript is not JSON";
-    expect(() => relay.parseTranscript("pi", "{}\nnot json\n", target)).toThrow(malformed);
+    expect(() => parseTranscript("pi", "{}\nnot json\n", target)).toThrow(malformed);
   });
 
   test("listener shared's log", () => {
     const line = fixture("shared-head.log").split("\n")[1];
     const quiet = `${line.replace('"level":"WARN"', '"level":"INFO"')}\n`;
-    expect(() => relay.parseSharedListenerLog(quiet)).toThrow("at level INFO");
+    expect(() => parseSharedListenerLog(quiet)).toThrow("at level INFO");
     const nameless = `${line.replace('"session_id"', '"session"')}\n`;
-    expect(() => relay.parseSharedListenerLog(nameless)).toThrow("has no session_id");
-    expect(relay.NOTICE_WARN).not.toBe(relay.LEGACY_WARN);
+    expect(() => parseSharedListenerLog(nameless)).toThrow("has no session_id");
+    expect(NOTICE_WARN).not.toBe(LEGACY_WARN);
   });
 });
 
 describe("the criteria", () => {
-  const physical: relay.Answered = {
+  const physical: Answered = {
     status: 413,
     refusal: { kind: "physical", bytes: 1048736, maxPayload: 1048576 },
   };
-  const relayed: relay.Answered = {
+  const relayed: Answered = {
     status: 413,
     refusal: { kind: "relay", bytes: 1048417, frame: 1048737, maxPayload: 1048576 },
   };
-  const first: relay.ProbeFacts = head.probes.first;
-  const second: relay.ProbeFacts = { ...head.probes.last, index: 1 };
-  const ladder = (answers: relay.Answered[]) => {
-    return relay.probeLadderFailures("pi", [first, second], answers, 1048576, 160);
+  const first: ProbeFacts = head.probes.first;
+  const second: ProbeFacts = { ...head.probes.last, index: 1 };
+  const ladder = (answers: Answered[]) => {
+    return probeLadderFailures("pi", [first, second], answers, 1048576, 160);
   };
 
   test("a probe ladder from a 413 with no relay frame to one that names it passes", () => {
@@ -268,36 +307,33 @@ describe("the criteria", () => {
   });
 
   test("a probe ladder that stops at a 200, ends without a relay frame, or goes on fails", () => {
-    const admitted: relay.Answered = { status: 200, refusal: null };
+    const admitted: Answered = { status: 200, refusal: null };
     const stopped = ladder([physical, admitted]).join("\n");
     expect(stopped).toContain("pi/probe-08 (1048417 bytes) was answered 200, not 413");
     const short = ladder([physical, physical]).join("\n");
     expect(short).toContain("is the last probe, and its 413 names no relay frame");
-    const on = relay.probeAnswerFailures(first, relayed, "middle", 1048576).join("\n");
+    const on = probeAnswerFailures(first, relayed, "middle", 1048576).join("\n");
     expect(on).toContain("naming a relay frame, and more probes followed it");
-    const none = relay.probeLadderFailures("pi", [], [], 1048576, 20);
+    const none = probeLadderFailures("pi", [], [], 1048576, 20);
     expect(none).toEqual(["pi: no probe of step 3 was sent"]);
-    const skipped = relay.probeLadderFailures("pi", [first, head.probes.last], [], 1048576, 160);
+    const skipped = probeLadderFailures("pi", [first, head.probes.last], [], 1048576, 160);
     expect(skipped).toEqual([
       "pi/probe-08 is probe 8, where the ladder's probe 1 stands",
       "pi/probe-08 is 1048417 bytes, where 8 steps of 160 below pi/probe-00's 1048577 make 1047297",
     ]);
   });
 
-  const transcripts: [relay.Label, string][] = [
+  const transcripts: [Label, string][] = [
     ["pi", "pi-notice.jsonl"],
     ["cc", "claude-notice.jsonl"],
   ];
   test.each(transcripts)("%s: the notice and later message in one record fail", (label, file) => {
     const target = targets("head", label);
     const lines = fixture(file).trimEnd().split("\n");
-    lines[0] = lines[0].replace(
-      relay.NOTICE_SUMMARY,
-      `${target.laterText} ${relay.NOTICE_SUMMARY}`
-    );
+    lines[0] = lines[0].replace(NOTICE_SUMMARY, `${target.laterText} ${NOTICE_SUMMARY}`);
     lines.splice(2, 1);
-    const reading = relay.parseTranscript(label, `${lines.join("\n")}\n`, target);
-    expect(relay.transcriptFailures(facts("head", label), reading)).toEqual([
+    const reading = parseTranscript(label, `${lines.join("\n")}\n`, target);
+    expect(transcriptFailures(facts("head", label), reading)).toEqual([
       `${label} transcript's notice (line 1) does not come before its later message (line 1)`,
     ]);
   });
@@ -305,13 +341,13 @@ describe("the criteria", () => {
   // The captured notice record with the injection's event id, topic or size made the start of a
   // longer one wherever the record names it: its summary still begins as a notice's does, and it
   // is no notice of the injection.
-  type RunOn = (target: relay.TranscriptTargets) => [string, string];
+  type RunOn = (target: TranscriptTargets) => [string, string];
   const longer: [string, RunOn][] = [
     ["event id", (target) => [target.eventId, `${target.eventId}0`]],
     ["topic", (target) => [target.topic, `${target.topic}.0`]],
     ["size", (target) => [String(target.size), `${target.size}0`]],
   ];
-  const runOn: [relay.Label, string, string, RunOn][] = [];
+  const runOn: [Label, string, string, RunOn][] = [];
   for (const [label, file] of transcripts) {
     for (const [what, values] of longer) runOn.push([label, what, file, values]);
   }
@@ -320,17 +356,17 @@ describe("the criteria", () => {
     const [value, runsOn] = values(target);
     const injection = `${target.eventId} on ${target.topic}, ${target.size} bytes`;
     const lines = fixture(file).trimEnd().split("\n");
-    expect(lines[0]).toContain(`${relay.NOTICE_SUMMARY} ${injection}`);
+    expect(lines[0]).toContain(`${NOTICE_SUMMARY} ${injection}`);
     lines[0] = lines[0].split(value).join(runsOn);
-    const reading = relay.parseTranscript(label, `${lines.join("\n")}\n`, target);
-    const whole = expected(file) as relay.TranscriptReading;
+    const reading = parseTranscript(label, `${lines.join("\n")}\n`, target);
+    const whole = expected(file) as TranscriptReading;
     expect(whole.notice).toEqual([1]);
     expect(reading).toEqual({ ...whole, notice: [] });
     const who = `${label} transcript`;
     const named = `${target.eventId} on ${target.topic} of ${target.size} bytes`;
-    expect(relay.transcriptFailures(facts("head", label), reading)).toEqual([
+    expect(transcriptFailures(facts("head", label), reading)).toEqual([
       `${who} holds 0 notice records naming ${target.eventId}, not one`,
-      `${who} holds 1 records reading "${relay.NOTICE_SUMMARY}" that name no ${named}`,
+      `${who} holds 1 records reading "${NOTICE_SUMMARY}" that name no ${named}`,
     ]);
   });
 
@@ -339,8 +375,8 @@ describe("the criteria", () => {
     const lines = fixture(file).trimEnd().split("\n");
     lines[2] = lines[2].replace(target.laterText, `${target.laterText} ${target.calibrationLine}`);
     lines.splice(3, 1);
-    const reading = relay.parseTranscript(label, `${lines.join("\n")}\n`, target);
-    expect(relay.transcriptFailures(facts("head", label), reading)).toEqual([
+    const reading = parseTranscript(label, `${lines.join("\n")}\n`, target);
+    expect(transcriptFailures(facts("head", label), reading)).toEqual([
       `${label} transcript's calibration (line 3) does not come after its later message (line 3)`,
     ]);
   });
@@ -348,43 +384,43 @@ describe("the criteria", () => {
   test("a transcript or a log with what main writes fails, naming it", () => {
     const pi = facts("baseline", "pi");
     const transcript = fixture("pi-baseline.jsonl");
-    const reading = relay.parseTranscript("pi", transcript, targets("baseline", "pi"));
-    const failures = relay.transcriptFailures(pi, reading);
+    const reading = parseTranscript("pi", transcript, targets("baseline", "pi"));
+    const failures = transcriptFailures(pi, reading);
     const missing = `pi transcript holds 0 notice records naming ${pi.injectEventId}, not one`;
     expect(failures).toEqual([missing]);
-    const legacy = relay.parseSharedListenerLog(fixture("shared-head.log"));
+    const legacy = parseSharedListenerLog(fixture("shared-head.log"));
     legacy.legacy.push({ ...legacy.notices[0], line: 7 });
     const clients = [facts("head", "pi"), facts("head", "cc")];
     const sid = clients[0].sessionId;
-    const lines = `holds 1 silent-acknowledgement WARN lines ("${relay.LEGACY_WARN}")`;
+    const lines = `holds 1 silent-acknowledgement WARN lines ("${LEGACY_WARN}")`;
     const want = `listener shared's log after the probes ${lines} for session pi (${sid}), not 0`;
-    expect(relay.sharedLogFailures(legacy, clients, "after the probes")).toEqual([want]);
+    expect(sharedLogFailures(legacy, clients, "after the probes")).toEqual([want]);
   });
 
   test("discovered values that disagree with the independent record fail", () => {
-    const found: relay.Discovered = {
-      banner: relay.parseServeBanner(fixture("serve-banner-head.txt")),
-      listenerPort: relay.parsePortFile(fixture("ports/keep-listener-shared-head.port")),
-      dispatchPort: relay.parsePortFile(fixture("ports/keep-dispatch-head.port")),
-      natsd: relay.parseNatsdLog(fixture("natsd-ports-head.log")),
-      sessions: relay.parseSessions(fixture("sessions-head.body")),
-      varz: relay.parseNatsdVarz(fixture("natsd-varz.body")),
+    const found: Discovered = {
+      banner: parseServeBanner(fixture("serve-banner-head.txt")),
+      listenerPort: parsePortFile(fixture("ports/keep-listener-shared-head.port")),
+      dispatchPort: parsePortFile(fixture("ports/keep-dispatch-head.port")),
+      natsd: parseNatsdLog(fixture("natsd-ports-head.log")),
+      sessions: parseSessions(fixture("sessions-head.body")),
+      varz: parseNatsdVarz(fixture("natsd-varz.body")),
     };
-    const want: relay.IndependentDiscovery = head.independent;
-    expect(relay.checkDiscoveryAgreement(found, want)).toEqual([]);
+    const want: IndependentDiscovery = head.independent;
+    expect(checkDiscoveryAgreement(found, want)).toEqual([]);
     const port = want.listenerPort + 1;
-    const moved = relay.checkDiscoveryAgreement({ ...found, listenerPort: port }, want);
+    const moved = checkDiscoveryAgreement({ ...found, listenerPort: port }, want);
     const record = `and the independent record is ${want.listenerPort}`;
     expect(moved).toEqual([`the listener shared port file names ${port}, ${record}`]);
   });
 });
 
 describe("each mutation of the fixtures fails the check with its own diagnostic", () => {
-  const mutations = relay.MUTATIONS.map((mutation) => [mutation.name, mutation] as const);
+  const mutations = MUTATIONS.map((mutation) => [mutation.name, mutation] as const);
   test.each(mutations)("%s", (_, mutation) => {
-    expect(relay.mutationOutcome(files, mutation)).toEqual({
+    expect(mutationOutcome(files, mutation)).toEqual({
       caught: true,
-      diagnostic: expect.stringContaining(relay.mutationExpect(files, mutation)),
+      diagnostic: expect.stringContaining(mutationExpect(files, mutation)),
     });
   });
 });
@@ -427,7 +463,7 @@ describe("the judge of a run directory", () => {
       writeFileSync(join(dir, to), fixture(from));
     }
     const independent = head.independent;
-    const client = (label: relay.Label) => {
+    const client = (label: Label) => {
       const known = head.clients[label];
       const transcript = label === "pi" ? independent.piTranscript : independent.ccTranscript;
       const probes = [head.probes.first, head.probes.last];
@@ -445,7 +481,7 @@ describe("the judge of a run directory", () => {
         later: { text: known.laterText, delivered: { event_id: known.laterEventId } },
         calibration: { first_line: known.calibrationLine },
         probe_first_line: known.probeLine,
-        probes: probes.map((probe: relay.ProbeFacts, index: number) => ({
+        probes: probes.map((probe: ProbeFacts, index: number) => ({
           index,
           data_bytes: probe.dataBytes,
           physical_bytes: probe.physicalBytes,
@@ -479,7 +515,7 @@ describe("the judge of a run directory", () => {
   }
 
   test("holds each session to every criterion, and names each output it misses", () => {
-    const verdict = relay.judgeRun(runDirectory("run"));
+    const verdict = judgeRun(runDirectory("run"));
     expect(verdict.failures).toEqual([
       "cc/stored-publish: cc/stored-publish.stdout is missing",
       "cc/later-send: cc/later-send.headers is missing",
@@ -517,7 +553,7 @@ describe("the judge of a run directory", () => {
     run.complete = false;
     run.failure = { step: "probes", reason: "stopped" };
     writeFileSync(path, JSON.stringify(run));
-    const failures = relay.judgeRun(dir).failures.join("\n");
+    const failures = judgeRun(dir).failures.join("\n");
     expect(failures).toContain("pi/probe-01 (1048417 bytes) was answered 200, not 413");
     expect(failures).toContain('the run did not complete: {"step":"probes","reason":"stopped"}');
   });
