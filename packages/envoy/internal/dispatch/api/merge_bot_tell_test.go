@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
@@ -53,7 +54,7 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 	}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	return NewMergeBotTeller(Deps{Store: database, Docs: documents, Events: broker}), database, left
 }
 
